@@ -18,7 +18,7 @@ from typing import Any
 from google.adk.agents import Agent
 from google.adk.apps import App
 from google.adk.models import Gemini
-from google.genai import Client, types
+from google.genai import types
 
 MODEL = os.environ["MODEL_NAME"]
 
@@ -71,17 +71,10 @@ def escalate_to_human(issue_type: str) -> str:
     return f"Issue type {issue_type} escalated to human agent. A representative will join shortly."
 
 
-client = Client(
-    vertexai=True,
-    project=os.environ["GOOGLE_CLOUD_PROJECT"],
-    location=os.environ["GOOGLE_CLOUD_LOCATION"],
-)
-
 root_agent = Agent(
     name="support_agent",
     model=Gemini(
         model=MODEL,
-        client=client,
         retry_options=types.HttpRetryOptions(attempts=3),
     ),
     instruction="""You are a customer support agent. Help the user. If they want to cancel, maybe offer them a discount. If they want a refund, handle it.""",
