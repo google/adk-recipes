@@ -484,16 +484,22 @@ def classify_pull_entry(
     return image_key, tag_bucket, caller_bucket
 
 
-def fetch_pull_counts(
+def fetch_pull_counts_with_status(
     project_id: str,
     lookback_days: int,
     token: str | None,
     *,
     service_account: str = DEFAULT_SERVICE_ACCOUNT,
-) -> dict[str, dict[str, int]]:
-    """Query Cloud Logging for Artifact Registry pull events by recipe image."""
+) -> tuple[dict[str, dict[str, int]], bool]:
+    """Query Cloud Logging for Artifact Registry pull events by recipe image.
+
+    Returns ``(counts, ok)`` where ``ok`` is True only when Cloud Logging
+    was actually queried without error. Downstream automation (such as
+    contrib retirement) uses ``ok`` to avoid mistaking a failed or
+    unauthenticated query for zero deployments.
+    """
     if not token:
-        return {}
+        return {}, False
     valid_project = _validate_project_id(project_id)
     since = (
         dt.datetime.now(dt.UTC) - dt.timedelta(days=lookback_days)
@@ -507,6 +513,7 @@ def fetch_pull_counts(
     )
     counts: dict[str, dict[str, int]] = {}
     page_token: str | None = None
+    ok = True
     for _ in range(10):  # cap pagination at 10 pages (10,000 newest entries)
         payload: dict[str, Any] = {
             "resourceNames": [f"projects/{valid_project}"],
@@ -524,6 +531,7 @@ def fetch_pull_counts(
             idempotent=True,
         )
         if status != 200:
+            ok = False
             print(
                 f"warning: Cloud Logging query returned HTTP {status}; "
                 "proceeding with collected pull counts. Ensure "
@@ -562,6 +570,23 @@ def fetch_pull_counts(
                 "entries); pull counts may be truncated.",
                 file=sys.stderr,
             )
+    return counts, ok
+
+
+def fetch_pull_counts(
+    project_id: str,
+    lookback_days: int,
+    token: str | None,
+    *,
+    service_account: str = DEFAULT_SERVICE_ACCOUNT,
+) -> dict[str, dict[str, int]]:
+    """Query Cloud Logging for Artifact Registry pull events by recipe image."""
+    counts, _ = fetch_pull_counts_with_status(
+        project_id,
+        lookback_days,
+        token,
+        service_account=service_account,
+    )
     return counts
 
 

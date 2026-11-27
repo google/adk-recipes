@@ -1,0 +1,208 @@
+name: 🧹 Contrib Retirement
+
+# Two-stage "contrib retirement" workflow extending recipe telemetry:
+#
+# 1. `detect-unused-contrib` (monthly schedule or workflow_dispatch mode=scan):
+#    Queries 30-day Agent Garden (Vertex AI Agent Engine) deployment telemetry
+#    for active recipes under `contrib/` via `.github/scripts/contrib_retirement.py`
+#    (reusing `sync_recipe_telemetry_sheet.py`). For any `contrib/` recipe with
+#    fewer than 5 deployments/month that is not already tracked by an open
+#    `contrib-retirement` issue or open `retire/*` PR, opens an issue assigned
+#    to Katherine Gu (`@kgu-here`).
+#
+# 2. `handle-retirement-approval` (issue_comment by `@kgu-here` on an open
+#    `contrib-retirement` issue, or workflow_dispatch mode=handle-comment):
+#    Parses her reply to determine whether she accepted retiring all listed
+#    recipes, a subset, or declined/held off. For each approved `contrib/`
+#    recipe, creates a `retire/<recipe_path>` branch removing the directory,
+#    pushes, opens a PR targeting `main`, and comments on the issue with the
+#    PR link(s).
+
+on:
+  schedule:
+    # Monthly, 1st of the month at 06:17 UTC.
+    - cron: "17 6 1 * *"
+  issue_comment:
+    types:
+      - created
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Run mode: scan (detect unused contrib recipes) or handle-comment (process approval reply)"
+        type: choice
+        options:
+          - scan
+          - handle-comment
+        default: scan
+      min_deployments:
+        description: "Minimum monthly Agent Garden deployments threshold (default: 5)"
+        type: string
+        required: false
+        default: "5"
+      lookback_days:
+        description: "Days of Agent Garden pull telemetry to aggregate (default: 30)"
+        type: string
+        required: false
+        default: "30"
+      issue_number:
+        description: "Issue number (required only for mode=handle-comment)"
+        type: string
+        required: false
+        default: ""
+      comment_id:
+        description: "Optional specific comment ID (for mode=handle-comment; defaults to latest comment)"
+        type: string
+        required: false
+        default: ""
+      dry_run:
+        description: "Evaluate and print actions without creating issues, branches, or PRs"
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.issue.number || inputs.issue_number || inputs.mode || github.event_name }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  WORKLOAD_IDENTITY_PROVIDER: projects/148460639759/locations/global/workloadIdentityPools/adk-samples-github-pool/providers/adk-samples-github-provider
+  SERVICE_ACCOUNT: wif-service-account@adk-samples-repo-gcp-support.iam.gserviceaccount.com
+  GCP_PROJECT_ID: adk-samples-repo-gcp-support
+
+jobs:
+  detect-unused-contrib:
+    name: Detect unused contrib recipes
+    if: >-
+      github.repository == 'google/adk-recipes' &&
+      (
+        github.event_name == 'schedule' ||
+        (github.event_name == 'workflow_dispatch' && inputs.mode == 'scan')
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
+      pull-requests: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # ratchet:actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # ratchet:astral-sh/setup-uv@v10.3.3
+        with:
+          python-version: "3.12"
+          enable-cache: false
+
+      - name: Authenticate to Google Cloud
+        id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # ratchet:google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ env.WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ env.SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/cloud-platform.read-only
+
+      - name: Scan contrib recipes and open retirement issue if needed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GCP_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+          PROJECT_ID: ${{ env.GCP_PROJECT_ID }}
+          SERVICE_ACCOUNT: ${{ env.SERVICE_ACCOUNT }}
+          MIN_DEPLOYMENTS: ${{ inputs.min_deployments || '5' }}
+          LOOKBACK_DAYS: ${{ inputs.lookback_days || '30' }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          args=(
+            scan
+            --project-id="${PROJECT_ID}"
+            --service-account="${SERVICE_ACCOUNT}"
+            --min-deployments="${MIN_DEPLOYMENTS}"
+            --lookback-days="${LOOKBACK_DAYS}"
+            --out-md "${RUNNER_TEMP}/contrib-retirement.md"
+          )
+          if [ "${DRY_RUN:-false}" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          uv run --no-project --with pyyaml python3 \
+            .github/scripts/contrib_retirement.py "${args[@]}"
+
+      - name: Publish retirement scan summary
+        if: always()
+        run: |
+          set -euo pipefail
+          if [ -s "${RUNNER_TEMP}/contrib-retirement.md" ]; then
+            cat "${RUNNER_TEMP}/contrib-retirement.md" >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+  handle-retirement-approval:
+    name: Process contrib retirement approval
+    if: >-
+      github.repository == 'google/adk-recipes' &&
+      (
+        (
+          github.event_name == 'issue_comment' &&
+          !github.event.issue.pull_request &&
+          github.event.issue.state == 'open' &&
+          contains(github.event.issue.labels.*.name, 'contrib-retirement') &&
+          github.event.comment.user.login == 'kgu-here'
+        ) ||
+        (
+          github.event_name == 'workflow_dispatch' &&
+          inputs.mode == 'handle-comment' &&
+          inputs.issue_number != ''
+        )
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # ratchet:actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # ratchet:astral-sh/setup-uv@v10.3.3
+        with:
+          python-version: "3.12"
+          enable-cache: false
+
+      - name: Configure git identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Handle approval comment and open removal PR(s)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
+          COMMENT_ID: ${{ github.event.comment.id || inputs.comment_id }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          args=(
+            handle-comment
+            --issue-number="${ISSUE_NUMBER}"
+          )
+          if [ -n "${COMMENT_ID:-}" ]; then
+            args+=(--comment-id="${COMMENT_ID}")
+          fi
+          if [ "${DRY_RUN:-false}" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          uv run --no-project --with pyyaml python3 \
+            .github/scripts/contrib_retirement.py "${args[@]}"

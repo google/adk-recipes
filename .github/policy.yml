@@ -395,6 +395,21 @@ recipe_proposals:
     - kgu-here
   label: contribute
 
+# --------------------------------------------------------------------------
+# Contrib retirement — extends recipe telemetry to flag unused contrib/
+# recipes (< min_monthly_deployments Agent Garden deployments over
+# lookback_days) via an issue assigned to Katherine Gu (@kgu-here). Upon her
+# approval reply on the issue, opens a PR removing the approved contrib/
+# recipe(s). Consumed by .github/scripts/contrib_retirement.py.
+# --------------------------------------------------------------------------
+contrib_retirement:
+  assignee: kgu-here
+  approvers:
+    - kgu-here
+  label: contrib-retirement
+  min_monthly_deployments: 5
+  lookback_days: 30
+
 stale_policy:
   # Applied to both pull requests and issues. Only users with write access
   # can apply labels, so `keep_open_label` is a maintainer override rather
