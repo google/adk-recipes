@@ -71,15 +71,12 @@ public final class FirestoreRunner {
         String resumeUserId = userId;
         String resumeSessionId = sessionId;
         session =
-            sessionService
-                .getSession(APP_NAME, resumeUserId, resumeSessionId, Optional.empty())
-                .onErrorResumeNext(
-                    error ->
-                        error instanceof SessionNotFoundException
-                            ? sessionService
-                                .createSession(APP_NAME, resumeUserId, null, resumeSessionId)
-                                .toMaybe()
-                            : Maybe.error(error))
+            resolveSession(
+                    sessionService.getSession(
+                        APP_NAME, resumeUserId, resumeSessionId, Optional.empty()),
+                    sessionService
+                        .createSession(APP_NAME, resumeUserId, null, resumeSessionId)
+                        .toMaybe())
                 .blockingGet();
         logger.info("Resumed session " + resumeSessionId + " for user " + resumeUserId);
       } else {
@@ -125,6 +122,13 @@ public final class FirestoreRunner {
     // The Gemini API client leaves non-daemon OkHttp threads running; force
     // a clean exit instead of waiting on them to time out.
     System.exit(0);
+  }
+
+  static Maybe<Session> resolveSession(Maybe<Session> lookup, Maybe<Session> create) {
+    return lookup
+        .onErrorResumeNext(
+            error -> error instanceof SessionNotFoundException ? create : Maybe.error(error))
+        .switchIfEmpty(create);
   }
 
   static String normalizeId(String id) {
