@@ -29,7 +29,9 @@ value for shell scripts.
 
 `ui-proxy` is handled here for the same reason: it is `gcloud run services
 proxy` with those two values filled in, which is the whole of what makes the
-command awkward to type.
+command awkward to type. Both commands are also registered on AQuA's Click
+group so group help lists the full command surface in one place; when invoked
+directly they run here without loading the CLI sources.
 
 `attach` is seeded here before the CLI sees it. The project records the
 observed engine, which becomes `--observed-agent-resource` for the CLI to
@@ -56,7 +58,10 @@ import os
 import runpy
 import sys
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
+
+if TYPE_CHECKING:
+    import click
 
 from _acli import (
     DEPLOYMENT_KEY,
@@ -94,10 +99,7 @@ ATTACHED_AQUA_FILE = attached_aqua_lib.ATTACHED_AQUA_FILE
 # or a local ADK server.
 _TARGET_FLAGS = ("--aqua-resource", "--resource", "--url")
 
-# `info` flags that each print a single value to stdout. Mutually exclusive.
-_INFO_FLAGS = ("--resource", "--region", "--ui-service", "--ui-url")
-
-_INFO_USAGE = "  Usage: agents-cli aqua info [--resource | --region | --ui-service | --ui-url]"
+_PROG_NAME = "agents-cli aqua"
 
 _NO_TARGET = (
     "No AQuA deployment recorded for this project.\n"
@@ -344,136 +346,224 @@ def extract_engine_location(resource: str | None) -> str | None:
     return None
 
 
-def show_info_cmd(argv: list[str]) -> int:
-    """Report deployment metadata and dashboard service details for this project.
+def build_info_command() -> click.Command:
+    """Build the Click `info` subcommand handled by the extension wrapper.
 
-    Without flags, writes a JSON object to stdout containing deployment keys,
-    `attached_aqua_resource` when the engine comes from `attach`,
-    `attached_agent_key` when `attach` recorded an agent key for that engine,
-    and `ui`.
-    With a specific flag (`--resource`, `--region`, `--ui-service`,
-    `--ui-url`), prints that single value alone.
-
-    Args:
-        argv: Command-line arguments for the info subcommand.
+    `click` is imported inside the builder because `acli_deploy.py` imports this
+    module under `uv run --no-project` with standard library packages only.
 
     Returns:
-        Exit code (0 on success, non-zero on error).
+        Click command reporting recorded deployment and dashboard state.
     """
-    selected = list(dict.fromkeys(arg for arg in argv if arg in _INFO_FLAGS))
-    unknown = [arg for arg in argv if arg not in _INFO_FLAGS]
-    if unknown:
-        print(
-            f"agents-cli aqua info: unexpected argument '{unknown[0]}'.\n{_INFO_USAGE}",
-            file=sys.stderr,
-        )
-        return 2
-    if len(selected) > 1:
-        print(
-            f"agents-cli aqua info: '{selected[0]}' and '{selected[1]}' each print "
-            f"a value alone, so only one may be given.\n{_INFO_USAGE}",
-            file=sys.stderr,
-        )
-        return 2
+    import click
 
-    # An explicit target outranks the recorded one everywhere else, so report
-    # what a command run right now would actually reach.
-    override = os.environ.get("AGENT_ENGINE_RESOURCE_ID")
-    record = load_recorded_deployment()
-    attached = read_attached_aqua_resource()
-    engine = override or record.get("remote_agent_runtime_id") or attached
-    ui_service_name, ui_url = read_provisioned_ui()
-
-    if selected:
-        value, missing = {
-            "--resource": (engine, _NO_TARGET),
-            "--region": (extract_engine_location(engine), _NO_TARGET),
-            "--ui-service": (ui_service_name, render_no_ui_message()),
-            "--ui-url": (ui_url, render_no_ui_message()),
-        }[selected[0]]
-        if not value:
-            print(missing, file=sys.stderr)
-            return 1
-        print(value)
-        return 0
-
-    metadata = build_metadata_path()
-    if not metadata.is_file() and not attached:
-        print(f"No {metadata}.", file=sys.stderr)
-    report: dict[str, Any] = dict(record)
-    if attached and not record.get("remote_agent_runtime_id"):
-        report["attached_aqua_resource"] = attached
-    agent_key = attached_aqua_lib.resolve_recorded_agent_key(
-        Path.cwd() / STATE_DIR_NAME, engine or ""
+    @click.command(
+        "info",
+        short_help="Report deployment metadata and dashboard service details.",
+        help=(
+            "Report deployment metadata and dashboard service details for this "
+            "project.\n\n"
+            "Without flags, writes a JSON object to stdout containing deployment "
+            "keys, `attached_aqua_resource` when the engine comes from `attach`, "
+            "`attached_agent_key` when `attach` recorded an agent key for that "
+            "engine, and `ui`. With one flag, prints that single value alone for "
+            "shell scripts."
+        ),
     )
-    if agent_key:
-        report["attached_agent_key"] = agent_key
-    report["ui"] = {"service_name": ui_service_name, "url": ui_url}
-    print(json.dumps(report, indent=2))
-    if override:
-        print(
-            f"\nAGENT_ENGINE_RESOURCE_ID is set, and wins: {override}",
-            file=sys.stderr,
+    @click.option(
+        "--resource",
+        "resource_flag",
+        is_flag=True,
+        help="Print only the targeted AQuA engine resource name.",
+    )
+    @click.option(
+        "--region",
+        "region_flag",
+        is_flag=True,
+        help="Print only the GCP region of the targeted AQuA engine.",
+    )
+    @click.option(
+        "--ui-service",
+        "ui_service_flag",
+        is_flag=True,
+        help="Print only the Cloud Run dashboard service name.",
+    )
+    @click.option(
+        "--ui-url",
+        "ui_url_flag",
+        is_flag=True,
+        help="Print only the Cloud Run dashboard service URL.",
+    )
+    def show_info_cmd(
+        *,
+        resource_flag: bool,
+        region_flag: bool,
+        ui_service_flag: bool,
+        ui_url_flag: bool,
+    ) -> None:
+        """Report deployment metadata and dashboard service details for this project.
+
+        Args:
+            resource_flag: Whether `--resource` was given.
+            region_flag: Whether `--region` was given.
+            ui_service_flag: Whether `--ui-service` was given.
+            ui_url_flag: Whether `--ui-url` was given.
+
+        Raises:
+            click.UsageError: If more than one single-value flag was given.
+            click.exceptions.Exit: If the requested target or dashboard is absent.
+        """
+        selected = [
+            flag
+            for flag, given in (
+                ("--resource", resource_flag),
+                ("--region", region_flag),
+                ("--ui-service", ui_service_flag),
+                ("--ui-url", ui_url_flag),
+            )
+            if given
+        ]
+        if len(selected) > 1:
+            raise click.UsageError(
+                f"'{selected[0]}' and '{selected[1]}' each print a value alone, "
+                "so only one may be given."
+            )
+
+        # An explicit target outranks the recorded one everywhere else, so report
+        # what a command run right now would actually reach.
+        override = os.environ.get("AGENT_ENGINE_RESOURCE_ID")
+        record = load_recorded_deployment()
+        attached = read_attached_aqua_resource()
+        engine = override or record.get("remote_agent_runtime_id") or attached
+        ui_service_name, ui_url = read_provisioned_ui()
+
+        if selected:
+            value, missing = {
+                "--resource": (engine, _NO_TARGET),
+                "--region": (extract_engine_location(engine), _NO_TARGET),
+                "--ui-service": (ui_service_name, render_no_ui_message()),
+                "--ui-url": (ui_url, render_no_ui_message()),
+            }[selected[0]]
+            if not value:
+                print(missing, file=sys.stderr)
+                raise click.exceptions.Exit(1)
+            print(value)
+            return
+
+        metadata = build_metadata_path()
+        if not metadata.is_file() and not attached:
+            print(f"No {metadata}.", file=sys.stderr)
+        report: dict[str, Any] = dict(record)
+        if attached and not record.get("remote_agent_runtime_id"):
+            report["attached_aqua_resource"] = attached
+        agent_key = attached_aqua_lib.resolve_recorded_agent_key(
+            Path.cwd() / STATE_DIR_NAME, engine or ""
         )
-    return 0 if engine else 1
+        if agent_key:
+            report["attached_agent_key"] = agent_key
+        report["ui"] = {"service_name": ui_service_name, "url": ui_url}
+        print(json.dumps(report, indent=2))
+        if override:
+            print(
+                f"\nAGENT_ENGINE_RESOURCE_ID is set, and wins: {override}",
+                file=sys.stderr,
+            )
+        if not engine:
+            raise click.exceptions.Exit(1)
+
+    return show_info_cmd
 
 
-def proxy_ui_cmd(argv: list[str]) -> int:
-    """Tunnel to the dashboard via `gcloud run services proxy`.
+def build_ui_proxy_command() -> click.Command:
+    """Build the Click `ui-proxy` subcommand handled by the extension wrapper.
 
-    Resolves service name and region from state and forwards additional
-    arguments to `gcloud`.
-
-    Args:
-        argv: Command-line arguments passed to `ui-proxy`.
+    `click` is imported inside the builder because `acli_deploy.py` imports this
+    module under `uv run --no-project` with standard library packages only.
 
     Returns:
-        Exit code from the `gcloud` subprocess.
+        Click command that tunnels to the Cloud Run dashboard via `gcloud`.
     """
-    ui_service_name, _ = read_provisioned_ui()
-    if not ui_service_name:
-        print(render_no_ui_message(), file=sys.stderr)
-        return 1
+    import click
 
-    engine = (
-        os.environ.get("AGENT_ENGINE_RESOURCE_ID") or read_recorded_engine_id()
+    @click.command(
+        "ui-proxy",
+        short_help="Tunnel to the dashboard via `gcloud run services proxy`.",
+        help=(
+            "Tunnel to the dashboard via `gcloud run services proxy`.\n\n"
+            "Resolves the Cloud Run service name, `--region`, and `--project` "
+            "from the recorded deployment state unless passed explicitly. "
+            "Additional flags (such as `--port`) pass through to `gcloud`."
+        ),
+        context_settings={
+            "ignore_unknown_options": True,
+            "allow_extra_args": True,
+        },
     )
-    region = extract_engine_location(engine)
-    if not region:
-        print(_NO_TARGET, file=sys.stderr)
-        return 1
+    @click.argument("gcloud_args", nargs=-1, type=click.UNPROCESSED)
+    def proxy_ui_cmd(gcloud_args: tuple[str, ...]) -> None:
+        """Tunnel to the dashboard via `gcloud run services proxy`.
 
-    command = [
-        resolve_gcloud_path(),
-        "run",
-        "services",
-        "proxy",
-        ui_service_name,
-    ]
-    if extract_option_value(argv, "--region") is None:
-        command.append(f"--region={region}")
-    project = extract_option_value(argv, "--project") or resolve_project(argv)
-    if extract_option_value(argv, "--project") is None and project:
-        command.append(f"--project={project}")
-    command.extend(argv)
+        Args:
+            gcloud_args: Unprocessed arguments after `ui-proxy` forwarded to
+                `gcloud`.
 
-    # Naming the project is what makes a stale `GOOGLE_CLOUD_PROJECT` visible:
-    # it outranks gcloud's own configured project, and gcloud's error for the
-    # wrong one is about a disabled API rather than about the project.
-    echo(
-        f"Tunnelling to '{ui_service_name}' in {project or '(no project)'}/{region}."
-        " Ctrl-C to stop."
-    )
-    result = run(command)
-    if result.returncode != 0:
-        # gcloud offers to install it, then cannot when the component manager is
-        # disabled.
-        print(
-            "\nIf that failed for a missing `cloud-run-proxy` component:\n"
-            "  sudo apt-get install google-cloud-cli-cloud-run-proxy",
-            file=sys.stderr,
+        Raises:
+            click.exceptions.Exit: If no dashboard or engine is recorded,
+                Ctrl-C stops the tunnel, or `gcloud` exits non-zero.
+        """
+        argv = list(gcloud_args)
+        ui_service_name, _ = read_provisioned_ui()
+        if not ui_service_name:
+            print(render_no_ui_message(), file=sys.stderr)
+            raise click.exceptions.Exit(1)
+
+        engine = (
+            os.environ.get("AGENT_ENGINE_RESOURCE_ID")
+            or read_recorded_engine_id()
         )
-    return result.returncode
+        region = extract_engine_location(engine)
+        if not region:
+            print(_NO_TARGET, file=sys.stderr)
+            raise click.exceptions.Exit(1)
+
+        command = [
+            resolve_gcloud_path(),
+            "run",
+            "services",
+            "proxy",
+            ui_service_name,
+        ]
+        if extract_option_value(argv, "--region") is None:
+            command.append(f"--region={region}")
+        project = resolve_project(argv)
+        if extract_option_value(argv, "--project") is None and project:
+            command.append(f"--project={project}")
+        command.extend(argv)
+
+        # Naming the project is what makes a stale `GOOGLE_CLOUD_PROJECT` visible:
+        # it outranks gcloud's own configured project, and gcloud's error for the
+        # wrong one is about a disabled API rather than about the project.
+        echo(
+            f"Tunnelling to '{ui_service_name}' in {project or '(no project)'}/{region}."
+            " Ctrl-C to stop."
+        )
+        try:
+            result = run(command)
+        except KeyboardInterrupt:
+            raise click.exceptions.Exit(130) from None
+        if result.returncode < 0:
+            raise click.exceptions.Exit(128 - result.returncode)
+        if result.returncode != 0:
+            # gcloud offers to install it, then cannot when the component manager
+            # is disabled.
+            print(
+                "\nIf that failed for a missing `cloud-run-proxy` component:\n"
+                "  sudo apt-get install google-cloud-cli-cloud-run-proxy",
+                file=sys.stderr,
+            )
+            raise click.exceptions.Exit(result.returncode)
+
+    return proxy_ui_cmd
 
 
 def has_agent_name_argument(argv: list[str]) -> bool:
@@ -607,7 +697,13 @@ def resolve_discovered_options(
     )
 
     source = extract_option_value(argv, "--telemetry-source")
-    if source not in (None, _AGENTS_CLI_TELEMETRY_SOURCE):
+    # `--atif-uri` and `--atif-glob` serve atif_files, given or stored, which
+    # reads files rather than the sink.
+    if (
+        source not in (None, _AGENTS_CLI_TELEMETRY_SOURCE)
+        or is_option_given(argv, "--atif-uri")
+        or is_option_given(argv, "--atif-glob")
+    ):
         return discovered_options, notes
     dataset_given = is_option_given(argv, "--telemetry-dataset")
     dataset = (
@@ -752,11 +848,71 @@ def add_source_root(command: str, argv: list[str]) -> list[str]:
     return [*argv, option]
 
 
+def run_click_command(
+    command: click.Command, argv: list[str], *, prog_name: str
+) -> int:
+    """Run a Click command or group and normalize its exit code to an integer.
+
+    Args:
+        command: Click `Command` or `Group` to execute.
+        argv: Command-line arguments passed to ``command``.
+        prog_name: Program name rendered in `Usage:` headers.
+
+    Returns:
+        Process exit code (`0` on normal return or `SystemExit(None)`, `1` after
+        printing any non-integer `SystemExit` message).
+    """
+    try:
+        command.main(args=argv, prog_name=prog_name)
+    except SystemExit as exit_:
+        if exit_.code in (0, None):
+            return 0
+        if isinstance(exit_.code, int):
+            return exit_.code
+        print(exit_.code, file=sys.stderr)
+        return 1
+    return 0
+
+
+def run_cli(entrypoint: Path, argv: list[str]) -> int:
+    """Load AQuA's Click group, attach wrapper commands, and execute ``argv``.
+
+    Executing ``entrypoint`` without `__main__` builds AQuA's Click group
+    in-process without invoking `cli()` against `sys.argv`, so `info` and
+    `ui-proxy` appear under :data:`_PROG_NAME` in the group's help.
+
+    Args:
+        entrypoint: Path to `src/ambient_quality_cli/aqua_cli.py`.
+        argv: Arguments after `agents-cli aqua`.
+
+    Returns:
+        Exit code from the Click group.
+    """
+    cli = runpy.run_path(str(entrypoint))["cli"]
+    cli.add_command(build_info_command())
+    cli.add_command(build_ui_proxy_command())
+    return run_click_command(cli, argv, prog_name=_PROG_NAME)
+
+
 def main(argv: list[str]) -> int:
+    """Dispatch `agents-cli aqua` subcommands, seeding defaults for AQuA's CLI.
+
+    Args:
+        argv: Arguments after `agents-cli aqua`.
+
+    Returns:
+        Process exit code.
+    """
     if argv and argv[0] == "info":
-        return show_info_cmd(argv[1:])
+        return run_click_command(
+            build_info_command(), argv[1:], prog_name=f"{_PROG_NAME} info"
+        )
     if argv and argv[0] == "ui-proxy":
-        return proxy_ui_cmd(argv[1:])
+        return run_click_command(
+            build_ui_proxy_command(),
+            argv[1:],
+            prog_name=f"{_PROG_NAME} ui-proxy",
+        )
     if argv and argv[0] == "attach" and should_discover_options(argv[1:]):
         discovered_options, notes = resolve_discovered_options(
             argv[1:], load_project_info()
@@ -776,24 +932,24 @@ def main(argv: list[str]) -> int:
         )
         return 1
 
+    # Skip seeding for `info` reached via `-- info`: `info` distinguishes a
+    # shell `AGENT_ENGINE_RESOURCE_ID` override from the recorded deployment.
+    first_command = next((arg for arg in argv if not arg.startswith("-")), None)
     targeted = any(arg.split("=", 1)[0] in _TARGET_FLAGS for arg in argv)
-    if not targeted and not os.environ.get("AGENT_ENGINE_RESOURCE_ID"):
+    if (
+        first_command != "info"
+        and not targeted
+        and not os.environ.get("AGENT_ENGINE_RESOURCE_ID")
+    ):
         engine = read_recorded_engine_id()
         if engine:
             os.environ["AGENT_ENGINE_RESOURCE_ID"] = engine
 
-    sys.argv = [str(entrypoint), *argv]
     to_save = extract_aqua_resource_to_save(argv)
-    try:
-        runpy.run_path(str(entrypoint), run_name="__main__")
-    except SystemExit as exit_:
-        # Click ends every run with SystemExit, success included.
-        if to_save and exit_.code in (0, None):
-            save_attached_aqua_resource(to_save)
-        raise
-    if to_save:
+    code = run_cli(entrypoint, argv)
+    if to_save and code == 0:
         save_attached_aqua_resource(to_save)
-    return 0
+    return code
 
 
 if __name__ == "__main__":

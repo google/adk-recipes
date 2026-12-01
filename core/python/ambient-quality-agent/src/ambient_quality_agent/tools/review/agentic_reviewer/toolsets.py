@@ -19,11 +19,18 @@
 - ``grep_read`` (default): the `grep` and `read` tools (`tools.grep_read`).
 - ``jq``: the `query_trajectory` jq tool (`tools.jq`).
 
+Both toolsets only read the trajectory. `reviewer.review_trajectory` adds the
+`ask_about_file` tool (`tools.attachment`) when the session links a file the
+tool can read, with a type the attachment model accepts.
+
 When ``grep_read`` is active:
 1. The system instruction uses `prompts.GREP_READ_TOOLS_PARAGRAPH` in place of
    `prompts.JQ_TOOLS_PARAGRAPH`.
 2. The instruction outline uses `read` line numbers.
 3. String stubs include line counts.
+
+Each `ReviewDocument` supplies its format's tool descriptions and path wording
+in `ToolCopy`.
 
 Wiring::
 
@@ -35,7 +42,8 @@ Wiring::
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+import dataclasses
+from typing import TYPE_CHECKING, Any, Protocol
 
 from ambient_quality_agent.tools.review.agentic_reviewer.tools import (
     grep_read,
@@ -56,18 +64,55 @@ TOOLSETS = (JQ, GREP_READ)
 """Every toolset name, in the order the harness knob lists them."""
 
 
-def build_review_tools(
-    toolset: str, trajectory_json: dict[str, Any]
-) -> list[BaseTool]:
-    """Build the tools of one review.
+@dataclasses.dataclass(frozen=True)
+class ToolCopy:
+    """Tool descriptions and path wording for one document format."""
+
+    grep_read: grep_read.GrepReadCopy
+    """Path wording and examples for `grep` and `read`."""
+
+    jq_examples: str
+    """Indented jq examples for `query_trajectory`."""
+
+
+AGENT_DATA_TOOL_COPY = ToolCopy(
+    grep_read=grep_read.AGENT_DATA_COPY,
+    jq_examples=jq.AGENT_DATA_EXAMPLES,
+)
+"""Default tool copy for `AgentData` trajectories."""
+
+
+class ToolDocument(Protocol):
+    """Document fields needed to bind review tools."""
+
+    @property
+    def data(self) -> dict[str, Any]:
+        """Full trajectory JSON queried by the tools."""
+        ...
+
+    @property
+    def tool_copy(self) -> ToolCopy:
+        """Tool descriptions and path wording for this document."""
+        ...
+
+
+@dataclasses.dataclass(frozen=True)
+class _EmptyToolDocument:
+    """Empty `ToolDocument` used to build tool declarations without a session."""
+
+    tool_copy: ToolCopy
+    data: dict[str, Any] = dataclasses.field(default_factory=dict)
+
+
+def build_review_tools(toolset: str, document: ToolDocument) -> list[BaseTool]:
+    """Build the tools of one review bound to `document`.
 
     Each review needs its own tools, bound to its trajectory JSON; the jq tool
     also holds its page origins.
 
     Args:
         toolset: Toolset name from `TOOLSETS`.
-        trajectory_json: Trajectory JSON built by
-            `trajectory_json.build_trajectory_json`.
+        document: Review document supplying `data` and `tool_copy`.
 
     Returns:
         The toolset's tools, in declaration order.
@@ -76,11 +121,19 @@ def build_review_tools(
         ValueError: If `toolset` is not in `TOOLSETS`.
     """
     if toolset == JQ:
-        return [jq.JqQueryTool(trajectory_json)]
+        return [
+            jq.JqQueryTool(
+                document.data, examples=document.tool_copy.jq_examples
+            )
+        ]
     if toolset == GREP_READ:
         return [
-            grep_read.GrepTool(trajectory_json),
-            grep_read.ReadTool(trajectory_json),
+            grep_read.GrepTool(
+                document.data, copy=document.tool_copy.grep_read
+            ),
+            grep_read.ReadTool(
+                document.data, copy=document.tool_copy.grep_read
+            ),
         ]
     raise ValueError(
         f"unknown review toolset {toolset!r}; expected one of "
@@ -88,11 +141,15 @@ def build_review_tools(
     )
 
 
-def build_tool_declarations(toolset: str) -> list[types.FunctionDeclaration]:
+def build_tool_declarations(
+    toolset: str, *, tool_copy: ToolCopy = AGENT_DATA_TOOL_COPY
+) -> list[types.FunctionDeclaration]:
     """Build the function declarations a toolset sends to the model.
 
     Args:
         toolset: Toolset name from `TOOLSETS`.
+        tool_copy: Format-specific tool copy; defaults to
+            `AGENT_DATA_TOOL_COPY`.
 
     Returns:
         One declaration per tool, in declaration order.
@@ -102,6 +159,6 @@ def build_tool_declarations(toolset: str) -> list[types.FunctionDeclaration]:
     """
     return [
         declaration
-        for tool in build_review_tools(toolset, {})
+        for tool in build_review_tools(toolset, _EmptyToolDocument(tool_copy))
         if (declaration := tool._get_declaration()) is not None
     ]
