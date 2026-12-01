@@ -154,6 +154,23 @@ describe("SelectorCard", () => {
     ).toBeInTheDocument();
   });
 
+  it("says an atif_files agent takes no selector, and offers no editor", async () => {
+    stubFetch({
+      config: {
+        ...CONFIG,
+        telemetry_ingestion_source: "atif_files",
+        telemetry_dataset: "",
+        telemetry_table: "",
+      },
+      starter: "",
+    });
+    renderCard();
+
+    expect(await screen.findByText(/takes no selector/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add selector" })).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
   it("shows the stored selector read-only", async () => {
     stubFetch({ config: { ...CONFIG, investigation_selector_sql: SQL } });
     renderCard();

@@ -12,30 +12,25 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Builds the full trajectory JSON that the reviewer's tools query.
+"""Builds and inspects `AgentData` trajectory JSON for the session reviewer.
 
-`build_trajectory_json` serializes one session into
+`build_trajectory_json` serializes one evaluation case into
 ``{"agents": [...], "turns": [...]}``, with derived fields (event IDs,
-instruction outlines, decoded JSON texts) that make it easy to query. Nothing
-in it is elided. `has_recorded_schemas` reports whether any tool in the
-session has a recorded parameter schema, `has_tool_schema` reports it for one
-agent tool entry, and `has_attachment` reports whether any turn carries an
-attachment reference.
+instruction outlines, decoded JSON texts) that make it easy to query.
+`list_readable_files` lists the session's file links accepted by a caller's
+predicate, and `has_*` check schemas and attachments.
 
 Wiring::
 
     build_trajectory_json()
         ──► findings.extract_trajectory_turns()
-        ──► _build_instruction_outline() ──► _list_outline_entries()
-              ──► grep_read.split_text_lines() (line numbers only)
+        ──► elided_trajectory.build_instruction_outline()
         ──► _add_event_fields() ──► _add_text_fields() ──► _decode_json_text()
 """
 
 from __future__ import annotations
 
-import bisect
 import json
-import re
 from typing import TYPE_CHECKING, Any, Final
 
 from ambient_quality_agent.tools.ingestion.message_parts import (
@@ -44,26 +39,29 @@ from ambient_quality_agent.tools.ingestion.message_parts import (
 from ambient_quality_agent.tools.insights.findings import (
     extract_trajectory_turns,
 )
-from ambient_quality_agent.tools.review.agentic_reviewer.tools import grep_read
+from ambient_quality_agent.tools.review.agentic_reviewer.elided_trajectory import (
+    build_instruction_outline,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from ambient_quality_agent.tools.agent_revision import AgentRevision
+
+__all__ = [
+    "TEXT_WRAPPER_NOTE",
+    "build_trajectory_json",
+    "has_attachment",
+    "has_recorded_schemas",
+    "has_tool_schema",
+    "list_readable_files",
+]
 
 TEXT_WRAPPER_NOTE = "text: '…' (added by the telemetry recorder)"
 """`text_wrapper` annotation for text wrapped by the telemetry recorder."""
 
 _WRAPPER_PREFIX = "text: '"
 _WRAPPER_SUFFIX = "'"
-
-# Omit level 5 and deeper headings from outlines because they mark detail
-# rather than top-level navigable sections.
-_HEADING = re.compile(r"#{1,4}\s+\S")
-
-# Match standalone XML-style opening tags (e.g., `<ROLE>`) used as section
-# headers in some instructions; closing tags are ignored.
-_SECTION_TAG = re.compile(r"<[A-Za-z_][A-Za-z0-9_-]*>")
 
 _NO_VALUE: Final = object()
 """Sentinel for text that does not decode to a JSON object or array."""
@@ -113,7 +111,7 @@ def build_trajectory_json(
             {
                 "agent_id": revision.agent_id,
                 "instruction": revision.instruction,
-                "instruction_outline": _build_instruction_outline(
+                "instruction_outline": build_instruction_outline(
                     str(revision.instruction or ""),
                     line_numbers=outline_line_numbers,
                 ),
@@ -201,54 +199,74 @@ def has_attachment(trajectory_json: dict[str, Any]) -> bool:
     return False
 
 
-def _build_instruction_outline(
-    instruction: str, *, line_numbers: bool
-) -> list[list[int | str]]:
-    """Extract section headers from `instruction` with their positions.
+def list_readable_files(
+    trajectory_json: dict[str, Any], is_readable_link: Callable[[str], bool]
+) -> dict[str, str | None]:
+    """List the files of the session whose links `is_readable_link` accepts.
+
+    Covers the ``file_data`` of content parts and of ``function_response.parts``
+    entries. The predicate keeps this module independent of the file store,
+    which knows the link format.
 
     Args:
-        instruction: Agent system instruction text.
-        line_numbers: True to use 1-based `read` line numbers as positions;
-            False to use character offsets.
+        trajectory_json: The JSON `build_trajectory_json` built. Missing, None
+            or malformed entries are skipped.
+        is_readable_link: Tells whether a ``file_uri`` is a link to read.
 
     Returns:
-        ``[position, header_line]`` pairs in text order.
+        A dict mapping each accepted ``file_uri`` to its MIME type, or to None
+        if no part with that link names one. A link that appears more than once
+        has one entry.
     """
-    entries = _list_outline_entries(instruction)
-    if not line_numbers:
-        return [[offset, line] for offset, line in entries]
-    starts = [start for start, _ in grep_read.split_text_lines(instruction)]
-    return [
-        [bisect.bisect_right(starts, offset), line] for offset, line in entries
-    ]
+    files: dict[str, str | None] = {}
+    for turn in trajectory_json.get("turns") or ():
+        if not isinstance(turn, dict):
+            continue
+        for event in turn.get("events") or ():
+            content = event.get("content") if isinstance(event, dict) else None
+            if not isinstance(content, dict):
+                continue
+            for part in content.get("parts") or ():
+                if not isinstance(part, dict):
+                    continue
+                _add_readable_file(
+                    part.get("file_data"), is_readable_link, files
+                )
+                response = part.get("function_response")
+                nested_parts = (
+                    response.get("parts")
+                    if isinstance(response, dict)
+                    else None
+                )
+                for nested in nested_parts or ():
+                    if isinstance(nested, dict):
+                        _add_readable_file(
+                            nested.get("file_data"), is_readable_link, files
+                        )
+    return files
 
 
-def _list_outline_entries(text: str) -> list[tuple[int, str]]:
-    """List section-header lines and their character offsets outside code fences.
-
-    Matches markdown headings of levels 1 to 4 and lines containing a single
-    opening XML tag (e.g., `<ROLE>`). Tag lines preserve leading indentation to
-    indicate nesting.
+def _add_readable_file(
+    file_data: Any,
+    is_readable_link: Callable[[str], bool],
+    files: dict[str, str | None],
+) -> None:
+    """Add one ``file_data`` value to `files` when its link is readable.
 
     Args:
-        text: Instruction text.
-
-    Returns:
-        ``(char_offset, line)`` pairs in text order.
+        file_data: A ``file_data`` value from the trajectory JSON.
+        is_readable_link: Tells whether a ``file_uri`` is a link to read.
+        files: The map to extend in place.
     """
-    entries: list[tuple[int, str]] = []
-    in_fence = False
-    offset = 0
-    for line in text.splitlines(keepends=True):
-        stripped = line.strip()
-        if stripped.startswith("```"):
-            in_fence = not in_fence
-        elif not in_fence and _HEADING.match(line):
-            entries.append((offset, stripped))
-        elif not in_fence and _SECTION_TAG.fullmatch(stripped):
-            entries.append((offset, line.rstrip()))
-        offset += len(line)
-    return entries
+    if not isinstance(file_data, dict):
+        return
+    file_uri = file_data.get("file_uri")
+    if not isinstance(file_uri, str) or not is_readable_link(file_uri):
+        return
+    mime_type = file_data.get("mime_type")
+    mime_type = mime_type if isinstance(mime_type, str) and mime_type else None
+    if files.get(file_uri) is None:
+        files[file_uri] = mime_type
 
 
 def _add_event_fields(event: dict[str, Any], event_id: str) -> dict[str, Any]:

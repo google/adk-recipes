@@ -30,7 +30,9 @@ from ambient_quality_agent.tools.agent_revision import (
     AgentRevision,
     ToolDefinition,
 )
-from ambient_quality_agent.tools.review.agentic_reviewer import trajectory_json
+from ambient_quality_agent.tools.review.agentic_reviewer.agentdata import (
+    trajectory as agentdata_trajectory,
+)
 
 WORKER = "worker"
 ROUTER = "router"
@@ -212,7 +214,7 @@ def _build_sample_case() -> EvalCase:
 
 
 def test_every_event_gets_its_event_id_first() -> None:
-    trajectory = trajectory_json.build_trajectory_json(
+    trajectory = agentdata_trajectory.build_trajectory_json(
         _build_sample_case(), [_build_revision()]
     )
 
@@ -229,7 +231,7 @@ def test_every_event_gets_its_event_id_first() -> None:
 
 
 def test_a_recorded_event_id_does_not_replace_the_computed_one() -> None:
-    event = trajectory_json._add_event_fields(
+    event = agentdata_trajectory._add_event_fields(
         {"author": WORKER, "event_id": "recorded"}, "t0.e0"
     )
 
@@ -254,7 +256,7 @@ def _extract_first_part(
 
 
 def test_a_wrapped_agent_text_is_unwrapped_and_decoded() -> None:
-    trajectory = trajectory_json.build_trajectory_json(
+    trajectory = agentdata_trajectory.build_trajectory_json(
         _build_sample_case(), [_build_revision()]
     )
 
@@ -269,7 +271,7 @@ def test_a_wrapped_agent_text_is_unwrapped_and_decoded() -> None:
 
 
 def test_a_user_text_that_is_json_is_decoded_without_a_wrapper() -> None:
-    trajectory = trajectory_json.build_trajectory_json(
+    trajectory = agentdata_trajectory.build_trajectory_json(
         _build_sample_case(), [_build_revision()]
     )
 
@@ -280,7 +282,7 @@ def test_a_user_text_that_is_json_is_decoded_without_a_wrapper() -> None:
 
 def test_an_escaped_quote_inside_the_wrapper_is_unescaped() -> None:
     text = """text: '{"answer": "it\\'s done"}'"""
-    trajectory = trajectory_json.build_trajectory_json(
+    trajectory = agentdata_trajectory.build_trajectory_json(
         _build_case([_build_event(WORKER, {"text": text})]),
         [_build_revision()],
     )
@@ -303,7 +305,7 @@ def test_an_escaped_quote_inside_the_wrapper_is_unescaped() -> None:
 def test_only_json_objects_and_arrays_are_decoded(
     author: str, text: str, wrapper: bool, decoded: bool
 ) -> None:
-    trajectory = trajectory_json.build_trajectory_json(
+    trajectory = agentdata_trajectory.build_trajectory_json(
         _build_case([_build_event(author, {"text": text})]),
         [_build_revision()],
     )
@@ -315,7 +317,7 @@ def test_only_json_objects_and_arrays_are_decoded(
 
 
 def test_a_thought_is_never_decoded() -> None:
-    trajectory = trajectory_json.build_trajectory_json(
+    trajectory = agentdata_trajectory.build_trajectory_json(
         _build_case(
             [_build_event(WORKER, {"text": '{"a": 1}', "thought": True})]
         ),
@@ -326,7 +328,7 @@ def test_a_thought_is_never_decoded() -> None:
 
 
 def test_the_outline_gives_the_character_offset_of_each_section() -> None:
-    trajectory = trajectory_json.build_trajectory_json(
+    trajectory = agentdata_trajectory.build_trajectory_json(
         _build_sample_case(), [_build_revision(LONG_INSTRUCTION)]
     )
 
@@ -359,7 +361,7 @@ def test_the_outline_gives_the_character_offset_of_each_section() -> None:
 def test_only_a_tool_with_parameters_has_a_schema(
     tool: Any, expected: bool
 ) -> None:
-    assert trajectory_json.has_tool_schema(tool) is expected
+    assert agentdata_trajectory.has_tool_schema(tool) is expected
 
 
 @pytest.mark.parametrize(
@@ -370,11 +372,11 @@ def test_only_a_tool_with_parameters_has_a_schema(
 def test_agent_tool_parameters_count_as_recorded_schemas(
     parameters: list[str] | None, expected: bool
 ) -> None:
-    trajectory = trajectory_json.build_trajectory_json(
+    trajectory = agentdata_trajectory.build_trajectory_json(
         _build_sample_case(), [_build_revision(parameters=parameters)]
     )
 
-    assert trajectory_json.has_recorded_schemas(trajectory) is expected
+    assert agentdata_trajectory.has_recorded_schemas(trajectory) is expected
 
 
 @pytest.mark.parametrize(
@@ -405,7 +407,7 @@ def test_active_tool_declarations_count_as_recorded_schemas(
         ],
     }
 
-    assert trajectory_json.has_recorded_schemas(trajectory) is expected
+    assert agentdata_trajectory.has_recorded_schemas(trajectory) is expected
 
 
 # --------------------------------------------------------------------------- #
@@ -422,7 +424,7 @@ def _build_attachment_trajectory(part: dict[str, Any]) -> dict[str, Any]:
     Returns:
         The trajectory JSON.
     """
-    return trajectory_json.build_trajectory_json(
+    return agentdata_trajectory.build_trajectory_json(
         _build_case([_build_event("user", {"text": "book me a flight"}, part)]),
         [_build_revision()],
     )
@@ -456,7 +458,9 @@ def _build_attachment_trajectory(part: dict[str, Any]) -> dict[str, Any]:
     ],
 )
 def test_every_attachment_reference_form_counts(part: dict[str, Any]) -> None:
-    assert trajectory_json.has_attachment(_build_attachment_trajectory(part))
+    assert agentdata_trajectory.has_attachment(
+        _build_attachment_trajectory(part)
+    )
 
 
 @pytest.mark.parametrize(
@@ -470,7 +474,7 @@ def test_every_attachment_reference_form_counts(part: dict[str, Any]) -> None:
 def test_text_that_only_mentions_an_attachment_does_not_count(
     text: str,
 ) -> None:
-    assert not trajectory_json.has_attachment(
+    assert not agentdata_trajectory.has_attachment(
         _build_attachment_trajectory({"text": text})
     )
 
@@ -497,4 +501,146 @@ def test_text_that_only_mentions_an_attachment_does_not_count(
 )
 def test_incomplete_turns_have_no_attachment(turns: list[dict]) -> None:
     """Verify missing or null turn fields are skipped rather than raising."""
-    assert not trajectory_json.has_attachment({"turns": turns})
+    assert not agentdata_trajectory.has_attachment({"turns": turns})
+
+
+# --------------------------------------------------------------------------- #
+# Readable files                                                               #
+# --------------------------------------------------------------------------- #
+
+STORED_LINK = "gs://jobs/aqa-trajectory-files/acme/2026-11-10/" + "a" * 64
+OTHER_STORED_LINK = "gs://jobs/aqa-trajectory-files/acme/2026-11-10/" + "b" * 64
+
+
+def _is_stored_link(file_uri: str) -> bool:
+    """Accept only links under the test's trajectory-file prefix.
+
+    Args:
+        file_uri: A ``file_uri``.
+
+    Returns:
+        True for a link of a stored file.
+    """
+    return file_uri.startswith("gs://jobs/aqa-trajectory-files/acme/")
+
+
+def _build_readable_files(*parts: dict[str, Any]) -> dict[str, str | None]:
+    """List the readable files of a one-event user session.
+
+    Args:
+        *parts: The user event's content parts.
+
+    Returns:
+        The result of `agentdata_trajectory.list_readable_files`.
+    """
+    built = agentdata_trajectory.build_trajectory_json(
+        _build_case([_build_event("user", *parts)]), [_build_revision()]
+    )
+    return agentdata_trajectory.list_readable_files(built, _is_stored_link)
+
+
+def test_a_top_level_stored_file_is_listed_with_its_mime_type() -> None:
+    files = _build_readable_files(
+        {"text": "see this"},
+        {"file_data": {"file_uri": STORED_LINK, "mime_type": "image/png"}},
+    )
+
+    assert files == {STORED_LINK: "image/png"}
+
+
+def test_a_file_in_a_function_response_is_listed() -> None:
+    files = _build_readable_files(
+        {
+            "function_response": {
+                "name": "render_chart",
+                "response": {"output": "done"},
+                "parts": [
+                    {"inline_data": {"data": "AAAA", "mime_type": "image/png"}},
+                    {
+                        "file_data": {
+                            "file_uri": OTHER_STORED_LINK,
+                            "mime_type": "application/pdf",
+                        }
+                    },
+                ],
+            }
+        }
+    )
+
+    assert files == {OTHER_STORED_LINK: "application/pdf"}
+
+
+@pytest.mark.parametrize(
+    "part",
+    [
+        pytest.param(
+            {"file_data": {"file_uri": "gs://other-bucket/x.png"}},
+            id="other_bucket",
+        ),
+        pytest.param(
+            {"file_data": {"file_uri": "gs://jobs/tasks/x"}},
+            id="other_object_in_bucket",
+        ),
+        pytest.param(
+            {"file_data": {"file_uri": "https://example.com/x.png"}}, id="https"
+        ),
+        pytest.param({"file_data": {"mime_type": "image/png"}}, id="no_uri"),
+        pytest.param({"file_data": {"file_uri": None}}, id="null_uri"),
+        pytest.param(
+            {"text": "<attachment: image/png, 2048 bytes, sha256:0a1b2c3d>"},
+            id="placeholder_text",
+        ),
+    ],
+)
+def test_unreadable_links_and_placeholders_are_not_listed(
+    part: dict[str, Any],
+) -> None:
+    assert _build_readable_files(part) == {}
+
+
+def test_a_file_without_a_mime_type_is_listed_with_none() -> None:
+    assert _build_readable_files({"file_data": {"file_uri": STORED_LINK}}) == {
+        STORED_LINK: None
+    }
+
+
+def test_a_link_that_repeats_is_listed_once_with_the_known_mime_type() -> None:
+    files = _build_readable_files(
+        {"file_data": {"file_uri": STORED_LINK}},
+        {"file_data": {"file_uri": STORED_LINK, "mime_type": "image/png"}},
+        {"file_data": {"file_uri": STORED_LINK, "mime_type": "image/jpeg"}},
+    )
+
+    assert files == {STORED_LINK: "image/png"}
+
+
+@pytest.mark.parametrize(
+    "turns",
+    [
+        pytest.param([], id="no_turns"),
+        pytest.param([{}], id="no_events"),
+        pytest.param([{"events": [{"content": None}]}], id="null_content"),
+        pytest.param(
+            [{"events": [{"content": {"parts": [{"file_data": None}]}}]}],
+            id="null_file_data",
+        ),
+        pytest.param(
+            [
+                {
+                    "events": [
+                        {
+                            "content": {
+                                "parts": [{"function_response": {"parts": [3]}}]
+                            }
+                        }
+                    ]
+                }
+            ],
+            id="malformed_nested_part",
+        ),
+    ],
+)
+def test_incomplete_turns_list_no_files(turns: list[dict]) -> None:
+    assert (
+        agentdata_trajectory.list_readable_files({"turns": turns}, bool) == {}
+    )

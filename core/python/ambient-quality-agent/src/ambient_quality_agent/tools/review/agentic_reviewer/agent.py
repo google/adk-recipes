@@ -23,7 +23,8 @@ in total; only `REVIEW_DEADLINE_SECONDS` bounds the last attempt.
 
 `ReviewLoopController` applies these steps to each model request:
 1. Replaces the system instruction to strip the agent identity line appended by ADK.
-2. Stubs the oldest tool results once the estimated next prompt exceeds
+2. Stubs the oldest tool results, except those of tools in the controller's
+   `unprunable_tool_names`, once the estimated next prompt exceeds
    `config.review_prune_watermark_tokens`.
 3. Forces the final answer on the last allowed call.
 4. Publishes call metadata under ``temp:agentic_review_*`` state keys for observing plugins.
@@ -50,7 +51,12 @@ from google.adk.models.google_llm import Gemini
 from google.genai import types
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Callable, Sequence
+    from collections.abc import (
+        AsyncGenerator,
+        Callable,
+        Collection,
+        Sequence,
+    )
 
     from anthropic import AsyncAnthropicVertex
     from google.adk.agents.callback_context import CallbackContext
@@ -141,14 +147,20 @@ KEEP_RECENT_RESULTS = 3
 """Number of most recent tool results preserved during pruning."""
 
 
-def create_client() -> Client:
-    """Create a Vertex AI Gemini client at `config.review_model.location`.
+def create_client(*, location: str | None = None) -> Client:
+    """Create a Vertex AI Gemini client for the reviewer's model calls.
 
     Retries `genai_json.RETRY_STATUS_CODES` with the backoff in
     `QUOTA_RETRY_WAITS_SECONDS` because quota exhaustion windows outlast short
     retries. Sets the HTTP timeout of each request to
     `REVIEW_DEADLINE_SECONDS`, so the transport never stops a call before the
     reviewer's own limits do.
+
+    Args:
+        location: Location that serves the model; None uses
+            `config.review_model.location`. The client of the
+            ``ask_about_file`` tool's model is built with
+            ``location=config.attachment_model.location``.
 
     Returns:
         Configured Vertex AI Gemini `Client`.
@@ -158,7 +170,7 @@ def create_client() -> Client:
 
     return clients.create_genai_client(
         project=config.project_id,
-        location=config.review_model.location,
+        location=location or config.review_model.location,
         retry_options=types.HttpRetryOptions(
             attempts=len(QUOTA_RETRY_WAITS_SECONDS) + 1,
             initial_delay=QUOTA_RETRY_WAITS_SECONDS[0],
@@ -467,6 +479,7 @@ class ReviewLoopController:
         system_instruction: str,
         tool_names: Sequence[str],
         prune_watermark_tokens: int,
+        unprunable_tool_names: Collection[str] = (),
     ) -> None:
         """Initialize the loop controller.
 
@@ -477,9 +490,14 @@ class ReviewLoopController:
             prune_watermark_tokens: Estimated next prompt size in tokens above
                 which old tool results are stubbed; see
                 `_update_pruned_results`.
+            unprunable_tool_names: Names of tools whose results are never
+                stubbed. The stub tells the model to repeat the call, which
+                is wrong for a call that has a per-review budget or costs a
+                model call.
         """
         self._system_instruction = system_instruction
         self._tool_names = tuple(tool_names)
+        self._unprunable_tool_names = frozenset(unprunable_tool_names)
         self._prune_watermark_tokens = prune_watermark_tokens
         self._prune_target_tokens = int(
             prune_watermark_tokens * PRUNE_TARGET_FRACTION
@@ -599,7 +617,15 @@ class ReviewLoopController:
         3. Mark the oldest unpruned results until the estimate is at or below
            `PRUNE_TARGET_FRACTION` of the watermark, or until none remain.
            The newest `KEEP_RECENT_RESULTS` results, results the model has
-           not seen yet, and results no larger than their stub are preserved.
+           not seen yet, results no larger than their stub, and results of
+           tools in `unprunable_tool_names` are preserved. A kept result of an
+           unprunable tool counts toward the newest `KEEP_RECENT_RESULTS`
+           like any other result.
+
+        Unprunable results are bounded only by the tool's own limits. For
+        `ask_about_file` that is at most `tools.attachment.MAX_ATTACHMENT_CALLS`
+        calls of up to `tools.attachment.ATTACHMENT_MAX_OUTPUT_TOKENS` tokens
+        each, so a watermark far below that total cannot reach its target.
 
         An underestimate is caught on the next call, which checks the actual
         prompt size.
@@ -635,6 +661,8 @@ class ReviewLoopController:
             if ordinal in self._pruned:
                 continue
             response = responses[ordinal]
+            if response.name in self._unprunable_tool_names:
+                continue
             saved = _estimate_response_tokens(
                 response
             ) - _estimate_response_tokens(_build_pruned_response(response))

@@ -25,10 +25,17 @@ response stays as it is.
 The name "trajectory files" avoids a clash with ``aqua attach``, which attaches
 an observed agent to AQuA.
 
+ATIF ingestion keeps the copies of a document's attachments in the same
+`TrajectoryFileStore` (see `ingestion.atif_ingest`), under the size limits
+of the ATIF source rather than `MAX_TRAJECTORY_FILE_BYTES`.
+
 The evaluation service forwards every ``file_data`` part to its judge model,
 and the code metrics read a case's messages as text, so each of them gets a
 copy of a case in which each trajectory-file link is placeholder text (see
 `build_case_without_trajectory_files`).
+
+The session reviewer's ``ask_about_file`` tool reads a linked file back through
+`TrajectoryFileStore`, which accepts only links to its own objects.
 
 Wiring::
 
@@ -39,6 +46,15 @@ Wiring::
                                 │ write_bytes(), uri()
                                 ▼
                             ObjectStore (jobs store)
+
+    reviewer.review_trajectory ──► prompts.build_review_prompt()
+                                  ──► TrajectoryFileStore.resolve_object_name()
+                                  ──► TrajectoryFileStore.link_prefix
+    AttachmentTool.run_async ──► TrajectoryFileStore.resolve_object_name()
+                             ──► TrajectoryFileStore.read_file()
+                                  │ uri(), read_bytes()
+                                  ▼
+                              ObjectStore (jobs store)
 
     AgentPlatformEvalService.evaluate ─┐
     runner.build_instance ─────────────┼─► build_case_without_trajectory_files()
@@ -88,9 +104,13 @@ _LOGGABLE_MIME_TYPE = re.compile(r"[\w.+-]+/[\w.+-]+", re.ASCII)
 """MIME type pattern safe to log, avoiding free-text telemetry values (such as
 ``data:`` URI headers with line breaks)."""
 
+_DATED_DIGEST_PATTERN = r"[0-9]{4}-[0-9]{2}-[0-9]{2}/[0-9a-f]{64}"
+"""Object name suffix after the agent segment: `<YYYY-MM-DD>/<sha256 hex>`."""
+
+_DATED_DIGEST = re.compile(_DATED_DIGEST_PATTERN, re.ASCII)
+
 _TRAJECTORY_FILE_LINK = re.compile(
-    rf"(?:^|/){re.escape(TRAJECTORY_FILES_PREFIX)}"
-    r"[^/]+/[0-9]{4}-[0-9]{2}-[0-9]{2}/[0-9a-f]{64}\Z"
+    rf"(?:^|/){re.escape(TRAJECTORY_FILES_PREFIX)}[^/]+/{_DATED_DIGEST_PATTERN}\Z"
 )
 """Suffix pattern matching a trajectory-file link in ``gs://`` or file-path
 form."""
@@ -105,6 +125,10 @@ class TrajectoryFileStore:
     archived conversations are partitioned by ingestion day, objects and the
     rows linking to them expire together. A file ingested on N days produces N
     objects.
+
+    The read side accepts only links and names of objects of this layout
+    under this store's agent, so a link from a conversation cannot reach other
+    objects in the jobs store.
     """
 
     def __init__(
@@ -126,6 +150,25 @@ class TrajectoryFileStore:
         self._agent_key = agent_key.replace("/", "_")
         self._today = today
 
+    def _build_object_name(self, sha256_hex: str) -> str:
+        """Builds the dated, content-addressed object name for `sha256_hex`.
+
+        Args:
+            sha256_hex: Lowercase hexadecimal SHA-256 digest of the file.
+
+        Returns:
+            Relative object name under `TRAJECTORY_FILES_PREFIX`.
+        """
+        return f"{self._agent_prefix}{self._today().isoformat()}/{sha256_hex}"
+
+    def can_copy_from_gcs(self) -> bool:
+        """Checks whether the backing object store supports GCS-to-GCS copy.
+
+        Returns:
+            True when the store exposes `copy_from_gcs`.
+        """
+        return callable(getattr(self._store, "copy_from_gcs", None))
+
     def store_file(self, data: bytes, sha256_hex: str) -> str:
         """Store a file's bytes and return its URI or path.
 
@@ -146,12 +189,128 @@ class TrajectoryFileStore:
             StorageNotConfiguredError: If the jobs store has no storage
                 configured.
         """
-        name = (
-            f"{TRAJECTORY_FILES_PREFIX}{self._agent_key}/"
-            f"{self._today().isoformat()}/{sha256_hex}"
-        )
+        name = self._build_object_name(sha256_hex)
         self._store.write_bytes(name, data, overwrite=False)
         return self._store.uri(name)
+
+    def copy_gcs_file(
+        self,
+        source_uri: str,
+        sha256_hex: str,
+        *,
+        source_generation: int | None = None,
+    ) -> str:
+        """Copies a Cloud Storage object directly into the store and returns its URI.
+
+        Uses create-if-absent semantics (`overwrite=False`) so identical content
+        is deduplicated without rewriting existing objects.
+
+        Args:
+            source_uri: Source `gs://<bucket>/<object>` URI.
+            sha256_hex: Hex SHA-256 digest of the object at `source_generation`.
+            source_generation: Optional source object generation to pin during
+                the server-side rewrite.
+
+        Returns:
+            Destination object URI in this store.
+
+        Raises:
+            ValueError: If `source_uri` is not a valid `gs://bucket/object` URI
+                or the backing store does not support GCS-to-GCS copy.
+            StorageNotConfiguredError: If the jobs store has no storage
+                configured.
+        """
+        copy_from_gcs = getattr(self._store, "copy_from_gcs", None)
+        if not callable(copy_from_gcs):
+            raise ValueError(
+                "Backing object store does not support GCS-to-GCS copy."
+            )
+        if not source_uri.startswith("gs://"):
+            raise ValueError(f"Expected a gs:// URI, got {source_uri!r}.")
+        source_bucket, _, source_name = source_uri[len("gs://") :].partition(
+            "/"
+        )
+        if not source_bucket or not source_name:
+            raise ValueError(
+                f"Expected gs://<bucket>/<object>, got {source_uri!r}."
+            )
+        name = self._build_object_name(sha256_hex)
+        copy_from_gcs(
+            name,
+            source_bucket,
+            source_name,
+            source_generation=source_generation,
+            overwrite=False,
+        )
+        return self._store.uri(name)
+
+    def resolve_object_name(self, file_uri: str) -> str | None:
+        """Map a link returned by `store_file` back to its object name.
+
+        An end user of the observed agent can send a ``file_data`` part with
+        any link. Because AQuA reads the object with its own identity and
+        passes what the file shows into findings, a crafted link must not reach
+        other objects in the jobs store (such as chat transcripts, job files,
+        or another agent's files). The link must match this store's URI for a
+        trajectory file under this agent.
+
+        Args:
+            file_uri: The ``file_uri`` of a ``file_data`` part.
+
+        Returns:
+            The object name, or None if the link does not match a
+            trajectory-file object under this store's agent.
+        """
+        prefix = self.link_prefix
+        if not file_uri.startswith(prefix):
+            return None
+        remainder = file_uri[len(prefix) :]
+        if not _DATED_DIGEST.fullmatch(remainder):
+            return None
+        name = f"{self._agent_prefix}{remainder}"
+        # Verify the rebuilt name maps back to `file_uri` so a store with
+        # non-identity URI mapping cannot alias another object.
+        return name if self._store.uri(name) == file_uri else None
+
+    def read_file(self, name: str) -> bytes | None:
+        """Read the bytes of a stored trajectory file.
+
+        Re-validates `name` so the store reads only this agent's trajectory
+        files regardless of the caller.
+
+        Args:
+            name: Object name returned by `resolve_object_name`.
+
+        Returns:
+            The file bytes, or None if the object does not exist (for example,
+            after the jobs bucket deletes it by age).
+
+        Raises:
+            ValueError: If `name` is not a trajectory-file object name for this
+                store's agent.
+            StorageNotConfiguredError: If the jobs store has no storage
+                configured.
+        """
+        if not (
+            name.startswith(self._agent_prefix)
+            and _DATED_DIGEST.fullmatch(name[len(self._agent_prefix) :])
+        ):
+            raise ValueError("not a trajectory file of this agent")
+        return self._store.read_bytes(name)
+
+    @property
+    def link_prefix(self) -> str:
+        """The prefix of every link that `resolve_object_name` accepts.
+
+        A link must also end in a dated digest, so a matching prefix alone does
+        not make a link valid.
+        """
+        return self._store.uri(self._agent_prefix)
+
+    @property
+    def _agent_prefix(self) -> str:
+        """Object name prefix of this agent's trajectory files."""
+        return f"{TRAJECTORY_FILES_PREFIX}{self._agent_key}/"
 
 
 @dataclasses.dataclass

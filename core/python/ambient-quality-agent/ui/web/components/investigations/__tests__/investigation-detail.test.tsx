@@ -366,3 +366,31 @@ describe("InvestigationDetailView trigger badge", () => {
     );
   });
 });
+
+describe("InvestigationDetailView memory limit warning", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("renders a Memory limit badge and callout when trajectories_unread > 0", async () => {
+    renderDetail({
+      ...RECORD,
+      counters: counters({
+        ...RECORD.counters,
+        trajectories_ingested: 35,
+        trajectories_unread: 65,
+        trajectories_evaluated: 35,
+      }),
+    });
+
+    expect(await screen.findByText("Memory limit")).toBeInTheDocument();
+    expect(
+      screen.getByText("Stopped early near the memory limit"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "65 of 100 sampled trajectories were left unread so the 35 already in memory could finish evaluation.",
+      ),
+    ).toBeInTheDocument();
+  });
+});

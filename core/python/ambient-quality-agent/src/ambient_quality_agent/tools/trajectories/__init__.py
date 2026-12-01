@@ -17,11 +17,12 @@ it, and the trajectory itself.
 
 Wiring::
 
-    BigQueryJobFetcher  core.nodes.init                           trajectory_tools,
-        │ add(), flush()  │ delete_investigation_trajectories()   insight_tools,
-        ▼                 │                                       rca_tools
+    BigQueryJobFetcher,   core.nodes.init                         trajectory_tools,
+    AtifFetcher           │ delete_investigation_trajectories()   insight_tools,
+        │ add(), flush()  │                                       rca_tools
+        ▼                 │                                       │
     TrajectoryRecorder ◄──┘                                       │
-        ├──► build_bundle()                                       ▼
+        ├──► build_bundle(), build_atif_bundle()                  ▼
         │ record_investigation_trajectories(),            TrajectoryReader (Protocol)
         │ record_trajectory_bundles(),                            ▲ implements
         │ delete_investigation_trajectories()                     │
