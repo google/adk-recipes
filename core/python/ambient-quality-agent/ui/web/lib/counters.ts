@@ -42,6 +42,11 @@ export const COUNTER_FIELDS: readonly CounterField[] = [
     help: "Ingestion failed before evaluation: unparseable, or no trajectory content at all.",
   },
   {
+    key: "trajectories_unread",
+    label: "Left unread (memory limit)",
+    help: "Sampled trajectories skipped because the worker neared its memory limit.",
+  },
+  {
     key: "trajectories_evaluated",
     // Not "evaluated": the funnel's Evaluated total is the trajectories that
     // came back with an outcome, which can be fewer.
@@ -62,6 +67,21 @@ export const COUNTER_FIELDS: readonly CounterField[] = [
     key: "trajectories_eval_errored",
     label: "Eval service error",
     help: "The eval service crashed or timed out on this trajectory, so it returned no verdict. An AQuA failure, not an agent defect.",
+  },
+  {
+    key: "estimated_trajectories_eval_passed",
+    label: "Estimated passed",
+    help: "Trajectories of all traffic in the window estimated to pass every metric.",
+  },
+  {
+    key: "estimated_trajectories_eval_failed",
+    label: "Estimated failed",
+    help: "Trajectories of all traffic in the window estimated to fail a metric.",
+  },
+  {
+    key: "trajectories_evaluated_with_risk_signals",
+    label: "Picked for risk signals",
+    help: "Evaluated trajectories with at least one risk signal, such as an error, which made them likelier to be picked.",
   },
   {
     key: "rubrics_generated",

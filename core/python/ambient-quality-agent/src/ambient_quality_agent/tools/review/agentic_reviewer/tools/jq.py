@@ -94,7 +94,7 @@ _SLICEABLE_PATH = re.compile(
     r"""(?:\[(?P<start>\d*):(?P<end>\d*)\])?\s*"""
 )
 
-_QUERY_DESCRIPTION = (
+_QUERY_DESCRIPTION_BODY = (
     """\
 A standard jq tool. Its input `.` is one JSON document: this session, as
 the first message shows it. Every {"$elided": ...} value is there in full.
@@ -122,7 +122,10 @@ as compact JSON.
 run it to continue. This way you can read every value to its end.
 Positions in a long text are character offsets: match returns them, and
 a string slice takes them.
-Examples:
+"""
+)
+
+AGENT_DATA_EXAMPLES = """\
   .agents | map(.agent_id)
   .turns[0].events[4:9]
   [.turns[].events[] | select(.content.parts[0].function_call) | .event_id]
@@ -137,7 +140,19 @@ Examples:
       lists every value of a large object one by one
   [paths(strings) as $p | select(getpath($p) | test("error"; "i")) | $p]
       the path of every string in the document that matches"""
-)
+"""Default jq examples for `AgentData` trajectories."""
+
+
+def build_query_description(examples: str = AGENT_DATA_EXAMPLES) -> str:
+    """Build the `query_trajectory` tool description with format examples.
+
+    Args:
+        examples: Indented jq example lines appended after ``Examples:``.
+
+    Returns:
+        Full tool description string.
+    """
+    return f"{_QUERY_DESCRIPTION_BODY}Examples:\n{examples}"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -181,16 +196,22 @@ class TruncationNote:
     """Mapping from each suggested continuation expression to its `PageOrigin`."""
 
 
-def build_query_declaration() -> types.FunctionDeclaration:
+def build_query_declaration(
+    *, examples: str = AGENT_DATA_EXAMPLES
+) -> types.FunctionDeclaration:
     """Build the function declaration for `query_trajectory`.
 
+    Args:
+        examples: Indented jq example lines for the document's format;
+            defaults to `AGENT_DATA_EXAMPLES`.
+
     Returns:
-        `FunctionDeclaration` with `_QUERY_DESCRIPTION` and a single required
+        `FunctionDeclaration` with the query description and a single required
         string parameter ``expr``.
     """
     return types.FunctionDeclaration(
         name=QUERY_TOOL,
-        description=_QUERY_DESCRIPTION,
+        description=build_query_description(examples),
         parameters=types.Schema(
             type=types.Type.OBJECT,
             properties={
@@ -212,14 +233,20 @@ class JqQueryTool(BaseTool):
     `_page_origins`.
     """
 
-    def __init__(self, trajectory_json: dict[str, Any]) -> None:
+    def __init__(
+        self,
+        trajectory_json: dict[str, Any],
+        *,
+        examples: str = AGENT_DATA_EXAMPLES,
+    ) -> None:
         """Initialize the tool for `trajectory_json`.
 
         Args:
-            trajectory_json: Trajectory JSON built by
-                `trajectory_json.build_trajectory_json`.
+            trajectory_json: Full trajectory document queried by jq.
+            examples: Indented jq example lines for the document's format;
+                defaults to `AGENT_DATA_EXAMPLES`.
         """
-        self._declaration = build_query_declaration()
+        self._declaration = build_query_declaration(examples=examples)
         super().__init__(
             name=QUERY_TOOL, description=self._declaration.description or ""
         )
@@ -299,7 +326,7 @@ def _format_worker_input(trajectory_json: dict[str, Any]) -> str:
 
     Args:
         trajectory_json: Trajectory JSON built by
-            `trajectory_json.build_trajectory_json`.
+            `agentdata.trajectory.build_trajectory_json`.
 
     Returns:
         Serialized trajectory JSON.

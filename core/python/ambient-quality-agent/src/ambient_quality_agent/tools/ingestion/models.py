@@ -17,8 +17,28 @@
 from __future__ import annotations
 
 import dataclasses
+from typing import Any
 
 from agentplatform._genai.types import EvalCase, EvaluationDataset
+from ambient_quality_agent.tools.trajectories.models import SamplingSignals
+
+
+@dataclasses.dataclass(frozen=True)
+class SamplingRecord:
+    """How the ingestion query picked one trajectory."""
+
+    inclusion_probability: float
+    """The trajectory's probability of being picked, given the rest of the
+    sample (see `ambient_quality_agent.tools.ingestion.sampling`). A figure for
+    all traffic counts the trajectory as ``1 / inclusion_probability``
+    trajectories."""
+
+    weight: float | None = None
+    """The trajectory's sampling weight, or ``None`` under uniform sampling."""
+
+    signals: SamplingSignals | None = None
+    """The risk properties behind `weight`, or ``None`` under uniform
+    sampling."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -78,6 +98,25 @@ class IngestionCounts:
     failed: int = 0
     """Rows dropped before evaluation."""
 
+    unread: int = 0
+    """Rows a memory stop left unread."""
+
+
+@dataclasses.dataclass(frozen=True)
+class IngestedTrajectory:
+    """One ATIF document an ingestion page carries to evaluations."""
+
+    trajectory_id: str
+    """Resolved trajectory id (`atif_ingest.resolve_trajectory_id`), used as
+    the key for findings and outcomes."""
+
+    document: dict[str, Any]
+    """Annotated ATIF document (the producer's JSON plus `extra.aqua`) with
+    all values in full."""
+
+    partial: bool = False
+    """Whether ingestion set the document's status to ``partial``."""
+
 
 @dataclasses.dataclass(frozen=True)
 class Page:
@@ -97,8 +136,38 @@ class Page:
 
     revisions: dict[str, str] = dataclasses.field(default_factory=dict)
     """Deployment revision per case, keyed by ``eval_case_id`` (session ID for
-    multi-turn, trace ID for single-turn). Empty for sources that do not report
-    revisions, which denotes a single unnamed revision."""
+    multi-turn, trace ID for single-turn) or, for an ATIF document, by its
+    trajectory id. Empty for sources that do not report revisions, which
+    denotes a single unnamed revision."""
+
+    trajectories: tuple[IngestedTrajectory, ...] = ()
+    """The page's ATIF documents, which an ATIF source returns in place of
+    `dataset` cases; empty for every other source. A page carries cases or
+    documents, never both, so each evaluation handles one kind per page."""
+
+    def __post_init__(self) -> None:
+        """Refuses a page that carries both cases and ATIF documents.
+
+        Raises:
+            ValueError: If `dataset` has cases and `trajectories` is not empty.
+        """
+        if self.trajectories and self.dataset.eval_cases:
+            raise ValueError(
+                "A page carries evaluation cases or ATIF documents, not both."
+            )
+
+    @property
+    def trajectory_count(self) -> int:
+        """Total trajectories on the page: evaluation cases plus ATIF
+        documents."""
+        return len(self.dataset.eval_cases or []) + len(self.trajectories)
+
+    sampling: dict[str, SamplingRecord] = dataclasses.field(
+        default_factory=dict
+    )
+    """How each trajectory was picked, keyed by ``eval_case_id`` or, for an
+    ATIF document, by its trajectory id. An item without an entry was picked
+    with an unknown probability."""
 
     @property
     def is_exhausted(self) -> bool:

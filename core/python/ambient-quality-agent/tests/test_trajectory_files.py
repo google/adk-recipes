@@ -622,3 +622,183 @@ def test_a_write_error_for_a_tool_result_file_keeps_its_bytes() -> None:
     assert part.function_response is not None
     assert part.function_response.parts == [nested]
     assert (report.stored, report.not_stored, report.failed) == (0, 0, 1)
+
+
+# --- reading a stored file back ---------------------------------------------
+
+_DIGEST = "0123456789abcdef" * 4
+
+
+def test_a_link_the_file_store_wrote_resolves_and_reads_back(
+    store: TrajectoryFileStore,
+) -> None:
+    link = store.store_file(_PNG, _compute_sha256(_PNG))
+
+    name = store.resolve_object_name(link)
+
+    assert name == (
+        f"aqa-trajectory-files/{_AGENT_KEY}/2026-11-10/{_compute_sha256(_PNG)}"
+    )
+    assert store.read_file(name) == _PNG
+
+
+def test_a_link_the_gcs_store_wrote_resolves_and_reads_back() -> None:
+    client = FakeGcsClient()
+    gcs = GcsObjectStore("jobs-bucket", client_factory=lambda: client)
+    store = TrajectoryFileStore(gcs, "acme/support", today=lambda: _DAY)
+    link = store.store_file(_PNG, _compute_sha256(_PNG))
+
+    name = store.resolve_object_name(link)
+
+    assert link.startswith(
+        "gs://jobs-bucket/aqa-trajectory-files/acme_support/"
+    )
+    assert name is not None
+    assert store.read_file(name) == _PNG
+
+
+def test_a_missing_object_reads_as_none(
+    store: TrajectoryFileStore, objects: FileObjectStore
+) -> None:
+    name = f"aqa-trajectory-files/{_AGENT_KEY}/2026-11-10/{_DIGEST}"
+
+    assert store.resolve_object_name(objects.uri(name)) == name
+    assert store.read_file(name) is None
+
+
+_GCS_PREFIX = f"gs://jobs-bucket/aqa-trajectory-files/{_AGENT_KEY}"
+
+
+@pytest.mark.parametrize(
+    "file_uri",
+    [
+        pytest.param("gs://jobs-bucket/tasks/x", id="other-object"),
+        pytest.param(
+            f"gs://jobs-bucket/aqa-trajectory-files/other-agent/2026-11-10/"
+            f"{_DIGEST}",
+            id="other-agent",
+        ),
+        pytest.param(
+            f"gs://jobs-bucket/aqa-trajectory-files/{_AGENT_KEY}x/2026-11-10/"
+            f"{_DIGEST}",
+            id="agent-key-prefix",
+        ),
+        pytest.param(
+            f"{_GCS_PREFIX}/../other-agent/2026-11-10/{_DIGEST}",
+            id="dot-dot-agent",
+        ),
+        pytest.param(f"{_GCS_PREFIX}/2026-11-10/../{_DIGEST}", id="dot-dot"),
+        pytest.param(
+            f"gs://jobs-bucket/aqa-trajectory-files/{_AGENT_KEY}/../../tasks/"
+            f"{_DIGEST}",
+            id="dot-dot-out",
+        ),
+        pytest.param(
+            f"gs://other-bucket/aqa-trajectory-files/{_AGENT_KEY}/2026-11-10/"
+            f"{_DIGEST}",
+            id="other-bucket",
+        ),
+        pytest.param(
+            f"https://storage.googleapis.com/jobs-bucket/aqa-trajectory-files/"
+            f"{_AGENT_KEY}/2026-11-10/{_DIGEST}",
+            id="https",
+        ),
+        pytest.param(
+            f"{_GCS_PREFIX}/2026-11-10/{_DIGEST.upper()}", id="uppercase-hex"
+        ),
+        pytest.param(f"{_GCS_PREFIX}/{_DIGEST}", id="no-date"),
+        pytest.param(f"{_GCS_PREFIX}/2026-11-10/{_DIGEST}.png", id="suffix"),
+        pytest.param(f"{_GCS_PREFIX}/2026-11-10/{_DIGEST}/", id="slash"),
+        pytest.param(f"{_GCS_PREFIX}/2026-11-10/{_DIGEST}\n", id="newline"),
+        pytest.param(f"{_GCS_PREFIX}/2026-11-10/{_DIGEST[:-1]}", id="short"),
+        pytest.param(f"{_GCS_PREFIX}/2026-11-10/x/{_DIGEST}", id="extra-dir"),
+        pytest.param(
+            f"{_GCS_PREFIX}/2026-11-1\u0660/{_DIGEST}", id="unicode-digit"
+        ),
+        pytest.param("", id="empty"),
+    ],
+)
+def test_a_link_outside_the_agents_trajectory_files_does_not_resolve(
+    file_uri: str,
+) -> None:
+    gcs = GcsObjectStore("jobs-bucket", client_factory=FakeGcsClient)
+    store = TrajectoryFileStore(gcs, _AGENT_KEY, today=lambda: _DAY)
+
+    assert store.resolve_object_name(file_uri) is None
+
+
+def test_a_gs_link_does_not_resolve_in_the_file_store(
+    store: TrajectoryFileStore,
+) -> None:
+    assert (
+        store.resolve_object_name(
+            f"gs://jobs-bucket/aqa-trajectory-files/{_AGENT_KEY}/2026-11-10/"
+            f"{_DIGEST}"
+        )
+        is None
+    )
+
+
+def test_a_file_store_link_with_dot_dot_does_not_resolve(
+    store: TrajectoryFileStore, objects: FileObjectStore
+) -> None:
+    prefix = objects.uri(f"aqa-trajectory-files/{_AGENT_KEY}/")
+
+    assert (
+        store.resolve_object_name(f"{prefix}../other/2026-11-10/{_DIGEST}")
+        is None
+    )
+    assert store.resolve_object_name(f"{prefix}2026-11-10/{_DIGEST}") == (
+        f"aqa-trajectory-files/{_AGENT_KEY}/2026-11-10/{_DIGEST}"
+    )
+
+
+class _AliasingObjectStore(FileObjectStore):
+    """A file store that gives a name ending in `_DIGEST` the URI of another
+    object, so the URI of the name rebuilt from that link differs from it."""
+
+    def uri(self, name: str) -> str:
+        if name.endswith(_DIGEST):
+            return super().uri(name.replace(_DIGEST, "f" * 64))
+        return super().uri(name)
+
+
+def test_a_link_whose_rebuilt_name_has_another_uri_does_not_resolve(
+    tmp_path: Path,
+) -> None:
+    objects = _AliasingObjectStore(tmp_path)
+    store = TrajectoryFileStore(objects, _AGENT_KEY, today=lambda: _DAY)
+    prefix = objects.uri(f"aqa-trajectory-files/{_AGENT_KEY}/")
+
+    assert store.resolve_object_name(f"{prefix}2026-11-10/{_DIGEST}") is None
+    assert store.resolve_object_name(f"{prefix}2026-11-10/{'e' * 64}") == (
+        f"aqa-trajectory-files/{_AGENT_KEY}/2026-11-10/{'e' * 64}"
+    )
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param("tasks/x", id="other-object"),
+        pytest.param(
+            f"aqa-trajectory-files/other-agent/2026-11-10/{_DIGEST}",
+            id="other-agent",
+        ),
+        pytest.param(
+            f"aqa-trajectory-files/{_AGENT_KEY}/../other/2026-11-10/{_DIGEST}",
+            id="dot-dot",
+        ),
+        pytest.param(
+            f"aqa-trajectory-files/{_AGENT_KEY}/2026-11-10/{_DIGEST}.png",
+            id="suffix",
+        ),
+        pytest.param(
+            f"aqa-trajectory-files/{_AGENT_KEY}/{_DIGEST}", id="no-date"
+        ),
+    ],
+)
+def test_reading_a_name_outside_the_agents_trajectory_files_raises(
+    store: TrajectoryFileStore, name: str
+) -> None:
+    with pytest.raises(ValueError, match="not a trajectory file of this agent"):
+        store.read_file(name)
