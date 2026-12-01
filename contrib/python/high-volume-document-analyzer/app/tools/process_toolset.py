@@ -40,16 +40,25 @@ URL_TOKEN_API_URL = os.getenv("URL_TOKEN_API_URL")
 DOCUMENT_API_BASE_URL = os.getenv("DOCUMENT_API_BASE_URL") or ""
 USE_MOCK_API = str(os.getenv("USE_MOCK_API")).lower() == "true"
 MAX_CONCURRENT_DOWNLOADS = int(os.environ["MAX_CONCURRENT_DOWNLOADS"])
-_RAW_ALLOWED_DOCUMENT_HOSTS = os.getenv("ALLOWED_DOCUMENT_HOSTS")
-ALLOWED_DOCUMENT_HOSTS: frozenset[str] = (
-    frozenset(
-        host.strip().rstrip(".").lower()
-        for host in _RAW_ALLOWED_DOCUMENT_HOSTS.split(",")
-        if host.strip()
+
+
+def _parse_allowed_document_hosts(raw: str | None) -> frozenset[str]:
+    """Parses a comma-separated host allowlist, ignoring blank entries."""
+    if not raw:
+        return frozenset()
+    return frozenset(
+        normalized
+        for host in raw.split(",")
+        if (normalized := host.strip().rstrip(".").lower())
     )
-    if _RAW_ALLOWED_DOCUMENT_HOSTS
-    else frozenset()
+
+
+ALLOWED_DOCUMENT_HOSTS: frozenset[str] = _parse_allowed_document_hosts(
+    os.getenv("ALLOWED_DOCUMENT_HOSTS")
 )
+_DEFAULT_HTTP_PORT = 80
+_DEFAULT_HTTPS_PORT = 443
+_DNS_LOOKUP_TIMEOUT_SECONDS = 10.0
 ALLOWED_MIME_TYPES = {
     "application/pdf",
     "text/html",
@@ -109,13 +118,23 @@ async def _validate_download_url(url: str) -> None:
         raise ValueError("URL has no host component")
 
     host = raw_host.rstrip(".").lower()
+    if not host:
+        raise ValueError("URL has no host component")
+
     if ALLOWED_DOCUMENT_HOSTS and host not in ALLOWED_DOCUMENT_HOSTS:
         raise ValueError(f"host {host!r} is not in ALLOWED_DOCUMENT_HOSTS")
 
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    port = parsed.port or (
+        _DEFAULT_HTTPS_PORT if parsed.scheme == "https" else _DEFAULT_HTTP_PORT
+    )
     loop = asyncio.get_running_loop()
     try:
-        addrinfos = await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        addrinfos = await asyncio.wait_for(
+            loop.getaddrinfo(host, port, type=socket.SOCK_STREAM),
+            timeout=_DNS_LOOKUP_TIMEOUT_SECONDS,
+        )
+    except TimeoutError as e:
+        raise ValueError(f"timed out resolving host {host!r}") from e
     except socket.gaierror as e:
         raise ValueError(f"cannot resolve host {host!r}: {e}") from e
 
@@ -252,6 +271,9 @@ async def get_auth_token_async() -> str:
 
 async def fetch_document_urls_async(collection_id: str) -> list[str]:
     """Fetches list of URLs from the API."""
+    if not collection_id or collection_id in (".", ".."):
+        logging.error(f"API: Invalid collection_id: {collection_id!r}")
+        return []
 
     # ==========================================
     # [REMOVE FOR PRODUCTION]
@@ -274,9 +296,7 @@ async def fetch_document_urls_async(collection_id: str) -> list[str]:
         }
         safe_collection_id = quote(collection_id, safe="")
         if "{collection_id}" in DOCUMENT_API_BASE_URL:
-            url = DOCUMENT_API_BASE_URL.format(
-                collection_id=safe_collection_id
-            )
+            url = DOCUMENT_API_BASE_URL.format(collection_id=safe_collection_id)
         else:
             url = f"{DOCUMENT_API_BASE_URL}/{safe_collection_id}"
 
