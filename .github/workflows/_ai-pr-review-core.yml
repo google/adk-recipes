@@ -201,7 +201,7 @@ jobs:
         id: 'generate_token'
         if: |-
           ${{ inputs.app_id != '' }}
-        uses: 'actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510' # ratchet:actions/create-github-app-token@v2
+        uses: 'actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc' # ratchet:actions/create-github-app-token@v2
         # Scoped explicitly: an app token otherwise carries every permission
         # the installation was granted, well beyond what a reviewer needs
         # (zizmor `github-app`).
@@ -424,7 +424,7 @@ jobs:
       # the opposite of the point of putting the constants there.
       - name: 'Install uv'
         if: steps.diff_size_guard.outputs.skip != 'true'
-        uses: 'astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2' # ratchet:astral-sh/setup-uv@v10.3.3
+        uses: 'astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d' # ratchet:astral-sh/setup-uv@v10.4.0
         with:
           python-version: '3.11'
 
@@ -1674,7 +1674,7 @@ jobs:
         id: 'generate_token'
         if: |-
           ${{ inputs.app_id != '' }}
-        uses: 'actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510' # ratchet:actions/create-github-app-token@v2
+        uses: 'actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc' # ratchet:actions/create-github-app-token@v2
         with:
           app-id: '${{ inputs.app_id }}'
           private-key: '${{ secrets.APP_PRIVATE_KEY }}'
@@ -1850,7 +1850,7 @@ jobs:
         id: 'generate_token'
         if: |-
           ${{ inputs.app_id != '' }}
-        uses: 'actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510' # ratchet:actions/create-github-app-token@v2
+        uses: 'actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc' # ratchet:actions/create-github-app-token@v2
         with:
           app-id: '${{ inputs.app_id }}'
           private-key: '${{ secrets.APP_PRIVATE_KEY }}'
