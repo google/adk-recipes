@@ -22,7 +22,6 @@ def test_agent_runnability() -> None:
     # provide a dummy GCP project and patch google.auth.default() so import-time
     # credential lookups don't need ADC — the setup must happen before the import.
     os.environ.setdefault("GOOGLE_CLOUD_PROJECT", "test-project")
-    os.environ.setdefault("MODEL_NAME", "gemini-3.5-flash")
 
     with patch(
         "google.auth.default", return_value=(MagicMock(), "test-project")
@@ -30,3 +29,29 @@ def test_agent_runnability() -> None:
         import app.agent
 
     assert app.agent.root_agent is not None
+    assert app.agent.app is not None
+
+
+def test_fast_api_app_runnability() -> None:
+    """Verify fast_api_app boots and exposes ADK, A2A, and Agent Engine routes."""
+    os.environ.setdefault("INTEGRATION_TEST", "1")
+    os.environ.setdefault("GOOGLE_CLOUD_PROJECT", "test-project")
+
+    with patch(
+        "google.auth.default", return_value=(MagicMock(), "test-project")
+    ):
+        from fastapi.testclient import TestClient
+
+        from app.fast_api_app import app
+
+    with TestClient(app) as client:
+        resp = client.get("/list-apps")
+        assert resp.status_code == 200
+        assert "app" in resp.json()
+
+        card_resp = client.get("/a2a/app/.well-known/agent-card.json")
+        assert card_resp.status_code == 200
+
+        route_paths = {getattr(route, "path", None) for route in app.routes}
+        assert "/api/reasoning_engine" in route_paths
+        assert "/api/stream_reasoning_engine" in route_paths

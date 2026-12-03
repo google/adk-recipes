@@ -33,14 +33,14 @@ def _remove_end_of_edit_mark(
     if not llm_response.content or not llm_response.content.parts:
         return llm_response
     for idx, part in enumerate(llm_response.content.parts):
-        if _END_OF_EDIT_MARK in part.text:
+        if part.text and _END_OF_EDIT_MARK in part.text:
             del llm_response.content.parts[idx + 1 :]
             part.text = part.text.split(_END_OF_EDIT_MARK, 1)[0]
     return llm_response
 
 
 reviser_agent = Agent(
-    model=os.getenv("MODEL_NAME"),
+    model=os.getenv("MODEL_NAME") or "gemini-3.5-flash",
     name="reviser_agent",
     instruction=prompt.REVISER_PROMPT,
     after_model_callback=_remove_end_of_edit_mark,
