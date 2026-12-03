@@ -248,8 +248,10 @@ def test_the_read_names_no_run() -> None:
 
 def test_the_turns_come_back_in_order() -> None:
     """A reader reassembles the conversation by reading them in sequence, and
-    the store has no other order to offer."""
-    assert "ORDER BY c.trajectory_id, t.turn_index" in _sql(
+    the store has no other order to offer. An ATIF document's steps are
+    grouped by the trajectory that holds them first; an `AgentData` turn has
+    no `subagent_path`, so its order is the turn index alone."""
+    assert "ORDER BY c.trajectory_id, t.subagent_key, t.turn_index" in _sql(
         _queried(["session-abc"])
     )
 

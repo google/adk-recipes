@@ -29,11 +29,13 @@ from typing import Any
 import pytest
 from agentplatform._genai.types import EvalCase
 from ambient_quality_agent.tools.agent_revision import AgentRevision
-from ambient_quality_agent.tools.review.agentic_reviewer import trajectory_json
+from ambient_quality_agent.tools.review.agentic_reviewer import (
+    agentdata,
+)
 from ambient_quality_agent.tools.review.agentic_reviewer.tools import grep_read
 from google.genai import types
 
-from tests.test_agentic_reviewer_trajectory_json import (
+from tests.test_agentic_reviewer_agentdata_trajectory import (
     LONG_INSTRUCTION,
     REQUEST,
     SHIPMENTS,
@@ -67,7 +69,7 @@ def _build_tools_from_trajectory(
         ``(GrepTool, ReadTool)`` tuple.
     """
     if trajectory is None:
-        trajectory = trajectory_json.build_trajectory_json(
+        trajectory = agentdata.build_trajectory_json(
             _build_sample_case(),
             [_build_revision(LONG_INSTRUCTION)],
             outline_line_numbers=True,
@@ -89,7 +91,7 @@ def _build_tools(
         ``(GrepTool, ReadTool)`` tuple.
     """
     return _build_tools_from_trajectory(
-        trajectory_json.build_trajectory_json(
+        agentdata.build_trajectory_json(
             case or _build_sample_case(),
             revisions or [_build_revision(LONG_INSTRUCTION)],
             outline_line_numbers=True,

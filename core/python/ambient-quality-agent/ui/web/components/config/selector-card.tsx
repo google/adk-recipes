@@ -47,6 +47,10 @@ const TITLE = "Investigation selector";
 
 const SELECTOR_MODE = "session_review";
 
+/** The source with no selector table, which `aqua attach` refuses a selector
+ *  on (`selector.SOURCES_WITHOUT_SELECTOR`). */
+const ATIF_FILES_SOURCE = "atif_files";
+
 const STARTER_HINT =
   "This starts as the query the random sample uses. Add conditions to narrow it.";
 
@@ -161,6 +165,20 @@ export function SelectorCard() {
       </HelpPopover>
     </div>
   );
+
+  if (readString(config, "telemetry_ingestion_source") === ATIF_FILES_SOURCE) {
+    return (
+      <section className="flex flex-col gap-1 rounded-lg border bg-card p-4">
+        {header}
+        <p className={textStyle.meta}>
+          <span className={mono}>{ATIF_FILES_SOURCE}</span> reads trajectory
+          files and has no table to select from, so it takes no selector.
+          Investigations review a random sample of the trajectories in their
+          window.
+        </p>
+      </section>
+    );
+  }
 
   if (mode !== SELECTOR_MODE) {
     return (

@@ -13,7 +13,17 @@
     { "name": "agents", "type": "JSON", "mode": "NULLABLE",
       "description": "AgentData.agents: the static config of each agent in the system -- system instructions, tool definitions. It belongs to the conversation rather than to any one turn, which is why this manifest is a table of its own beside the turns." },
     { "name": "agent_revision", "type": "STRING", "mode": "NULLABLE",
-      "description": "Deployment revision that served this conversation, as the telemetry reported it. Part of the evidence: an archived conversation outlives the telemetry it came from, and what an agent did is only judgeable against the build that did it. Null for a source that reports no revision, which denotes its single unnamed revision rather than an unknown one." }
+      "description": "Deployment revision that served this conversation, as the telemetry reported it. Part of the evidence: an archived conversation outlives the telemetry it came from, and what an agent did is only judgeable against the build that did it. Null for a source that reports no revision, which denotes its single unnamed revision rather than an unknown one." },
+    { "name": "trajectory_format", "type": "STRING", "mode": "NULLABLE",
+      "description": "'atif' for an ATIF document, or null for AgentData. For an ATIF document, turn_count holds the total step count across the root and all embedded subagents, and agents is null." },
+    { "name": "header", "type": "JSON", "mode": "NULLABLE",
+      "description": "The ATIF document without the steps array of the root and of every embedded subagent; with the trajectory_payload_turns rows it rebuilds the document. A JSON column stores numbers as BigQuery does: an integer outside the int64 and uint64 ranges becomes a FLOAT64, losing precision (one below the int64 minimum becomes the minimum), and 2.0 reads back as 2." },
+    { "name": "source_uri", "type": "STRING", "mode": "NULLABLE",
+      "description": "Location where the producer's ATIF file was read: a gs:// URL or a local path." },
+    { "name": "source_updated_at", "type": "TIMESTAMP", "mode": "NULLABLE",
+      "description": "Object modification time of the producer's file when read. Readers prefer the copy with the latest source_updated_at, so a file updated between sweeps returns its newest version. Null for non-ATIF sources." },
+    { "name": "attachments", "type": "JSON", "mode": "NULLABLE",
+      "description": "Array of {location, uri, media_type, sha256, size_bytes} for copied attachments stored under aqa-trajectory-files/ in the jobs bucket. location is the part path in the document and uri is the stored copy URI." }
   ],
   "clustering": ["agent_name", "trajectory_id"],
   "partitioning": { "type": "DAY", "field": "created_at", "expiration_days": 30 }
