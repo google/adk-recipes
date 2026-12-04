@@ -21,6 +21,7 @@ import hashlib
 import json
 import logging
 import re
+import time
 from typing import Any
 from unittest import mock
 
@@ -37,6 +38,7 @@ from ambient_quality_agent.tools.ingestion.base import (
 )
 from ambient_quality_agent.tools.ingestion.bigquery_fetcher import (
     BigQueryFetcher,
+    _list_unstarted_tool_events,
 )
 from ambient_quality_agent.tools.ingestion.models import IngestionCounts
 from ambient_quality_agent.tools.review.agentic_reviewer.agentdata.trajectory import (
@@ -2845,3 +2847,846 @@ def test_map_page_logs_the_trajectory_file_counts_of_a_page_with_files(
         "Trajectory files on this page: 0 stored, 1 not stored, 0 failed."
         in caplog.text
     )
+
+
+# --- paused long-running tool calls -------------------------------------------
+
+
+def _list_function_calls(case: Any) -> list[Any]:
+    """List the ``function_call`` events of a case.
+
+    Args:
+        case: Mapped evaluation case.
+
+    Returns:
+        The events whose part carries a ``function_call``, in order.
+    """
+    return [
+        event
+        for turn in case.agent_data.turns
+        for event in turn.events
+        if event.content.parts[0].function_call is not None
+    ]
+
+
+@pytest.mark.parametrize("metric_type", list(MetricType))
+def test_both_queries_select_tool_paused_and_exclude_hitl_pauses(
+    metric_type: MetricType,
+) -> None:
+    """Both scopes select tool pauses and drop HITL pause rows in SQL."""
+    fetcher = _make_fetcher(mock.MagicMock())
+    sql = fetcher._build_ingestion_sql(metric_type)
+
+    assert "TOOL_PAUSED" in _parse_event_type_filter(sql)
+    normalized = " ".join(sql.split())
+    assert (
+        "e.event_type != 'TOOL_PAUSED' OR"
+        " COALESCE(JSON_VALUE(e.attributes, '$.adk.pause_kind'), 'tool')"
+        " = 'tool'"
+    ) in normalized
+
+
+def test_a_paused_tool_call_without_tool_starting_becomes_a_function_call() -> (
+    None
+):
+    """A client-handled long-running tool stops before ``TOOL_STARTING``, so
+    ``TOOL_PAUSED`` is the only row recording the call and its arguments."""
+    fetcher = _make_fetcher(mock.MagicMock())
+    multi_turn_row = {
+        "session_id": "sess-pause",
+        "events": [
+            {
+                "invocation_id": "inv-1",
+                "event_type": "USER_MESSAGE_RECEIVED",
+                "agent": "assistant",
+                "content": {"text_summary": "Rename my project to Apollo"},
+            },
+            _llm_request("inv-1", "assistant", "Confirm before renaming."),
+            {
+                "invocation_id": "inv-1",
+                "event_type": "TOOL_PAUSED",
+                "agent": "assistant",
+                "content": {
+                    "tool": "ask_user",
+                    "args": {"question": "Confirm?"},
+                },
+            },
+            {
+                "invocation_id": "inv-2",
+                "event_type": "USER_MESSAGE_RECEIVED",
+                "agent": "assistant",
+                "content": {"text_summary": "Function response: ask_user"},
+            },
+            {
+                "invocation_id": "inv-2",
+                "event_type": "TOOL_COMPLETED",
+                "agent": "assistant",
+                "content": {
+                    "tool": "ask_user",
+                    "result": {"answer": "yes"},
+                },
+            },
+            _llm_request("inv-2", "assistant", "Confirm before renaming."),
+            {
+                "invocation_id": "inv-2",
+                "event_type": "AGENT_RESPONSE",
+                "agent": "assistant",
+                "content": {"response": "text: 'Renamed to Apollo.'"},
+            },
+        ],
+    }
+
+    multi_case = fetcher.build_case(multi_turn_row, MetricType.MULTI_TURN)
+
+    assert len(multi_case.agent_data.turns) == 2
+    first_events = multi_case.agent_data.turns[0].events
+    assert len(first_events) == 2
+    assert (
+        first_events[0].content.parts[0].text == "Rename my project to Apollo"
+    )
+    assert first_events[1].author == "assistant"
+    assert first_events[1].content.role == "model"
+    assert first_events[1].content.parts[0].function_call.name == "ask_user"
+    assert first_events[1].content.parts[0].function_call.args == {
+        "question": "Confirm?"
+    }
+
+    second_events = multi_case.agent_data.turns[1].events
+    assert [
+        second_events[0].content.parts[0].text,
+        second_events[1].content.parts[0].function_response.name,
+        second_events[1].content.parts[0].function_response.response,
+        second_events[2].content.parts[0].text,
+    ] == [
+        "Function response: ask_user",
+        "ask_user",
+        {"answer": "yes"},
+        "Renamed to Apollo.",
+    ]
+
+    single_turn_row = {
+        "invocation_id": "inv-1",
+        "events": [
+            {
+                "event_type": "USER_MESSAGE_RECEIVED",
+                "agent": "assistant",
+                "content": {"text_summary": "Rename my project to Apollo"},
+            },
+            {
+                "event_type": "LLM_REQUEST",
+                "agent": "assistant",
+                "content": None,
+                "system_prompt": "Confirm before renaming.",
+            },
+            {
+                "event_type": "TOOL_PAUSED",
+                "agent": "assistant",
+                "content": {
+                    "tool": "ask_user",
+                    "args": {"question": "Confirm?"},
+                },
+            },
+        ],
+    }
+
+    single_case = fetcher.build_case(single_turn_row, MetricType.SINGLE_TURN)
+
+    assert len(single_case.agent_data.turns) == 1
+    single_events = single_case.agent_data.turns[0].events
+    assert len(single_events) == 2
+    assert single_events[1].author == "assistant"
+    assert single_events[1].content.role == "model"
+    assert single_events[1].content.parts[0].function_call.name == "ask_user"
+    assert single_events[1].content.parts[0].function_call.args == {
+        "question": "Confirm?"
+    }
+
+
+@pytest.mark.parametrize(
+    ("metric_type", "paused_args", "started_args", "paused_inv", "started_inv"),
+    [
+        pytest.param(
+            MetricType.MULTI_TURN,
+            {"question": "Confirm?"},
+            {"question": "Confirm?"},
+            "inv-1",
+            "inv-1",
+            id="multi_turn_matching_args",
+        ),
+        pytest.param(
+            MetricType.SINGLE_TURN,
+            {"question": "Confirm?"},
+            {"question": "Confirm?"},
+            None,
+            None,
+            id="single_turn_matching_args",
+        ),
+        pytest.param(
+            MetricType.MULTI_TURN,
+            None,
+            {},
+            "inv-1",
+            "inv-1",
+            id="none_args_matches_empty_dict",
+        ),
+        pytest.param(
+            MetricType.MULTI_TURN,
+            {"a": 1, "b": 2},
+            {"b": 2, "a": 1},
+            "inv-1",
+            "inv-1",
+            id="reordered_arg_keys_match",
+        ),
+        pytest.param(
+            MetricType.SINGLE_TURN,
+            {"question": "Confirm?"},
+            {"question": "Confirm?"},
+            "inv-1",
+            None,
+            id="single_turn_mixed_invocation_ids",
+        ),
+    ],
+)
+def test_a_paused_tool_call_that_also_started_in_the_turn_is_shown_once(
+    metric_type: MetricType,
+    paused_args: dict[str, Any] | None,
+    started_args: dict[str, Any],
+    paused_inv: str | None,
+    started_inv: str | None,
+) -> None:
+    """Server-executed long-running tools log both ``TOOL_PAUSED`` and
+    ``TOOL_STARTING``; keeping only the started call avoids duplicates."""
+    fetcher = _make_fetcher(mock.MagicMock())
+    paused_event: dict[str, Any] = {
+        "event_type": "TOOL_PAUSED",
+        "agent": "assistant",
+        "content": {"tool": "ask_user", "args": paused_args},
+    }
+    started_event: dict[str, Any] = {
+        "event_type": "TOOL_STARTING",
+        "agent": "assistant",
+        "content": {
+            "tool": "ask_user",
+            "args": started_args,
+            "tool_origin": "LOCAL",
+        },
+    }
+    completed_event: dict[str, Any] = {
+        "event_type": "TOOL_COMPLETED",
+        "agent": "assistant",
+        "content": {"tool": "ask_user", "result": None},
+    }
+    user_event: dict[str, Any] = {
+        "event_type": "USER_MESSAGE_RECEIVED",
+        "agent": "assistant",
+        "content": {"text_summary": "Continue."},
+    }
+    if paused_inv is not None:
+        paused_event["invocation_id"] = paused_inv
+    if started_inv is not None:
+        started_event["invocation_id"] = started_inv
+        completed_event["invocation_id"] = started_inv
+        user_event["invocation_id"] = started_inv
+
+    row: dict[str, Any] = (
+        {"session_id": "sess-dedup"}
+        if metric_type is MetricType.MULTI_TURN
+        else {"invocation_id": "inv-1"}
+    )
+    row["events"] = [user_event, paused_event, started_event, completed_event]
+
+    case = fetcher.build_case(row, metric_type)
+
+    calls = _list_function_calls(case)
+    assert len(case.agent_data.turns[0].events) == 3
+    assert len(calls) == 1
+    assert calls[0].content.parts[0].function_call.name == "ask_user"
+    assert calls[0].content.parts[0].function_call.args == started_args
+
+
+def test_a_paused_tool_call_carries_agent_config_active_tools_and_instruction_delta() -> (
+    None
+):
+    """Kept ``TOOL_PAUSED`` events register their agent's baseline config and
+    carry changed ``active_tools`` and ``state_delta`` like other model events."""
+    fetcher = _make_fetcher(mock.MagicMock())
+    multi_turn_row = {
+        "session_id": "sess-pause-config",
+        "events": [
+            {
+                "invocation_id": "inv-1",
+                "event_type": "USER_MESSAGE_RECEIVED",
+                "agent": "assistant",
+                "content": {"text_summary": "Start."},
+            },
+            _llm_request(
+                "inv-1", "assistant", "v1", ["ask_user", "lookup_project"]
+            ),
+            _build_agent_response_event("inv-1", "assistant", "Ready."),
+            {
+                "invocation_id": "inv-2",
+                "event_type": "USER_MESSAGE_RECEIVED",
+                "agent": "assistant",
+                "content": {"text_summary": "Rename project."},
+            },
+            _llm_request("inv-2", "assistant", "v2", ["ask_user"]),
+            {
+                "invocation_id": "inv-2",
+                "event_type": "TOOL_PAUSED",
+                "agent": "assistant",
+                "content": {
+                    "tool": "ask_user",
+                    "args": {"question": "Confirm?"},
+                },
+            },
+        ],
+    }
+
+    case = fetcher.build_case(multi_turn_row, MetricType.MULTI_TURN)
+
+    agent_config = case.agent_data.agents["assistant"]
+    assert agent_config.instruction == "v1"
+    assert _list_tool_names(agent_config.tools) == [
+        "ask_user",
+        "lookup_project",
+    ]
+    paused_event = case.agent_data.turns[1].events[1]
+    assert paused_event.author == "assistant"
+    assert paused_event.content.role == "model"
+    assert paused_event.state_delta == _build_instruction_delta("v2")
+    assert _list_tool_names(paused_event.active_tools) == ["ask_user"]
+
+    solo_pause_row = {
+        "invocation_id": "inv-1",
+        "events": [
+            {
+                "event_type": "USER_MESSAGE_RECEIVED",
+                "agent": "solo-agent",
+                "content": {"text_summary": "Ask me."},
+            },
+            {
+                "event_type": "LLM_REQUEST",
+                "agent": "solo-agent",
+                "content": None,
+                "system_prompt": "Solo prompt.",
+                "tools": ["ask_user"],
+            },
+            {
+                "event_type": "TOOL_PAUSED",
+                "agent": "solo-agent",
+                "content": {
+                    "tool": "ask_user",
+                    "args": {"question": "Proceed?"},
+                },
+            },
+        ],
+    }
+
+    solo_case = fetcher.build_case(solo_pause_row, MetricType.SINGLE_TURN)
+
+    assert solo_case.agent_data.agents["solo-agent"].instruction == (
+        "Solo prompt."
+    )
+    assert _list_tool_names(
+        solo_case.agent_data.agents["solo-agent"].tools
+    ) == ["ask_user"]
+
+
+@pytest.mark.parametrize("metric_type", list(MetricType))
+@pytest.mark.parametrize(
+    "delegation", ["transfer_to_agent", "sequential_agent"]
+)
+def test_a_delegated_subagent_paused_tool_call_that_started_is_shown_once(
+    metric_type: MetricType, delegation: str
+) -> None:
+    """``on_event_callback`` logs ``TOOL_PAUSED`` under the runner's starting
+    agent while ``before_tool_callback`` logs ``TOOL_STARTING`` under the
+    delegated sub-agent; deduplication must still match them."""
+    fetcher = _make_fetcher(mock.MagicMock())
+    inv = "inv-1" if metric_type is MetricType.MULTI_TURN else None
+
+    def build_row_event(event: dict[str, Any]) -> dict[str, Any]:
+        """Attach ``invocation_id`` when testing multi-turn rows.
+
+        Args:
+            event: Base event dictionary.
+
+        Returns:
+            Event dictionary with ``invocation_id`` set for multi-turn scope.
+        """
+        return {**event, "invocation_id": inv} if inv is not None else event
+
+    if delegation == "transfer_to_agent":
+        root_agent = "root-agent"
+        worker_agent = "worker-agent"
+        prefix_events = [
+            build_row_event(
+                {
+                    "event_type": "USER_MESSAGE_RECEIVED",
+                    "agent": root_agent,
+                    "content": {"text_summary": "Confirm deployment."},
+                }
+            ),
+            build_row_event(
+                {
+                    "event_type": "TOOL_STARTING",
+                    "agent": root_agent,
+                    "content": {
+                        "tool": "transfer_to_agent",
+                        "args": {"agent_name": worker_agent},
+                    },
+                }
+            ),
+            build_row_event(
+                {
+                    "event_type": "TOOL_COMPLETED",
+                    "agent": root_agent,
+                    "content": {"tool": "transfer_to_agent", "result": None},
+                }
+            ),
+            build_row_event(
+                {
+                    "event_type": "LLM_REQUEST",
+                    "agent": worker_agent,
+                    "content": None,
+                    "system_prompt": "Worker prompt.",
+                }
+            ),
+        ]
+        expected_calls = [
+            (root_agent, "transfer_to_agent"),
+            (worker_agent, "ask_user"),
+        ]
+        expected_event_count = 5
+    else:
+        root_agent = "pipeline-agent"
+        worker_agent = "step-worker"
+        prefix_events = [
+            build_row_event(
+                {
+                    "event_type": "USER_MESSAGE_RECEIVED",
+                    "agent": root_agent,
+                    "content": {"text_summary": "Run pipeline."},
+                }
+            ),
+            build_row_event(
+                {
+                    "event_type": "AGENT_STARTING",
+                    "agent": root_agent,
+                    "content": "Pipeline prompt.",
+                }
+            ),
+            build_row_event(
+                {
+                    "event_type": "AGENT_STARTING",
+                    "agent": worker_agent,
+                    "content": "Worker prompt.",
+                }
+            ),
+            build_row_event(
+                {
+                    "event_type": "LLM_REQUEST",
+                    "agent": worker_agent,
+                    "content": None,
+                    "system_prompt": "Worker prompt.",
+                }
+            ),
+        ]
+        expected_calls = [(worker_agent, "ask_user")]
+        expected_event_count = 3
+
+    events = [
+        *prefix_events,
+        build_row_event(
+            {
+                "event_type": "TOOL_PAUSED",
+                "agent": root_agent,
+                "content": {
+                    "tool": "ask_user",
+                    "args": {"question": "Confirm?"},
+                },
+            }
+        ),
+        build_row_event(
+            {
+                "event_type": "TOOL_STARTING",
+                "agent": worker_agent,
+                "content": {
+                    "tool": "ask_user",
+                    "args": {"question": "Confirm?"},
+                    "tool_origin": "LOCAL",
+                },
+            }
+        ),
+        build_row_event(
+            {
+                "event_type": "TOOL_COMPLETED",
+                "agent": worker_agent,
+                "content": {"tool": "ask_user", "result": None},
+            }
+        ),
+    ]
+    row: dict[str, Any] = (
+        {"session_id": "sess-subagent", "events": events}
+        if metric_type is MetricType.MULTI_TURN
+        else {"invocation_id": "inv-1", "events": events}
+    )
+
+    case = fetcher.build_case(row, metric_type)
+
+    calls = _list_function_calls(case)
+    assert [
+        (call.author, call.content.parts[0].function_call.name)
+        for call in calls
+    ] == expected_calls
+    assert len(case.agent_data.turns[0].events) == expected_event_count
+
+
+def test_a_paused_tool_call_is_not_canceled_by_another_invocation() -> None:
+    """In multi-turn sessions, a start in a later turn belongs to that turn
+    and must not suppress an earlier turn's unstarted pause."""
+    fetcher = _make_fetcher(mock.MagicMock())
+    row = {
+        "session_id": "sess-cross-inv",
+        "events": [
+            {
+                "invocation_id": "inv-1",
+                "event_type": "USER_MESSAGE_RECEIVED",
+                "agent": "assistant",
+                "content": {"text_summary": "First."},
+            },
+            {
+                "invocation_id": "inv-1",
+                "event_type": "TOOL_PAUSED",
+                "agent": "assistant",
+                "content": {"tool": "ask_user", "args": {"q": "A"}},
+            },
+            {
+                "invocation_id": "inv-2",
+                "event_type": "USER_MESSAGE_RECEIVED",
+                "agent": "assistant",
+                "content": {"text_summary": "Second."},
+            },
+            {
+                "invocation_id": "inv-2",
+                "event_type": "TOOL_STARTING",
+                "agent": "assistant",
+                "content": {"tool": "ask_user", "args": {"q": "A"}},
+            },
+        ],
+    }
+
+    case = fetcher.build_case(row, MetricType.MULTI_TURN)
+
+    assert len(_list_function_calls(case)) == 2
+    assert (
+        case.agent_data.turns[0].events[1].content.parts[0].function_call.name
+        == "ask_user"
+    )
+    assert (
+        case.agent_data.turns[1].events[1].content.parts[0].function_call.name
+        == "ask_user"
+    )
+
+
+def test_parallel_and_repeated_paused_calls_match_one_for_one() -> None:
+    """Matching consumes one pending pause per subsequent start in FIFO order
+    and never cancels a pause that occurs after an earlier start."""
+    fetcher = _make_fetcher(mock.MagicMock())
+    parallel_row = _build_session_row(
+        {
+            "invocation_id": "inv-1",
+            "event_type": "TOOL_PAUSED",
+            "agent": "root-agent",
+            "content": {"tool": "ask_user", "args": {"q": "A"}},
+        },
+        {
+            "invocation_id": "inv-1",
+            "event_type": "TOOL_PAUSED",
+            "agent": "root-agent",
+            "content": {"tool": "ask_user", "args": {"q": "A"}},
+        },
+        {
+            "invocation_id": "inv-1",
+            "event_type": "TOOL_STARTING",
+            "agent": "root-agent",
+            "content": {"tool": "ask_user", "args": {"q": "A"}},
+        },
+    )
+
+    parallel_case = fetcher.build_case(parallel_row, MetricType.MULTI_TURN)
+
+    assert [
+        call.content.parts[0].function_call.name
+        for call in _list_function_calls(parallel_case)
+    ] == ["ask_user", "ask_user"]
+
+    repeated_row = _build_session_row(
+        {
+            "invocation_id": "inv-1",
+            "event_type": "TOOL_STARTING",
+            "agent": "root-agent",
+            "content": {"tool": "ask_user", "args": {"q": "A"}},
+        },
+        {
+            "invocation_id": "inv-1",
+            "event_type": "TOOL_COMPLETED",
+            "agent": "root-agent",
+            "content": {"tool": "ask_user", "result": {"answer": "first"}},
+        },
+        {
+            "invocation_id": "inv-1",
+            "event_type": "TOOL_PAUSED",
+            "agent": "root-agent",
+            "content": {"tool": "ask_user", "args": {"q": "A"}},
+        },
+    )
+
+    repeated_case = fetcher.build_case(repeated_row, MetricType.MULTI_TURN)
+    turn_events = repeated_case.agent_data.turns[0].events
+
+    assert len(_list_function_calls(repeated_case)) == 2
+    assert turn_events[1].content.parts[0].function_call.name == "ask_user"
+    assert turn_events[2].content.parts[0].function_response.name == "ask_user"
+    assert turn_events[3].content.parts[0].function_call.name == "ask_user"
+
+
+@pytest.mark.parametrize(
+    "sentinel_args",
+    [
+        pytest.param("[SANITIZE_BUDGET_EXCEEDED]", id="budget_marker"),
+        pytest.param(["positional"], id="list_args"),
+        pytest.param(42, id="int_args"),
+    ],
+)
+def test_non_mapping_tool_args_coerce_to_empty_dict_without_validation_error(
+    sentinel_args: Any,
+) -> None:
+    """Truncated or non-mapping tool args coerce to ``{}`` so ``FunctionCall``
+    construction never raises a validation error and deduplication matches."""
+    fetcher = _make_fetcher(mock.MagicMock())
+    unstarted_row = _build_session_row(
+        {
+            "invocation_id": "inv-1",
+            "event_type": "TOOL_PAUSED",
+            "agent": "root-agent",
+            "content": {"tool": "ask_user", "args": sentinel_args},
+        }
+    )
+
+    unstarted_case = fetcher.build_case(unstarted_row, MetricType.MULTI_TURN)
+
+    [unstarted_call] = _list_function_calls(unstarted_case)
+    assert unstarted_call.content.parts[0].function_call.name == "ask_user"
+    assert unstarted_call.content.parts[0].function_call.args == {}
+
+    paired_row = _build_session_row(
+        {
+            "invocation_id": "inv-1",
+            "event_type": "TOOL_PAUSED",
+            "agent": "root-agent",
+            "content": {"tool": "ask_user", "args": sentinel_args},
+        },
+        {
+            "invocation_id": "inv-1",
+            "event_type": "TOOL_STARTING",
+            "agent": "root-agent",
+            "content": {"tool": "ask_user", "args": sentinel_args},
+        },
+    )
+
+    paired_case = fetcher.build_case(paired_row, MetricType.MULTI_TURN)
+
+    [paired_call] = _list_function_calls(paired_case)
+    assert len(paired_case.agent_data.turns[0].events) == 2
+    assert paired_call.content.parts[0].function_call.name == "ask_user"
+    assert paired_call.content.parts[0].function_call.args == {}
+
+
+def test_hitl_and_orphan_tool_paused_rows_are_ignored() -> None:
+    """Synthetic HITL pauses and nameless orphan pauses emit no call and do
+    not consume a pending system-instruction delta."""
+    fetcher = _make_fetcher(mock.MagicMock())
+    row = {
+        "session_id": "sess-ignore",
+        "events": [
+            {
+                "invocation_id": "inv-1",
+                "event_type": "USER_MESSAGE_RECEIVED",
+                "agent": "root-agent",
+                "content": {"text_summary": "Approve expense."},
+            },
+            _llm_request("inv-1", "root-agent", "v1"),
+            {
+                "invocation_id": "inv-1",
+                "event_type": "HITL_CONFIRMATION_REQUEST",
+                "agent": "root-agent",
+                "content": {
+                    "tool": "adk_request_confirmation",
+                    "args": {"hint": "Approve?"},
+                },
+            },
+            _llm_request("inv-1", "root-agent", "v2"),
+            # Synthetic HITL pause without attributes (direct build_case path).
+            {
+                "invocation_id": "inv-1",
+                "event_type": "TOOL_PAUSED",
+                "agent": "root-agent",
+                "content": {
+                    "tool": "adk_request_confirmation",
+                    "args": {"hint": "Approve?"},
+                },
+            },
+            {
+                "invocation_id": "inv-1",
+                "event_type": "TOOL_PAUSED",
+                "agent": "root-agent",
+                "content": {
+                    "tool": "adk_request_credential",
+                    "args": {"auth": "oauth"},
+                },
+            },
+            {
+                "invocation_id": "inv-1",
+                "event_type": "TOOL_PAUSED",
+                "agent": "root-agent",
+                "content": {
+                    "tool": "adk_request_input",
+                    "args": {"prompt": "Enter code"},
+                },
+            },
+            # Non-tool pause_kind in dict and JSON-string attributes.
+            {
+                "invocation_id": "inv-1",
+                "event_type": "TOOL_PAUSED",
+                "agent": "root-agent",
+                "content": {"tool": "custom_prompt", "args": {"q": "x"}},
+                "attributes": {"adk": {"pause_kind": "hitl_input"}},
+            },
+            {
+                "invocation_id": "inv-1",
+                "event_type": "TOOL_PAUSED",
+                "agent": "root-agent",
+                "content": {"tool": "custom_auth", "args": {"q": "y"}},
+                "attributes": json.dumps(
+                    {"adk": {"pause_kind": "hitl_credential"}}
+                ),
+            },
+            # Orphan and malformed TOOL_PAUSED rows.
+            {
+                "invocation_id": "inv-1",
+                "event_type": "TOOL_PAUSED",
+                "agent": "root-agent",
+                "content": {"tool": None, "args": None},
+            },
+            {
+                "invocation_id": "inv-1",
+                "event_type": "TOOL_PAUSED",
+                "agent": "root-agent",
+                "content": {"tool": "", "args": {}},
+            },
+            {
+                "invocation_id": "inv-1",
+                "event_type": "TOOL_PAUSED",
+                "agent": "root-agent",
+                "content": "[FORMATTER_FAILED]",
+            },
+            {
+                "invocation_id": "inv-1",
+                "event_type": "TOOL_PAUSED",
+                "agent": "root-agent",
+                "content": None,
+            },
+            _build_agent_response_event("inv-1", "root-agent", "Waiting."),
+        ],
+    }
+
+    case = fetcher.build_case(row, MetricType.MULTI_TURN)
+
+    calls = _list_function_calls(case)
+    assert [c.content.parts[0].function_call.name for c in calls] == [
+        "adk_request_confirmation"
+    ]
+    turn_events = case.agent_data.turns[0].events
+    assert len(turn_events) == 3
+    assert turn_events[-1].content.parts[0].text == "Waiting."
+    assert turn_events[-1].state_delta == _build_instruction_delta("v2")
+    assert all(
+        event.content.parts[0].model_dump(exclude_none=True)
+        for event in turn_events
+    )
+
+
+@pytest.mark.parametrize("metric_type", list(MetricType))
+def test_measures_busy_turn_calls_stays_scoped_to_tool_starting(
+    metric_type: MetricType,
+) -> None:
+    """Counting ``TOOL_PAUSED`` in risk measures would double-count every
+    server-executed long-running tool call."""
+    fetcher = _make_fetcher(mock.MagicMock())
+    sql = fetcher._build_measures_sql(metric_type)
+
+    assert "COUNTIF(event_type = 'TOOL_STARTING')" in sql
+    assert "TOOL_PAUSED" not in sql
+
+
+def test_paused_tool_deduplication_scales_linearly_on_thousand_row_turn() -> (
+    None
+):
+    """Queue-based deduplication stays linear on large turns with over 1,000
+    interleaved tool pause, start, and completion rows."""
+    fetcher = _make_fetcher(mock.MagicMock())
+    events: list[dict[str, Any]] = [
+        {
+            "invocation_id": "inv-scale",
+            "event_type": "USER_MESSAGE_RECEIVED",
+            "agent": "root-agent",
+            "content": {"text_summary": "Run batch."},
+        }
+    ]
+    for index in range(400):
+        args = {"step": index, "payload": "x" * 64}
+        events.extend(
+            [
+                {
+                    "invocation_id": "inv-scale",
+                    "event_type": "TOOL_PAUSED",
+                    "agent": "root-agent",
+                    "content": {"tool": "run_step", "args": args},
+                },
+                {
+                    "invocation_id": "inv-scale",
+                    "event_type": "TOOL_STARTING",
+                    "agent": "worker-agent",
+                    "content": {"tool": "run_step", "args": args},
+                },
+                {
+                    "invocation_id": "inv-scale",
+                    "event_type": "TOOL_COMPLETED",
+                    "agent": "worker-agent",
+                    "content": {"tool": "run_step", "result": {"ok": True}},
+                },
+            ]
+        )
+    for index in range(200):
+        events.append(
+            {
+                "invocation_id": "inv-scale",
+                "event_type": "TOOL_PAUSED",
+                "agent": "root-agent",
+                "content": {"tool": "ask_user", "args": {"index": index}},
+            }
+        )
+    row = {"session_id": "sess-scale", "events": events}
+
+    start = time.perf_counter()
+    deduped = _list_unstarted_tool_events(events, is_multi_turn=True)
+    elapsed_seconds = time.perf_counter() - start
+
+    assert len(deduped) == 1001
+    assert elapsed_seconds < 0.5
+
+    case = fetcher.build_case(row, MetricType.MULTI_TURN)
+
+    assert len(_list_function_calls(case)) == 600
+    assert len(case.agent_data.turns[0].events) == 1001
