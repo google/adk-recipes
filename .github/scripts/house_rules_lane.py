@@ -84,6 +84,13 @@ RECIPE_AREAS = ("core/", "contrib/", "plugins/")
 SOLUTION_MARKERS = ("SKILL.md", "EVAL.yaml")
 
 
+def _spec_skill_root(parts: list[str]) -> str | None:
+    """Return `plugins/<plugin>/skills/<skill>` for a spec skill path, else None."""
+    if parts[0] == "plugins" and len(parts) >= 5 and parts[2] == "skills":
+        return "/".join(parts[:4])
+    return None
+
+
 def recipe_roots(
     changed: list[str], repo_root: Path | None = None
 ) -> list[str]:
@@ -117,12 +124,9 @@ def recipe_roots(
             # requirement keeps `contrib/python/README.md`, a file sitting
             # BESIDE the recipes, from parsing as a recipe named README.md.
             parts = path.split("/")
-            if (
-                parts[0] == "plugins"
-                and len(parts) >= 5
-                and parts[2] == "skills"
-            ):
-                roots.add("/".join(parts[:4]))
+            skill_root = _spec_skill_root(parts)
+            if skill_root is not None:
+                roots.add(skill_root)
             elif len(parts) > 3:
                 roots.add("/".join(parts[:3]))
             continue
@@ -155,10 +159,11 @@ def recipe_roots(
         if (
             parts[0] == "plugins"
             and len(parts) >= 3
-            and (repo_root / "plugins" / parts[1] / "plugin.json").is_file()
+            and (repo_root / parts[0] / parts[1] / "plugin.json").is_file()
         ):
-            if len(parts) >= 5 and parts[2] == "skills":
-                roots.add("/".join(parts[:4]))
+            skill_root = _spec_skill_root(parts)
+            if skill_root is not None:
+                roots.add(skill_root)
             continue
         # Under plugins/ a solution may sit at depth 2 (misplaced -- which is
         # H41's entire subject) or depth 3 (correct). With no manifest to

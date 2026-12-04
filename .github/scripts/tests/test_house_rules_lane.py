@@ -469,8 +469,14 @@ def test_agent_plugins_v1_container_resolves_skills_not_container_dirs(
     assert lane.recipe_roots(changed, tmp_path) == [
         "plugins/quant-research/skills/qr-flow"
     ]
+
+
+def test_agent_plugins_v1_skill_fallback_without_repo_root():
+    """When `repo_root=None` (no checkout available), string-only fallback
+    still resolves `plugins/<plugin>/skills/<skill>/...` to 4 segments."""
     assert lane.recipe_roots(
-        ["plugins/quant-research/skills/qr-flow/scripts/setup.py"]
+        ["plugins/quant-research/skills/qr-flow/scripts/setup.py"],
+        repo_root=None,
     ) == ["plugins/quant-research/skills/qr-flow"]
 
 

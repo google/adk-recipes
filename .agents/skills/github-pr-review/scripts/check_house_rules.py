@@ -552,14 +552,19 @@ def check_license_headers(out, root, rel):
 _NAMESPACED_ROOTS = {"plugins"}
 
 
-def _expected_project_name(rel, recipe_name):
-    """The [project].name CI will demand for this recipe."""
-    parts = rel.strip("/").split("/")
-    if (
+def _is_spec_plugin_skill(parts):
+    """True for 4-segment Agent Plugins v1.0.0 skill paths (`plugins/<p>/skills/<s>`)."""
+    return (
         len(parts) == 4
         and parts[0] in _NAMESPACED_ROOTS
         and parts[2] == "skills"
-    ):
+    )
+
+
+def _expected_project_name(rel, recipe_name):
+    """The [project].name CI will demand for this recipe."""
+    parts = rel.strip("/").split("/")
+    if _is_spec_plugin_skill(parts):
         return f"{parts[1]}-{parts[3]}"
     if len(parts) == 3 and parts[0] in _NAMESPACED_ROOTS:
         return f"{parts[1]}-{parts[2]}"
@@ -1701,12 +1706,8 @@ def check_layout(out, root, rel, recipe_name):
                 ".github/scripts/recipe_manifests.py",
                 "count the path segments",
             )
-        elif (
-            len(parts) == 4
-            and parts[2] == "skills"
-            and os.path.isfile(
-                os.path.join(root, parts[0], parts[1], "plugin.json")
-            )
+        elif _is_spec_plugin_skill(parts) and os.path.isfile(
+            os.path.join(root, parts[0], parts[1], "plugin.json")
         ):
             # Agent Plugins v1.0.0 skill package: plugins/<plugin>/skills/<skill>/
             pass
