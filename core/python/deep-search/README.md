@@ -55,7 +55,7 @@ uvx google-agents-cli setup
 **Create the project from this recipe** (replace `my-deep-search-agent` with your project name):
 
 ```bash
-agents-cli create my-deep-search-agent -a adk@deep-search
+agents-cli create my-deep-search-agent -a https://github.com/google/adk-recipes/tree/main/core/python/deep-search
 ```
 
 The Google Agents CLI will prompt you to select deployment options and set up your Google Cloud project.
@@ -170,7 +170,7 @@ The backend agent, defined in `app/agent.py`, follows a sophisticated workflow t
 
 The following diagram illustrates the agent's architecture and workflow:
 
-![ADK Gemini Fullstack Architecture](https://github.com/GoogleCloudPlatform/agent-starter-pack/blob/main/docs/images/adk_gemini_fullstack_architecture.webp?raw=true)
+![ADK Gemini Fullstack Architecture](https://github.com/GoogleCloudPlatform/agent-starter-pack/blob/main/docs/images/adk_gemini_fullstack_architecture.png?raw=true)
 
 This process is broken into two main phases:
 
