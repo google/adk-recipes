@@ -38,7 +38,7 @@ from ambient_quality_agent.tools.ingestion.base import (
 )
 from ambient_quality_agent.tools.ingestion.bigquery_fetcher import (
     BigQueryFetcher,
-    _list_unstarted_tool_events,
+    _drop_started_tool_pauses,
 )
 from ambient_quality_agent.tools.ingestion.models import IngestionCounts
 from ambient_quality_agent.tools.review.agentic_reviewer.agentdata.trajectory import (
@@ -3680,7 +3680,7 @@ def test_paused_tool_deduplication_scales_linearly_on_thousand_row_turn() -> (
     row = {"session_id": "sess-scale", "events": events}
 
     start = time.perf_counter()
-    deduped = _list_unstarted_tool_events(events, is_multi_turn=True)
+    deduped = _drop_started_tool_pauses(events, is_multi_turn=True)
     elapsed_seconds = time.perf_counter() - start
 
     assert len(deduped) == 1001

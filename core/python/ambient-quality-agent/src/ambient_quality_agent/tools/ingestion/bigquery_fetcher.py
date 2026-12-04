@@ -153,6 +153,8 @@ _HITL_TOOLS = frozenset(
         "adk_request_input",
     }
 )
+# Pause kind emitted by the analytics plugin for regular tool pauses (vs HITL).
+_PAUSE_KIND_TOOL = "tool"
 _RUNTIME_ERROR_EVENTS = {
     _EVENT_LLM_ERROR: LLM_ERROR_RESPONSE,
     _EVENT_AGENT_ERROR: AGENT_ERROR_RESPONSE,
@@ -195,6 +197,16 @@ _EVENT_AUTHOR_SQL = """COALESCE(
       )"""
 
 _JOIN_BACK_WINDOW = build_join_back_window("e.timestamp")
+
+# Exclude synthetic HITL pauses in SQL because HITL_*_REQUEST rows already
+# carry those prompts.
+_TOOL_PAUSED_FILTER_SQL = (
+    "(\n"
+    f"    e.event_type != '{_EVENT_TOOL_PAUSED}'\n"
+    "    OR COALESCE(JSON_VALUE(e.attributes, '$.adk.pause_kind'), "
+    f"'{_PAUSE_KIND_TOOL}') = '{_PAUSE_KIND_TOOL}'\n"
+    "  )"
+)
 
 
 def _build_multi_turn_targets(projection: str) -> str:
@@ -488,10 +500,7 @@ WHERE {_JOIN_BACK_WINDOW}
     'HITL_INPUT_REQUEST_COMPLETED',
     'A2A_INTERACTION'
 )
-  AND (
-    e.event_type != 'TOOL_PAUSED'
-    OR COALESCE(JSON_VALUE(e.attributes, '$.adk.pause_kind'), 'tool') = 'tool'
-  )
+  AND {_TOOL_PAUSED_FILTER_SQL}
 GROUP BY e.session_id
 """  # noqa: S608 - may embed agent selector SQL, gated by precheck_selector's table guard and dry-run allowlist
 
@@ -557,10 +566,7 @@ WHERE {_JOIN_BACK_WINDOW}
     'HITL_INPUT_REQUEST_COMPLETED',
     'A2A_INTERACTION'
 )
-  AND (
-    e.event_type != 'TOOL_PAUSED'
-    OR COALESCE(JSON_VALUE(e.attributes, '$.adk.pause_kind'), 'tool') = 'tool'
-  )
+  AND {_TOOL_PAUSED_FILTER_SQL}
 GROUP BY e.invocation_id
 """  # noqa: S608 - trusted identifiers and fixed SQL; values are parameterized
 
@@ -668,7 +674,7 @@ class BigQueryFetcher(BigQueryJobFetcher):
             has `AgentConfig.tools` set to None.
         """
         events = _drop_propagated_errors(row.get("events") or [])
-        events = _list_unstarted_tool_events(
+        events = _drop_started_tool_pauses(
             events, is_multi_turn=metric_type is MetricType.MULTI_TURN
         )
         instructions = _collect_agent_instructions(events)
@@ -839,7 +845,7 @@ def _build_tool_call_key(
     return (invocation_scope, tool, canonical_args)
 
 
-def _list_unstarted_tool_events(
+def _drop_started_tool_pauses(
     events: list[Mapping[str, Any]], *, is_multi_turn: bool
 ) -> list[Mapping[str, Any]]:
     """Drop HITL, orphan, and already-started ``TOOL_PAUSED`` rows.
@@ -865,7 +871,7 @@ def _list_unstarted_tool_events(
         event_type = _extract_event_type(event)
         if event_type == _EVENT_TOOL_PAUSED:
             pause_kind = _extract_pause_kind(event)
-            if pause_kind is not None and pause_kind != "tool":
+            if pause_kind is not None and pause_kind != _PAUSE_KIND_TOOL:
                 continue
             key = _build_tool_call_key(event, is_multi_turn=is_multi_turn)
             if key is None or key[1] in _HITL_TOOLS:
