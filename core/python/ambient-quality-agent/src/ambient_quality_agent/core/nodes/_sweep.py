@@ -23,21 +23,32 @@ Wiring::
         │ submit_query(), then fetch_page() until Page.is_exhausted
         ▼
     Page ── evaluate() ──► every Evaluation (Protocol) in the list
-        │
+        │ SweepProgress ──► _stage.StageReporter
+        │   once before the first page, after each page, once every
+        │   evaluation finishes, while one reports, and kept alive between
         ▼
     _common.add_ingestion_counts()
+        │ compute_trajectories_represented() ◄── Page.sampling
+        ▼
+    state trajectories_represented
         │
+        ├── no pages, memory truncated (none evaluated) ──► raise MemoryLimitError
+        ├── no pages, memory truncated (earlier evaluated) ──► return skipped line
         ├── no pages, deployed ──► render_nothing_evaluated_line()
         ├── no traces, standalone ──► _common.count_by_agent()
         │                             ──► raise EmptyWindowError
         ▼
-    collapse_outcomes() ◄── Evaluation.outcomes
-        │ build_pages_key()
+    Evaluation.finish() ──► every Evaluation (Protocol) in the list
+        │ SweepProgress.keep_alive()
+        ▼
+    resolve_worst_outcomes() ◄── Evaluation.outcomes
+        │ collapse_outcomes(), build_pages_key()
+        │ compute_estimated_counts()
         ▼
     add_counts() ──► state counters
         │
         ▼
-    Evaluation.finish(), Evaluation.render_summary() ──► summary lines
+    Evaluation.render_summary() ──► summary lines
 
 Separates fetching from scoring. The producers each grew their own copy of the
 same fetch loop, so enabling two of them queried and paged the same window
@@ -58,7 +69,7 @@ import logging
 from collections import Counter
 from typing import TYPE_CHECKING, Protocol
 
-from ambient_quality_agent.core.nodes import _common
+from ambient_quality_agent.core.nodes import _common, _stage
 from ambient_quality_agent.core.state import add_counts
 from ambient_quality_agent.tools.evaluation.models import MetricType
 from ambient_quality_agent.tools.evaluation.results import (
@@ -67,25 +78,46 @@ from ambient_quality_agent.tools.evaluation.results import (
     OUTCOME_RANK,
     PASSED,
 )
+from ambient_quality_agent.tools.ingestion import selector
 from ambient_quality_agent.tools.ingestion.base import AGENT_COUNT_LIMIT
+from ambient_quality_agent.tools.investigations.models import StageProgress
 
 if TYPE_CHECKING:
+    import contextlib
     from collections.abc import Iterable, Mapping
 
     from ambient_quality_agent.core.state import ADKStateLike
-    from ambient_quality_agent.tools.ingestion.models import Page
+    from ambient_quality_agent.tools.ingestion.models import (
+        Page,
+        SamplingRecord,
+    )
     from google.adk.agents.context import Context
 
 logger = logging.getLogger(__name__)
+
+TRAJECTORIES_REPRESENTED_KEY = "trajectories_represented"
+"""State key holding how many trajectories of all traffic each evaluated one
+stands for, keyed by trajectory id (`WorkflowState.trajectories_represented`)."""
 
 
 class EmptyWindowError(RuntimeError):
     """A standalone sweep found no traces at all for the observed agent.
 
     Deployed, an empty window is a warning: AQuA cannot know the agent's traffic
-    pattern, and an idle hour must not fail a scheduled run. A standalone run is
+    pattern, and an idle hour must not fail a scheduled investigation. A standalone run is
     started by hand to see what AQuA finds, so a window with nothing in it is
     almost always a setting to fix, and failing names the setting.
+    """
+
+
+class MemoryLimitError(RuntimeError):
+    """A sweep stopped near the memory limit before evaluating any trajectory.
+
+    When at least one trajectory is evaluated before the memory guard trips, the
+    investigation finishes ``done`` with ``trajectories_unread > 0`` so the
+    scheduled watermark still advances. When zero trajectories are evaluated,
+    raising fails the investigation so the watermark does not advance past an
+    unevaluated window.
     """
 
 
@@ -94,7 +126,10 @@ class Evaluation(Protocol):
 
     Implementations append their findings to `state["finding_sets"]`, which is
     the single shape `insight_correlation` consumes, so adding an evaluation
-    needs no change downstream.
+    needs no change downstream. The sweep totals `outcomes`, `findings_count`,
+    and `rubrics_count` into state counters after `finish` returns, so an
+    evaluation that runs across pages can complete its remaining work in
+    `finish`.
     """
 
     name: str
@@ -103,9 +138,10 @@ class Evaluation(Protocol):
     def outcomes(self) -> dict[str, str]:
         """The verdict this evaluation reached on each trajectory it judged.
 
-        Keyed by `eval_case_id`, falling back to ``#`` and the trajectory's
-        running number in `page.dataset.eval_cases` order when one carries no
-        id. The sweep merges these keys across evaluations to count a trajectory
+        Keyed by `eval_case_id` (or `IngestedTrajectory.trajectory_id` for an
+        ATIF document), falling back to ``#`` and the trajectory's running
+        number in `page.dataset.eval_cases` order when one carries no id. The
+        sweep merges these keys across evaluations to count a trajectory
         once, so an evaluation naming one differently from its peers turns a
         single trajectory into several and restores the double-count this
         collapse exists to prevent. Key on the trajectory, never on a position
@@ -119,14 +155,104 @@ class Evaluation(Protocol):
     @property
     def rubrics_count(self) -> int: ...
 
+    @property
+    def pending_count(self) -> int:
+        """Trajectories handed to `evaluate` that this evaluation has not judged yet."""
+        ...
+
     def evaluate(self, state: ADKStateLike, page: Page) -> None:
         """Judge one page and record what it found."""
 
     def render_summary(self) -> str:
-        """One markdown line for the run's progress event."""
+        """One markdown line for the investigation's progress event."""
 
     def finish(self, state: ADKStateLike) -> None:
-        """Finalize evaluation state and raise if it failed outright."""
+        """Complete remaining work, finalize state, and raise if the evaluation failed outright.
+
+        Args:
+            state: Workflow state to finalize.
+
+        Raises:
+            Exception: If the evaluation failed outright.
+        """
+
+
+class SweepProgress:
+    """How far a sweep got, written as the investigation's stage rows.
+
+    `run_sweep` writes one before the first page, one after every page for the
+    trajectories no evaluation still owes, and one once every evaluation has
+    finished, keeping the newest alive while evaluations run or finish. A window
+    usually arrives as a single page, so those alone would jump from none to
+    all: an evaluation that judges a page one trajectory at a time reports
+    through `advance` as it goes, and those reports are written at most once
+    every `_stage.PROGRESS_INTERVAL_SECONDS`.
+    """
+
+    def __init__(self, state: ADKStateLike, stage: str) -> None:
+        """Binds the rows to an investigation and names the stage they report.
+
+        Args:
+            state: Workflow state carrying the ``investigation_id`` to write
+                under.
+            stage: Name of the sweep in its rows, such as "Session review".
+        """
+        self._reporter = _stage.StageReporter(state)
+        self._stage = stage
+        self._total = 0
+        self._done = 0
+        self._findings = 0
+
+    def start(self, total: int) -> None:
+        """Writes the first row: nothing judged yet, out of `total`.
+
+        Args:
+            total: Trajectories the sweep expects to judge.
+        """
+        self._total = total
+        self._reporter.write(self._build_progress(0, 0))
+
+    def advance(self, judged: int, findings: int) -> None:
+        """Reports trajectories judged since the last `finish_page`, if a row is due.
+
+        Args:
+            judged: Trajectories judged since the last `finish_page` (or `start`).
+            findings: Findings filed since the last `finish_page` (or `start`).
+        """
+        self._reporter.write_if_due(
+            self._build_progress(self._done + judged, self._findings + findings)
+        )
+
+    def finish_page(self, trajectories: int, findings: int) -> None:
+        """Writes the row for the trajectories every evaluation has finished.
+
+        Args:
+            trajectories: Trajectories judged by every evaluation so far.
+            findings: Findings filed so far.
+        """
+        self._done, self._findings = trajectories, findings
+        progress = self._build_progress(trajectories, findings)
+        # The row from inside the page may say the same; liveness is
+        # `keep_alive`'s job, so an unchanged count costs no load job.
+        if progress != self._reporter.latest:
+            self._reporter.write(progress)
+
+    def keep_alive(self) -> contextlib.AbstractContextManager[None]:
+        """Re-writes the newest report while evaluations run or finish; see
+        `_stage.StageReporter.keep_alive`.
+
+        Returns:
+            A context manager that keeps the row alive while its block runs.
+        """
+        return self._reporter.keep_alive()
+
+    def _build_progress(self, done: int, findings: int) -> StageProgress:
+        return StageProgress(
+            stage=self._stage,
+            evaluated=done,
+            total=self._total,
+            findings=findings,
+        )
 
 
 def run_sweep(
@@ -136,6 +262,7 @@ def run_sweep(
     node_name: str,
     budget: int,
     metric_type: MetricType = MetricType.MULTI_TURN,
+    progress: SweepProgress | None = None,
 ) -> list[str]:
     """Page the telemetry window once and pass each page to every active evaluation.
 
@@ -145,13 +272,17 @@ def run_sweep(
         node_name: Node name for logging and error reporting.
         budget: Maximum number of sessions or traces to ingest.
         metric_type: Ingestion scope (multi-turn sessions or single-turn traces).
+        progress: Where the sweep reports how far it got; when omitted, one
+            that names the stage after `node_name`.
 
     Returns:
         Summary lines from each evaluation for progress reporting.
 
     Raises:
-        selector.SelectorRefused: If the run carries an invalid or unauthorized
+        selector.SelectorRefused: If the investigation carries an invalid or unauthorized
             SQL selector before any query executes.
+        MemoryLimitError: If the memory guard stops paging before any
+            trajectory is evaluated.
         EmptyWindowError: If a standalone run's window holds no traces for the
             observed agent, and no selector narrowed it.
         Exception: Propagates any terminal evaluation failure from `finish`.
@@ -184,20 +315,49 @@ def run_sweep(
         start=start,
         end=end,
         limit=budget,
+        sampling_seed=state.get("sampling_seed") or None,
     )
+
+    if progress is None:
+        progress = SweepProgress(state, node_name)
+    # The window can hold fewer than the budget; when it could not be
+    # counted, the budget is the most the sweep reads.
+    progress.start(budget if scanned is None else min(budget, scanned))
 
     pages = 0
     trajectories = 0
     truncated = False
+    samplings: dict[str, SamplingRecord] = {}
+    unestimated = 0
     page = fetcher.fetch_page(
         execution_id=execution_id, metric_type=metric_type
     )
     while True:
-        if page.dataset.eval_cases:
+        if page.trajectory_count:
             pages += 1
-            trajectories += len(page.dataset.eval_cases)
-            for evaluation in evaluations:
-                evaluation.evaluate(state, page)
+            trajectories += page.trajectory_count
+            for case in page.dataset.eval_cases or ():
+                record = page.sampling.get(case.eval_case_id or "")
+                if record is None:
+                    unestimated += 1
+                else:
+                    samplings[str(case.eval_case_id)] = record
+            for item in page.trajectories:
+                record = page.sampling.get(item.trajectory_id)
+                if record is None:
+                    unestimated += 1
+                else:
+                    samplings[item.trajectory_id] = record
+            # The eval service judges a page in one call, and a custom metric
+            # may run long after the review: neither reports as it goes.
+            with progress.keep_alive():
+                for evaluation in evaluations:
+                    evaluation.evaluate(state, page)
+            progress.finish_page(
+                trajectories
+                - max((e.pending_count for e in evaluations), default=0),
+                sum(e.findings_count for e in evaluations),
+            )
         truncated = truncated or page.memory_truncated
         if page.is_exhausted:
             break
@@ -210,8 +370,30 @@ def run_sweep(
     # Once for the sweep, not once per evaluation: the tallies belong to the
     # ingestion, which happened a single time however many evaluations read it.
     _common.add_ingestion_counts(state, fetcher)
+    represented = compute_trajectories_represented(samplings, scanned)
+    # Reassigned rather than updated, so ADK records the state change.
+    state[TRAJECTORIES_REPRESENTED_KEY] = {
+        **(state.get(TRAJECTORIES_REPRESENTED_KEY) or {}),
+        **represented,
+    }
 
     if not pages:
+        if truncated:
+            already_evaluated = int(
+                (state.get("counters") or {}).get("trajectories_evaluated") or 0
+            )
+            if already_evaluated == 0:
+                raise MemoryLimitError(
+                    f"Stopped near the memory limit before {node_name} could "
+                    "evaluate any trajectory."
+                )
+            logger.warning(
+                "%s: stopped near the memory limit before evaluating any "
+                "trajectory in this scope; keeping %d evaluated earlier.",
+                node_name,
+                already_evaluated,
+            )
+            return ["_Skipped (stopped early near the memory limit)._"]
         if (
             scanned == 0
             and state.get("standalone")
@@ -236,40 +418,78 @@ def run_sweep(
             )
         ]
 
+    # Every evaluation finishes before the sweep totals their outcomes, under
+    # `keep_alive` because an evaluation that runs across pages waits for its
+    # remaining work here. Every evaluation finishes even when one fails, so a
+    # reviewer outage cannot throw away the counters and findings a healthy
+    # code-metric run beside it produced. The first failure is raised after the
+    # counters are written, which still fails the sweep.
+    first_error: BaseException | None = None
+    with progress.keep_alive():
+        for evaluation in evaluations:
+            try:
+                evaluation.finish(state)
+            except _stage.InvestigationCancelledError:
+                raise
+            except BaseException as exc:
+                logger.exception(
+                    "%s: evaluation %r failed.", node_name, evaluation.name
+                )
+                first_error = first_error or exc
+
     pages_key = build_pages_key(metric_type)
     state[pages_key] = int(state.get(pages_key, 0) or 0) + pages
+    # Estimates count one unit: an investigation that reviews both whole
+    # conversations and single turns records none, as adding them would count
+    # neither population.
+    reviews_both_units = state.get(
+        "quality_analysis_mode"
+    ) == "eval_service" and bool(state.get("single_turn_metrics"))
     # Once, by the sweep, for every counter an analyzer contributes to. The
     # tallies belong to the ingestion, which happened a single time however
     # many analyzers read it, so an analyzer adding its own would report six
     # trajectories where three were ingested.
-    outcomes = collapse_outcomes(
+    worst = resolve_worst_outcomes(
         evaluation.outcomes for evaluation in evaluations
     )
+    outcomes = collapse_outcomes([worst])
     add_counts(
         state,
-        traces_evaluated=trajectories,
-        traces_eval_passed=outcomes[PASSED],
-        traces_eval_failed=outcomes[FAILED],
-        traces_eval_errored=outcomes[ERRORED],
+        trajectories_evaluated=trajectories,
+        trajectories_eval_passed=outcomes[PASSED],
+        trajectories_eval_failed=outcomes[FAILED],
+        trajectories_eval_errored=outcomes[ERRORED],
         findings_generated=sum(e.findings_count for e in evaluations),
         rubrics_generated=sum(e.rubrics_count for e in evaluations),
     )
-
-    # Every evaluation finishes even when one of them fails, so a reviewer
-    # outage cannot throw away the counters and findings a healthy code-metric
-    # run beside it already produced. The first failure is raised afterwards,
-    # which still fails the sweep.
-    first_error: BaseException | None = None
-    for evaluation in evaluations:
-        try:
-            evaluation.finish(state)
-        except BaseException as exc:
-            logger.exception(
-                "%s: evaluation %r failed.", node_name, evaluation.name
-            )
-            first_error = first_error or exc
+    if unestimated:
+        logger.warning(
+            "%s: %d evaluated trajectory(s) carry no sampling probability; "
+            "recording no estimates for all traffic.",
+            node_name,
+            unestimated,
+        )
+    elif reviews_both_units:
+        logger.info(
+            "%s: the investigation reviews both conversations and single "
+            "turns; recording no estimates for all traffic.",
+            node_name,
+        )
+    add_counts(
+        state,
+        **compute_estimated_counts(
+            worst,
+            samplings,
+            represented,
+            complete=unestimated == 0 and not reviews_both_units,
+        ),
+    )
     if first_error is not None:
         raise first_error
+
+    progress.finish_page(
+        trajectories, sum(e.findings_count for e in evaluations)
+    )
 
     suffix = " (stopped early near the memory limit)" if truncated else ""
     return [evaluation.render_summary() + suffix for evaluation in evaluations]
@@ -285,8 +505,8 @@ def render_nothing_evaluated_line(
     """Generate the summary explanation when a sweep evaluates zero cases.
 
     Handles three distinct cases:
-    - Target selector matched zero sessions: notifies that the custom criteria
-      found no matching conversations in the window.
+    - Target selector matched zero sessions: notifies that the selector's
+      criteria found no matching conversations in the window.
     - Window contained zero traces: indicates an idle agent or an agent
       attached under a name its telemetry does not record.
     - Otherwise: traces existed but none were ingested, or the trace count is
@@ -304,6 +524,15 @@ def render_nothing_evaluated_line(
     """
     if scanned != 0:
         return "_Skipped (no trajectories found)._"
+    if state.get("telemetry_ingestion_source") == selector.ATIF_FILES_SOURCE:
+        return (
+            "_Skipped: the window held no trajectory files._ No root ATIF "
+            f"file under `{state.get('atif_uri', '')}` has an object time "
+            f"between {_format_window_bound(start)} and "
+            f"{_format_window_bound(end)}. Either the agent wrote no "
+            "trajectories in that window, or `atif_uri` (and `atif_glob`) do "
+            "not name where they are written."
+        )
     if state.get("selector_sql", ""):
         return (
             "_Skipped: the selection matched no sessions._ Nothing met the "
@@ -329,7 +558,7 @@ def render_empty_window_error(
 ) -> str:
     """Explain a standalone sweep's empty window, naming what to change.
 
-    Plain text rather than markdown, because it becomes the run's error.
+    Plain text rather than markdown, because it becomes the investigation's error.
 
     Args:
         state: Execution state dictionary.
@@ -344,6 +573,16 @@ def render_empty_window_error(
         The error message.
     """
     source = state.get("telemetry_ingestion_source") or "the telemetry source"
+    if source == selector.ATIF_FILES_SOURCE:
+        return (
+            f"No ATIF trajectory files under atif_uri "
+            f"'{state.get('atif_uri', '')}' with an object time between "
+            f"{_format_window_bound(start)} and {_format_window_bound(end)}. "
+            "Check that atif_uri (and atif_glob, when set) name where the "
+            "agent writes its trajectories, and that the window covers when "
+            "they were written; a standalone run over copied files sets "
+            "--lookback-days."
+        )
     table = ".".join(
         part
         for part in (
@@ -397,17 +636,19 @@ def build_pages_key(metric_type: MetricType) -> str:
     return f"{metric_type.value.lower()}_pages_evaluated"
 
 
-def collapse_outcomes(outcomes: Iterable[Mapping[str, str]]) -> dict[str, int]:
-    """Count each trajectory once, whatever number of analyzers judged it.
+def resolve_worst_outcomes(
+    outcomes: Iterable[Mapping[str, str]],
+) -> dict[str, str]:
+    """Picks one verdict per trajectory, whatever number of analyzers judged it.
 
-    Takes each analyzer's `Evaluation.outcomes`. A trajectory several of them
-    judged keeps the worst verdict, by the same `OUTCOME_RANK` that orders the
-    metrics within one trajectory. Adding up each analyzer's own tally instead
-    would report six verdicts over three trajectories the moment a second
-    analyzer joined the sweep.
+    A trajectory several analyzers judged keeps the worst verdict, by the same
+    `OUTCOME_RANK` that orders the metrics within one trajectory.
 
-    The unit is one trajectory, which is what `traces_evaluated` counts: a whole
-    session under ``MULTI_TURN`` and a single turn under ``SINGLE_TURN``.
+    Args:
+        outcomes: Each analyzer's `Evaluation.outcomes`.
+
+    Returns:
+        The worst verdict of each trajectory, keyed as the analyzers key it.
     """
     worst: dict[str, str] = {}
     for per_analyzer in outcomes:
@@ -417,6 +658,109 @@ def collapse_outcomes(outcomes: Iterable[Mapping[str, str]]) -> dict[str, int]:
                 or OUTCOME_RANK[outcome] > OUTCOME_RANK[worst[key]]
             ):
                 worst[key] = outcome
-    counts = Counter(worst.values())
+    return worst
+
+
+def collapse_outcomes(outcomes: Iterable[Mapping[str, str]]) -> dict[str, int]:
+    """Count each trajectory once, whatever number of analyzers judged it.
+
+    Takes each analyzer's `Evaluation.outcomes`. A trajectory several of them
+    judged keeps the worst verdict (`resolve_worst_outcomes`). Adding up each
+    analyzer's own tally instead would report six verdicts over three
+    trajectories the moment a second analyzer joined the sweep.
+
+    The unit is one trajectory, which is what `trajectories_evaluated` counts: a whole
+    session under ``MULTI_TURN`` and a single turn under ``SINGLE_TURN``.
+
+    Args:
+        outcomes: Each analyzer's verdict per trajectory, keyed by trajectory.
+
+    Returns:
+        The number of trajectories with each outcome in `OUTCOME_RANK`,
+        including those with none.
+    """
+    counts = Counter(resolve_worst_outcomes(outcomes).values())
     # Every outcome, including the zeros: `run_sweep` writes all three counters.
     return {outcome: counts[outcome] for outcome in OUTCOME_RANK}
+
+
+def compute_trajectories_represented(
+    samplings: Mapping[str, SamplingRecord], scanned: int | None
+) -> dict[str, float]:
+    """Computes how many trajectories of all traffic each evaluated one stands for.
+
+    Each counts as ``1 / p`` trajectories, where ``p`` is its probability of
+    being picked. Summed over the sample, that estimates the candidates
+    without bias, but with noise from a weighted sample's random threshold,
+    and short by the picks that could not be read. Scaling every count so
+    that the sum equals the candidates the window held removes both, and
+    keeps each trajectory's share of the sum.
+
+    Args:
+        samplings: How each evaluated trajectory was picked, keyed by
+            ``eval_case_id``.
+        scanned: Candidates the window held, from `count_scanned`; None or 0
+            when unknown, which leaves the counts unscaled.
+
+    Returns:
+        The trajectories each one stands for, keyed like `samplings`.
+    """
+    total = sum(
+        1 / record.inclusion_probability for record in samplings.values()
+    )
+    scale = scanned / total if scanned and total else 1.0
+    return {
+        key: scale / record.inclusion_probability
+        for key, record in samplings.items()
+    }
+
+
+def compute_estimated_counts(
+    worst: Mapping[str, str],
+    samplings: Mapping[str, SamplingRecord],
+    represented: Mapping[str, float],
+    *,
+    complete: bool,
+) -> dict[str, int]:
+    """Estimates the sweep's trajectory counts for all traffic in its window.
+
+    Each evaluated trajectory counts as the trajectories it stands for.
+    Rounded to whole trajectories, as every counter is an integer.
+
+    Args:
+        worst: Each evaluated trajectory's verdict, from
+            `resolve_worst_outcomes`.
+        samplings: How each evaluated trajectory was picked, keyed by
+            ``eval_case_id``.
+        represented: The trajectories each one in `samplings` stands for,
+            from `compute_trajectories_represented`.
+        complete: Whether to record estimates: every evaluated trajectory
+            is in `samplings`, and the investigation reviews one unit. An
+            estimate missing some trajectories would read as a smaller
+            window, and one adding sessions to turns as a larger one.
+
+    Returns:
+        Counter increments: ``trajectories_evaluated_with_risk_signals``, and
+        when `complete`, the two ``estimated_*`` counters.
+    """
+    counts = {
+        "trajectories_evaluated_with_risk_signals": sum(
+            1
+            for record in samplings.values()
+            if record.weight is not None and record.weight > 1
+        )
+    }
+    if not complete:
+        return counts
+    for outcome, name in (
+        (PASSED, "estimated_trajectories_eval_passed"),
+        (FAILED, "estimated_trajectories_eval_failed"),
+    ):
+        counts[name] = round(
+            sum(
+                represented[key]
+                for key, verdict in worst.items()
+                if verdict == outcome and key in represented
+            )
+        )
+    return counts

@@ -20,34 +20,38 @@ of words. So this is a rule, written here in prose and in code, over data that
 already exists -- the investigation records and the insight list. It reads no
 new storage.
 
-**The four verdicts, in the order they are decided.** Order is the design: a
+**The five verdicts, in the order they are decided.** Order is the design: a
 loop that is turning and failing is worse news than one that is merely late, so
 `failing` outranks `overdue`.
 
-1. ``failing`` -- the most recent finished run ended in `FAILED`. The loop is
+1. ``failing`` -- the most recent finished investigation ended in `FAILED`. The loop is
    turning and producing errors, which needs attention now whether or not the
    schedule is being kept.
-2. ``never`` -- nothing has ever finished. Either the scheduler has not fired
-   or every run so far is still in flight; the reason says which. A standalone
-   run has no scheduler, so there the reason says to start a sweep instead.
-3. ``overdue`` -- the newest finished run is older than `OVERDUE_FACTOR` times
-   the interval this deployment actually runs at, and nothing is in flight.
-4. ``watching`` -- none of the above.
+2. ``disabled`` -- automatic triggers (scheduled cron and observed-agent updates)
+   are turned off on the attached agent and nothing is ongoing.
+3. ``never`` -- nothing has ever finished. Either the scheduler has not fired
+   or every investigation so far is still ongoing; the reason says which. A
+   standalone run has no scheduler, so there the reason says to start a sweep
+   instead.
+4. ``overdue`` -- the newest finished investigation is older than `OVERDUE_FACTOR` times
+   the interval this deployment actually runs at, and nothing is ongoing.
+5. ``watching`` -- none of the above.
 
-**Where the expected interval comes from.** The gaps between recent scheduled
-runs -- the median, so one long outage does not redefine "normal". The cron the
-caller passes as `schedule` is shown beside the verdict, not used to judge it.
+**Where the expected interval comes from.** The median gap between recent
+scheduled investigations, so an isolated outage does not skew the cadence. The
+cron expression passed as `schedule` is displayed alongside the verdict without
+affecting the threshold.
 
-That has a consequence worth stating: **with fewer than
-`MIN_INTERVALS_FOR_OVERDUE` scheduled runs to measure, `overdue` is not
-reachable at all** and `max_age_hours` is null. A deployment that has run twice
-has no established rhythm to be late against, and inventing a threshold would
-put a red badge on a healthy new install. `watching` is the honest answer there,
-and the reason says the rhythm is not known yet.
+With fewer than `MIN_INTERVALS_FOR_OVERDUE` scheduled investigations, `overdue`
+is unreachable and `max_age_hours` is null, avoiding false alarms on newly
+attached agents.
 
-**Anything in flight counts as life.** A pending or running sweep means the loop
-is turning right now, so it suppresses `overdue` regardless of when the last one
-finished.
+**Ongoing work counts as active.** Non-stale `pending`/`running` investigations
+and `scheduled` investigations within their grace window (`ongoing.py`) suppress
+`overdue` regardless of when the previous sweep finished.
+
+**Cancelled investigations do not count.** A user stopped them, so they are
+neither a success nor a failure of the loop, and every verdict ignores them.
 """
 
 from __future__ import annotations
@@ -58,29 +62,32 @@ import itertools
 import statistics
 from typing import Any
 
+from ambient_quality_agent.tools.investigations import ongoing
 from ambient_quality_agent.tools.investigations.models import (
+    IN_FLIGHT_STATUSES,
     NON_AMBIENT_TRIGGER_TYPES,
-    RunStatus,
+    InvestigationCounters,
+    InvestigationStatus,
 )
 
 WATCHING = "watching"
 OVERDUE = "overdue"
 NEVER = "never"
 FAILING = "failing"
+DISABLED = "disabled"
 
 OVERDUE_FACTOR = 2.0
-"""How many expected intervals may pass before the loop counts as late.
+"""Multiplier on the median interval before the ambient loop is marked `overdue`.
 
-Two, not one: a run that starts on time still takes time to finish, and
-scheduler jitter is normal. At 1.0 a healthy daily deployment would spend part
-of every day amber, which trains people to ignore the badge -- the failure mode
-that matters most for a signal like this."""
+Allows for execution duration and scheduler jitter so normal daily schedules do
+not flap into `overdue`.
+"""
 
 MIN_INTERVALS_FOR_OVERDUE = 3
-"""Scheduled runs needed before lateness can be judged: three runs, so there
-are two gaps and a median that is not a single measurement."""
+"""Minimum completed scheduled investigations required before judging `overdue`
+(three investigations yield two intervals for a median)."""
 
-IN_FLIGHT = frozenset({RunStatus.PENDING, RunStatus.RUNNING})
+IN_FLIGHT = IN_FLIGHT_STATUSES
 
 
 @dataclasses.dataclass(frozen=True)
@@ -92,7 +99,8 @@ class Health:
     schedule: str | None
     max_age_hours: float | None
     last_scheduled_finish: str | None
-    last_run: dict[str, Any] | None
+    last_investigation: dict[str, Any] | None
+    ongoing_investigations: list[dict[str, Any]]
     open_findings: int
     worst_finding: dict[str, str] | None
 
@@ -101,36 +109,51 @@ class Health:
 
 
 def assess(
-    runs: list[dict[str, Any]],
+    investigations: list[dict[str, Any]],
     insights: list[dict[str, Any]],
     *,
     now: dt.datetime | None = None,
     schedule: str | None = None,
     standalone: bool = False,
+    triggers_enabled: bool | None = None,
 ) -> Health:
-    """Computes deployment health verdict from investigation runs and open insights.
+    """Computes deployment health verdict from investigations and open insights.
 
-    Evaluates finished runs, active sweeps, and open findings against expected intervals.
+    Evaluates finished investigations, ongoing sweeps, and open findings against
+    expected intervals.
 
     Args:
-        runs: List of investigation run dictionaries.
+        investigations: List of investigation dictionaries.
         insights: List of insight dictionaries.
         now: Optional reference timestamp (defaults to UTC now).
         schedule: Optional cron schedule expression string.
         standalone: Whether this is a standalone run, which has no scheduler
             and sweeps only when someone starts one.
+        triggers_enabled: Whether automatic triggers (cron or update sink) are
+            enabled for the attached agent; None when no agent is attached or
+            its attachment could not be read.
 
     Returns:
-        Health instance containing verdict, reason, and summary metrics.
+        Health instance containing verdict, reason, ongoing investigations, and
+        summary metrics.
     """
     now = now or dt.datetime.now(tz=dt.UTC)
-    finished = _list_finished_runs(runs)
+    finished = _list_finished_investigations(investigations)
     scheduled = [
         r
         for r in finished
         if r.get("trigger_type") not in NON_AMBIENT_TRIGGER_TYPES
     ]
-    in_flight = [r for r in runs if str(r.get("status") or "") in IN_FLIGHT]
+    ongoing_records = ongoing.list_ongoing_investigations(
+        investigations, now=now
+    )
+    in_flight: list[dict[str, Any]] = []
+    queued: list[dict[str, Any]] = []
+    for record in ongoing_records:
+        if str(record.get("status") or "").lower() in IN_FLIGHT:
+            in_flight.append(record)
+        else:
+            queued.append(record)
 
     expected_hours = _compute_expected_interval_hours(scheduled)
     max_age = expected_hours * OVERDUE_FACTOR if expected_hours else None
@@ -145,14 +168,38 @@ def assess(
         "last_scheduled_finish": last_scheduled_finish.isoformat()
         if last_scheduled_finish
         else None,
-        "last_run": _format_last_run(finished[-1]) if finished else None,
+        "last_investigation": _format_last_investigation(finished[-1])
+        if finished
+        else None,
+        "ongoing_investigations": [
+            ongoing.format_ongoing_investigation(r) for r in ongoing_records
+        ],
         "open_findings": open_findings,
         "worst_finding": worst,
     }
 
+    if (
+        finished
+        and str(finished[-1].get("status") or "") == InvestigationStatus.FAILED
+    ):
+        return Health(
+            verdict=FAILING,
+            reason="The most recent sweep failed.",
+            **common,
+        )
+
+    if not standalone and triggers_enabled is False and not ongoing_records:
+        return Health(
+            verdict=DISABLED,
+            reason="Automatic investigations are off.",
+            **common,
+        )
+
     if not finished:
         if in_flight:
             reason = f"{len(in_flight)} sweep(s) are running, but none has finished yet."
+        elif queued:
+            reason = f"{len(queued)} sweep(s) are scheduled, and none has finished yet."
         elif standalone:
             reason = (
                 "No sweep has ever finished. A standalone run has no scheduler: "
@@ -162,17 +209,10 @@ def assess(
             reason = "No sweep has ever finished. The scheduler may never have fired."
         return Health(verdict=NEVER, reason=reason, **common)
 
-    if str(finished[-1].get("status") or "") == RunStatus.FAILED:
-        return Health(
-            verdict=FAILING,
-            reason="The most recent sweep failed.",
-            **common,
-        )
-
-    if in_flight:
+    if ongoing_records:
         return Health(
             verdict=WATCHING,
-            reason=f"{len(in_flight)} sweep(s) running now.",
+            reason=_render_ongoing_reason(in_flight, queued),
             **common,
         )
 
@@ -207,40 +247,73 @@ def assess(
     )
 
 
-def _list_finished_runs(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Filters and orders runs that reached a terminal state.
-
-    Orders runs by parsed timestamps to ensure consistent sorting across timezone
-    representations.
+def _render_ongoing_reason(
+    in_flight: list[dict[str, Any]], queued: list[dict[str, Any]]
+) -> str:
+    """Formats the reason sentence when ongoing sweeps are active or scheduled.
 
     Args:
-        runs: List of run dictionaries.
+        in_flight: Active `pending` or `running` investigations.
+        queued: Active `scheduled` investigations waiting for `due_at`.
 
     Returns:
-        Terminal run dictionaries sorted oldest first by completion time.
+        Human-readable summary of ongoing sweeps.
     """
-    stamped = [(_parse_finished_at(r), r) for r in runs]
+    if in_flight and queued:
+        return (
+            f"{len(in_flight)} sweep(s) running now, and "
+            f"{len(queued)} scheduled."
+        )
+    if in_flight:
+        return f"{len(in_flight)} sweep(s) running now."
+    return f"{len(queued)} sweep(s) scheduled to run."
+
+
+def _list_finished_investigations(
+    investigations: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Filters and orders investigations that reached a terminal state.
+
+    Orders investigations by parsed timestamps to ensure consistent sorting
+    across timezone representations. Cancelled investigations are left out: a
+    user stopped them, so they say nothing about whether the loop succeeds,
+    and counting one would reset the overdue clock although nothing was
+    evaluated.
+
+    Args:
+        investigations: List of investigation dictionaries.
+
+    Returns:
+        Terminal investigation dictionaries sorted oldest first by completion
+        time.
+    """
+    stamped = [
+        (_parse_finished_at(r), r)
+        for r in investigations
+        if str(r.get("status") or "") != InvestigationStatus.CANCELLED
+    ]
     dated = [(when, r) for when, r in stamped if when is not None]
     return [r for _, r in sorted(dated, key=lambda pair: pair[0])]
 
 
-def _parse_finished_at(run: dict[str, Any]) -> dt.datetime | None:
-    return _parse_instant(run.get("finished_at"))
+def _parse_finished_at(investigation: dict[str, Any]) -> dt.datetime | None:
+    return ongoing.parse_instant(investigation.get("finished_at"))
 
 
 def _compute_expected_interval_hours(
     scheduled: list[dict[str, Any]],
 ) -> float | None:
-    """Calculates median interval between scheduled sweeps in hours.
+    """Calculates median interval between scheduled investigations in hours.
 
     Uses median rather than mean to prevent isolated delays from redefining normal
     cadence.
 
     Args:
-        scheduled: Chronologically sorted scheduled run dictionaries.
+        scheduled: Chronologically sorted scheduled investigation dictionaries.
 
     Returns:
-        Median interval in hours, or None if fewer than MIN_INTERVALS_FOR_OVERDUE runs exist.
+        Median interval in hours, or None if fewer than
+        `MIN_INTERVALS_FOR_OVERDUE` investigations exist.
     """
     if len(scheduled) < MIN_INTERVALS_FOR_OVERDUE:
         return None
@@ -254,29 +327,67 @@ def _compute_expected_interval_hours(
     return statistics.median(positive) if positive else None
 
 
-def _format_last_run(run: dict[str, Any]) -> dict[str, Any]:
-    """Formats the latest finished run for badge rendering.
+def _format_last_investigation(
+    investigation: dict[str, Any],
+) -> dict[str, Any]:
+    """Formats the latest finished investigation for badge rendering.
 
-    Returns None for session counts and pass rates when a run evaluated zero traces,
-    avoiding an inaccurate 0% claim.
+    Returns None for the pass rate and its counts when no trajectory reached a
+    verdict, avoiding an inaccurate 0% claim: a sweep whose every evaluation
+    errored made no claim about quality at all.
+
+    Investigations can pick risky trajectories more often than others, so the
+    sample's own pass rate describes the sample, and `estimated_pass_rate`
+    describes all traffic in the window (see `InvestigationCounters`).
 
     Args:
-        run: Terminal run dictionary.
+        investigation: Terminal investigation dictionary.
 
     Returns:
-        Dictionary of formatted run metrics and status.
+        Dictionary of formatted investigation metrics and status.
+        ``pass_rate`` is the sample's, out of the trajectories that passed or
+        failed, as the investigation lists compute it; an eval-service error
+        is a failure of the eval service rather than of the agent, so
+        ``trajectories_errored`` is reported beside the rate rather than
+        counting against it. ``estimated_pass_rate`` is the estimate for all
+        traffic over the same denominator, or None when the investigation
+        recorded no estimate. ``trajectories_scanned`` is the window's
+        trajectories, and ``trajectories_with_risk_signals`` the evaluated
+        ones picked with a risk signal.
     """
-    counters = run.get("counters") or {}
-    evaluated = int(counters.get("traces_evaluated") or 0)
-    passed = int(counters.get("traces_eval_passed") or 0)
+    counters = InvestigationCounters.model_validate(
+        investigation.get("counters") or {}
+    )
+    evaluated = counters.trajectories_evaluated
+    passed = counters.trajectories_eval_passed
+    judged = passed + counters.trajectories_eval_failed
+    estimated_passed = counters.estimated_trajectories_eval_passed
+    estimated_failed = counters.estimated_trajectories_eval_failed
     return {
-        "run_id": str(run.get("run_id") or ""),
-        "finished_at": run.get("finished_at"),
-        "status": str(run.get("status") or ""),
-        "trigger_type": str(run.get("trigger_type") or ""),
-        "sessions": evaluated or None,
-        "sessions_passed": passed if evaluated else None,
-        "pass_rate": (passed / evaluated) if evaluated else None,
+        "investigation_id": str(investigation.get("investigation_id") or ""),
+        "finished_at": investigation.get("finished_at"),
+        "status": str(investigation.get("status") or ""),
+        "trigger_type": str(investigation.get("trigger_type") or ""),
+        "trajectories": evaluated or None,
+        "trajectories_judged": judged or None,
+        "trajectories_passed": passed if judged else None,
+        "trajectories_errored": (
+            counters.trajectories_eval_errored if evaluated else None
+        ),
+        "pass_rate": (passed / judged) if judged else None,
+        "estimated_pass_rate": (
+            estimated_passed / (estimated_passed + estimated_failed)
+            if counters.has_estimates
+            else None
+        ),
+        "trajectories_scanned": (
+            counters.trajectories_scanned if evaluated else None
+        ),
+        "trajectories_with_risk_signals": (
+            counters.trajectories_evaluated_with_risk_signals
+            if evaluated
+            else None
+        ),
     }
 
 
@@ -294,28 +405,8 @@ def _summarize_open_findings(
     open_ = [i for i in insights if str(i.get("status") or "") != "RESOLVED"]
     if not open_:
         return 0, None
-    worst = max(open_, key=lambda i: int(i.get("trace_count") or 0))
+    worst = max(open_, key=lambda i: int(i.get("trajectory_count") or 0))
     return len(open_), {
         "insight_id": str(worst.get("insight_id") or ""),
         "label": str(worst.get("label") or ""),
     }
-
-
-def _parse_instant(value: Any) -> dt.datetime | None:
-    """Parses an ISO timestamp string into a timezone-aware datetime.
-
-    Tolerates trailing 'Z' notation and ensures UTC timezone is attached.
-
-    Args:
-        value: Timestamp string or arbitrary object.
-
-    Returns:
-        Parsed datetime instance, or None if parsing fails.
-    """
-    if not value or not isinstance(value, str):
-        return None
-    try:
-        parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=dt.UTC)

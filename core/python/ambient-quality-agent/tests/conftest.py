@@ -22,7 +22,7 @@ import json
 import os
 import pathlib
 import types
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from types import SimpleNamespace
 from typing import Any
 
@@ -50,20 +50,28 @@ from agentplatform._genai.types.evals import (
 from ambient_quality_agent.config import Config
 from ambient_quality_agent.standalone.files import FileObjectStore
 from ambient_quality_agent.tools.ingestion.models import IngestionCounts, Page
+from ambient_quality_agent.tools.ingestion.trajectory_files import (
+    TrajectoryFileStore,
+)
+from ambient_quality_agent.tools.insights.findings import Finding
 from ambient_quality_agent.tools.insights.models import ProposedEdit, RootCause
 from ambient_quality_agent.tools.investigations.bigquery_store import (
     INVESTIGATIONS_TABLE,
     BigQueryInvestigationStore,
 )
 from ambient_quality_agent.tools.investigations.models import (
+    FIELD_TO_COLUMN,
     IN_FLIGHT_STATUSES,
     NON_AMBIENT_TRIGGER_TYPES,
+    STAGE_EVENT_SOURCE,
+    Investigation,
     InvestigationCounters,
     InvestigationEvent,
-    InvestigationRecord,
-    RunStatus,
+    InvestigationStatus,
 )
 from ambient_quality_agent.tools.investigations.store import DEFAULT_LIST_LIMIT
+from ambient_quality_agent.tools.review import agentic_reviewer
+from ambient_quality_agent.tools.review.agentic_reviewer import final_answer
 from google.auth.credentials import AnonymousCredentials, Credentials
 from google.cloud import bigquery
 from google.genai import types as gt
@@ -215,9 +223,10 @@ class FakeEvaluator:
 
 
 class FakeReviewCall:
-    """Test fake for session-review LLM calls.
+    """Reply script for `ScriptedReviewer`: one final reply per session.
 
-    Returns canned JSON and records prompts for assertion verification.
+    Returns canned text and records each rendered review prompt for assertion
+    verification.
     """
 
     def __init__(self, response: str = FAKE_REVIEW_RESPONSE) -> None:
@@ -227,6 +236,64 @@ class FakeReviewCall:
     def __call__(self, prompt: str) -> str:
         self.prompts.append(prompt)
         return self.response
+
+
+class ScriptedReviewer:
+    """Session reviewer that answers each review with a scripted final reply.
+
+    Builds the production review prompt and parses the reply with the
+    production parser, so workflow tests cover both without calling a model.
+    """
+
+    def __init__(self, reply: Callable[[str], str]) -> None:
+        """Bind the reviewer to a reply script.
+
+        Args:
+            reply: Returns the final reply text for a rendered review prompt
+                (system instruction, blank line, initial message); an
+                exception it raises fails that session's review.
+        """
+        self._reply = reply
+
+    def __call__(
+        self,
+        eval_case: Any,
+        revisions: Sequence[Any],
+        *,
+        session_review_focus: str,
+        goal: str,
+    ) -> list[Finding]:
+        """Review one session with the scripted reply.
+
+        Args:
+            eval_case: Evaluation case to review, or an
+                `agentic_reviewer.AtifTrajectory`.
+            revisions: Agent definitions active during the session.
+            session_review_focus: Optional review scope.
+            goal: The developer's goal; empty for none.
+
+        Returns:
+            The findings parsed from the scripted reply.
+
+        Raises:
+            UnparsableReplyError: If the reply holds no findings JSON.
+        """
+        prompt = agentic_reviewer.build_review_prompt(
+            agentic_reviewer.build_review_document(eval_case, revisions),
+            session_review_focus=session_review_focus,
+            goal=goal,
+        )
+        text = self._reply(
+            prompt.system_instruction + "\n\n" + prompt.initial_message
+        )
+        parsed = final_answer.parse_final_text(
+            text,
+            agentic_reviewer.resolve_trajectory_id(eval_case),
+            {revision.agent_id for revision in revisions},
+        )
+        if parsed is None:
+            raise agentic_reviewer.UnparsableReplyError(text)
+        return parsed[0]
 
 
 class FakeInsightModelCall:
@@ -251,7 +318,8 @@ class FakeInsightStore:
     `matches` seeds `find_existing_insights` (a ``{candidate index: insight id}``
     map, absent keys meaning no match) and `candidate_labels` records which
     clusters were put to it, which is how a test tells a cluster withheld from
-    matching from one that matched nothing. `calls` records method names in
+    matching from one that matched nothing; `candidates` keeps those clusters
+    whole. `calls` records method names in
     order so a test can assert `delete_failed_insights` ran first. The `save_*`,
     `touch_*` and `resolve_*` arguments are captured verbatim for assertions.
     """
@@ -261,17 +329,19 @@ class FakeInsightStore:
         self.calls: list[str] = []
         self.cleanup_run_ids: list[str] = []
         self.candidate_labels: list[str] = []
+        self.candidates: list[Any] = []
         self.saved: list[tuple[list[Any], list[str], list[Any]]] = []
         self.seen: list[str] = []
         self.relabelled: dict[str, str] = {}
         self.resolve_calls: list[tuple[Any, int]] = []
 
-    def delete_failed_insights(self, run_id: str) -> None:
+    def delete_failed_insights(self, investigation_id: str) -> None:
         self.calls.append("cleanup")
-        self.cleanup_run_ids.append(run_id)
+        self.cleanup_run_ids.append(investigation_id)
 
     def find_existing_insights(self, candidates: Any) -> dict[int, str | None]:
         self.calls.append("find")
+        self.candidates = list(candidates)
         self.candidate_labels = [c.label for c in candidates]
         return {
             i: self.matches[i]
@@ -307,7 +377,7 @@ class FakeTrajectoryRecorder:
 
     Buffers like the real one so a test can tell a page that was flushed from
     one that was not, and keeps `records` flat across pages, which is how the
-    ingestion invariants are asserted -- the rows a whole run wrote against the
+    ingestion invariants are asserted -- the rows a whole investigation wrote against the
     counters that run reported.
     """
 
@@ -325,6 +395,7 @@ class FakeTrajectoryRecorder:
         status: Any,
         case: Any = None,
         agent_revision: str = "",
+        sampling: Any = None,
     ) -> None:
         self._pending.append(
             SimpleNamespace(
@@ -334,6 +405,7 @@ class FakeTrajectoryRecorder:
                 ingest_status=status,
                 case=case,
                 agent_revision=agent_revision,
+                sampling=sampling,
             )
         )
 
@@ -341,8 +413,40 @@ class FakeTrajectoryRecorder:
         self.records.extend(self._pending)
         self._pending.clear()
 
-    def delete_run_trajectories(self) -> None:
+    def delete_investigation_trajectories(self) -> None:
         self.cleanup_calls += 1
+
+
+class _FailingObjectStore(FileObjectStore):
+    """A file store whose every bytes write raises."""
+
+    def write_bytes(
+        self, name: str, data: bytes, *, overwrite: bool = True
+    ) -> bool:
+        raise OSError("write refused")
+
+
+def build_trajectory_file_store(
+    tmp_path: pathlib.Path, *, fail_writes: bool = False
+) -> tuple[TrajectoryFileStore, FileObjectStore]:
+    """Builds a `TrajectoryFileStore` over a file store, dated 2026-11-10.
+
+    Args:
+        tmp_path: Directory for the objects.
+        fail_writes: Whether every write raises.
+
+    Returns:
+        The trajectory file store under agent key ``agent-key``, and the object
+        store it writes to.
+    """
+    root = tmp_path / "trajectory-files"
+    objects = (
+        _FailingObjectStore(root) if fail_writes else FileObjectStore(root)
+    )
+    store = TrajectoryFileStore(
+        objects, "agent-key", today=lambda: dt.date(2026, 11, 10)
+    )
+    return store, objects
 
 
 # --------------------------------------------------------------------------- #
@@ -427,11 +531,24 @@ def golden_root_cause() -> RootCause:
 # --------------------------------------------------------------------------- #
 
 
+def _columns_to_fields(row: dict[str, Any]) -> dict[str, Any]:
+    """Renames a stored row's columns to the model fields they hold.
+
+    Args:
+        row: A row as the fake stores it, keyed by column name.
+
+    Returns:
+        The row keyed by field name.
+    """
+    by_column = {column: field for field, column in FIELD_TO_COLUMN.items()}
+    return {by_column.get(key, key): value for key, value in row.items()}
+
+
 class FakeInvestigationStore(BigQueryInvestigationStore):
     """`BigQueryInvestigationStore` backed by in-memory row lists.
 
     Only the BigQuery seams are replaced, so the row shapes, the JSON encoding
-    and the model validators are all production code: a test that writes a run
+    and the model validators are all production code: a test that writes an investigation
     and reads it back exercises the real snapshot round trip.
     """
 
@@ -442,30 +559,52 @@ class FakeInvestigationStore(BigQueryInvestigationStore):
         self.rows: list[dict[str, Any]] = []
         self.event_rows: list[dict[str, Any]] = []
 
-    def _insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
+    def _insert_rows(
+        self,
+        table: str,
+        rows: list[dict[str, Any]],
+        *,
+        timeout: float | None = None,
+    ) -> None:
+        del timeout  # An in-memory write never waits.
         target = self.rows if table == INVESTIGATIONS_TABLE else self.event_rows
         target.extend(rows)
 
-    def get(self, run_id: str, *, include_events: bool = True):
-        snapshots = [row for row in self.rows if row["run_id"] == run_id]
+    def get(self, investigation_id: str, *, include_events: bool = True):
+        snapshots = [
+            row for row in self.rows if row["run_id"] == investigation_id
+        ]
         if not snapshots:
             return None
         # `max` keeps the first of equal keys, so scan in reverse: an in-memory
         # store can write two snapshots inside one clock tick, and the later
         # write is still the newer one.
         newest = max(reversed(snapshots), key=lambda row: row["updated_at"])
-        record = InvestigationRecord.model_validate(newest)
+        record = Investigation.model_validate(_columns_to_fields(newest))
         if include_events:
             record = record.model_copy(
-                update={"events": self._list_events(run_id)}
+                update={"events": self._list_events(investigation_id)}
             )
         return record
 
-    def _list_events(self, run_id: str) -> list[InvestigationEvent]:
+    def _list_events(self, investigation_id: str) -> list[InvestigationEvent]:
         return [
-            InvestigationEvent.model_validate(row)
+            InvestigationEvent.model_validate(_columns_to_fields(row))
             for row in sorted(self.event_rows, key=lambda r: r["created_at"])
-            if row["run_id"] == run_id
+            if row["run_id"] == investigation_id
+        ]
+
+    def list_latest_stage_events(self, investigation_ids):
+        # Oldest first, so each investigation's newest row is the last written.
+        newest = {
+            row["run_id"]: row
+            for row in sorted(self.event_rows, key=lambda r: r["created_at"])
+            if row["run_id"] in investigation_ids
+            and row.get("source") == STAGE_EVENT_SOURCE
+        }
+        return [
+            InvestigationEvent.model_validate(_columns_to_fields(row))
+            for row in newest.values()
         ]
 
     def list_recent(
@@ -476,8 +615,11 @@ class FakeInvestigationStore(BigQueryInvestigationStore):
         window_start: str | None = None,
         window_end: str | None = None,
     ):
-        run_ids = {row["run_id"] for row in self.rows}
-        found = [self.get(run_id, include_events=False) for run_id in run_ids]
+        investigation_ids = {row["run_id"] for row in self.rows}
+        found = [
+            self.get(investigation_id, include_events=False)
+            for investigation_id in investigation_ids
+        ]
         records = [r for r in found if r is not None]
         if status is not None:
             records = [r for r in records if r.status == status]
@@ -509,8 +651,10 @@ class FakeInvestigationStore(BigQueryInvestigationStore):
             List of per-day counter dictionaries sorted by date.
         """
         buckets: dict[str, dict[str, int | str]] = {}
-        run_ids = {row["run_id"] for row in self.rows}
-        for record in (self.get(r, include_events=False) for r in run_ids):
+        investigation_ids = {row["run_id"] for row in self.rows}
+        for record in (
+            self.get(r, include_events=False) for r in investigation_ids
+        ):
             if record is None or not record.window_end:
                 continue
             if not _in_window(record.window_end, window_start, window_end):
@@ -541,8 +685,11 @@ class FakeInvestigationStore(BigQueryInvestigationStore):
         Returns:
             Tuple of (aggregated counter totals dict, window coverage dict).
         """
-        run_ids = {row["run_id"] for row in self.rows}
-        records = [self.get(run_id, include_events=False) for run_id in run_ids]
+        investigation_ids = {row["run_id"] for row in self.rows}
+        records = [
+            self.get(investigation_id, include_events=False)
+            for investigation_id in investigation_ids
+        ]
         kept = [
             record
             for record in records
@@ -572,33 +719,39 @@ class FakeInvestigationStore(BigQueryInvestigationStore):
         deadline = dt.datetime.now(tz=dt.UTC) - dt.timedelta(
             minutes=lease_minutes
         )
-        run_ids = {row["run_id"] for row in self.rows}
-        records = [self.get(run_id, include_events=False) for run_id in run_ids]
+        investigation_ids = {row["run_id"] for row in self.rows}
+        records = [
+            self.get(investigation_id, include_events=False)
+            for investigation_id in investigation_ids
+        ]
         return [
-            record.run_id
+            record.investigation_id
             for record in records
             if record is not None
-            and record.status == RunStatus.PENDING
+            and record.status == InvestigationStatus.PENDING
             and _parse_iso(record.updated_at) < deadline
         ]
 
-    def count_in_flight(self, observed_agent_name: str) -> int:
+    def count_in_flight(self, observed_agent_key: str) -> int:
         """Count active, non-terminal runs for an observed agent using latest snapshots.
 
         Args:
-            observed_agent_name: Name of the observed agent to query.
+            observed_agent_key: Key of the observed agent to query.
 
         Returns:
             Number of in-flight runs.
         """
-        run_ids = {row["run_id"] for row in self.rows}
-        records = [self.get(run_id, include_events=False) for run_id in run_ids]
+        investigation_ids = {row["run_id"] for row in self.rows}
+        records = [
+            self.get(investigation_id, include_events=False)
+            for investigation_id in investigation_ids
+        ]
         return len(
             [
                 record
                 for record in records
                 if record is not None
-                and record.observed_agent_name == observed_agent_name
+                and record.observed_agent_key == observed_agent_key
                 and record.status in IN_FLIGHT_STATUSES
             ]
         )
@@ -607,34 +760,37 @@ class FakeInvestigationStore(BigQueryInvestigationStore):
         """The same pick the SQL makes: newest snapshot, scheduled, past due.
 
         Args:
-            grace_minutes: Minutes past `due_at` before a scheduled run is lost.
+            grace_minutes: Minutes past `due_at` before a scheduled investigation is lost.
 
         Returns:
-            List of overdue scheduled run IDs.
+            List of overdue scheduled investigation IDs.
         """
         deadline = dt.datetime.now(tz=dt.UTC) - dt.timedelta(
             minutes=grace_minutes
         )
-        run_ids = {row["run_id"] for row in self.rows}
-        records = [self.get(run_id, include_events=False) for run_id in run_ids]
+        investigation_ids = {row["run_id"] for row in self.rows}
+        records = [
+            self.get(investigation_id, include_events=False)
+            for investigation_id in investigation_ids
+        ]
         return [
-            record.run_id
+            record.investigation_id
             for record in records
             if record is not None
-            and record.status == RunStatus.SCHEDULED
+            and record.status == InvestigationStatus.SCHEDULED
             and record.due_at is not None
             and _parse_iso(record.due_at) < deadline
         ]
 
     def get_last_finished_window_end(
-        self, observed_agent_name: str
+        self, observed_agent_key: str
     ) -> str | None:
         ends = [
             record.window_end
             for record in self.list_recent(
-                status=RunStatus.DONE, limit=len(self.rows)
+                status=InvestigationStatus.DONE, limit=len(self.rows)
             )
-            if record.observed_agent_name == observed_agent_name
+            if record.observed_agent_key == observed_agent_key
             and record.trigger_type not in NON_AMBIENT_TRIGGER_TYPES
             and not record.dry_run
             and record.window_end
@@ -672,8 +828,8 @@ def _in_window(stamp: str | None, start: str | None, end: str | None) -> bool:
     return not (end and when > _parse_iso(end))
 
 
-def create_run(state: Any, record: Any) -> Any:
-    """`model.create_run`, driven to completion for a synchronous test.
+def create_investigation(state: Any, record: Any) -> Any:
+    """`model.create_investigation`, driven to completion for a synchronous test.
 
     The registry is async because its BigQuery reads are offloaded from the event
     loop; calling this helper lets synchronous tests seed runs without running
@@ -686,24 +842,26 @@ def create_run(state: Any, record: Any) -> Any:
     Returns:
         The created run record.
     """
-    return asyncio.run(run_model().create_run(state, record))
+    return asyncio.run(run_model().create_investigation(state, record))
 
 
-def get_run(state: Any, run_id: str) -> Any:
-    """`model.get_run`, driven to completion for a synchronous test.
+def get_stored_investigation(state: Any, investigation_id: str) -> Any:
+    """`model.get_stored_investigation`, driven to completion for a synchronous test.
 
     Args:
         state: State dictionary or context.
-        run_id: Investigation run identifier.
+        investigation_id: Investigation identifier.
 
     Returns:
         The fetched run record, or None if not found.
     """
-    return asyncio.run(run_model().get_run(state, run_id))
+    return asyncio.run(
+        run_model().get_stored_investigation(state, investigation_id)
+    )
 
 
 def run_model() -> Any:
-    """The run registry module, imported late (it builds config on import).
+    """The investigation registry module, imported late (it builds config on import).
 
     Returns:
         The `ambient_quality_agent.core.investigation.model` module.
@@ -734,10 +892,10 @@ def storage_backend() -> None:
 
 @pytest.fixture(autouse=True)
 def investigation_store() -> Iterator[FakeInvestigationStore]:
-    """Point the run registry and the node event writer at one in-memory store.
+    """Point the investigation registry and the node event writer at one in-memory store.
 
     Autouse so no test can reach BigQuery through the registry by omission, and
-    shared between the two seams so a run scheduled through the tools and the
+    shared between the two seams so an investigation scheduled through the tools and the
     events its nodes emit land in the same place -- as they do in a deployment.
     """
     from ambient_quality_agent.core import state as state_module
@@ -747,8 +905,10 @@ def investigation_store() -> Iterator[FakeInvestigationStore]:
     original_store_factory = run_model.store_factory
     original_event_writer = state_module.event_writer
     run_model.store_factory = lambda state: store
-    state_module.event_writer = lambda state, text, source: store.append_event(
-        state["run_id"], text, source=source
+    state_module.event_writer = lambda state, text, source: (
+        run_model.append_investigation_event(
+            store, state["investigation_id"], text, source=source
+        )
     )
     try:
         yield store
@@ -819,7 +979,8 @@ def patched_factories() -> Iterator[dict[str, Any]]:
 
     Yields a dictionary of fake implementations (fetcher, evaluator, reviewer,
     model_call, verification_call, insight_store, trajectory_recorder, goal) to
-    avoid network calls during graph execution.
+    avoid network calls during graph execution. ``reviewer`` is the reply
+    script a `ScriptedReviewer` answers every session review with.
     """
     from ambient_quality_agent.core.nodes import _common
     from ambient_quality_agent.tools.documents.goal import InvestigationGoal
@@ -839,7 +1000,7 @@ def patched_factories() -> Iterator[dict[str, Any]]:
     }
     original_fetcher = _common.fetcher_factory
     original_evaluator = _common.evaluator_factory
-    original_reviewer = _common.reviewer_factory
+    original_session_reviewer = _common.session_reviewer_factory
     original_model_call_factory = _common.model_call_factory
     original_verification_call_factory = _common.verification_call_factory
     original_insight_store_factory = _common.insight_store_factory
@@ -847,7 +1008,9 @@ def patched_factories() -> Iterator[dict[str, Any]]:
     original_goal_loader = _common.goal_loader
     _common.fetcher_factory = lambda ctx: holder["fetcher"]
     _common.evaluator_factory = lambda ctx: holder["evaluator"]
-    _common.reviewer_factory = lambda ctx: holder["reviewer"]
+    _common.session_reviewer_factory = lambda ctx: ScriptedReviewer(
+        holder["reviewer"]
+    )
     _common.model_call_factory = lambda ctx: holder["model_call"]
     _common.verification_call_factory = lambda ctx: holder["verification_call"]
     _common.insight_store_factory = lambda ctx: holder["insight_store"]
@@ -860,7 +1023,7 @@ def patched_factories() -> Iterator[dict[str, Any]]:
     finally:
         _common.fetcher_factory = original_fetcher
         _common.evaluator_factory = original_evaluator
-        _common.reviewer_factory = original_reviewer
+        _common.session_reviewer_factory = original_session_reviewer
         _common.model_call_factory = original_model_call_factory
         _common.verification_call_factory = original_verification_call_factory
         _common.insight_store_factory = original_insight_store_factory
@@ -887,6 +1050,15 @@ class FakeGcsClient:
     lets `tools.gcs.claim_once` be exercised for real (including its 412 path)
     without network. Patch `gcs.client` to return an instance, or pass one
     through a `client_factory`.
+
+    For readers that need object metadata (such as the ATIF file source),
+    `updated` and `listed_sizes` override a blob's timestamp and reported size,
+    and `content_encodings` marks gzip-encoded keys so downloads without
+    `raw_download` decompress them like GCS. Fault injection and inspection
+    hooks: `errors` fails both `get_blob` and downloads for a key,
+    `download_errors` fails downloads only, `list_error` fails listing,
+    `listings` counts list calls, and `download_requests` records each
+    download's range and `raw_download` flag.
     """
 
     def __init__(
@@ -898,6 +1070,23 @@ class FakeGcsClient:
         self.deletes: list[tuple[str, str]] = []
         self.downloads: list[tuple[str, str]] = []
         self.content_types: dict[tuple[str, str], str | None] = {}
+        self.updated: dict[tuple[str, str], Any] = {}
+        self.listed_sizes: dict[tuple[str, str], int] = {}
+        self.errors: dict[tuple[str, str], Exception] = {}
+        self.download_errors: dict[tuple[str, str], Exception] = {}
+        self.listings = 0
+        self.list_error: Exception | None = None
+        self.content_encodings: dict[tuple[str, str], str] = {}
+        self.download_requests: list[tuple[str, dict[str, Any]]] = []
+        self.generations: dict[tuple[str, str], int] = dict.fromkeys(
+            self.contents, 1
+        )
+        self.open_requests: list[tuple[str, dict[str, Any]]] = []
+        self.rewrites: list[
+            tuple[tuple[str, str], tuple[str, str], dict[str, Any]]
+        ] = []
+        self.rewrite_steps: dict[tuple[str, str], int] = {}
+        self.rewrite_errors: dict[tuple[str, str], Exception] = {}
 
     def bucket(self, name: str) -> _FakeGcsBucket:
         return _FakeGcsBucket(self, name)
@@ -915,7 +1104,13 @@ class FakeGcsClient:
 
         Returns:
             An iterable of the blobs, whose `prefixes` is set once iterated.
+
+        Raises:
+            Exception: `list_error`, when set.
         """
+        self.listings += 1
+        if self.list_error is not None:
+            raise self.list_error
         blobs: list[_FakeGcsBlob] = []
         prefixes: set[str] = set()
         for key in sorted(self.contents):
@@ -950,6 +1145,25 @@ class _FakeGcsBucket:
     def blob(self, name: str) -> _FakeGcsBlob:
         return _FakeGcsBlob(self._client, (self._name, name))
 
+    def get_blob(self, name: str) -> _FakeGcsBlob | None:
+        """Read an object's metadata, returning None when absent like GCS.
+
+        Args:
+            name: Object name within the bucket.
+
+        Returns:
+            The blob, or None.
+
+        Raises:
+            Exception: The error set in `errors` for the key.
+        """
+        key = (self._name, name)
+        if key in self._client.errors:
+            raise self._client.errors[key]
+        if key not in self._client.contents:
+            return None
+        return _FakeGcsBlob(self._client, key)
+
 
 class _FakeGcsBlob:
     def __init__(self, client: FakeGcsClient, key: tuple[str, str]) -> None:
@@ -959,6 +1173,146 @@ class _FakeGcsBlob:
     @property
     def name(self) -> str:
         return self._key[1]
+
+    @property
+    def size(self) -> int:
+        return self._client.listed_sizes.get(
+            self._key, len(self._client.contents.get(self._key, b""))
+        )
+
+    @property
+    def updated(self) -> Any:
+        return self._client.updated.get(self._key)
+
+    @property
+    def generation(self) -> int | None:
+        return self._client.generations.get(self._key)
+
+    def exists(self) -> bool:
+        """Checks whether this object exists in the fake bucket.
+
+        Returns:
+            True when the key is present in `self._client.contents`.
+        """
+        return self._key in self._client.contents
+
+    def open(
+        self,
+        mode: str = "rb",
+        chunk_size: int | None = None,
+        raw_download: bool = False,
+        if_generation_match: int | None = None,
+    ) -> Any:
+        """Opens the blob for streaming binary reads.
+
+        Args:
+            mode: File mode; only `'rb'` is supported.
+            chunk_size: Requested read chunk size, recorded for assertions.
+            raw_download: Whether to skip gzip decompression.
+            if_generation_match: Expected source generation, if pinned.
+
+        Returns:
+            In-memory binary stream over the object's bytes.
+
+        Raises:
+            ValueError: If `mode` is not `'rb'`.
+            NotFound: If the object does not exist.
+            PreconditionFailed: If `if_generation_match` does not match.
+        """
+        import gzip
+        import io
+
+        from google.api_core import exceptions as api_exceptions
+
+        if mode != "rb":
+            raise ValueError(f"unsupported mode: {mode!r}")
+        self._client.open_requests.append(
+            (
+                self._key[1],
+                {
+                    "chunk_size": chunk_size,
+                    "raw": raw_download,
+                    "if_generation_match": if_generation_match,
+                },
+            )
+        )
+        for errors in (self._client.errors, self._client.download_errors):
+            if self._key in errors:
+                raise errors[self._key]
+        if self._key not in self._client.contents:
+            raise api_exceptions.NotFound("object missing")
+        if (
+            if_generation_match is not None
+            and self.generation != if_generation_match
+        ):
+            raise api_exceptions.PreconditionFailed("generation mismatch")
+        data = self._client.contents[self._key]
+        if (
+            not raw_download
+            and self._client.content_encodings.get(self._key) == "gzip"
+        ):
+            data = gzip.decompress(data)
+        return io.BytesIO(data)
+
+    def rewrite(
+        self,
+        source: _FakeGcsBlob,
+        token: str | None = None,
+        if_generation_match: int | None = None,
+        if_source_generation_match: int | None = None,
+    ) -> tuple[str | None, int, int]:
+        """Simulates GCS server-side rewrite from `source` to this blob.
+
+        Args:
+            source: Source `_FakeGcsBlob` to copy from.
+            token: Continuation token for multi-step rewrites, or None on step 1.
+            if_generation_match: Destination generation precondition (0 = absent).
+            if_source_generation_match: Source generation precondition.
+
+        Returns:
+            Tuple of `(next_token, bytes_rewritten, total_bytes)`.
+
+        Raises:
+            NotFound: If `source` does not exist.
+            PreconditionFailed: If a generation precondition fails.
+        """
+        from google.api_core import exceptions as api_exceptions
+
+        self._client.rewrites.append(
+            (
+                source._key,
+                self._key,
+                {
+                    "token": token,
+                    "if_generation_match": if_generation_match,
+                    "if_source_generation_match": if_source_generation_match,
+                },
+            )
+        )
+        if self._key in self._client.rewrite_errors:
+            raise self._client.rewrite_errors[self._key]
+        if source._key not in self._client.contents:
+            raise api_exceptions.NotFound("source object missing")
+        if (
+            if_source_generation_match is not None
+            and source.generation != if_source_generation_match
+        ):
+            raise api_exceptions.PreconditionFailed(
+                "source generation mismatch"
+            )
+        if if_generation_match == 0 and self._key in self._client.objects:
+            raise api_exceptions.PreconditionFailed("object exists")
+        data = self._client.contents[source._key]
+        total_steps = max(1, self._client.rewrite_steps.get(source._key, 1))
+        step = 1 if token is None else int(token) + 1
+        if step < total_steps:
+            return str(step), len(data) // total_steps * step, len(data)
+        self._client.objects.add(self._key)
+        self._client.contents[self._key] = data
+        self._client.generations[self._key] = (
+            self._client.generations.get(self._key, 0) + 1
+        )
+        return None, len(data), len(data)
 
     def upload_from_string(
         self,
@@ -976,25 +1330,59 @@ class _FakeGcsBlob:
         self._client.contents[self._key] = (
             data.encode("utf-8") if isinstance(data, str) else data
         )
+        self._client.generations[self._key] = (
+            self._client.generations.get(self._key, 0) + 1
+        )
 
     def download_as_text(self) -> str:
         return self.download_as_bytes().decode("utf-8")
 
-    def download_as_bytes(self) -> bytes:
+    def download_as_bytes(
+        self,
+        start: int | None = None,
+        end: int | None = None,
+        raw_download: bool = False,
+    ) -> bytes:
         """Read, raising `NotFound` on an absent object (like GCS).
 
+        Args:
+            start: First byte of the range.
+            end: Last byte of the range, inclusive.
+            raw_download: Whether to skip decompressing a gzip-encoded object.
+
         Returns:
-            The stored blob contents as bytes.
+            The stored blob contents as bytes, or the requested range.
 
         Raises:
             NotFound: If the object does not exist.
         """
+        import gzip
+
         from google.api_core import exceptions as api_exceptions
 
         self._client.downloads.append(self._key)
+        self._client.download_requests.append(
+            (self._key[1], {"start": start, "end": end, "raw": raw_download})
+        )
+        for errors in (self._client.errors, self._client.download_errors):
+            if self._key in errors:
+                raise errors[self._key]
         if self._key not in self._client.contents:
             raise api_exceptions.NotFound("object missing")
-        return self._client.contents[self._key]
+        data = self._client.contents[self._key]
+        if (
+            not raw_download
+            and self._client.content_encodings.get(self._key) == "gzip"
+        ):
+            data = gzip.decompress(data)
+        first = start or 0
+        if (start is not None or end is not None) and (
+            not data or first >= len(data)
+        ):
+            raise api_exceptions.RequestRangeNotSatisfiable(
+                "range not satisfiable"
+            )
+        return data[first : None if end is None else end + 1]
 
     def delete(self) -> None:
         """Delete the marker, raising `NotFound` on an absent object (like GCS).
@@ -1098,6 +1486,49 @@ def make_config(**overrides: Any) -> Config:
     }
     fields.update(overrides)
     return Config(**fields)
+
+
+TRAJECTORY_FILE_URI = (
+    "gs://jobs/aqa-trajectory-files/agent-key/2026-11-10/" + "a" * 64
+)
+"""A link in the form `TrajectoryFileStore` writes."""
+
+
+def build_trajectory_file_case(*messages: tuple[str, str | None]) -> EvalCase:
+    """Builds a fetcher-shaped case from (author, text) pairs in one turn.
+
+    Args:
+        *messages: Each event's author (``user`` or ``agent``) and text. A text
+            of None is a user message that holds only an image stored as a
+            trajectory file (`TRAJECTORY_FILE_URI`).
+
+    Returns:
+        The case.
+    """
+    events = []
+    for author, text in messages:
+        part = (
+            gt.Part(text=text)
+            if text is not None
+            else gt.Part(
+                file_data=gt.FileData(
+                    file_uri=TRAJECTORY_FILE_URI, mime_type="image/png"
+                )
+            )
+        )
+        role = "user" if author == "user" else "model"
+        events.append(
+            AgentEvent(
+                author=author, content=gt.Content(role=role, parts=[part])
+            )
+        )
+    return EvalCase(
+        eval_case_id="s1",
+        agent_data=AgentData(
+            agents={},
+            turns=[ConversationTurn(turn_index=0, turn_id="t0", events=events)],
+        ),
+    )
 
 
 def make_agent_case(

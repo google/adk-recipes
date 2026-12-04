@@ -40,6 +40,8 @@ from ambient_quality_agent.tools.evaluation.models import (
     MULTI_TURN_METRICS,
     SINGLE_TURN_METRICS,
 )
+from ambient_quality_agent.tools.ingestion.selector import ATIF_FILES_SOURCE
+from ambient_quality_shared.atif_uri import LocalPath, parse_atif_uri
 
 logger = logging.getLogger(__name__)
 
@@ -47,11 +49,12 @@ logger = logging.getLogger(__name__)
 # loaded once at process startup (see `config` at the bottom of this
 # module) and stays fixed until the agent is redeployed.
 ALLOWED_TELEMETRY_INGESTION_SOURCES = frozenset(
-    {"big_query", "cloud_ops", "cloud_logging"}
+    {"big_query", "cloud_ops", "cloud_logging", "atif_files"}
 )
 """Supported telemetry sources: the ADK BigQuery analytics plugin
-(``big_query``), the Cloud Trace linked dataset (``cloud_ops``), and the
-Cloud Logging GenAI export sink table (``cloud_logging``)."""
+(``big_query``), the Cloud Trace linked dataset (``cloud_ops``), the
+Cloud Logging GenAI export sink table (``cloud_logging``), and ATIF trajectory
+files under a GCS prefix or a local directory (``atif_files``)."""
 
 ALLOWED_QUALITY_ANALYSIS_MODES = frozenset({"session_review", "eval_service"})
 """Supported quality analysis modes: LLM review of each session
@@ -61,8 +64,16 @@ Code metrics are not a mode. Publishing one to `metrics_gcs_bucket` adds it to
 the session-review sweep, and publishing none leaves that sweep unchanged."""
 
 DEFAULT_QUALITY_ANALYSIS_MODE = "session_review"
-
 """Default quality analysis mode."""
+
+ALLOWED_DATA_SAMPLING = frozenset({"weighted", "uniform"})
+"""How an investigation picks the trajectories it reviews: ``weighted`` picks
+those with risk signals more often and records each one's chance of being
+picked, ``uniform`` gives every trajectory the same chance. The values of
+`tools.ingestion.sampling.SamplingMethod`."""
+
+DEFAULT_DATA_SAMPLING = "weighted"
+"""Default `data_sampling`."""
 
 DEFAULT_BQ_LOGGING_TABLE = "gen_ai_client_inference_operation_details"
 """Default table name for the Cloud Logging GenAI export sink (the
@@ -72,6 +83,7 @@ DEFAULT_TELEMETRY_DATASETS = {
     "big_query": "agent_analytics",
     "cloud_ops": "",
     "cloud_logging": "",
+    "atif_files": "",
 }
 """Default `telemetry_dataset` per source."""
 
@@ -79,6 +91,7 @@ DEFAULT_TELEMETRY_TABLES = {
     "big_query": "agent_events",
     "cloud_ops": "_AllSpans",
     "cloud_logging": DEFAULT_BQ_LOGGING_TABLE,
+    "atif_files": "",
 }
 """Default `telemetry_table` per source."""
 
@@ -111,14 +124,30 @@ DEFAULT_BASE_MODEL = "gemini-3.8-flash"
 """Default model for the orchestrator and the dashboard chat agent."""
 
 DEFAULT_INSIGHTS_MODEL = "gemini-3.1-pro-preview"
-"""Default model for failed-rubric clustering."""
+"""Default model for clustering findings."""
 
-DEFAULT_INSIGHTS_MATCH_MODEL = "gemini-3.5-flash-lite"
-"""Default model for the same-issue judge in insight matching."""
+DEFAULT_INSIGHTS_MATCH_MODEL = "gemini-4-argon"
+"""Default model for the same-issue judge in insight matching. One call reads
+every candidate beside up to `matching.MATCH_WINDOW` existing labels, which
+needs a model that keeps thousands of options apart."""
 
 DEFAULT_VERIFICATION_MODEL = "gemini-3.7-flash"
 """Default model for the cluster verification pass. Held apart from
-`DEFAULT_INSIGHTS_MODEL`, whose four other callers are tuned against it."""
+`DEFAULT_INSIGHTS_MODEL`, which clustering and candidate merging are tuned
+against."""
+
+DEFAULT_REVIEW_MODEL = "gemini-4-hydrogen"
+"""Default model for the session reviewer, validated with its HIGH thinking
+level. Separate from `DEFAULT_INSIGHTS_MODEL` so each role can change
+independently."""
+
+DEFAULT_ATTACHMENT_MODEL = "gemini-4-hydrogen"
+"""Default model that answers the session reviewer's questions about one file
+of the reviewed session, at LOW thinking level. Separate from
+`DEFAULT_REVIEW_MODEL` so each role can change independently."""
+
+DEFAULT_REVIEW_PRUNE_WATERMARK_TOKENS = 400_000
+"""Default for `Config.review_prune_watermark_tokens`."""
 
 DEFAULT_SELECTOR_AI_MODEL = "gemini-3.5-flash-lite"
 """Default model for the `AI.IF` predicate in conversation selectors. Uses a
@@ -165,7 +194,7 @@ class Config:
     insights_model: Model = field(
         default_factory=lambda: Model(model=DEFAULT_INSIGHTS_MODEL)
     )
-    """Failed-rubric clustering model. Set via `AQA_INSIGHTS_MODEL` /
+    """Model for clustering findings. Set via `AQA_INSIGHTS_MODEL` /
     `AQA_INSIGHTS_LOCATION`."""
 
     verification_model: Model = field(
@@ -173,6 +202,32 @@ class Config:
     )
     """Cluster verification model. Set via `AQA_VERIFICATION_MODEL` /
     `AQA_VERIFICATION_LOCATION`."""
+
+    review_model: Model = field(
+        default_factory=lambda: Model(model=DEFAULT_REVIEW_MODEL)
+    )
+    """Session reviewer model. Set via `AQA_REVIEW_MODEL` /
+    `AQA_REVIEW_LOCATION`. Gemini models must support `thinking_level` (Gemini 3
+    or later). Model names starting with ``claude-`` (e.g.,
+    ``claude-opus-5-5`` at location ``global``) run Claude on Vertex AI in
+    `project_id` with adaptive thinking."""
+
+    attachment_model: Model = field(
+        default_factory=lambda: Model(model=DEFAULT_ATTACHMENT_MODEL)
+    )
+    """Model that reads one file of the reviewed session (an image, a PDF, a
+    text, an audio or a video file) for the session reviewer's `ask_about_file`
+    tool.
+    Set via `AQA_ATTACHMENT_MODEL` / `AQA_ATTACHMENT_LOCATION`. Also used when
+    the reviewer runs on Claude, so it must be a Gemini model that supports
+    `thinking_level`."""
+
+    review_prune_watermark_tokens: int = DEFAULT_REVIEW_PRUNE_WATERMARK_TOKENS
+    """Estimated next prompt size in tokens (the previous prompt plus the tool
+    results added after the last model turn) above which the session reviewer
+    stubs its oldest tool results until the estimate is at half this value.
+    Applies to Gemini and Claude review models. Set via
+    `AQA_REVIEW_PRUNE_WATERMARK_TOKENS`; must be positive."""
 
     insights_match_model: str = DEFAULT_INSIGHTS_MATCH_MODEL
     """Model name for the same-issue judge in insight matching. Serves from
@@ -199,15 +254,15 @@ class Config:
     insights_verification_enabled: bool | None = None
     """Whether to check each candidate issue against its own traces before it
     becomes an insight -- one model call per candidate, and the sweep's most
-    expensive step. ``None``, the default, means on, and is preserved as-is
-    through every override and round trip so an explicit ``False`` stays
-    distinguishable from it. Set by `aqua attach`."""
+    expensive step. ``None``, the default, means off, and is preserved as-is
+    through every override and round trip so an explicit ``False`` or ``True``
+    remains distinct from unset. Set by `aqua attach`."""
 
     insights_verification_enforced: bool | None = None
     """Whether a negative verdict withholds the candidate rather than being
-    recorded against it. ``None``, the default, means off, and is preserved
-    as-is on the same terms as `insights_verification_enabled`. Set by
-    `aqua attach`."""
+    recorded against it. Applies only when `insights_verification_enabled` is
+    true. ``None``, the default, means off, and is preserved as-is on the same
+    terms as `insights_verification_enabled`. Set by `aqua attach`."""
 
     aqa_engine_id: str = ""
     """AQA's *own* reasoning-engine id, used to submit the durable self-query.
@@ -238,8 +293,9 @@ class Config:
 
     quality_analysis_mode: str = DEFAULT_QUALITY_ANALYSIS_MODE
     """Quality analysis strategy: ``session_review`` reviews each session with
-    one LLM call, and ``eval_service`` scores it against eval metrics in Gemini platform.
-    Set by `aqua attach`."""
+    an LLM agent that reads a shortened copy of the session and queries the
+    full session with a tool, and ``eval_service`` scores it against eval
+    metrics in Gemini platform. Set by `aqua attach`."""
 
     metrics_gcs_bucket: str = ""
     """GCS bucket holding the code-metric library. Set via
@@ -252,8 +308,8 @@ class Config:
     Write access is equivalent to deploying AQuA."""
 
     telemetry_ingestion_source: str = "big_query"
-    """Where to pull telemetry from (``big_query``, ``cloud_ops`` or
-    ``cloud_logging``). Set by `aqua attach`."""
+    """Where to pull telemetry from (``big_query``, ``cloud_ops``,
+    ``cloud_logging`` or ``atif_files``). Set by `aqua attach`."""
 
     observed_project_id: str = ""
     """Project the observed agent runs in: on Agent Runtime, Cloud Run or GKE.
@@ -279,9 +335,23 @@ class Config:
     """BigQuery location of `telemetry_dataset`, and the location ingestion
     jobs run in (e.g. ``"us-central1"``). Set by `aqua attach`."""
 
+    atif_uri: str = ""
+    """Where ``atif_files`` reads ATIF trajectory files: ``gs://<bucket>[/<prefix>]``,
+    or a local directory in a standalone run. One prefix holds one agent's
+    trajectories."""
+
+    atif_glob: str = ""
+    """Glob over paths relative to `atif_uri` that selects root trajectory
+    files; empty uses the default rule."""
+
     data_evaluation_cap: int = 1000
-    """Maximum number of records to pull into a single evaluation run.
+    """Maximum number of trajectories to sample in a single investigation.
     Set by `aqua attach`."""
+
+    data_sampling: str = DEFAULT_DATA_SAMPLING
+    """How investigations pick their trajectories, one of
+    `ALLOWED_DATA_SAMPLING`. A custom investigation can choose its own. Set by
+    `aqua attach`."""
 
     multi_turn_metrics: list[str] = field(
         default_factory=lambda: [
@@ -299,6 +369,13 @@ class Config:
 
     data_lookback_window: int = 7
     """How many days of telemetry to consider. Set by `aqua attach`."""
+
+    investigation_selector_sql: str = ""
+    """The selector investigations without a selector or focus of their own
+    run with, in place of the random sample: scheduled, update-triggered and
+    manual ones. Empty means the random sample. Set by `aqua attach`; each
+    sweep prechecks it before its queries run, as it does a custom
+    investigation's."""
 
     sync_investigation: bool = False
     """Whether to run the investigation synchronously inline (for local dev).
@@ -320,8 +397,8 @@ class Config:
     `terraform apply`.
     """
 
-    pending_run_lease_minutes: int = 0
-    """How long a run may sit `pending` before the next submission fails it.
+    pending_investigation_lease_minutes: int = 0
+    """How long an investigation may sit `pending` before the next submission fails it.
     Off by default; 30 is the value to set, matching the dashboard's
     `STALE_AFTER_MS` and leaving a job still queued alone. Set via
     `AQA_PENDING_RUN_LEASE_MINUTES`."""
@@ -343,6 +420,14 @@ class Config:
     when it POSTs to the engine's trigger route. Set via
     `AQA_AMBIENT_CALLER_SA`."""
 
+    store_trajectory_files: bool = True
+    """Whether ingestion copies files from sampled conversations (images, PDFs,
+    audio) into the jobs bucket and links them from the stored conversation.
+    Because end users sent these files to the observed agent, they can hold
+    personal data. When False, top-level files become text placeholders, and
+    files in tool results remain inline. Set via `AQA_STORE_TRAJECTORY_FILES`
+    (see `_parse_bool`)."""
+
     ambient_topic: str = ""
     """Pub/Sub topic (`projects/{p}/topics/{t}`) an attached agent's update
     sink publishes to. Reported to `aqua attach`, which wires the agent's
@@ -357,7 +442,7 @@ class Config:
         - **The sweep runs inline.** There is no Agent Runtime to submit to.
         - **The delayed update path is off.** It needs a queue, a caller service
           account and an engine id. Without all three it logs a warning and
-          no-ops on every run.
+          no-ops on every investigation.
         - **AQuA's own buckets are off.** Standalone writes nothing to a Cloud
           project. Without them, chat transcripts stay in memory and AQuA's
           spans are not exported. The goal, the memories and the attached
@@ -381,26 +466,86 @@ class Config:
                 _log_ignored_setting(name, reason)
                 object.__setattr__(self, name, "")
 
+    def _validate_atif_files(self) -> None:
+        """Check the settings an ``atif_files`` source cannot run without.
+
+        Checked here, so they hold for a configuration rebuilt at run time as
+        well as for one `aqua attach` is about to store:
+
+        1. `atif_uri` is set, to a well-formed ``gs://`` prefix or a local
+           path (`parse_atif_uri`).
+        2. Sessions are scored by ``session_review``: ``eval_service`` scores
+           evaluation cases, which ATIF documents are not converted to.
+        3. Cluster verification is off: its prompt reads AgentData turns.
+        4. An `atif_uri` that is not ``gs://`` names a local directory, which
+           only a standalone run, on the machine holding it, can read.
+
+        Raises:
+            ValueError: If any rule is broken.
+        """
+        source = f"telemetry_ingestion_source {ATIF_FILES_SOURCE!r}"
+        if not self.atif_uri:
+            raise ValueError(
+                f"{source} requires atif_uri: a gs:// prefix or, in a "
+                "standalone run, a local directory. Set it with --atif-uri."
+            )
+        parsed = parse_atif_uri(self.atif_uri)
+        if self.quality_analysis_mode != "session_review":
+            raise ValueError(
+                f"{source} requires quality_analysis_mode 'session_review', got "
+                f"{self.quality_analysis_mode!r}: eval_service scores "
+                "evaluation cases, which ATIF trajectories are not converted "
+                "to. Set --quality-analysis-mode session_review."
+            )
+        if self.insights_verification_enabled:
+            raise ValueError(
+                f"{source} refuses insights_verification_enabled: cluster "
+                "verification reads AgentData turns, not ATIF steps. Turn it "
+                "off with --no-verification."
+            )
+        if isinstance(parsed, LocalPath) and not self.standalone:
+            raise ValueError(
+                f"atif_uri {self.atif_uri!r} is a local directory, which only "
+                "a standalone AQuA on the machine holding it can read. Copy the "
+                "files under a gs:// prefix, or run AQuA standalone."
+            )
+
     def __post_init__(self) -> None:
         """Validate and normalize fields.
 
-        Invalid enum-like values and broken ambient wiring raise; out-of-range
-        non-ambient numbers are clamped and unknown metrics dropped (logged). The
-        dataclass is frozen, so normalized values are written back via
+        Invalid enum-like values, a non-positive review prune watermark,
+        broken ambient wiring and an ``atif_files`` source without what it
+        needs (`_validate_atif_files`) raise; out-of-range non-ambient numbers
+        are clamped and unknown metrics dropped (logged). The dataclass is
+        frozen, so normalized values are written back via
         `object.__setattr__`.
         """
         # Coerce plain dicts back into `Model` for asdict()/JSON round-trips
-        # (`effective_config.load` and the durable-run boundary rebuild Config
-        # via `Config(**dataclasses.asdict(config))`, where nested Models have
-        # been flattened to dicts).
+        # (`effective_config.load` and the durable-investigation boundary rebuild
+        # Config via `Config(**dataclasses.asdict(config))`, where nested Models
+        # have been flattened to dicts).
         for model_field in (
             "base_model",
             "insights_model",
             "verification_model",
+            "review_model",
+            "attachment_model",
         ):
             value = getattr(self, model_field)
             if isinstance(value, dict):
                 object.__setattr__(self, model_field, Model(**value))
+
+        # Deferred import so reviewer modules can import classes and constants
+        # from `config` at top level without a circular import.
+        from ambient_quality_agent.tools.review.agentic_reviewer.agent import (
+            CLAUDE_MODEL_PREFIX,
+        )
+
+        if self.attachment_model.model.startswith(CLAUDE_MODEL_PREFIX):
+            raise ValueError(
+                "attachment_model (AQA_ATTACHMENT_MODEL) must be a Gemini "
+                f"model, got {self.attachment_model.model!r}."
+            )
 
         if (
             self.telemetry_ingestion_source
@@ -417,6 +562,13 @@ class Config:
             raise ValueError(
                 "quality_analysis_mode must be one of "
                 f"{{{allowed}}}, got {self.quality_analysis_mode!r}."
+            )
+
+        if self.data_sampling not in ALLOWED_DATA_SAMPLING:
+            allowed = ", ".join(sorted(ALLOWED_DATA_SAMPLING))
+            raise ValueError(
+                f"data_sampling must be one of {{{allowed}}}, got "
+                f"{self.data_sampling!r}."
             )
 
         object.__setattr__(
@@ -437,6 +589,12 @@ class Config:
                 MAX_DATA_LOOKBACK_WINDOW,
             ),
         )
+        if self.review_prune_watermark_tokens < 1:
+            raise ValueError(
+                "review_prune_watermark_tokens "
+                "(AQA_REVIEW_PRUNE_WATERMARK_TOKENS) must be a positive "
+                f"integer, got {self.review_prune_watermark_tokens}."
+            )
         _require_non_negative(
             "agent_revision_trigger_delay_seconds",
             self.agent_revision_trigger_delay_seconds,
@@ -447,6 +605,8 @@ class Config:
         # back as standalone with the wiring of a deployment.
         if self.standalone:
             self._apply_standalone_overrides()
+        if self.telemetry_ingestion_source == ATIF_FILES_SOURCE:
+            self._validate_atif_files()
         # The delayed update path needs BOTH the Cloud Tasks queue and the caller
         # SA; exactly one set is broken wiring that fails only later, when an
         # update fires.
@@ -518,8 +678,8 @@ class Config:
         """Resolves the key AQuA's own rows for the agent are written under.
 
         Returns:
-            `agent_key`, or `observed_agent_name` when it is empty, as in a
-            run snapshot taken without a key.
+            `agent_key`, or `observed_agent_name` when it is empty, as in an
+            investigation snapshot taken without a key.
         """
         return self.agent_key or self.observed_agent_name
 
@@ -549,7 +709,7 @@ class ObservedAgentConfig:
     """The settings that change when AQuA is pointed at a different agent.
 
     A projection of `Config` rather than a member of it: `Config` is flattened
-    with `dataclasses.asdict` at boundaries that outlive the process (a run's
+    with `dataclasses.asdict` at boundaries that outlive the process (an investigation's
     stored `effective_config`, the `/config` route), so nesting would change
     the shape of rows already written. Names, types and defaults mirror
     `Config`; `tests/test_observed_agent_config.py` pins that, and pins the two
@@ -585,6 +745,13 @@ class ObservedAgentConfig:
     telemetry_location: str = DEFAULT_BIGQUERY_LOCATION
     """BigQuery location of `telemetry_dataset`."""
 
+    atif_uri: str = ""
+    """Where ``atif_files`` reads its ATIF trajectory files."""
+
+    atif_glob: str = ""
+    """Glob selecting root trajectory files under `atif_uri`; empty uses the
+    default rule."""
+
     quality_analysis_mode: str = DEFAULT_QUALITY_ANALYSIS_MODE
     """How its sessions are scored."""
 
@@ -605,6 +772,14 @@ class ObservedAgentConfig:
 
     data_evaluation_cap: int = 1000
     """Most records one of its investigations pulls in."""
+
+    data_sampling: str = DEFAULT_DATA_SAMPLING
+    """How its investigations pick their trajectories."""
+
+    investigation_selector_sql: str = ""
+    """The selector its investigations without a selector or focus of their
+    own run with, in place of the random sample; empty means the random
+    sample."""
 
     insights_auto_resolve_days: int = 14
     """Triage policy: resolve one of its insights after this long unseen."""
@@ -641,16 +816,16 @@ def extract_agent_config(config: Config) -> ObservedAgentConfig:
 
 
 def extract_agent_key(state: Any) -> str:
-    """Extracts the key AQuA's rows are written under from a run's flat state.
+    """Extracts the key AQuA's rows are written under from an investigation's flat state.
 
     The workflow runs on `dataclasses.asdict(Config)` rather than on a
     `Config`, so this is `Config.resolve_agent_key` for that shape.
 
     Args:
-        state: Workflow state, or any mapping holding a run's configuration.
+        state: Workflow state, or any mapping holding an investigation's configuration.
 
     Returns:
-        `agent_key`, or `observed_agent_name` for a run snapshot without a key.
+        `agent_key`, or `observed_agent_name` for an investigation snapshot without a key.
     """
     return str(state.get("agent_key") or state.get("observed_agent_name") or "")
 
@@ -658,10 +833,12 @@ def extract_agent_key(state: Any) -> str:
 def is_verification_enabled(setting: bool | None) -> bool:
     """Determines whether the cluster verification pass should run.
 
-    On unless the flag says otherwise, under every analysis mode. The pass is
-    what writes an insight's description and the label a reader acts on, so a
-    sweep that skips it produces insights nobody can triage. The flag stays for
-    a deployment that needs the pass off while something else is investigated.
+    Off unless the flag is explicitly true. The pass puts each cluster's
+    example trajectories (up to `verification.MAX_EVIDENCE_TRAJECTORIES`) into
+    one prompt, and recorded turns are not shortened, so a long session can
+    push the prompt past the model's context window. With the pass off, an
+    insight keeps its clustering label and its occurrences carry no
+    `analyses.verification`.
 
     Resolved on demand rather than into a field of `Config`, because the flag
     can be overridden after the config was read.
@@ -672,17 +849,19 @@ def is_verification_enabled(setting: bool | None) -> bool:
     Returns:
         True if verification should run, False otherwise.
     """
-    return True if setting is None else setting
+    return bool(setting)
 
 
 def is_verification_enforced(setting: bool | None) -> bool:
     """Determines whether a negative verdict withholds the candidate insight.
 
-    Off unless the flag says otherwise. A trace that omits the tool error the
-    defect turns on reads to the judge as no defect, so an enforced pass drops
-    real issues; unenforced it still writes the label and description, and the
-    verdict rides along for a triager. Turn it on where the traces carry full
-    tool errors and a wrong insight costs more than a missed one.
+    Off unless the flag is explicitly true; applies only when
+    `insights_verification_enabled` is true. A trace that omits the tool error
+    the defect turns on reads to the judge as no defect, so an enforced pass
+    drops real issues; unenforced, the pass still writes the label and
+    description, and the verdict is recorded for triage. Turn it on where the
+    traces carry full tool errors and a wrong insight costs more than a missed
+    one.
 
     Resolved on demand rather than into a field of `Config`, because the flag
     can be overridden after the config was read.
@@ -693,7 +872,7 @@ def is_verification_enforced(setting: bool | None) -> bool:
     Returns:
         True if negative verdicts should withhold candidates, False otherwise.
     """
-    return False if setting is None else setting
+    return bool(setting)
 
 
 def _clamp(field_name: str, value: int, maximum: int) -> int:
@@ -731,7 +910,7 @@ def _clamp(field_name: str, value: int, maximum: int) -> int:
 def _log_ignored_setting(name: str, reason: str) -> None:
     """Logs, once per process, that standalone mode ignores a setting.
 
-    A `Config` is rebuilt several times at start-up and once per run, and each
+    A `Config` is rebuilt several times at start-up and once per investigation, and each
     rebuild applies the same correction. Logging it every time would bury it.
 
     Args:
@@ -853,6 +1032,40 @@ def _parse_int(env_var: str, default: int) -> int:
         ) from exc
 
 
+_TRUE_VALUES = frozenset({"true", "1", "yes", "on"})
+_FALSE_VALUES = frozenset({"false", "0", "no", "off"})
+
+
+def _parse_bool(env_var: str, default: bool) -> bool:
+    """Parses a boolean environment variable.
+
+    Case and surrounding whitespace are ignored.
+
+    Args:
+        env_var: Environment variable name.
+        default: Fallback value when unset or blank.
+
+    Returns:
+        True for ``true``, ``1``, ``yes`` or ``on``; False for ``false``,
+        ``0``, ``no`` or ``off``; `default` when unset or blank.
+
+    Raises:
+        RuntimeError: If the value is none of those.
+    """
+    raw = os.environ.get(env_var)
+    if raw is None or not raw.strip():
+        return default
+    value = raw.strip().lower()
+    if value in _TRUE_VALUES:
+        return True
+    if value in _FALSE_VALUES:
+        return False
+    raise RuntimeError(
+        f"{env_var} must be one of true, 1, yes, on, false, 0, no or off, "
+        f"got {raw!r}."
+    )
+
+
 def _resolve_bigquery_location(env_var: str) -> str:
     """Resolves a BigQuery location for ingestion jobs.
 
@@ -945,6 +1158,14 @@ def load() -> Config:
         verification_model=_resolve_model(
             "AQA_VERIFICATION", DEFAULT_VERIFICATION_MODEL
         ),
+        review_model=_resolve_model("AQA_REVIEW", DEFAULT_REVIEW_MODEL),
+        attachment_model=_resolve_model(
+            "AQA_ATTACHMENT", DEFAULT_ATTACHMENT_MODEL
+        ),
+        review_prune_watermark_tokens=_parse_int(
+            "AQA_REVIEW_PRUNE_WATERMARK_TOKENS",
+            DEFAULT_REVIEW_PRUNE_WATERMARK_TOKENS,
+        ),
         insights_match_model=os.environ.get(
             "AQA_INSIGHTS_MATCH_MODEL", DEFAULT_INSIGHTS_MATCH_MODEL
         ),
@@ -966,12 +1187,13 @@ def load() -> Config:
         in ("true", "1"),
         standalone=os.environ.get("AQA_STANDALONE", "").lower()
         in ("true", "1"),
-        pending_run_lease_minutes=_parse_int(
+        pending_investigation_lease_minutes=_parse_int(
             "AQA_PENDING_RUN_LEASE_MINUTES", 0
         ),
         delay_task_queue=os.environ.get("AQA_DELAY_TASK_QUEUE", ""),
         ambient_caller_sa=os.environ.get("AQA_AMBIENT_CALLER_SA", ""),
         ambient_topic=os.environ.get("AQA_AMBIENT_TOPIC", ""),
+        store_trajectory_files=_parse_bool("AQA_STORE_TRAJECTORY_FILES", True),
     )
 
 

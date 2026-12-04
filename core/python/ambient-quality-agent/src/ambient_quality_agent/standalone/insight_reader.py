@@ -44,7 +44,12 @@ from ambient_quality_agent.tools.insights.models import (
     InsightStatus,
     InsightView,
 )
-from ambient_quality_agent.tools.insights.reader import InsightOrder
+from ambient_quality_agent.tools.insights.reader import (
+    InsightOrder,
+    compute_estimated_share,
+    compute_impact,
+    is_share_investigation,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -62,9 +67,11 @@ logger = logging.getLogger(__name__)
 class InMemoryInsightReader:
     """One agent's insights, read out of the in-process `InMemoryStore`."""
 
-    def __init__(self, store: InMemoryStore, *, agent_name: str) -> None:
+    def __init__(
+        self, store: InMemoryStore, *, observed_agent_key: str
+    ) -> None:
         self._store = store
-        self._agent_name = agent_name
+        self._observed_agent_key = observed_agent_key
 
     # --- The list, and the header above it ----------------------------------- #
 
@@ -72,7 +79,7 @@ class InMemoryInsightReader:
         self,
         *,
         statuses: Sequence[InsightStatus] | None = None,
-        run_id: str | None = None,
+        investigation_id: str | None = None,
         limit: int,
         offset: int,
         window_start: str | None = None,
@@ -80,12 +87,13 @@ class InMemoryInsightReader:
         has_root_cause: bool | None = None,
         order_by: InsightOrder = InsightOrder.RECENT,
         day: str | None = None,
+        query: str | None = None,
     ) -> tuple[list[InsightView], int]:
         """Returns a paginated list of insights and the total match count.
 
         Args:
             statuses: Optional sequence of insight statuses to filter by.
-            run_id: Optional investigation run ID to filter occurrences by.
+            investigation_id: Optional investigation ID to filter occurrences by.
             limit: Maximum number of insight views to return.
             offset: Number of matching insights to skip.
             window_start: Optional ISO timestamp lower bound for last sighting.
@@ -93,26 +101,43 @@ class InMemoryInsightReader:
             has_root_cause: Optional boolean filter for whether diagnoses exist.
             order_by: Sorting criterion (recency or conversation impact).
             day: Optional ISO date string (YYYY-MM-DD) for status change date filter.
+            query: Optional text to match against the label or id prefix.
 
         Returns:
             A tuple of (paginated list of InsightView records, total match count).
         """
         matching = self._list_matching_insights(
-            statuses, run_id, window_start, window_end, has_root_cause, day=day
+            statuses,
+            investigation_id,
+            window_start,
+            window_end,
+            has_root_cause,
+            day=day,
+            query=query,
         )
-        views = [self._build_insight_view(insight) for insight in matching]
-        views.sort(key=_ORDER_KEYS[order_by])
+        windows = self._list_share_windows()
+        views = [
+            self._build_insight_view(
+                insight, windows, investigation_id=investigation_id
+            )
+            for insight in matching
+        ]
+        if order_by is InsightOrder.IMPACT:
+            views.sort(key=lambda v: (-v.impact, v.insight_id))
+        else:
+            views.sort(key=_compute_recency_key)
         return views[offset : offset + limit], len(views)
 
     def count_affected_conversations(
         self,
         *,
         statuses: Sequence[InsightStatus] | None = None,
-        run_id: str | None = None,
+        investigation_id: str | None = None,
         window_start: str | None = None,
         window_end: str | None = None,
         has_root_cause: bool | None = None,
         day: str | None = None,
+        query: str | None = None,
     ) -> int:
         """Counts unique conversations across insights matching the given filters.
 
@@ -121,18 +146,25 @@ class InMemoryInsightReader:
 
         Args:
             statuses: Optional sequence of insight statuses to filter by.
-            run_id: Optional investigation run ID to filter occurrences by.
+            investigation_id: Optional investigation ID to filter occurrences by.
             window_start: Optional ISO timestamp lower bound for last sighting.
             window_end: Optional ISO timestamp upper bound for last sighting.
             has_root_cause: Optional boolean filter for whether diagnoses exist.
             day: Optional ISO date string (YYYY-MM-DD) for status change date filter.
+            query: Optional text to match against the label or id prefix.
 
         Returns:
             Number of distinct conversation trajectory IDs across matching insights.
         """
         conversations: set[str] = set()
         for insight in self._list_matching_insights(
-            statuses, run_id, window_start, window_end, has_root_cause, day=day
+            statuses,
+            investigation_id,
+            window_start,
+            window_end,
+            has_root_cause,
+            day=day,
+            query=query,
         ):
             for occurrence in self._list_owned_occurrences(insight.insight_id):
                 conversations.update(occurrence.trajectory_ids)
@@ -161,7 +193,7 @@ class InMemoryInsightReader:
         self,
         *,
         insight_id: str,
-        run_id: str | None = None,
+        investigation_id: str | None = None,
         limit: int,
         offset: int,
     ) -> tuple[InsightView, list[InsightOccurrence], int] | None:
@@ -169,7 +201,7 @@ class InMemoryInsightReader:
 
         Args:
             insight_id: Unique identifier of the insight.
-            run_id: Optional run ID to filter occurrences by.
+            investigation_id: Optional investigation ID to filter occurrences by.
             limit: Maximum number of occurrences to return.
             offset: Number of occurrences to skip.
 
@@ -181,7 +213,10 @@ class InMemoryInsightReader:
         if view is None:
             return None
         occurrences, total = self.list_occurrences(
-            insight_id=insight_id, run_id=run_id, limit=limit, offset=offset
+            insight_id=insight_id,
+            investigation_id=investigation_id,
+            limit=limit,
+            offset=offset,
         )
         return view, occurrences, total
 
@@ -189,7 +224,7 @@ class InMemoryInsightReader:
         self,
         *,
         insight_id: str | None = None,
-        run_id: str | None = None,
+        investigation_id: str | None = None,
         occurrence_id: str | None = None,
         limit: int,
         offset: int,
@@ -198,7 +233,7 @@ class InMemoryInsightReader:
 
         Args:
             insight_id: Optional insight ID to filter occurrences by.
-            run_id: Optional investigation run ID to filter occurrences by.
+            investigation_id: Optional investigation ID to filter occurrences by.
             occurrence_id: Optional occurrence ID to fetch a specific occurrence.
             limit: Maximum number of occurrences to return.
             offset: Number of matching occurrences to skip.
@@ -215,12 +250,15 @@ class InMemoryInsightReader:
             )
         matching = [
             occurrence
-            for occurrence in self._store.occurrences
-            if occurrence.agent_name == self._agent_name
+            for occurrence in self._store.insight_occurrences
+            if occurrence.observed_agent_key == self._observed_agent_key
             # Exclude unconfirmed or rejected candidate occurrences that lack an insight ID.
             and occurrence.insight_id is not None
             and (insight_id is None or occurrence.insight_id == insight_id)
-            and (run_id is None or occurrence.run_id == run_id)
+            and (
+                investigation_id is None
+                or occurrence.investigation_id == investigation_id
+            )
             and (
                 occurrence_id is None
                 or occurrence.occurrence_id == occurrence_id
@@ -267,30 +305,32 @@ class InMemoryInsightReader:
     # --- Shared rules ---------------------------------------------------------- #
 
     def _is_mine(self, insight: Insight) -> bool:
-        return insight.agent_name == self._agent_name
+        return insight.observed_agent_key == self._observed_agent_key
 
     def _list_matching_insights(
         self,
         statuses: Sequence[InsightStatus] | None,
-        run_id: str | None,
+        investigation_id: str | None,
         window_start: str | None,
         window_end: str | None,
         has_root_cause: bool | None,
         *,
         day: str | None = None,
+        query: str | None = None,
     ) -> list[Insight]:
-        """Filters insights by lifecycle status, run, sighting window, and diagnoses.
+        """Filters insights by lifecycle status, investigation, sighting window, and diagnoses.
 
         Dismissed and merged insights are excluded so user actions immediately
         remove rows from listing views.
 
         Args:
             statuses: Optional sequence of insight statuses to filter by.
-            run_id: Optional run ID to filter occurrences by.
+            investigation_id: Optional investigation ID to filter occurrences by.
             window_start: Optional ISO timestamp lower bound for last sighting.
             window_end: Optional ISO timestamp upper bound for last sighting.
             has_root_cause: Optional boolean filter for diagnosis presence.
             day: Optional ISO date string (YYYY-MM-DD) for status change date filter.
+            query: Optional text to match against the label or id prefix.
 
         Returns:
             List of matching `Insight` records.
@@ -299,6 +339,7 @@ class InMemoryInsightReader:
         end = _parse_instant(window_end)
         changed_on = dt.date.fromisoformat(day) if day else None
         wanted = set(statuses) if statuses else None
+        needle = query.lower() if query else None
         kept = []
         for insight in self._store.insights.values():
             if not self._is_mine(insight):
@@ -318,8 +359,8 @@ class InMemoryInsightReader:
                 continue
             if end is not None and insight.updated_at > end:
                 continue
-            if run_id is not None and not any(
-                o.run_id == run_id
+            if investigation_id is not None and not any(
+                o.investigation_id == investigation_id
                 for o in self._list_owned_occurrences(insight.insight_id)
             ):
                 continue
@@ -327,6 +368,8 @@ class InMemoryInsightReader:
                 bool(self.list_root_causes(insight.insight_id))
                 != has_root_cause
             ):
+                continue
+            if needle is not None and not _matches_query(insight, needle):
                 continue
             kept.append(insight)
         return kept
@@ -346,32 +389,100 @@ class InMemoryInsightReader:
         """
         return [
             occurrence
-            for occurrence in self._store.occurrences
-            if occurrence.agent_name == self._agent_name
+            for occurrence in self._store.insight_occurrences
+            if occurrence.observed_agent_key == self._observed_agent_key
             and occurrence.insight_id == insight_id
         ]
 
-    def _build_insight_view(self, insight: Insight) -> InsightView:
+    def _list_share_windows(self) -> dict[str, tuple[dt.datetime, int]]:
+        """Lists the investigations an insight's share is estimated from.
+
+        Returns:
+            For each of this agent's investigations `is_share_investigation`
+            accepts, its window end and `trajectories_scanned`, keyed by id.
+        """
+        windows: dict[str, tuple[dt.datetime, int]] = {}
+        for investigation in self._store.investigations.values():
+            if (
+                investigation.observed_agent_key != self._observed_agent_key
+                or not is_share_investigation(investigation)
+            ):
+                continue
+            end = _parse_instant(investigation.window_end)
+            if end is not None:
+                windows[investigation.investigation_id] = (
+                    end,
+                    investigation.counters.trajectories_scanned,
+                )
+        return windows
+
+    def _build_insight_view(
+        self,
+        insight: Insight,
+        windows: dict[str, tuple[dt.datetime, int]] | None = None,
+        *,
+        investigation_id: str | None = None,
+    ) -> InsightView:
         """Assembles an `InsightView` with aggregated stats for an insight.
 
         Args:
             insight: Base insight record.
+            windows: The investigations its share is estimated from, as
+                `_list_share_windows` returns them; read from the store when
+                None.
+            investigation_id: When set, the share is that investigation's.
 
         Returns:
-            `InsightView` combining insight attributes with occurrence and trace counts.
+            `InsightView` combining insight attributes with occurrence and
+            trajectory counts and the estimates for all traffic.
         """
         owned = self._list_owned_occurrences(insight.insight_id)
         newest = max(
             owned, key=lambda o: (o.created_at, o.occurrence_id), default=None
         )
+        history = self.list_root_causes(insight.insight_id, history=True)
+        context_ids = list(
+            dict.fromkeys(r.context_id for r in history if r.context_id)
+        )
+        estimates = [
+            o.estimated_trajectory_count
+            for o in owned
+            if o.estimated_trajectory_count is not None
+        ]
         return InsightView(
             **insight.model_dump(),
             occurrence_count=len(owned),
-            trace_count=sum(o.trace_count for o in owned),
-            last_run_id=newest.run_id if newest else None,
-            last_run_at=newest.created_at if newest else None,
-            has_root_cause=bool(self.list_root_causes(insight.insight_id)),
+            trajectory_count=sum(o.trajectory_count for o in owned),
+            estimated_trajectory_count=sum(estimates) if estimates else None,
+            impact=compute_impact(owned),
+            estimated_share=compute_estimated_share(
+                owned,
+                self._list_share_windows() if windows is None else windows,
+                investigation_id=investigation_id,
+            ),
+            last_investigation_id=newest.investigation_id if newest else None,
+            last_investigation_at=newest.created_at if newest else None,
+            has_root_cause=bool(history),
+            root_cause_context_ids=context_ids,
         )
+
+
+def _matches_query(insight: Insight, needle: str) -> bool:
+    """Returns whether the insight's label contains the text or its id starts with it.
+
+    The same test `BigQueryInsightReader._build_insight_filters` applies in SQL.
+
+    Args:
+        insight: The insight to test.
+        needle: The text to look for, already lowercased.
+
+    Returns:
+        True if the label contains `needle` or the id starts with it.
+    """
+    return (
+        needle in insight.label.lower()
+        or insight.insight_id.lower().startswith(needle)
+    )
 
 
 def _has_changed_on(
@@ -414,24 +525,6 @@ def _compute_recency_key(view: InsightView) -> tuple[object, ...]:
         Tuple representing the sort key.
     """
     return (-view.updated_at.timestamp(), view.insight_id)
-
-
-def _compute_impact_key(view: InsightView) -> tuple[object, ...]:
-    """Sort key for ordering insights by conversation count descending.
-
-    Args:
-        view: Insight view to compute the sort key for.
-
-    Returns:
-        Tuple representing the sort key.
-    """
-    return (-view.trace_count, view.insight_id)
-
-
-_ORDER_KEYS = {
-    InsightOrder.RECENT: _compute_recency_key,
-    InsightOrder.IMPACT: _compute_impact_key,
-}
 
 
 def _parse_instant(stamp: str | None) -> dt.datetime | None:
