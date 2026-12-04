@@ -85,6 +85,7 @@ _EVENT_AGENT_RESPONSE = "AGENT_RESPONSE"
 _EVENT_TOOL_STARTING = "TOOL_STARTING"
 _EVENT_TOOL_COMPLETED = "TOOL_COMPLETED"
 _EVENT_TOOL_ERROR = "TOOL_ERROR"
+_EVENT_TOOL_PAUSED = "TOOL_PAUSED"
 _EVENT_LLM_ERROR = "LLM_ERROR"
 _EVENT_AGENT_ERROR = "AGENT_ERROR"
 _EVENT_INVOCATION_ERROR = "INVOCATION_ERROR"
@@ -116,6 +117,13 @@ _FORMATTED_OTHER_PART = re.compile(
 # Anchored header patterns for scanning multi-part `_format_content` strings
 # left to right. None can scan past the next `" | "` separator, keeping total
 # header checks O(n) amortized across the response.
+_TEXT_SEGMENT_PREFIX = "text: '"
+_TEXT_SEGMENT_PREFIX_LEN = len(_TEXT_SEGMENT_PREFIX)
+_SEGMENT_SEPARATOR = " | "
+_SEGMENT_SEPARATOR_LEN = len(_SEGMENT_SEPARATOR)
+# Opening `text: '`, at least one character of text, and closing `'`.
+_MIN_CLOSED_TEXT_SEGMENT_LEN = _TEXT_SEGMENT_PREFIX_LEN + 2
+_OTHER_SEGMENT = "other"
 _TOOL_NAME_PART_RE = re.compile(r"(?:call|resp): [^\s|']+(?: \| |\Z)")
 _EXEC_CODE_PART_RE = re.compile(r"Executable code \([^\s|()]{1,64}\): ")
 _CODE_RESULT_PART_RE = re.compile(r"Code execution result \([^\s|()]{1,64}\): ")
@@ -165,7 +173,7 @@ _LLM_STEP_BOUNDARY_EVENTS = frozenset(
         _EVENT_LLM_REQUEST,
         _EVENT_LLM_RESPONSE,
         _EVENT_TOOL_STARTING,
-        "TOOL_PAUSED",
+        _EVENT_TOOL_PAUSED,
         _EVENT_TOOL_COMPLETED,
         _EVENT_A2A_INTERACTION,
         *_HITL_REQUEST_EVENTS,
@@ -465,6 +473,20 @@ def _build_measures_sql(id_column: str, table_ref: str) -> str:
 """  # noqa: S608 - trusted identifiers and fixed SQL; values are parameterized
 
 
+# Text-only, call-only, and single-part partial SSE rows carry no paired
+# tool-call narration, so skip them before `ARRAY_AGG`.
+_LLM_RESPONSE_FILTER_SQL = r"""(
+    e.event_type != 'LLM_RESPONSE'
+    OR (
+      STRPOS(JSON_VALUE(e.content, '$.response'), "text: '") > 0
+      AND REGEXP_CONTAINS(
+        JSON_VALUE(e.content, '$.response'),
+        r'(?:^| \| )call: '
+      )
+    )
+  )"""
+
+
 def _build_multi_turn_sql(target_ctes: str, table_ref: str) -> str:
     """Build the session-level ingestion query over the sampled sessions.
 
@@ -529,16 +551,7 @@ WHERE {_JOIN_BACK_WINDOW}
     'HITL_INPUT_REQUEST_COMPLETED',
     'A2A_INTERACTION'
 )
-  AND (
-    e.event_type != 'LLM_RESPONSE'
-    OR (
-      STRPOS(JSON_VALUE(e.content, '$.response'), "text: '") > 0
-      AND REGEXP_CONTAINS(
-        JSON_VALUE(e.content, '$.response'),
-        r'(?:^| \\| )call: '
-      )
-    )
-  )
+  AND {_LLM_RESPONSE_FILTER_SQL}
 GROUP BY e.session_id
 """  # noqa: S608 - may embed agent selector SQL, gated by precheck_selector's table guard and dry-run allowlist
 
@@ -609,16 +622,7 @@ WHERE {_JOIN_BACK_WINDOW}
     'HITL_INPUT_REQUEST_COMPLETED',
     'A2A_INTERACTION'
 )
-  AND (
-    e.event_type != 'LLM_RESPONSE'
-    OR (
-      STRPOS(JSON_VALUE(e.content, '$.response'), "text: '") > 0
-      AND REGEXP_CONTAINS(
-        JSON_VALUE(e.content, '$.response'),
-        r'(?:^| \\| )call: '
-      )
-    )
-  )
+  AND {_LLM_RESPONSE_FILTER_SQL}
 GROUP BY e.invocation_id
 """  # noqa: S608 - trusted identifiers and fixed SQL; values are parameterized
 
@@ -726,7 +730,7 @@ class BigQueryFetcher(BigQueryJobFetcher):
             has `AgentConfig.tools` set to None.
         """
         events = _drop_propagated_errors(row.get("events") or [])
-        events = _list_conversational_llm_responses(
+        events = _filter_conversational_llm_responses(
             events, is_multi_turn=metric_type is MetricType.MULTI_TURN
         )
         instructions = _collect_agent_instructions(events)
@@ -1197,7 +1201,7 @@ def _is_formatted_part_start(value: str, index: int) -> bool:
     Returns:
         True if ``value[index:]`` starts a ``_format_content`` segment header.
     """
-    if value.startswith("text: '", index):
+    if value.startswith(_TEXT_SEGMENT_PREFIX, index):
         return True
     if value.startswith(("call: ", "resp: "), index):
         return _TOOL_NAME_PART_RE.match(value, index) is not None
@@ -1205,9 +1209,9 @@ def _is_formatted_part_start(value: str, index: int) -> bool:
         return _EXEC_CODE_PART_RE.match(value, index) is not None
     if value.startswith("Code execution result (", index):
         return _CODE_RESULT_PART_RE.match(value, index) is not None
-    if value.startswith("other", index):
-        end = index + 5
-        return end == len(value) or value.startswith(" | ", end)
+    if value.startswith(_OTHER_SEGMENT, index):
+        end = index + len(_OTHER_SEGMENT)
+        return end == len(value) or value.startswith(_SEGMENT_SEPARATOR, end)
     return False
 
 
@@ -1239,25 +1243,27 @@ def _extract_tool_call_response_text(value: Any) -> str | None:
     texts: list[str] = []
     has_call = False
     seg_start = 0
-    in_text = value.startswith("text: '", 0)
-    is_atomic = value.startswith(("call: ", "resp: ", "other"), 0)
-    cursor = 7 if in_text else 0
+    in_text = value.startswith(_TEXT_SEGMENT_PREFIX, 0)
+    is_atomic = value.startswith(("call: ", "resp: ", _OTHER_SEGMENT), 0)
+    cursor = _TEXT_SEGMENT_PREFIX_LEN if in_text else 0
 
     while True:
-        sep = value.find(" | ", cursor)
+        sep = value.find(_SEGMENT_SEPARATOR, cursor)
         if sep == -1:
             seg = value[seg_start:]
             if in_text:
-                if len(seg) < 9 or not seg.endswith("'"):
+                if len(seg) < _MIN_CLOSED_TEXT_SEGMENT_LEN or not seg.endswith(
+                    "'"
+                ):
                     return None
-                texts.append(seg[7:-1])
+                texts.append(seg[_TEXT_SEGMENT_PREFIX_LEN:-1])
             elif seg.startswith("call: "):
                 if _TOOL_NAME_PART_RE.fullmatch(seg) is None:
                     return None
                 has_call = True
             break
 
-        next_start = sep + 3
+        next_start = sep + _SEGMENT_SEPARATOR_LEN
         if is_atomic:
             # Atomic segments (`call: <name>`, `resp: <name>`, `other`) cannot
             # contain `" | "`, so the next offset must begin a valid part.
@@ -1269,21 +1275,23 @@ def _extract_tool_call_response_text(value: Any) -> str | None:
             # A non-empty `text: '...'` segment closes only where `'` precedes
             # `" | "` and the next offset begins another formatted part.
             if (
-                sep < seg_start + 9
+                sep < seg_start + _MIN_CLOSED_TEXT_SEGMENT_LEN
                 or value[sep - 1] != "'"
                 or not _is_formatted_part_start(value, next_start)
             ):
                 cursor = next_start
                 continue
-            texts.append(value[seg_start + 7 : sep - 1])
+            texts.append(value[seg_start + _TEXT_SEGMENT_PREFIX_LEN : sep - 1])
         elif not _is_formatted_part_start(value, next_start):
             cursor = next_start
             continue
 
         seg_start = next_start
-        in_text = value.startswith("text: '", seg_start)
-        is_atomic = value.startswith(("call: ", "resp: ", "other"), seg_start)
-        cursor = seg_start + (7 if in_text else 0)
+        in_text = value.startswith(_TEXT_SEGMENT_PREFIX, seg_start)
+        is_atomic = value.startswith(
+            ("call: ", "resp: ", _OTHER_SEGMENT), seg_start
+        )
+        cursor = seg_start + (_TEXT_SEGMENT_PREFIX_LEN if in_text else 0)
 
     if not has_call or not texts:
         return None
@@ -1324,7 +1332,7 @@ def _is_terminal_llm_response(event: Mapping[str, Any]) -> bool | None:
     return None
 
 
-def _list_conversational_llm_responses(
+def _filter_conversational_llm_responses(
     events: list[Mapping[str, Any]], *, is_multi_turn: bool
 ) -> list[Mapping[str, Any]]:
     """Keep only terminal ``LLM_RESPONSE`` rows that narrate a tool call.

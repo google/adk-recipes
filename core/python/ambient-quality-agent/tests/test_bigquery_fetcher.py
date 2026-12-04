@@ -2851,6 +2851,35 @@ def test_map_page_logs_the_trajectory_file_counts_of_a_page_with_files(
 # --- model text sent alongside a tool call -----------------------------------
 
 
+def _build_scoped_event(
+    invocation_id: str | None,
+    event_type: str,
+    agent: str,
+    **fields: Any,
+) -> dict[str, Any]:
+    """Build an event row with ``invocation_id`` included only when set.
+
+    Args:
+        invocation_id: Invocation identifier for multi-turn rows, or None to
+            omit the key as the single-turn query does.
+        event_type: Analytics ``event_type`` value.
+        agent: Agent name on the row.
+        **fields: Additional projected columns such as ``content``,
+            ``system_prompt``, or ``tools``.
+
+    Returns:
+        Event dictionary matching the scope's query projection.
+    """
+    event: dict[str, Any] = {
+        "event_type": event_type,
+        "agent": agent,
+        **fields,
+    }
+    if invocation_id is not None:
+        event["invocation_id"] = invocation_id
+    return event
+
+
 def _build_llm_response_event(
     invocation_id: str | None,
     agent: str,
@@ -2872,18 +2901,18 @@ def _build_llm_response_event(
     Returns:
         Event dictionary shaped like a projected ``LLM_RESPONSE`` row.
     """
-    event: dict[str, Any] = {
-        "event_type": "LLM_RESPONSE",
-        "agent": agent,
-        "content": {"response": response},
-    }
-    if invocation_id is not None:
-        event["invocation_id"] = invocation_id
+    extra: dict[str, Any] = {}
     if is_final_response is not None:
-        event["is_final_response"] = is_final_response
+        extra["is_final_response"] = is_final_response
     if attributes is not None:
-        event["attributes"] = attributes
-    return event
+        extra["attributes"] = attributes
+    return _build_scoped_event(
+        invocation_id,
+        "LLM_RESPONSE",
+        agent,
+        content={"response": response},
+        **extra,
+    )
 
 
 @pytest.mark.parametrize(
@@ -2933,20 +2962,20 @@ def test_text_sent_with_a_tool_call_reaches_the_case_before_the_call(
     fetcher = _make_fetcher(mock.MagicMock())
     inv_id = "inv-1" if metric_type is MetricType.MULTI_TURN else None
     events: list[dict[str, Any]] = [
-        {
-            **({"invocation_id": inv_id} if inv_id is not None else {}),
-            "event_type": "USER_MESSAGE_RECEIVED",
-            "agent": "assistant",
-            "content": {"text_summary": "Rename my project to Apollo"},
-        },
-        {
-            **({"invocation_id": inv_id} if inv_id is not None else {}),
-            "event_type": "LLM_REQUEST",
-            "agent": "assistant",
-            "content": None,
-            "system_prompt": "Always tell the user before mutating state.",
-            "tools": ["rename_project"],
-        },
+        _build_scoped_event(
+            inv_id,
+            "USER_MESSAGE_RECEIVED",
+            "assistant",
+            content={"text_summary": "Rename my project to Apollo"},
+        ),
+        _build_scoped_event(
+            inv_id,
+            "LLM_REQUEST",
+            "assistant",
+            content=None,
+            system_prompt="Always tell the user before mutating state.",
+            tools=["rename_project"],
+        ),
         _build_llm_response_event(
             inv_id,
             "assistant",
@@ -2954,41 +2983,41 @@ def test_text_sent_with_a_tool_call_reaches_the_case_before_the_call(
             " | call: rename_project",
             is_final_response=True,
         ),
-        {
-            **({"invocation_id": inv_id} if inv_id is not None else {}),
-            "event_type": "TOOL_STARTING",
-            "agent": "assistant",
-            "content": {
+        _build_scoped_event(
+            inv_id,
+            "TOOL_STARTING",
+            "assistant",
+            content={
                 "tool": "rename_project",
                 "args": {"new_name": "Apollo"},
             },
-        },
-        {
-            **({"invocation_id": inv_id} if inv_id is not None else {}),
-            "event_type": "TOOL_COMPLETED",
-            "agent": "assistant",
-            "content": {
+        ),
+        _build_scoped_event(
+            inv_id,
+            "TOOL_COMPLETED",
+            "assistant",
+            content={
                 "tool": "rename_project",
                 "result": {"status": "renamed"},
             },
-        },
-        {
-            **({"invocation_id": inv_id} if inv_id is not None else {}),
-            "event_type": "LLM_REQUEST",
-            "agent": "assistant",
-            "content": None,
-            "system_prompt": "Always tell the user before mutating state.",
-            "tools": ["rename_project"],
-        },
+        ),
+        _build_scoped_event(
+            inv_id,
+            "LLM_REQUEST",
+            "assistant",
+            content=None,
+            system_prompt="Always tell the user before mutating state.",
+            tools=["rename_project"],
+        ),
         _build_llm_response_event(
             inv_id, "assistant", "text: 'Done.'", is_final_response=True
         ),
-        {
-            **({"invocation_id": inv_id} if inv_id is not None else {}),
-            "event_type": "AGENT_RESPONSE",
-            "agent": "assistant",
-            "content": {"response": "text: 'Done.'"},
-        },
+        _build_scoped_event(
+            inv_id,
+            "AGENT_RESPONSE",
+            "assistant",
+            content={"response": "text: 'Done.'"},
+        ),
     ]
     row = (
         {"session_id": "sess-1", "events": events}
@@ -3168,12 +3197,12 @@ def test_streamed_partial_llm_responses_do_not_duplicate_the_text(
 
     # 1. SSE partial chunk + terminal response (via projected bool).
     sse_events = [
-        {
-            **({"invocation_id": inv_id} if inv_id is not None else {}),
-            "event_type": "USER_MESSAGE_RECEIVED",
-            "agent": "assistant",
-            "content": {"text_summary": "Rename it"},
-        },
+        _build_scoped_event(
+            inv_id,
+            "USER_MESSAGE_RECEIVED",
+            "assistant",
+            content={"text_summary": "Rename it"},
+        ),
         _build_llm_response_event(
             inv_id,
             "assistant",
@@ -3186,12 +3215,12 @@ def test_streamed_partial_llm_responses_do_not_duplicate_the_text(
             "text: 'I am about to rename it.' | call: rename_project",
             is_final_response=True,
         ),
-        {
-            **({"invocation_id": inv_id} if inv_id is not None else {}),
-            "event_type": "TOOL_STARTING",
-            "agent": "assistant",
-            "content": {"tool": "rename_project", "args": {}},
-        },
+        _build_scoped_event(
+            inv_id,
+            "TOOL_STARTING",
+            "assistant",
+            content={"tool": "rename_project", "args": {}},
+        ),
     ]
     sse_row = (
         {"session_id": "sess-sse", "events": sse_events}
@@ -3208,12 +3237,12 @@ def test_streamed_partial_llm_responses_do_not_duplicate_the_text(
     # 2. Raw attributes fallback (partial attributes without finish_reason or
     # cache_type vs terminal attributes with cache_type).
     attr_events = [
-        {
-            **({"invocation_id": inv_id} if inv_id is not None else {}),
-            "event_type": "USER_MESSAGE_RECEIVED",
-            "agent": "assistant",
-            "content": {"text_summary": "Rename it"},
-        },
+        _build_scoped_event(
+            inv_id,
+            "USER_MESSAGE_RECEIVED",
+            "assistant",
+            content={"text_summary": "Rename it"},
+        ),
         _build_llm_response_event(
             inv_id,
             "assistant",
@@ -3243,12 +3272,12 @@ def test_streamed_partial_llm_responses_do_not_duplicate_the_text(
     # rows (is_final_response omitted) still emit their narration.
     for flag in (False, None):
         fallback_events = [
-            {
-                **({"invocation_id": inv_id} if inv_id is not None else {}),
-                "event_type": "USER_MESSAGE_RECEIVED",
-                "agent": "assistant",
-                "content": {"text_summary": "Rename it"},
-            },
+            _build_scoped_event(
+                inv_id,
+                "USER_MESSAGE_RECEIVED",
+                "assistant",
+                content={"text_summary": "Rename it"},
+            ),
             _build_llm_response_event(
                 inv_id,
                 "assistant",
