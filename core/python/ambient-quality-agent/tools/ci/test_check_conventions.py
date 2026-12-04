@@ -489,3 +489,107 @@ def test_repository_dockerfiles_pin_patch_and_digest(
         "ui/Dockerfile",
     }
     assert cc.check_dockerfile_image_pins(dockerfiles) is True
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("pip install -r requirements.txt\n", [1]),
+        ("pip3 install requests\n", [1]),
+        ("python3 -m pip download -r requirements.txt\n", [1]),
+        (".venv/bin/pip --no-cache-dir install foo\n", [1]),
+        ("pip install --require-hashes -r requirements.txt\n", []),
+        ("pip install '--require-hashes' -r requirements.txt\n", []),
+        (
+            "RUN pip install \\  \n"
+            "    --no-cache-dir \\\n"
+            "\n"
+            "    --require-hashes \\\n"
+            "    -r /tmp/requirements.txt\n",
+            [],
+        ),
+        (
+            "RUN pip install --require-hashes -r a.txt \\\n && pip install b\n",
+            [2],
+        ),
+        ("pip install foo  # --require-hashes\n", [1]),
+        ("pip install foo | grep --require-hashes\n", [1]),
+        ("pip install foo & echo --require-hashes\n", [1]),
+        ("echo done # pip install later\n", []),
+        (
+            "        run: 'uv pip install --no-deps --no-index dist/*.whl'\n",
+            [],
+        ),
+        ("/usr/bin/uv --quiet pip install --no-index dist/*.whl\n", []),
+        ("uv pip install requests\n", [1]),
+        ("pip install --no-index dist/*.whl\n", [1]),
+        ("# pip install -r requirements.txt\n", []),
+        ("pip install --require-hashes-not -r requirements.txt\n", [1]),
+    ],
+)
+def test_list_unhashed_pip_installs(text: str, expected: list[int]) -> None:
+    assert cc.list_unhashed_pip_installs(text) == expected
+
+
+def test_list_tracked_build_scripts_filters_tracked_paths(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    candidates = [
+        tmp_path / "Dockerfile",
+        tmp_path / "custom.Dockerfile",
+        tmp_path / "Makefile",
+        tmp_path / "rules.mk",
+        tmp_path / "scripts" / "run.sh",
+        tmp_path / ".github" / "workflows" / "ci.yml",
+        tmp_path / ".github" / "cloudbuild" / "smoke.yaml",
+        tmp_path / "README.md",
+        tmp_path / "app.py",
+    ]
+    for path in candidates:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("", encoding="utf-8")
+
+    monkeypatch.chdir(tmp_path)
+    rel_paths = [p.relative_to(tmp_path) for p in candidates]
+    monkeypatch.setattr(cc, "list_git_tracked_paths", lambda: rel_paths)
+
+    selected = {p.as_posix() for p in cc.list_tracked_build_scripts()}
+    assert selected == {
+        "Dockerfile",
+        "custom.Dockerfile",
+        "Makefile",
+        "rules.mk",
+        "scripts/run.sh",
+        ".github/workflows/ci.yml",
+        ".github/cloudbuild/smoke.yaml",
+    }
+
+
+def test_check_pip_installs_require_hashes_reports_path_and_line(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    clean = tmp_path / "clean.sh"
+    clean.write_text("pip install --require-hashes -r requirements.txt\n")
+    assert cc.check_pip_installs_require_hashes([clean]) is True
+    assert "require hashes" in capsys.readouterr().out
+
+    dirty = tmp_path / "dirty.sh"
+    dirty.write_text("#!/bin/bash\npip install -r requirements.txt\n")
+    assert cc.check_pip_installs_require_hashes([dirty]) is False
+    err = capsys.readouterr().err
+    assert f"{dirty}:2:" in err
+    assert "--require-hashes" in err
+
+
+def test_repository_pip_installs_require_hashes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(_REPO_ROOT)
+    scripts = cc.list_tracked_build_scripts()
+    assert {p.as_posix() for p in scripts} >= {
+        "Dockerfile",
+        "ui/Dockerfile",
+        "Makefile",
+        "tools/local_ui.sh",
+    }
+    assert cc.check_pip_installs_require_hashes(scripts) is True

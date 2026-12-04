@@ -347,3 +347,59 @@ def test_dot_segments_are_object_names_like_any_other(
         "a/1/files/.eslintrc.json",
         "a/1/files/.github/ci.yml",
     ]
+
+
+def test_gcs_store_copy_from_gcs_rewrites_across_buckets_and_deduplicates() -> (
+    None
+):
+    from google.api_core import exceptions as api_exceptions
+
+    client = FakeGcsClient({("producer-bucket", "runs/shot.png"): b"png-bytes"})
+    client.rewrite_steps[("producer-bucket", "runs/shot.png")] = 3
+    store = GcsObjectStore(BUCKET, client_factory=lambda: client)
+
+    copied = store.copy_from_gcs(
+        "aqa-trajectory-files/agent/2026-06-01/abc",
+        "producer-bucket",
+        "runs/shot.png",
+        source_generation=1,
+        overwrite=False,
+    )
+
+    assert copied is True
+    assert len(client.rewrites) == 3
+    assert [r[2]["token"] for r in client.rewrites] == [None, "1", "2"]
+    assert client.uploads == []
+    assert store.read_bytes("aqa-trajectory-files/agent/2026-06-01/abc") == (
+        b"png-bytes"
+    )
+
+    # A second create-if-absent copy skips rewrite altogether.
+    client.rewrites.clear()
+    copied_again = store.copy_from_gcs(
+        "aqa-trajectory-files/agent/2026-06-01/abc",
+        "producer-bucket",
+        "runs/shot.png",
+        source_generation=1,
+        overwrite=False,
+    )
+    assert copied_again is False
+    assert client.rewrites == []
+
+    # A stale source generation raises PreconditionFailed instead of copying.
+    with pytest.raises(api_exceptions.PreconditionFailed):
+        store.copy_from_gcs(
+            "aqa-trajectory-files/agent/2026-06-01/def",
+            "producer-bucket",
+            "runs/shot.png",
+            source_generation=999,
+            overwrite=False,
+        )
+    assert store.read_bytes("aqa-trajectory-files/agent/2026-06-01/def") is None
+
+
+def test_gcs_store_copy_from_gcs_refuses_unconfigured_bucket() -> None:
+    store = GcsObjectStore("", client_factory=FakeGcsClient)
+
+    with pytest.raises(StorageNotConfiguredError):
+        store.copy_from_gcs("dest", "src-bucket", "src-obj")

@@ -32,7 +32,9 @@ from typing import Any
 
 import pytest
 from ambient_quality_agent.tools.agent_revision import AgentRevision
-from ambient_quality_agent.tools.review.agentic_reviewer import trajectory_json
+from ambient_quality_agent.tools.review.agentic_reviewer import (
+    agentdata,
+)
 from ambient_quality_agent.tools.review.agentic_reviewer.tools import (
     _jq_worker,
     jq,
@@ -77,7 +79,7 @@ def _build_query_tool(instruction: str = PAGED_INSTRUCTION) -> jq.JqQueryTool:
     """
     revisions = [AgentRevision(agent_id=WORKER, instruction=instruction)]
     return jq.JqQueryTool(
-        trajectory_json.build_trajectory_json(_build_case(), revisions)
+        agentdata.build_trajectory_json(_build_case(), revisions)
     )
 
 

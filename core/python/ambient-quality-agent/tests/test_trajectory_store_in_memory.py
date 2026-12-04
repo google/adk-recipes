@@ -193,7 +193,7 @@ def test_cleanup_never_touches_the_conversations(
 
     store.delete_investigation_trajectories("run-1")
 
-    assert set(backing.trajectory_bundles) == {"chat-1"}
+    assert set(backing.trajectory_bundles) == {(_AGENT, "chat-1")}
 
 
 # --- which copy of a conversation survives ------------------------------------- #
@@ -208,7 +208,7 @@ def test_a_conversation_is_stored_once(
         [_build_bundle("chat-1", created_at=_NOW + dt.timedelta(days=4))]
     )
 
-    assert list(backing.trajectory_bundles) == ["chat-1"]
+    assert list(backing.trajectory_bundles) == [(_AGENT, "chat-1")]
 
 
 def test_a_later_whole_copy_repairs_an_earlier_partial_one(
@@ -227,7 +227,7 @@ def test_a_later_whole_copy_repairs_an_earlier_partial_one(
         ]
     )
 
-    kept = backing.trajectory_bundles["chat-1"].manifest
+    kept = backing.trajectory_bundles[_AGENT, "chat-1"].manifest
     assert kept.status is TrajectoryStatus.INGESTED
     assert kept.created_at == friday
 
@@ -253,7 +253,7 @@ def test_a_later_partial_copy_cannot_downgrade_a_whole_one(
         ]
     )
 
-    kept = backing.trajectory_bundles["chat-1"].manifest
+    kept = backing.trajectory_bundles[_AGENT, "chat-1"].manifest
     assert kept.status is TrajectoryStatus.INGESTED
     assert kept.created_at == _NOW
 
@@ -268,7 +268,9 @@ def test_two_copies_of_a_kind_keep_the_earlier(
 
     store.record_trajectory_bundles([_build_bundle("chat-1", created_at=_NOW)])
 
-    assert backing.trajectory_bundles["chat-1"].manifest.created_at == _NOW
+    assert (
+        backing.trajectory_bundles[_AGENT, "chat-1"].manifest.created_at == _NOW
+    )
 
 
 def test_a_truncated_copy_does_not_outrank_a_whole_one(
@@ -290,7 +292,7 @@ def test_a_truncated_copy_does_not_outrank_a_whole_one(
     )
 
     assert (
-        backing.trajectory_bundles["chat-1"].manifest.status
+        backing.trajectory_bundles[_AGENT, "chat-1"].manifest.status
         is TrajectoryStatus.INGESTED
     )
 
@@ -312,7 +314,7 @@ def test_the_chosen_copy_brings_its_own_turns(
         [_build_bundle("chat-1", created_at=friday, turns=3)]
     )
 
-    bundle = backing.trajectory_bundles["chat-1"]
+    bundle = backing.trajectory_bundles[_AGENT, "chat-1"]
     assert bundle.manifest.step_count == 3
     assert [turn.step_index for turn in bundle.steps] == [0, 1, 2]
     assert {turn.created_at for turn in bundle.steps} == {friday}
@@ -370,6 +372,6 @@ def test_concurrent_archiving_of_one_conversation_keeps_the_better_copy(
     for thread in threads:
         thread.join(timeout=5)
 
-    kept = backing.trajectory_bundles["chat-1"].manifest
+    kept = backing.trajectory_bundles[_AGENT, "chat-1"].manifest
     assert kept.status is TrajectoryStatus.INGESTED
     assert kept.created_at == _NOW + dt.timedelta(minutes=3)
