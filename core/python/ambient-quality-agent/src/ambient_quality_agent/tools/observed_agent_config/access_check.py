@@ -38,11 +38,25 @@ the table, the filter and the columns are the ones ingestion uses:
 5. `log_view`: for `cloud_ops`, read an entry through the log view the fetcher
    reads message content from.
 
+An ``atif_files`` source has no table. Its reads go through the
+`TrajectorySource` an investigation would build, in place of the five above:
+
+1. `prefix`: list the prefix (`atif_uri`), at most `MAX_LISTED_OBJECTS`
+   objects, and count the root documents in the lookback window. A prefix
+   that cannot be listed raises the error ingestion would.
+2. `document`: load the window's root documents in key order, at most
+   `MAX_CHECKED_DOCUMENTS`, and validate them as ingestion does until one
+   passes, so a prefix or `atif_glob` that picks files that are not ATIF
+   documents shows before the first sweep. Rejected documents are reported,
+   not refused: ingestion skips them and reads the others.
+
 A check that cannot run because an earlier one failed is reported as skipped,
 with the reason, rather than left out.
 
 `read_table_settings` reads, from the same metadata, the location and source
 the table decides, which a dry run of `aqua attach` fills in before checking.
+It reads nothing for ``atif_files``, which has no table, so a fill cannot move
+the agent to a table source.
 
 `precheck_selector` runs the attachment's stored selector through the precheck
 each sweep runs it through, on the same fetcher with the selector set. The
@@ -66,6 +80,11 @@ from ambient_quality_agent import clients
 from ambient_quality_agent.config import ObservedAgentConfig
 from ambient_quality_agent.tools.evaluation.models import MetricType
 from ambient_quality_agent.tools.ingestion import selector
+from ambient_quality_agent.tools.ingestion.atif_files import ObjectReadError
+from ambient_quality_agent.tools.ingestion.atif_source import (
+    ATIF_ROOT_RULE,
+    AtifFileSource,
+)
 from ambient_quality_agent.tools.ingestion.base import (
     AGENT_COUNT_LIMIT,
     BigQueryJobFetcher,
@@ -81,9 +100,22 @@ from ambient_quality_agent.tools.ingestion.cloud_ops_fetcher import (
     CloudOpsFetcher,
 )
 from ambient_quality_agent.tools.ingestion.log_fetcher import LogFetcher
+from ambient_quality_agent.tools.ingestion.trajectory_source import (
+    LOAD_ERROR,
+    READ_ERROR,
+    FailedDocument,
+    LoadedDocument,
+    TrajectorySource,
+    bound_text,
+)
 from ambient_quality_agent.tools.telemetry.schema import (
     list_schema_mismatches,
     load_required_schema,
+)
+from aqua_atif import (
+    MAX_REASON_LENGTH,
+    DocumentRejectedError,
+    validate_document,
 )
 from google.api_core import exceptions as api_exceptions
 from google.cloud import bigquery, storage
@@ -114,6 +146,19 @@ ERROR = "error"
 SKIPPED = "skipped"
 """The check did not run; its detail says why."""
 
+MAX_LISTED_OBJECTS = 10_000
+"""Most objects the ``atif_files`` check lists under a prefix, so the attach
+request answers in bounded time; at 1,000 objects per Cloud Storage page, ten
+pages."""
+
+MAX_CHECKED_DOCUMENTS = 5
+"""Most root documents the ``atif_files`` check loads and validates, so one
+bad file that sorts first does not decide the result while the check stays
+bounded."""
+
+MAX_REJECTION_CHARS = MAX_REASON_LENGTH
+"""Most characters of a rejection reason the check shows."""
+
 _SCOPES = ("https://www.googleapis.com/auth/cloud-platform",)
 
 _OBJECT_READ = "storage.objects.get"
@@ -141,13 +186,15 @@ class CheckResult:
     """The outcome of one read."""
 
     name: str
-    """Which check: `table`, `schema`, `rows`, `payload` or `log_view`."""
+    """Which check: `table`, `schema`, `rows`, `payload` or `log_view`; for
+    ``atif_files``, `prefix` or `document`."""
 
     status: str
     """One of the status constants in this module."""
 
     target: str
-    """What was read: a table reference, a ``gs://`` URI or a project."""
+    """What was read: a table reference, a ``gs://`` URI, a local directory or
+    file, or a project."""
 
     detail: str
     """What happened, for the operator."""
@@ -174,6 +221,7 @@ class TableSetting:
 FetcherFactory = Callable[[ObservedAgentConfig, str], BigQueryJobFetcher]
 StorageClientFactory = Callable[[str], storage.Client]
 LogFetcherFactory = Callable[[str], LogFetcher]
+SourceFactory = Callable[[ObservedAgentConfig], TrajectorySource]
 
 
 def check_access(
@@ -184,6 +232,7 @@ def check_access(
     fetcher_factory: FetcherFactory | None = None,
     storage_client_factory: StorageClientFactory | None = None,
     log_fetcher_factory: LogFetcherFactory | None = None,
+    source_factory: SourceFactory | None = None,
     now: dt.datetime | None = None,
 ) -> dict[str, Any]:
     """Tries every read an investigation of `agent` makes, as this process.
@@ -201,17 +250,32 @@ def check_access(
         storage_client_factory: Builds the GCS client for `project_id`.
         log_fetcher_factory: Builds the Cloud Logging reader for the project
             the telemetry is in.
+        source_factory: Builds the `TrajectorySource` of an ``atif_files``
+            agent.
         now: End of the lookback window; the current time when None.
 
     Returns:
         `service_account`, the identity the reads ran as (empty when it cannot
-        be determined), and `checks`, one `CheckResult` as a dictionary per
-        check, in order.
+        be determined), and `checks`, one `CheckResult` as a
+        dictionary per check, in order.
     """
     end = now or dt.datetime.now(dt.UTC)
     start = end - dt.timedelta(days=agent.data_lookback_window)
 
     checks: list[CheckResult] = []
+    if agent.telemetry_ingestion_source == selector.ATIF_FILES_SOURCE:
+        checks.extend(
+            _check_atif_files(
+                agent,
+                build_source=source_factory or _create_default_source,
+                start=start,
+                end=end,
+            )
+        )
+        return {
+            "service_account": resolve_service_account(),
+            "checks": [dataclasses.asdict(check) for check in checks],
+        }
     fetcher = _check_telemetry(
         agent,
         project_id=project_id,
@@ -273,8 +337,12 @@ def precheck_selector(
 
     Returns:
         The precheck's verdict, whose `rejection` is None when the selector
-        may run.
+        may run. A source with no selector table refuses it without a read.
     """
+    if rejection := selector.find_source_violation(
+        agent.telemetry_ingestion_source
+    ):
+        return selector.PrecheckResult(rejection=rejection)
     end = now or dt.datetime.now(dt.UTC)
     start = end - dt.timedelta(days=agent.data_lookback_window)
     build = fetcher_factory or functools.partial(
@@ -306,9 +374,12 @@ def read_table_settings(
         In field order: `telemetry_ingestion_source` when the table is not in
         the agent's source's format but is in exactly one other source's, and
         `telemetry_location` when the table is in another location, compared
-        without regard to case. Empty when no table is named or its metadata
-        cannot be read.
+        without regard to case. Empty for ``atif_files``, which reads no table
+        even when an earlier source's dataset and table are still stored, and
+        when no table is named or its metadata cannot be read.
     """
+    if agent.telemetry_ingestion_source == selector.ATIF_FILES_SOURCE:
+        return []
     if not agent.telemetry_dataset or not agent.telemetry_table:
         return []
     try:
@@ -433,6 +504,246 @@ def _check_telemetry(
         )
     )
     return fetcher
+
+
+def _check_atif_files(
+    agent: ObservedAgentConfig,
+    *,
+    build_source: SourceFactory,
+    start: dt.datetime,
+    end: dt.datetime,
+) -> list[CheckResult]:
+    """Runs the `prefix` and `document` checks of an ``atif_files`` agent.
+
+    Only a prefix that does not exist or cannot be listed refuses the attach.
+    An empty window and a rejected document are reported without refusing,
+    in words the operator can act on: a mistyped prefix or glob shows as an
+    empty window, and ingestion records a rejected document as not ingested
+    without stopping the sweep.
+
+    Args:
+        agent: How the agent would be observed.
+        build_source: Builds the source an investigation would read, listing
+            at most `MAX_LISTED_OBJECTS` objects.
+        start: Start of the lookback window.
+        end: End of the lookback window.
+
+    Returns:
+        The two results, in order.
+    """
+    target = agent.atif_uri
+    days = agent.data_lookback_window
+    try:
+        source = build_source(agent)
+        window_count = source.count_trajectories(start, end)
+    except Exception as exc:
+        return [
+            _classify_atif_failure("prefix", target, exc),
+            CheckResult(
+                "document", SKIPPED, target, "Needs the prefix listed."
+            ),
+        ]
+    count = window_count.count
+    truncated = window_count.truncated
+    if count == 0:
+        among = (
+            f" among the first {MAX_LISTED_OBJECTS} objects listed"
+            if truncated
+            else ""
+        )
+        picked = (
+            f"atif_glob {agent.atif_glob!r}"
+            if agent.atif_glob
+            else f"the default rule ({ATIF_ROOT_RULE})"
+        )
+        return [
+            CheckResult(
+                "prefix",
+                EMPTY,
+                target,
+                f"No ATIF documents found under {target} in the last {days} "
+                f"day(s){among}; check the prefix and --atif-glob. Roots are "
+                f"picked by {picked}",
+            ),
+            CheckResult(
+                "document",
+                SKIPPED,
+                target,
+                "Needs a root document in the window.",
+            ),
+        ]
+    counted = (
+        f"{count} root ATIF document(s) in the last {days} day(s) among the "
+        f"first {MAX_LISTED_OBJECTS} objects listed; the prefix holds more "
+        f"than {MAX_LISTED_OBJECTS} objects, which this check does not list."
+        if truncated
+        else f"{count} root ATIF document(s) in the last {days} day(s)."
+    )
+    prefix = CheckResult("prefix", PASSED, target, counted)
+    return [prefix, _check_atif_document(source, start, end, count)]
+
+
+def _check_atif_document(
+    source: TrajectorySource,
+    start: dt.datetime,
+    end: dt.datetime,
+    count: int,
+) -> CheckResult:
+    """Validates the window's root documents until one passes.
+
+    Documents are loaded one at a time in key order, so that the same prefix
+    gives the same answer on every attach, and at most
+    `MAX_CHECKED_DOCUMENTS` of them. Validation is ingestion's. A document
+    that cannot be read ends the check, because the read is what the check
+    is for.
+
+    Args:
+        source: The source whose prefix was just listed.
+        start: Start of the lookback window.
+        end: End of the lookback window.
+        count: How many root documents the listing found.
+
+    Returns:
+        `passed` for the first document ingestion would read; `denied` when
+        reading one was refused; or `error` when one could not be read or
+        ingestion would reject every checked document. None of them refuses
+        the attach.
+    """
+    rejected: list[tuple[str, str]] = []
+    try:
+        keys = sorted(
+            item.key for item in source.list_trajectory_keys(start, end, count)
+        )
+        for key in keys[:MAX_CHECKED_DOCUMENTS]:
+            for document in source.load_trajectories([key]):
+                result = _validate_root_document(document)
+                if isinstance(result, CheckResult):
+                    return _note_earlier_rejections(result, len(rejected))
+                rejected.append(result)
+    except Exception as exc:
+        return _classify_atif_failure("document", "", exc)
+    if not rejected:
+        return CheckResult(
+            "document",
+            SKIPPED,
+            "",
+            "The window's root documents were gone when one was read.",
+        )
+    return _render_rejected_documents(rejected)
+
+
+def _validate_root_document(
+    document: LoadedDocument | FailedDocument,
+) -> CheckResult | tuple[str, str]:
+    """Validates one loaded root document as ingestion would.
+
+    Args:
+        document: The document, as the source loaded it.
+
+    Returns:
+        A `passed`, `denied` or read `error` result; or, for a document
+        ingestion would reject, its target and the reason.
+    """
+    # A path under the prefix, which only its owner names; bounded because it
+    # is file text.
+    target = bound_text(document.source_uri or document.key)
+    if isinstance(document, FailedDocument):
+        reason = document.reason or LOAD_ERROR
+        if reason == f"{READ_ERROR} 403":
+            return CheckResult(
+                "document", DENIED, target, "Reading the document was refused."
+            )
+        if reason.startswith(READ_ERROR):
+            return CheckResult(
+                "document",
+                ERROR,
+                target,
+                f"Reading the document failed ({bound_text(reason)}).",
+            )
+        return target, reason
+    try:
+        validate_document(document.document)
+    except DocumentRejectedError as exc:
+        return target, exc.reason
+    return CheckResult(
+        "document",
+        PASSED,
+        target,
+        "The document is an ATIF document AQuA reads.",
+    )
+
+
+def _note_earlier_rejections(result: CheckResult, rejected: int) -> CheckResult:
+    """Adds to a passed result how many documents before it were rejected.
+
+    Args:
+        result: The result for the first document that was not rejected.
+        rejected: How many documents checked before it were rejected.
+
+    Returns:
+        `result`, with a sentence on the rejected documents when it passed
+        and there were any.
+    """
+    if result.status != PASSED or not rejected:
+        return result
+    return dataclasses.replace(
+        result,
+        detail=(
+            f"{result.detail} {rejected} document(s) checked before it were "
+            "rejected; investigations record them as not ingested."
+        ),
+    )
+
+
+def _render_rejected_documents(
+    rejected: Sequence[tuple[str, str]],
+) -> CheckResult:
+    """Explains checked root documents that ingestion would all reject.
+
+    Args:
+        rejected: Each checked document's target and the reason ingestion
+            rejects it, as ingestion stores it, in the order checked.
+
+    Returns:
+        The `document` check's `error` result, which does not refuse the
+        attach, naming the first document and its reason.
+    """
+    target, reason = rejected[0]
+    return CheckResult(
+        "document",
+        ERROR,
+        target,
+        f"{len(rejected)} of {len(rejected)} checked documents were rejected; "
+        f"the first because {bound_text(reason, MAX_REJECTION_CHARS)}. "
+        "Investigations record such a document as not ingested and read the "
+        "others. If the prefix holds other files named like roots, pick the "
+        "roots with --atif-glob.",
+    )
+
+
+def _classify_atif_failure(
+    name: str, target: str, exc: Exception
+) -> CheckResult:
+    """Turns a failed read of ATIF files into a check result.
+
+    Args:
+        name: Which check failed.
+        target: What it read.
+        exc: What the read raised: an `ObjectReadError` from the source, or a
+            `ValueError` for an `atif_uri` or `atif_glob` the source refuses.
+
+    Returns:
+        `missing` for a prefix that does not exist, `denied` for a refused
+        read, and `error` for anything else.
+    """
+    if isinstance(exc, ObjectReadError):
+        if exc.status == "404":
+            return CheckResult(name, MISSING, target, str(exc))
+        if exc.status == "403":
+            return CheckResult(name, DENIED, target, str(exc))
+    if isinstance(exc, ValueError):
+        return CheckResult(name, ERROR, target, str(exc))
+    return _classify_failure(name, target, exc)
 
 
 def _check_schema(
@@ -812,6 +1123,9 @@ def _create_default_fetcher(
     Returns:
         The fetcher for the agent's telemetry source, with no trajectory
         recorder: the check samples nothing.
+
+    Raises:
+        ValueError: If the source has no telemetry table (``atif_files``).
     """
     dataset, table = agent.telemetry_dataset, agent.telemetry_table
     location = agent.telemetry_location
@@ -839,15 +1153,40 @@ def _create_default_fetcher(
             selector_sql=selector_sql,
             selector_ai_model=selector_ai_model,
         )
-    return CloudLoggingFetcher(
-        project_id=project_id,
-        dataset=dataset,
-        table=table,
-        location=location,
-        observed_project_id=owner,
-        gcs_reader=reader,
-        selector_sql=selector_sql,
-        selector_ai_model=selector_ai_model,
+    if source == "cloud_logging":
+        return CloudLoggingFetcher(
+            project_id=project_id,
+            dataset=dataset,
+            table=table,
+            location=location,
+            observed_project_id=owner,
+            gcs_reader=reader,
+            selector_sql=selector_sql,
+            selector_ai_model=selector_ai_model,
+        )
+    raise ValueError(
+        f"{source} has no telemetry table; its reads go through "
+        "_create_default_source."
+    )
+
+
+def _create_default_source(agent: ObservedAgentConfig) -> TrajectorySource:
+    """Builds the `TrajectorySource` an investigation of `agent` would read.
+
+    Args:
+        agent: How the agent would be observed, with an ``atif_files`` source.
+
+    Returns:
+        An `AtifFileSource` over `agent.atif_uri`, on this process's
+        credentials, that lists at most `MAX_LISTED_OBJECTS` objects.
+
+    Raises:
+        ValueError: If `atif_uri` or `atif_glob` is not valid.
+    """
+    return AtifFileSource(
+        agent.atif_uri,
+        atif_glob=agent.atif_glob or None,
+        max_listed_objects=MAX_LISTED_OBJECTS,
     )
 
 

@@ -14,6 +14,7 @@
 
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { type RefObject, useLayoutEffect, useRef, useState } from "react";
+import { ESTIMATE_HELP, hasEstimates } from "@/lib/estimates";
 import type { InvestigationListItem } from "@/lib/aqua-api";
 import { describeFailure, isNoData } from "@/lib/failure";
 import { count, STAGES, type StageId } from "@/lib/funnel";
@@ -29,6 +30,7 @@ import {
   passRate,
   formatInvestigationStateWord,
   buildInvestigationStats,
+  renderMemoryTruncatedText,
   renderScheduledText,
   telemetryWindow,
   windowLength,
@@ -227,6 +229,12 @@ export function InvestigationsTable({
                 const note = windowNote(investigation);
                 const bounds = telemetryWindow(investigation);
                 const focus = extractReviewFocus(investigation);
+                const unread = count(
+                  investigation.counters?.trajectories_unread,
+                );
+                const memoryTruncatedText = renderMemoryTruncatedText(
+                  investigation.counters,
+                );
                 const href = router.buildLocation({
                   to: "/investigations/$investigationId",
                   params: { investigationId: investigation.investigation_id },
@@ -308,6 +316,17 @@ export function InvestigationsTable({
                             )}
                           >
                             {note}
+                          </span>
+                        )}
+                        {unread > 0 && (
+                          <span
+                            title={memoryTruncatedText ?? undefined}
+                            className={cn(
+                              textStyle.meta,
+                              "whitespace-nowrap rounded border border-amber-500/40 bg-amber-500/10 px-1.5 text-amber-700 dark:text-amber-400",
+                            )}
+                          >
+                            Memory limit ({unread.toLocaleString()} unread)
                           </span>
                         )}
                       </span>
@@ -710,7 +729,10 @@ function InvestigationPassRate({
           style={{ width: `${(1 - rate) * 100}%` }}
         />
       </span>
-      <span className={cn(textStyle.meta, "min-w-10 text-foreground")}>
+      <span
+        className={cn(textStyle.meta, "min-w-10 text-foreground")}
+        title={hasEstimates(investigation.counters) ? ESTIMATE_HELP : undefined}
+      >
         {formatSentenceCase(formatInvestigationOutcome(investigation))}
       </span>
     </span>

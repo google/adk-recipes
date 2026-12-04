@@ -770,4 +770,6 @@ def test_a_standalone_preview_archives_in_process(
 
     assert store is not None
     assert [example.trajectory_id for example in result.examples] == ["s1"]
-    assert list(store.trajectory_bundles) == ["s1"]
+    assert [trajectory_id for _, trajectory_id in store.trajectory_bundles] == [
+        "s1"
+    ]

@@ -26,6 +26,8 @@ Currently enforces:
     requires-python in pyproject.toml.
   - Every external Dockerfile FROM stage pins an explicit X.Y.Z tag and
     @sha256 digest.
+  - Every `pip install` / `pip download` in build scripts, Dockerfiles,
+    Makefiles, and `.github/` configs passes `--require-hashes`.
 """
 
 import argparse
@@ -600,6 +602,18 @@ _PINNED_BASE_IMAGE_RE = re.compile(
 )
 
 
+def is_dockerfile(path: pathlib.Path) -> bool:
+    """Check whether a path names a Dockerfile (`Dockerfile` or `*.Dockerfile`).
+
+    Args:
+        path: Path to inspect.
+
+    Returns:
+        True if the file name is `Dockerfile` or ends with `.Dockerfile`.
+    """
+    return path.name == "Dockerfile" or path.name.endswith(".Dockerfile")
+
+
 def list_tracked_dockerfiles() -> list[pathlib.Path]:
     """List every git-tracked Dockerfile that exists in the working tree.
 
@@ -609,8 +623,7 @@ def list_tracked_dockerfiles() -> list[pathlib.Path]:
     return [
         path
         for path in list_git_tracked_paths()
-        if (path.name == "Dockerfile" or path.name.endswith(".Dockerfile"))
-        and path.is_file()
+        if is_dockerfile(path) and path.is_file()
     ]
 
 
@@ -692,6 +705,150 @@ def check_dockerfile_image_pins(dockerfiles: Sequence[pathlib.Path]) -> bool:
         print(
             "All Dockerfile base images pin patch versions and sha256 digests."
         )
+    return ok
+
+
+# Bare `pip install` / `pip download` commands resolve dependencies without
+# checksum verification, leaving builds exposed to tampered or floating
+# packages. Requiring `--require-hashes` forces every pip invocation in build
+# and helper scripts to verify against a hashed requirements file. Quoted
+# executable paths, Make variables (`$(PIP)`), and Dockerfile JSON exec arrays
+# are out of scope.
+_COMMAND_SEP_RE = re.compile(r"&&|\|\||[;|&]")
+_INLINE_COMMENT_RE = re.compile(r"(?:^|\s)#.*$")
+_PIP_COMMAND_RE = re.compile(
+    r"(?<![\w.-])(?P<uv>\buv(?:\s+-\S+)*\s+)?pip(?:3(?:\.\d+)?)?"
+    r"(?:\s+-\S+)*\s+(?:install|download)\b"
+)
+_REQUIRE_HASHES_RE = re.compile(r"(?:^|[\s'\"])--require-hashes(?=\s|$|['\"])")
+_NO_INDEX_RE = re.compile(r"(?:^|[\s'\"])--no-index(?=\s|$|['\"])")
+
+
+def list_tracked_build_scripts() -> list[pathlib.Path]:
+    """List git-tracked shell scripts, Dockerfiles, Makefiles, and CI configs.
+
+    Returns:
+        Paths of tracked build scripts that exist in the working tree.
+    """
+    result: list[pathlib.Path] = []
+    for path in list_git_tracked_paths():
+        if not path.is_file():
+            continue
+        is_shell_or_make = (
+            path.suffix in {".sh", ".mk"} or path.name == "Makefile"
+        )
+        is_github_config = path.parts[:1] == (".github",) and path.suffix in {
+            ".yml",
+            ".yaml",
+        }
+        if is_shell_or_make or is_dockerfile(path) or is_github_config:
+            result.append(path)
+    return result
+
+
+def _split_shell_commands(text: str) -> list[tuple[int, str]]:
+    """Split a script into logical shell commands with their starting lines.
+
+    Joins backslash-continued lines, strips comment lines and inline `#`
+    comments, and splits chained commands (`&&`, `||`, `;`, `|`, `&`) so a
+    `--require-hashes` flag on one command or comment cannot mask an unhashed
+    `pip install` in another command.
+
+    Args:
+        text: Contents of a build script or config file.
+
+    Returns:
+        `(1-based start line number, command text)` tuples in file order.
+    """
+    commands: list[tuple[int, str]] = []
+    logical_lines: list[list[tuple[int, str]]] = []
+    current: list[tuple[int, str]] = []
+
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        code = _INLINE_COMMENT_RE.sub("", line)
+        rstripped = code.rstrip()
+        continued = rstripped.endswith("\\")
+        chunk = rstripped[:-1] if continued else code
+        current.append((lineno, chunk))
+        if not continued:
+            logical_lines.append(current)
+            current = []
+    if current:
+        logical_lines.append(current)
+
+    for chunks in logical_lines:
+        cmd_start: int | None = None
+        cmd_parts: list[str] = []
+        for lineno, chunk in chunks:
+            for idx, piece in enumerate(_COMMAND_SEP_RE.split(chunk)):
+                if idx > 0:
+                    if cmd_start is not None:
+                        commands.append((cmd_start, " ".join(cmd_parts)))
+                    cmd_start = None
+                    cmd_parts = []
+                if piece.strip():
+                    if cmd_start is None:
+                        cmd_start = lineno
+                    cmd_parts.append(piece)
+        if cmd_start is not None:
+            commands.append((cmd_start, " ".join(cmd_parts)))
+
+    return commands
+
+
+def list_unhashed_pip_installs(text: str) -> list[int]:
+    """List line numbers of `pip install`/`pip download` calls without hashes.
+
+    Every `pip` invocation must pass `--require-hashes`. `uv pip` invocations
+    may also satisfy the check with `--no-index` (for installing a locally
+    built wheel without contacting a package index).
+
+    Args:
+        text: Contents of a build script, Dockerfile, Makefile, or YAML config.
+
+    Returns:
+        Sorted, unique 1-based line numbers of unhashed pip invocations.
+    """
+    violations: list[int] = []
+    for lineno, command in _split_shell_commands(text):
+        has_hashes = _REQUIRE_HASHES_RE.search(command) is not None
+        has_no_index = _NO_INDEX_RE.search(command) is not None
+        for match in _PIP_COMMAND_RE.finditer(command):
+            is_uv_pip = match.group("uv") is not None
+            if has_hashes or (is_uv_pip and has_no_index):
+                continue
+            if not violations or violations[-1] != lineno:
+                violations.append(lineno)
+            break
+    return violations
+
+
+def check_pip_installs_require_hashes(paths: Sequence[pathlib.Path]) -> bool:
+    """Check that every `pip install`/`pip download` passes `--require-hashes`.
+
+    Args:
+        paths: Build scripts and CI configs to scan.
+
+    Returns:
+        True if no file contains an unhashed `pip install` or `pip download`.
+    """
+    ok = True
+    for path in paths:
+        lines = list_unhashed_pip_installs(path.read_text(encoding="utf-8"))
+        for lineno in lines:
+            ok = False
+            print(
+                f"\n{path}:{lineno}: `pip install`/`pip download` without"
+                " `--require-hashes`. Pass `--require-hashes` with a"
+                " hash-pinned requirements file (or switch to `uv sync"
+                " --locked`).",
+                file=sys.stderr,
+            )
+    if ok:
+        print("All pip install/download invocations require hashes.")
     return ok
 
 
@@ -803,6 +960,7 @@ def main() -> None:
         check_ui_node_version(),
         check_python_base_images(),
         check_dockerfile_image_pins(list_tracked_dockerfiles()),
+        check_pip_installs_require_hashes(list_tracked_build_scripts()),
     ]
 
     if not all(checks):
