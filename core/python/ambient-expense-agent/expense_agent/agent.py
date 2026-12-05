@@ -211,6 +211,9 @@ def request_approval(node_input, ctx: Context):  # type: ignore[no-untyped-def]
     )
 
 
+_MAX_RAW_DECISION_CHARS = 200
+
+
 def _parse_decision(node_input: Any) -> str:
     """Parse an explicit approval decision from structured or free-text input.
 
@@ -251,7 +254,7 @@ def process_decision(node_input: Any, ctx: Context) -> Event:
             "severity": "WARNING",
             "message": "Expense rejected: decision not recognized",
             "decision": status,
-            "raw_decision": str(node_input)[:200],
+            "raw_decision": str(node_input)[:_MAX_RAW_DECISION_CHARS],
         }
     else:
         log_entry = {

@@ -34,6 +34,7 @@ from typing import Literal
 
 import uvicorn
 from google.adk.cli.fast_api import get_fast_api_app
+from starlette import status as http_status
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
@@ -56,6 +57,7 @@ app = get_fast_api_app(
 # (see AGENTS.md); multi-instance deployments should back this with a shared
 # store such as Firestore or Memorystore.
 _PROCESSED_MESSAGE_IDS_MAX = 10_000
+_DedupKey = tuple[str, str, str]
 
 
 class _MessageDeduplicator:
@@ -65,11 +67,11 @@ class _MessageDeduplicator:
         if max_size < 1:
             raise ValueError("max_size must be at least 1")
         self._max_size = max_size
-        self._processed: OrderedDict[tuple[str, str, str], None] = OrderedDict()
-        self._in_flight: set[tuple[str, str, str]] = set()
+        self._processed: OrderedDict[_DedupKey, None] = OrderedDict()
+        self._in_flight: set[_DedupKey] = set()
 
     def try_acquire(
-        self, key: tuple[str, str, str]
+        self, key: _DedupKey
     ) -> Literal["acquired", "processed", "in_flight"]:
         """Claim ``key`` for processing, or report why it should not run."""
         if key in self._processed:
@@ -80,7 +82,7 @@ class _MessageDeduplicator:
         self._in_flight.add(key)
         return "acquired"
 
-    def mark_processed(self, key: tuple[str, str, str]) -> None:
+    def mark_processed(self, key: _DedupKey) -> None:
         """Record ``key`` as successfully processed and release its claim."""
         self._in_flight.discard(key)
         self._processed[key] = None
@@ -88,7 +90,7 @@ class _MessageDeduplicator:
         while len(self._processed) > self._max_size:
             self._processed.popitem(last=False)
 
-    def release(self, key: tuple[str, str, str]) -> None:
+    def release(self, key: _DedupKey) -> None:
         """Release an in-flight claim after a failed delivery so retries run."""
         self._in_flight.discard(key)
 
@@ -146,7 +148,7 @@ async def normalize_pubsub_subscription(
     HTTP 409 so Pub/Sub retries later, and failed deliveries are released so
     retries proceed normally.
     """
-    dedup_key: tuple[str, str, str] | None = None
+    dedup_key: _DedupKey | None = None
     data: dict[str, object] | None = None
     raw_sub: object = None
     normalized_sub = ""
@@ -183,7 +185,7 @@ async def normalize_pubsub_subscription(
                             "status": "error",
                             "detail": "message delivery already in progress",
                         },
-                        status_code=409,
+                        status_code=http_status.HTTP_409_CONFLICT,
                     )
 
     if dedup_key is None:

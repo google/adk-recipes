@@ -56,8 +56,15 @@ _TEST_EXPENSE: dict[str, Any] = {
 }
 
 
+_TRIGGER_PATH = "/apps/expense_agent/trigger/pubsub"
 _TEST_SUB = "dedup-test-sub"
 _TEST_SUB_FULL = f"projects/test-proj/subscriptions/{_TEST_SUB}"
+_SESSIONS_PATH = f"/apps/expense_agent/users/{_TEST_SUB}/sessions"
+
+
+async def _session_count(backend: httpx.AsyncClient) -> int:
+    """Return the current number of sessions for ``_TEST_SUB``."""
+    return len((await backend.get(_SESSIONS_PATH)).json())
 
 
 def _pubsub_payload(
@@ -226,31 +233,20 @@ async def test_hitl_free_text_refusal_end_to_end(
     backend: httpx.AsyncClient, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Resuming RequestInput with free-text refusal does not approve."""
-    before_ids = {
-        s["id"]
-        for s in (
-            await backend.get(f"/apps/expense_agent/users/{_TEST_SUB}/sessions")
-        ).json()
-    }
+    before_ids = {s["id"] for s in (await backend.get(_SESSIONS_PATH)).json()}
 
     resp = await backend.post(
-        "/apps/expense_agent/trigger/pubsub",
+        _TRIGGER_PATH,
         json=_pubsub_payload(_TEST_EXPENSE, message_id="msg-hitl-refusal"),
     )
     assert resp.status_code == 200
 
-    sessions = (
-        await backend.get(f"/apps/expense_agent/users/{_TEST_SUB}/sessions")
-    ).json()
+    sessions = (await backend.get(_SESSIONS_PATH)).json()
     new_sessions = [s for s in sessions if s["id"] not in before_ids]
     assert len(new_sessions) == 1
 
     session_id = new_sessions[0]["id"]
-    full_session = (
-        await backend.get(
-            f"/apps/expense_agent/users/{_TEST_SUB}/sessions/{session_id}"
-        )
-    ).json()
+    full_session = (await backend.get(f"{_SESSIONS_PATH}/{session_id}")).json()
     interrupt_id = _find_pending_interrupt_id(full_session)
     assert interrupt_id is not None
 
@@ -290,9 +286,9 @@ async def test_hitl_free_text_refusal_end_to_end(
 def test_message_deduplicator_lifecycle_and_eviction() -> None:
     """Deduplicator tracks in-flight, completed, retries, and LRU eviction."""
     dedup = _MessageDeduplicator(max_size=2)
-    k1 = ("/apps/expense_agent/trigger/pubsub", "test-sub", "m-1")
-    k2 = ("/apps/expense_agent/trigger/pubsub", "test-sub", "m-2")
-    k3 = ("/apps/expense_agent/trigger/pubsub", "test-sub", "m-3")
+    k1 = (_TRIGGER_PATH, "test-sub", "m-1")
+    k2 = (_TRIGGER_PATH, "test-sub", "m-2")
+    k3 = (_TRIGGER_PATH, "test-sub", "m-3")
 
     assert dedup.try_acquire(k1) == "acquired"
     assert dedup.try_acquire(k1) == "in_flight"
@@ -322,11 +318,7 @@ async def test_pubsub_redelivery_auto_approve_is_deduplicated(
     backend: httpx.AsyncClient, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Redelivering the same Pub/Sub messageId does not re-run the workflow."""
-    before = len(
-        (
-            await backend.get(f"/apps/expense_agent/users/{_TEST_SUB}/sessions")
-        ).json()
-    )
+    before = await _session_count(backend)
     payload = _pubsub_payload(
         {
             "amount": 45.0,
@@ -339,12 +331,8 @@ async def test_pubsub_redelivery_auto_approve_is_deduplicated(
     )
 
     capsys.readouterr()
-    first = await backend.post(
-        "/apps/expense_agent/trigger/pubsub", json=payload
-    )
-    second = await backend.post(
-        "/apps/expense_agent/trigger/pubsub", json=payload
-    )
+    first = await backend.post(_TRIGGER_PATH, json=payload)
+    second = await backend.post(_TRIGGER_PATH, json=payload)
 
     assert first.status_code == 200
     assert first.json()["status"] == "success"
@@ -358,11 +346,7 @@ async def test_pubsub_redelivery_auto_approve_is_deduplicated(
     ]
     assert len(approved_logs) == 1
 
-    after = len(
-        (
-            await backend.get(f"/apps/expense_agent/users/{_TEST_SUB}/sessions")
-        ).json()
-    )
+    after = await _session_count(backend)
     assert after - before == 1
 
 
@@ -371,11 +355,7 @@ async def test_pubsub_redelivery_review_deduplicated_across_sub_formats(
     backend: httpx.AsyncClient,
 ) -> None:
     """High-value redeliveries do not create duplicate pending approvals."""
-    before = len(
-        (
-            await backend.get(f"/apps/expense_agent/users/{_TEST_SUB}/sessions")
-        ).json()
-    )
+    before = await _session_count(backend)
     expense = {
         "amount": 900.0,
         "submitter": "carol@company.com",
@@ -385,7 +365,7 @@ async def test_pubsub_redelivery_review_deduplicated_across_sub_formats(
     }
 
     first = await backend.post(
-        "/apps/expense_agent/trigger/pubsub",
+        _TRIGGER_PATH,
         json=_pubsub_payload(
             expense,
             message_id="msg-review-900",
@@ -393,7 +373,7 @@ async def test_pubsub_redelivery_review_deduplicated_across_sub_formats(
         ),
     )
     second = await backend.post(
-        "/apps/expense_agent/trigger/pubsub",
+        _TRIGGER_PATH,
         json=_pubsub_payload(
             expense,
             message_id="msg-review-900",
@@ -405,11 +385,7 @@ async def test_pubsub_redelivery_review_deduplicated_across_sub_formats(
     assert second.status_code == 200
     assert second.json().get("detail") == "duplicate delivery ignored"
 
-    after = len(
-        (
-            await backend.get(f"/apps/expense_agent/users/{_TEST_SUB}/sessions")
-        ).json()
-    )
+    after = await _session_count(backend)
     assert after - before == 1
 
 
@@ -452,20 +428,14 @@ async def test_pubsub_redelivery_retries_after_failure(
         message_id="msg-retry-300",
     )
 
-    failed = await backend.post(
-        "/apps/expense_agent/trigger/pubsub", json=payload
-    )
+    failed = await backend.post(_TRIGGER_PATH, json=payload)
     assert failed.status_code == 500
 
-    retried = await backend.post(
-        "/apps/expense_agent/trigger/pubsub", json=payload
-    )
+    retried = await backend.post(_TRIGGER_PATH, json=payload)
     assert retried.status_code == 200
     assert retried.json() == {"status": "success"}
 
-    duplicate = await backend.post(
-        "/apps/expense_agent/trigger/pubsub", json=payload
-    )
+    duplicate = await backend.post(_TRIGGER_PATH, json=payload)
     assert duplicate.status_code == 200
     assert duplicate.json().get("detail") == "duplicate delivery ignored"
     assert calls == 2
@@ -498,11 +468,7 @@ async def test_pubsub_concurrent_in_flight_duplicate_returns_409(
     monkeypatch.setattr(Gemini, "generate_content_async", _slow_llm)
     monkeypatch.setattr(BaseLlm, "generate_content_async", _slow_llm)
 
-    before = len(
-        (
-            await backend.get(f"/apps/expense_agent/users/{_TEST_SUB}/sessions")
-        ).json()
-    )
+    before = await _session_count(backend)
     payload = _pubsub_payload(
         {
             "amount": 400.0,
@@ -514,14 +480,10 @@ async def test_pubsub_concurrent_in_flight_duplicate_returns_409(
         message_id="msg-inflight-400",
     )
 
-    first_task = asyncio.create_task(
-        backend.post("/apps/expense_agent/trigger/pubsub", json=payload)
-    )
+    first_task = asyncio.create_task(backend.post(_TRIGGER_PATH, json=payload))
     await entered.wait()
 
-    concurrent = await backend.post(
-        "/apps/expense_agent/trigger/pubsub", json=payload
-    )
+    concurrent = await backend.post(_TRIGGER_PATH, json=payload)
     assert concurrent.status_code == 409
     assert concurrent.json()["status"] == "error"
 
@@ -530,17 +492,11 @@ async def test_pubsub_concurrent_in_flight_duplicate_returns_409(
     assert first.status_code == 200
     assert first.json() == {"status": "success"}
 
-    after_done = await backend.post(
-        "/apps/expense_agent/trigger/pubsub", json=payload
-    )
+    after_done = await backend.post(_TRIGGER_PATH, json=payload)
     assert after_done.status_code == 200
     assert after_done.json().get("detail") == "duplicate delivery ignored"
 
-    after = len(
-        (
-            await backend.get(f"/apps/expense_agent/users/{_TEST_SUB}/sessions")
-        ).json()
-    )
+    after = await _session_count(backend)
     assert after - before == 1
 
 
@@ -549,11 +505,7 @@ async def test_pubsub_messages_without_message_id_are_not_deduplicated(
     backend: httpx.AsyncClient,
 ) -> None:
     """Local requests omitting messageId still execute each time."""
-    before = len(
-        (
-            await backend.get(f"/apps/expense_agent/users/{_TEST_SUB}/sessions")
-        ).json()
-    )
+    before = await _session_count(backend)
     payload = _pubsub_payload(
         {
             "amount": 35.0,
@@ -565,20 +517,12 @@ async def test_pubsub_messages_without_message_id_are_not_deduplicated(
         message_id=None,
     )
 
-    first = await backend.post(
-        "/apps/expense_agent/trigger/pubsub", json=payload
-    )
-    second = await backend.post(
-        "/apps/expense_agent/trigger/pubsub", json=payload
-    )
+    first = await backend.post(_TRIGGER_PATH, json=payload)
+    second = await backend.post(_TRIGGER_PATH, json=payload)
     assert first.status_code == 200
     assert second.status_code == 200
 
-    after = len(
-        (
-            await backend.get(f"/apps/expense_agent/users/{_TEST_SUB}/sessions")
-        ).json()
-    )
+    after = await _session_count(backend)
     assert after - before == 2
 
 
@@ -596,7 +540,7 @@ async def test_pubsub_middleware_handles_malformed_body_safely(
 ) -> None:
     """Malformed request bodies fall through to FastAPI validation cleanly."""
     resp = await backend.post(
-        "/apps/expense_agent/trigger/pubsub",
+        _TRIGGER_PATH,
         content=raw_body,
         headers={"Content-Type": "application/json"},
     )
