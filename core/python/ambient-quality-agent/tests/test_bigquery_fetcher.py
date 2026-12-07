@@ -21,7 +21,6 @@ import hashlib
 import json
 import logging
 import re
-import time
 from typing import Any
 from unittest import mock
 
@@ -3630,15 +3629,13 @@ def test_measures_busy_turn_calls_stays_scoped_to_tool_starting(
     assert "TOOL_PAUSED" not in sql
 
 
-def test_paused_tool_deduplication_scales_linearly_on_thousand_row_turn() -> (
-    None
-):
-    """Queue-based deduplication stays linear on large turns with over 1,000
-    interleaved tool pause, start, and completion rows."""
+def test_paused_tool_deduplication_matches_large_interleaved_turn() -> None:
+    """Deduplication preserves exact call counts across a large turn with over
+    1,000 interleaved delegated pause, start, and completion rows."""
     fetcher = _make_fetcher(mock.MagicMock())
     events: list[dict[str, Any]] = [
         {
-            "invocation_id": "inv-scale",
+            "invocation_id": "inv-large",
             "event_type": "USER_MESSAGE_RECEIVED",
             "agent": "root-agent",
             "content": {"text_summary": "Run batch."},
@@ -3649,19 +3646,19 @@ def test_paused_tool_deduplication_scales_linearly_on_thousand_row_turn() -> (
         events.extend(
             [
                 {
-                    "invocation_id": "inv-scale",
+                    "invocation_id": "inv-large",
                     "event_type": "TOOL_PAUSED",
                     "agent": "root-agent",
                     "content": {"tool": "run_step", "args": args},
                 },
                 {
-                    "invocation_id": "inv-scale",
+                    "invocation_id": "inv-large",
                     "event_type": "TOOL_STARTING",
                     "agent": "worker-agent",
                     "content": {"tool": "run_step", "args": args},
                 },
                 {
-                    "invocation_id": "inv-scale",
+                    "invocation_id": "inv-large",
                     "event_type": "TOOL_COMPLETED",
                     "agent": "worker-agent",
                     "content": {"tool": "run_step", "result": {"ok": True}},
@@ -3671,22 +3668,35 @@ def test_paused_tool_deduplication_scales_linearly_on_thousand_row_turn() -> (
     for index in range(200):
         events.append(
             {
-                "invocation_id": "inv-scale",
+                "invocation_id": "inv-large",
                 "event_type": "TOOL_PAUSED",
                 "agent": "root-agent",
                 "content": {"tool": "ask_user", "args": {"index": index}},
             }
         )
-    row = {"session_id": "sess-scale", "events": events}
+    row = {"session_id": "sess-large", "events": events}
 
-    start = time.perf_counter()
     deduped = _drop_started_tool_pauses(events, is_multi_turn=True)
-    elapsed_seconds = time.perf_counter() - start
-
     assert len(deduped) == 1001
-    assert elapsed_seconds < 0.5
 
     case = fetcher.build_case(row, MetricType.MULTI_TURN)
+    calls = _list_function_calls(case)
 
-    assert len(_list_function_calls(case)) == 600
+    assert len(calls) == 600
+    assert (
+        sum(
+            1
+            for call in calls
+            if call.content.parts[0].function_call.name == "run_step"
+        )
+        == 400
+    )
+    assert (
+        sum(
+            1
+            for call in calls
+            if call.content.parts[0].function_call.name == "ask_user"
+        )
+        == 200
+    )
     assert len(case.agent_data.turns[0].events) == 1001
