@@ -1,0 +1,129 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""`ReviewDocument` adapter for ATIF trajectories.
+
+Wiring::
+
+    AtifDocument
+        ├─► resolve_instruction_slots() ──► prompts.resolve_atif_instruction_slots()
+        ├─► render_extra_rules() ──► prompts.render_check_rule(), trajectory.has_*()
+        ├─► render_elided() ──► elider.render_elided_atif()
+        └─► tool_copy = prompts.ATIF_TOOL_COPY
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from collections.abc import Mapping
+from typing import Any
+
+from ambient_quality_agent.tools.review.agentic_reviewer import (
+    prompts as review_prompts,
+)
+from ambient_quality_agent.tools.review.agentic_reviewer import toolsets
+from ambient_quality_agent.tools.review.agentic_reviewer.atif import (
+    elider,
+    prompts,
+    trajectory,
+)
+
+
+@dataclasses.dataclass(frozen=True)
+class AtifDocument:
+    """`ReviewDocument` adapter for an `AtifTrajectory`."""
+
+    trajectory: trajectory.AtifTrajectory
+    """The ATIF trajectory under review."""
+
+    toolset: str = toolsets.GREP_READ
+    """Active review toolset name from `toolsets.TOOLSETS`."""
+
+    tool_copy: toolsets.ToolCopy = prompts.ATIF_TOOL_COPY
+    """ATIF tool descriptions and path wording."""
+
+    @property
+    def trajectory_id(self) -> str:
+        """Trajectory ID that findings are attributed to."""
+        return self.trajectory.trajectory_id
+
+    @property
+    def data(self) -> dict[str, Any]:
+        """Full ATIF reviewer document queried by the tools."""
+        return self.trajectory.document
+
+    @property
+    def agent_names(self) -> tuple[str, ...]:
+        """Distinct `agent.name` values across root and embedded subagents."""
+        return tuple(trajectory.list_agent_names(self.trajectory.document))
+
+    @property
+    def readable_files(self) -> Mapping[str, str | None]:
+        """Stored file links readable by `ask_about_file` (empty for ATIF)."""
+        return {}
+
+    def resolve_instruction_slots(
+        self,
+    ) -> review_prompts.SystemInstructionSlots:
+        """Build the ATIF system-instruction slots for `self.toolset`.
+
+        Returns:
+            ATIF `SystemInstructionSlots` with disabled-check qualifiers
+            applied to the reading section and pass 3.
+        """
+        return prompts.resolve_atif_instruction_slots(
+            self.trajectory.disabled_checks, self.toolset
+        )
+
+    def render_extra_rules(self) -> str:
+        """Render the ATIF rules, disabled-check rules, and conditional notes.
+
+        Returns:
+            Suffix text appended after the base system instruction.
+        """
+        document = self.trajectory.document
+        rules = prompts.ATIF_RULES
+        if trajectory.has_copied_context(document):
+            rules += prompts.ATIF_COPIED_CONTEXT_RULE
+        if trajectory.has_replace_boundary(document):
+            rules += prompts.ATIF_CONTEXT_BOUNDARY_RULE
+        if trajectory.has_missing_data(document):
+            rules += prompts.ATIF_MISSING_DATA_RULE
+        if trajectory.has_bridge_content(document):
+            rules += prompts.ATIF_BRIDGE_CONTENT_RULE
+        rules += "".join(
+            dict.fromkeys(
+                prompts.render_check_rule(
+                    check, self.trajectory.newer_version_fields
+                )
+                for check in self.trajectory.disabled_checks
+                if check.check_id not in prompts.READING_CHECK_IDS
+            )
+        )
+        if not trajectory.has_recorded_schemas(document):
+            rules += review_prompts.UNRECORDED_SCHEMAS_RULE
+        if trajectory.has_attachment(document):
+            rules += prompts.ATIF_ATTACHMENT_NOTE
+        return rules
+
+    def render_elided(self) -> str:
+        """Render the elided ATIF document for the first message.
+
+        Returns:
+            Formatted JSON string without a trailing newline.
+        """
+        return elider.render_elided_atif(
+            self.trajectory.document,
+            count_string_lines=self.toolset == toolsets.GREP_READ,
+        )

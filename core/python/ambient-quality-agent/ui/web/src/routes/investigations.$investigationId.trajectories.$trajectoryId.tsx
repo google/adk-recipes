@@ -18,6 +18,7 @@ import { AlertCircle, ExternalLink } from "lucide-react";
 import { trajectoryBundleQuery, type TrajectoryBundle } from "@/lib/aqua-api";
 import { TrajectoryBackLink } from "@/components/investigations/trajectory-back-link";
 import { conversationToTrajectoryDoc } from "@/lib/trajectory/conversationToTrajectoryDoc";
+import { PickedFor } from "@/components/trajectory/picked-for";
 import { Trajectory } from "@/components/trajectory/trajectory";
 import { ConversationView } from "@/components/conversation/conversation-view";
 import { PageShell } from "@/components/nav/page-shell";
@@ -40,6 +41,9 @@ export function archiveNote(archived: TrajectoryBundle): string | null {
       "trajectory store existed, or its investigation could not assemble it."
     );
   }
+  if (archived.format === "atif" && !archived.atif) {
+    return "The ATIF header exceeded the archive's size cap and was left out.";
+  }
   if (archived.step_count > archived.steps_returned) {
     if (archived.steps_returned === 0) {
       return (
@@ -60,6 +64,80 @@ export function archiveNote(archived: TrajectoryBundle): string | null {
     return "A turn exceeded the archive's size cap and was left out.";
   }
   return null;
+}
+
+/** Maximum number of characters of an ATIF document the raw JSON view renders. */
+export const ATIF_JSON_RENDER_LIMIT = 1_000_000;
+
+/** The ATIF document as indented JSON, cut to `limit` characters, with the
+ *  whole document's size in bytes when it was cut. */
+export function formatAtifJsonView(
+  atif: Record<string, unknown>,
+  limit: number = ATIF_JSON_RENDER_LIMIT,
+): { text: string; truncatedBytes: number | null } {
+  const text = JSON.stringify(atif, null, 2);
+  if (text.length <= limit) return { text, truncatedBytes: null };
+  return {
+    text: text.slice(0, limit),
+    truncatedBytes: new TextEncoder().encode(text).length,
+  };
+}
+
+function AtifJson({ atif }: { atif: Record<string, unknown> }) {
+  const { text, truncatedBytes } = formatAtifJsonView(atif);
+  return (
+    <>
+      {truncatedBytes !== null && (
+        <p className={cn(textStyle.meta, "text-amber-500")}>
+          Truncated: showing the first {text.length.toLocaleString()} characters
+          of {truncatedBytes.toLocaleString()} bytes.
+        </p>
+      )}
+      <pre
+        className={cn(
+          textStyle.code,
+          "overflow-x-auto rounded-md border bg-muted/40 p-3",
+        )}
+      >
+        {text}
+      </pre>
+    </>
+  );
+}
+
+/** The body of a trajectory page, by the bundle's `format`.
+ *
+ * An ATIF document is shown as raw JSON: its steps are inside the document,
+ * not in `steps`, so the timeline and the step ledger would show it as
+ * empty. */
+export function TrajectoryContent({ bundle }: { bundle: TrajectoryBundle }) {
+  if (bundle.format === "atif") {
+    return (
+      <section className="flex flex-col gap-2">
+        <h2 className={textStyle.sectionTitle}>ATIF document</h2>
+        {bundle.atif ? (
+          <AtifJson atif={bundle.atif} />
+        ) : (
+          <p className={cn(textStyle.meta, "p-4")}>
+            The stored document could not be rebuilt.
+          </p>
+        )}
+      </section>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-6">
+      <section className="flex flex-col gap-2">
+        <h2 className={textStyle.sectionTitle}>Timeline replay</h2>
+        <ConversationView conversation={bundle} />
+      </section>
+
+      <section className="flex flex-col gap-2">
+        <h2 className={textStyle.sectionTitle}>Step ledger</h2>
+        <Trajectory doc={conversationToTrajectoryDoc(bundle)} />
+      </section>
+    </div>
+  );
 }
 
 export const Route = createFileRoute(
@@ -99,6 +177,12 @@ export const Route = createFileRoute(
                 <ExternalLink className="h-3 w-3" /> Open in Cloud Trace
               </a>
             )}
+            <PickedFor
+              signals={data?.trajectory_bundle?.trajectory?.sampling_signals}
+              probability={
+                data?.trajectory_bundle?.trajectory?.inclusion_probability
+              }
+            />
           </PageHeader>
 
           {isLoading && <Loading className="p-4" label="Loading trajectory…" />}
@@ -119,19 +203,7 @@ export const Route = createFileRoute(
             </p>
           )}
           {data?.trajectory_bundle && (
-            <div className="flex flex-col gap-6">
-              <section className="flex flex-col gap-2">
-                <h2 className={textStyle.sectionTitle}>Timeline replay</h2>
-                <ConversationView conversation={data.trajectory_bundle} />
-              </section>
-
-              <section className="flex flex-col gap-2">
-                <h2 className={textStyle.sectionTitle}>Step ledger</h2>
-                <Trajectory
-                  doc={conversationToTrajectoryDoc(data.trajectory_bundle)}
-                />
-              </section>
-            </div>
+            <TrajectoryContent bundle={data.trajectory_bundle} />
           )}
         </div>
       </PageShell>

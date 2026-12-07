@@ -69,7 +69,8 @@ def resolve_selector_recipes(source: str) -> dict[str, str]:
     """Resolves the skill resource holding a telemetry source's selector recipes.
 
     Args:
-        source: Telemetry source key (`big_query`, `cloud_ops`, or `cloud_logging`).
+        source: Telemetry source key (`big_query`, `cloud_ops`,
+            `cloud_logging` or `atif_files`).
 
     Returns:
         The `skill_name` and `file_path` arguments that ADK's

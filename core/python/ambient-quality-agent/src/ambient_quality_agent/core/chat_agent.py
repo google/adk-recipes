@@ -76,6 +76,7 @@ from ambient_quality_agent.core.models import build_gemini
 from ambient_quality_agent.core.rca_tools import get_full_trajectories
 from ambient_quality_agent.core.root_cause_tools import record_root_cause
 from ambient_quality_agent.core.skill_toolset import build_skill_toolset
+from ambient_quality_agent.tools.ingestion import selector
 from ambient_quality_agent.tools.observed_agent_config import effective_config
 from ambient_quality_agent.tools.orchestrator.document_tools import get_goal
 from ambient_quality_agent.tools.orchestrator.insight_tools import (
@@ -194,6 +195,15 @@ CUSTOM_INVESTIGATIONS_UNAVAILABLE = (
 )
 """Why both custom-investigation tools refuse outside ``session_review`` mode."""
 
+CUSTOM_INVESTIGATIONS_TAKE_NO_SELECTOR = (
+    "Custom investigations are unavailable for this agent. They review the "
+    "conversations a SQL selector picks, and this agent's telemetry source, "
+    "{source}, has no selector table. Scheduled and manual investigations "
+    "sample the trajectories in their window."
+)
+"""Why both custom-investigation tools refuse on a source with no selector
+table; `{source}` is the source."""
+
 SELECTOR_ATTEMPTS_KEY = "aqa_selector_preview_attempts"
 """Session-state key holding this conversation's run of refused selectors.
 
@@ -255,10 +265,13 @@ def _forget_refused_selectors(tool_context: ToolContext) -> None:
     tool_context.state[SELECTOR_ATTEMPTS_KEY] = {"count": 0, "last": None}
 
 
-def _refuse_unless_session_review(
+def _refuse_unless_selectors_run(
     tool_context: ToolContext,
 ) -> dict[str, Any] | None:
     """Return an error payload if custom investigations are unavailable.
+
+    They need ``session_review`` mode and a telemetry source with a selector
+    table.
 
     Args:
         tool_context: Tool context for the current conversation.
@@ -279,6 +292,13 @@ def _refuse_unless_session_review(
         }
     if config.quality_analysis_mode != preview.SESSION_REVIEW_MODE:
         return {"error": CUSTOM_INVESTIGATIONS_UNAVAILABLE}
+    source = config.telemetry_ingestion_source
+    if selector.find_source_violation(source):
+        return {
+            "error": CUSTOM_INVESTIGATIONS_TAKE_NO_SELECTOR.format(
+                source=source
+            )
+        }
     return None
 
 
@@ -289,6 +309,7 @@ async def preview_custom_investigation(
     window_start: str,
     window_end: str,
     session_review_focus: str = "",
+    sampling: str = "",
 ) -> dict[str, Any]:
     """Show what a SQL selector would pick out before any investigation runs it.
 
@@ -331,6 +352,13 @@ async def preview_custom_investigation(
             only failures caused by the booking tool". It narrows what is
             reported, not what is looked for: the review runs unchanged and
             findings outside the focus are left out. Empty reports everything.
+        sampling: How the investigation picks conversations from the matches
+            when there are more than its budget: "uniform" gives every match
+            the same chance, "weighted" picks matches with risk signals (errors,
+            abnormal model stops, failures a tool reported, unusually busy,
+            costly or slow turns) more often. Empty, the default, is
+            "uniform", since the selector already chose the slice. The
+            examples are sampled the same way.
 
     Returns:
         Preview results containing matched conversation examples, scan counts,
@@ -338,7 +366,7 @@ async def preview_custom_investigation(
     """
     from ambient_quality_agent.core.investigation import preview
 
-    if refusal := _refuse_unless_session_review(tool_context):
+    if refusal := _refuse_unless_selectors_run(tool_context):
         return refusal
     spent = _read_selector_attempts(tool_context)
     if int(spent.get("count", 0)) >= MAX_SELECTOR_ATTEMPTS:
@@ -356,6 +384,7 @@ async def preview_custom_investigation(
             selector_sql=selector_sql,
             window_start=window_start,
             window_end=window_end,
+            sampling=sampling,
         )
     except ValueError as exc:
         # A malformed request rather than a refused selector, so it spends no
@@ -367,6 +396,7 @@ async def preview_custom_investigation(
     payload = {
         **result.to_payload(),
         "session_review_focus": session_review_focus,
+        "sampling": sampling,
     }
     if result.is_valid and not result.timed_out:
         # A preview that ran out of time refused nothing, but it read nothing
@@ -454,6 +484,7 @@ async def start_custom_investigation(
     window_start: str,
     window_end: str,
     session_review_focus: str = "",
+    sampling: str = "",
 ) -> dict[str, Any]:
     """Schedule a background investigation over the conversations a selector picks.
 
@@ -482,6 +513,9 @@ async def start_custom_investigation(
             only failures caused by the booking tool". It narrows what is
             reported, not what is looked for: the review runs unchanged and
             findings outside the focus are left out. Empty reports everything.
+        sampling: How the investigation picks conversations from the matches
+            when there are more than its budget, as in
+            `preview_custom_investigation`; pass the value the preview used.
     """
     from ambient_quality_agent.core.investigation import preview
     from ambient_quality_agent.core.investigation.job_scheduling import (
@@ -491,7 +525,7 @@ async def start_custom_investigation(
         CustomOverrides,
     )
 
-    if refusal := _refuse_unless_session_review(tool_context):
+    if refusal := _refuse_unless_selectors_run(tool_context):
         return refusal
     try:
         validation = await preview.validate_selector(
@@ -499,6 +533,7 @@ async def start_custom_investigation(
             selector_sql=selector_sql,
             window_start=window_start,
             window_end=window_end,
+            sampling=sampling,
         )
     except ValueError as exc:
         return {"error": f"Cannot run this selector: {exc}"}
@@ -519,9 +554,12 @@ async def start_custom_investigation(
             tool_context,
             window_start=window_start or None,
             window_end=window_end or None,
-            custom_overrides=CustomOverrides(
-                selector_sql=selector_sql,
-                review_focus=session_review_focus,
+            custom_overrides=CustomOverrides.model_validate(
+                {
+                    "selector_sql": selector_sql,
+                    "review_focus": session_review_focus,
+                    "sampling": sampling,
+                }
             ),
         )
     except Exception as exc:

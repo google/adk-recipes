@@ -45,6 +45,8 @@ _AQA_ENV_VARS = (
     "AQA_INSIGHTS_LOCATION",
     "AQA_REVIEW_MODEL",
     "AQA_REVIEW_LOCATION",
+    "AQA_ATTACHMENT_MODEL",
+    "AQA_ATTACHMENT_LOCATION",
     "AQA_REVIEW_PRUNE_WATERMARK_TOKENS",
     "GOOGLE_CLOUD_AGENT_ENGINE_ID",
     "AQA_JOBS_GCS_BUCKET",
@@ -196,6 +198,31 @@ def test_review_model_defaults_to_hydrogen_global(
     )
 
 
+def test_attachment_model_defaults_to_hydrogen_global(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set_required(monkeypatch)
+
+    cfg = config_module.load()
+
+    assert cfg.attachment_model == config_module.Model(
+        model="gemini-4-hydrogen", location="global"
+    )
+
+
+def test_a_claude_attachment_model_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The attachment tool calls Gemini through a Gemini client."""
+    _set_required(monkeypatch)
+    monkeypatch.setenv("AQA_ATTACHMENT_MODEL", "claude-opus-5-5")
+
+    with pytest.raises(
+        ValueError, match=r"attachment_model .* must be a Gemini"
+    ):
+        config_module.load()
+
+
 @pytest.mark.parametrize(
     ("field", "env_prefix", "default_model"),
     [
@@ -209,6 +236,11 @@ def test_review_model_defaults_to_hydrogen_global(
             "review_model",
             "AQA_REVIEW",
             config_module.DEFAULT_REVIEW_MODEL,
+        ),
+        (
+            "attachment_model",
+            "AQA_ATTACHMENT",
+            config_module.DEFAULT_ATTACHMENT_MODEL,
         ),
     ],
 )
@@ -233,6 +265,7 @@ def test_model_group_independent_from_env(
         "base_model": "gemini-3.8-flash",
         "insights_model": config_module.DEFAULT_INSIGHTS_MODEL,
         "review_model": config_module.DEFAULT_REVIEW_MODEL,
+        "attachment_model": config_module.DEFAULT_ATTACHMENT_MODEL,
     }
     for other, other_default in defaults.items():
         if other != field:
@@ -250,6 +283,7 @@ def test_model_dict_roundtrip_coercion() -> None:
         location="us-central1",
         base_model=config_module.Model(model="m", location="l"),
         review_model=config_module.Model(model="r", location="rl"),
+        attachment_model=config_module.Model(model="f", location="fl"),
         jobs_gcs_bucket="jobs-bucket",
         source_gcs_bucket="source-bucket",
     )
@@ -263,6 +297,7 @@ def test_model_dict_roundtrip_coercion() -> None:
         if isinstance(getattr(cfg, f.name), config_module.Model)
     ]
     assert "review_model" in model_fields
+    assert "attachment_model" in model_fields
     for name in model_fields:
         assert isinstance(getattr(rebuilt, name), config_module.Model), name
         assert getattr(rebuilt, name) == getattr(cfg, name)

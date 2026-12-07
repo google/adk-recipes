@@ -40,6 +40,8 @@ from ambient_quality_agent.tools.evaluation.models import (
     MULTI_TURN_METRICS,
     SINGLE_TURN_METRICS,
 )
+from ambient_quality_agent.tools.ingestion.selector import ATIF_FILES_SOURCE
+from ambient_quality_shared.atif_uri import LocalPath, parse_atif_uri
 
 logger = logging.getLogger(__name__)
 
@@ -47,11 +49,12 @@ logger = logging.getLogger(__name__)
 # loaded once at process startup (see `config` at the bottom of this
 # module) and stays fixed until the agent is redeployed.
 ALLOWED_TELEMETRY_INGESTION_SOURCES = frozenset(
-    {"big_query", "cloud_ops", "cloud_logging"}
+    {"big_query", "cloud_ops", "cloud_logging", "atif_files"}
 )
 """Supported telemetry sources: the ADK BigQuery analytics plugin
-(``big_query``), the Cloud Trace linked dataset (``cloud_ops``), and the
-Cloud Logging GenAI export sink table (``cloud_logging``)."""
+(``big_query``), the Cloud Trace linked dataset (``cloud_ops``), the
+Cloud Logging GenAI export sink table (``cloud_logging``), and ATIF trajectory
+files under a GCS prefix or a local directory (``atif_files``)."""
 
 ALLOWED_QUALITY_ANALYSIS_MODES = frozenset({"session_review", "eval_service"})
 """Supported quality analysis modes: LLM review of each session
@@ -61,8 +64,16 @@ Code metrics are not a mode. Publishing one to `metrics_gcs_bucket` adds it to
 the session-review sweep, and publishing none leaves that sweep unchanged."""
 
 DEFAULT_QUALITY_ANALYSIS_MODE = "session_review"
-
 """Default quality analysis mode."""
+
+ALLOWED_DATA_SAMPLING = frozenset({"weighted", "uniform"})
+"""How an investigation picks the trajectories it reviews: ``weighted`` picks
+those with risk signals more often and records each one's chance of being
+picked, ``uniform`` gives every trajectory the same chance. The values of
+`tools.ingestion.sampling.SamplingMethod`."""
+
+DEFAULT_DATA_SAMPLING = "weighted"
+"""Default `data_sampling`."""
 
 DEFAULT_BQ_LOGGING_TABLE = "gen_ai_client_inference_operation_details"
 """Default table name for the Cloud Logging GenAI export sink (the
@@ -72,6 +83,7 @@ DEFAULT_TELEMETRY_DATASETS = {
     "big_query": "agent_analytics",
     "cloud_ops": "",
     "cloud_logging": "",
+    "atif_files": "",
 }
 """Default `telemetry_dataset` per source."""
 
@@ -79,6 +91,7 @@ DEFAULT_TELEMETRY_TABLES = {
     "big_query": "agent_events",
     "cloud_ops": "_AllSpans",
     "cloud_logging": DEFAULT_BQ_LOGGING_TABLE,
+    "atif_files": "",
 }
 """Default `telemetry_table` per source."""
 
@@ -127,6 +140,11 @@ DEFAULT_REVIEW_MODEL = "gemini-4-hydrogen"
 """Default model for the session reviewer, validated with its HIGH thinking
 level. Separate from `DEFAULT_INSIGHTS_MODEL` so each role can change
 independently."""
+
+DEFAULT_ATTACHMENT_MODEL = "gemini-4-hydrogen"
+"""Default model that answers the session reviewer's questions about one file
+of the reviewed session, at LOW thinking level. Separate from
+`DEFAULT_REVIEW_MODEL` so each role can change independently."""
 
 DEFAULT_REVIEW_PRUNE_WATERMARK_TOKENS = 400_000
 """Default for `Config.review_prune_watermark_tokens`."""
@@ -193,6 +211,16 @@ class Config:
     or later). Model names starting with ``claude-`` (e.g.,
     ``claude-opus-5-5`` at location ``global``) run Claude on Vertex AI in
     `project_id` with adaptive thinking."""
+
+    attachment_model: Model = field(
+        default_factory=lambda: Model(model=DEFAULT_ATTACHMENT_MODEL)
+    )
+    """Model that reads one file of the reviewed session (an image, a PDF, a
+    text, an audio or a video file) for the session reviewer's `ask_about_file`
+    tool.
+    Set via `AQA_ATTACHMENT_MODEL` / `AQA_ATTACHMENT_LOCATION`. Also used when
+    the reviewer runs on Claude, so it must be a Gemini model that supports
+    `thinking_level`."""
 
     review_prune_watermark_tokens: int = DEFAULT_REVIEW_PRUNE_WATERMARK_TOKENS
     """Estimated next prompt size in tokens (the previous prompt plus the tool
@@ -280,8 +308,8 @@ class Config:
     Write access is equivalent to deploying AQuA."""
 
     telemetry_ingestion_source: str = "big_query"
-    """Where to pull telemetry from (``big_query``, ``cloud_ops`` or
-    ``cloud_logging``). Set by `aqua attach`."""
+    """Where to pull telemetry from (``big_query``, ``cloud_ops``,
+    ``cloud_logging`` or ``atif_files``). Set by `aqua attach`."""
 
     observed_project_id: str = ""
     """Project the observed agent runs in: on Agent Runtime, Cloud Run or GKE.
@@ -307,9 +335,23 @@ class Config:
     """BigQuery location of `telemetry_dataset`, and the location ingestion
     jobs run in (e.g. ``"us-central1"``). Set by `aqua attach`."""
 
+    atif_uri: str = ""
+    """Where ``atif_files`` reads ATIF trajectory files: ``gs://<bucket>[/<prefix>]``,
+    or a local directory in a standalone run. One prefix holds one agent's
+    trajectories."""
+
+    atif_glob: str = ""
+    """Glob over paths relative to `atif_uri` that selects root trajectory
+    files; empty uses the default rule."""
+
     data_evaluation_cap: int = 1000
     """Maximum number of trajectories to sample in a single investigation.
     Set by `aqua attach`."""
+
+    data_sampling: str = DEFAULT_DATA_SAMPLING
+    """How investigations pick their trajectories, one of
+    `ALLOWED_DATA_SAMPLING`. A custom investigation can choose its own. Set by
+    `aqua attach`."""
 
     multi_turn_metrics: list[str] = field(
         default_factory=lambda: [
@@ -424,13 +466,58 @@ class Config:
                 _log_ignored_setting(name, reason)
                 object.__setattr__(self, name, "")
 
+    def _validate_atif_files(self) -> None:
+        """Check the settings an ``atif_files`` source cannot run without.
+
+        Checked here, so they hold for a configuration rebuilt at run time as
+        well as for one `aqua attach` is about to store:
+
+        1. `atif_uri` is set, to a well-formed ``gs://`` prefix or a local
+           path (`parse_atif_uri`).
+        2. Sessions are scored by ``session_review``: ``eval_service`` scores
+           evaluation cases, which ATIF documents are not converted to.
+        3. Cluster verification is off: its prompt reads AgentData turns.
+        4. An `atif_uri` that is not ``gs://`` names a local directory, which
+           only a standalone run, on the machine holding it, can read.
+
+        Raises:
+            ValueError: If any rule is broken.
+        """
+        source = f"telemetry_ingestion_source {ATIF_FILES_SOURCE!r}"
+        if not self.atif_uri:
+            raise ValueError(
+                f"{source} requires atif_uri: a gs:// prefix or, in a "
+                "standalone run, a local directory. Set it with --atif-uri."
+            )
+        parsed = parse_atif_uri(self.atif_uri)
+        if self.quality_analysis_mode != "session_review":
+            raise ValueError(
+                f"{source} requires quality_analysis_mode 'session_review', got "
+                f"{self.quality_analysis_mode!r}: eval_service scores "
+                "evaluation cases, which ATIF trajectories are not converted "
+                "to. Set --quality-analysis-mode session_review."
+            )
+        if self.insights_verification_enabled:
+            raise ValueError(
+                f"{source} refuses insights_verification_enabled: cluster "
+                "verification reads AgentData turns, not ATIF steps. Turn it "
+                "off with --no-verification."
+            )
+        if isinstance(parsed, LocalPath) and not self.standalone:
+            raise ValueError(
+                f"atif_uri {self.atif_uri!r} is a local directory, which only "
+                "a standalone AQuA on the machine holding it can read. Copy the "
+                "files under a gs:// prefix, or run AQuA standalone."
+            )
+
     def __post_init__(self) -> None:
         """Validate and normalize fields.
 
-        Invalid enum-like values, a non-positive review prune watermark, and
-        broken ambient wiring raise; out-of-range non-ambient numbers are clamped
-        and unknown metrics dropped (logged). The
-        dataclass is frozen, so normalized values are written back via
+        Invalid enum-like values, a non-positive review prune watermark,
+        broken ambient wiring and an ``atif_files`` source without what it
+        needs (`_validate_atif_files`) raise; out-of-range non-ambient numbers
+        are clamped and unknown metrics dropped (logged). The dataclass is
+        frozen, so normalized values are written back via
         `object.__setattr__`.
         """
         # Coerce plain dicts back into `Model` for asdict()/JSON round-trips
@@ -442,10 +529,23 @@ class Config:
             "insights_model",
             "verification_model",
             "review_model",
+            "attachment_model",
         ):
             value = getattr(self, model_field)
             if isinstance(value, dict):
                 object.__setattr__(self, model_field, Model(**value))
+
+        # Deferred import so reviewer modules can import classes and constants
+        # from `config` at top level without a circular import.
+        from ambient_quality_agent.tools.review.agentic_reviewer.agent import (
+            CLAUDE_MODEL_PREFIX,
+        )
+
+        if self.attachment_model.model.startswith(CLAUDE_MODEL_PREFIX):
+            raise ValueError(
+                "attachment_model (AQA_ATTACHMENT_MODEL) must be a Gemini "
+                f"model, got {self.attachment_model.model!r}."
+            )
 
         if (
             self.telemetry_ingestion_source
@@ -462,6 +562,13 @@ class Config:
             raise ValueError(
                 "quality_analysis_mode must be one of "
                 f"{{{allowed}}}, got {self.quality_analysis_mode!r}."
+            )
+
+        if self.data_sampling not in ALLOWED_DATA_SAMPLING:
+            allowed = ", ".join(sorted(ALLOWED_DATA_SAMPLING))
+            raise ValueError(
+                f"data_sampling must be one of {{{allowed}}}, got "
+                f"{self.data_sampling!r}."
             )
 
         object.__setattr__(
@@ -498,6 +605,8 @@ class Config:
         # back as standalone with the wiring of a deployment.
         if self.standalone:
             self._apply_standalone_overrides()
+        if self.telemetry_ingestion_source == ATIF_FILES_SOURCE:
+            self._validate_atif_files()
         # The delayed update path needs BOTH the Cloud Tasks queue and the caller
         # SA; exactly one set is broken wiring that fails only later, when an
         # update fires.
@@ -636,6 +745,13 @@ class ObservedAgentConfig:
     telemetry_location: str = DEFAULT_BIGQUERY_LOCATION
     """BigQuery location of `telemetry_dataset`."""
 
+    atif_uri: str = ""
+    """Where ``atif_files`` reads its ATIF trajectory files."""
+
+    atif_glob: str = ""
+    """Glob selecting root trajectory files under `atif_uri`; empty uses the
+    default rule."""
+
     quality_analysis_mode: str = DEFAULT_QUALITY_ANALYSIS_MODE
     """How its sessions are scored."""
 
@@ -656,6 +772,9 @@ class ObservedAgentConfig:
 
     data_evaluation_cap: int = 1000
     """Most records one of its investigations pulls in."""
+
+    data_sampling: str = DEFAULT_DATA_SAMPLING
+    """How its investigations pick their trajectories."""
 
     investigation_selector_sql: str = ""
     """The selector its investigations without a selector or focus of their
@@ -1040,6 +1159,9 @@ def load() -> Config:
             "AQA_VERIFICATION", DEFAULT_VERIFICATION_MODEL
         ),
         review_model=_resolve_model("AQA_REVIEW", DEFAULT_REVIEW_MODEL),
+        attachment_model=_resolve_model(
+            "AQA_ATTACHMENT", DEFAULT_ATTACHMENT_MODEL
+        ),
         review_prune_watermark_tokens=_parse_int(
             "AQA_REVIEW_PRUNE_WATERMARK_TOKENS",
             DEFAULT_REVIEW_PRUNE_WATERMARK_TOKENS,
