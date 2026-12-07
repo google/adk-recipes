@@ -35,6 +35,7 @@ export const CONFIG_GROUPS: ReadonlyArray<
       "single_turn_metrics",
       "data_lookback_window",
       "data_evaluation_cap",
+      "data_sampling",
       "sync_investigation",
     ],
   ],
@@ -54,6 +55,8 @@ export const CONFIG_GROUPS: ReadonlyArray<
       "telemetry_dataset",
       "telemetry_table",
       "telemetry_location",
+      "atif_uri",
+      "atif_glob",
     ],
   ],
   [
@@ -68,7 +71,13 @@ export const CONFIG_GROUPS: ReadonlyArray<
   ],
   [
     "Models",
-    ["base_model", "insights_model", "review_model", "insights_match_model"],
+    [
+      "base_model",
+      "insights_model",
+      "review_model",
+      "attachment_model",
+      "insights_match_model",
+    ],
   ],
 ];
 
@@ -84,12 +93,15 @@ export const CONFIG_LABELS: Readonly<Record<string, string>> = {
   single_turn_metrics: "Single-turn metrics",
   data_lookback_window: "Lookback window (days)",
   data_evaluation_cap: "Evaluation cap",
+  data_sampling: "Sampling",
   sync_investigation: "Run synchronously",
   ambient_cadence_seconds: "Cadence (seconds)",
   agent_revision_trigger_delay_seconds: "Revision trigger delay (seconds)",
   delay_task_queue: "Delay task queue",
   ambient_caller_sa: "Ambient caller SA",
   telemetry_ingestion_source: "Source",
+  atif_uri: "ATIF prefix",
+  atif_glob: "ATIF root glob",
   insights_auto_resolve_days: "Auto-resolve insights (days)",
 };
 
