@@ -64,6 +64,31 @@ on:
         required: false
         type: 'string'
         default: ''
+      model:
+        description: 'Primary agy model id'
+        required: false
+        type: 'string'
+        default: 'hydrogen-l-tf'
+      fallback_model:
+        description: 'Fallback agy model id used on retry'
+        required: false
+        type: 'string'
+        default: 'gemini-3.8-flash'
+      effort:
+        description: 'Reasoning effort for the primary model (low|medium|high)'
+        required: false
+        type: 'string'
+        default: 'low'
+      fallback_effort:
+        description: 'Reasoning effort for the fallback model (low|medium|high)'
+        required: false
+        type: 'string'
+        default: 'medium'
+      print_timeout:
+        description: 'How long agy may take for a single model call'
+        required: false
+        type: 'string'
+        default: '8m'
     secrets:
       APP_PRIVATE_KEY:
         required: false
@@ -122,7 +147,7 @@ permissions: {}
 # has to reason about what an injected diff can reach.
 jobs:
   review:
-    timeout-minutes: 15
+    timeout-minutes: 20
     runs-on: 'ubuntu-latest'
 
     # No write anywhere. This job reads a PR and talks to Google Cloud; every
@@ -882,6 +907,11 @@ jobs:
           HUNT_LIST: '${{ inputs.hunt_list }}'
           REVIEWABLE_LINES: '${{ steps.prepare_diff.outputs.reviewable_lines }}'
           BUDGET: '${{ steps.prepare_diff.outputs.budget }}'
+          AGY_MODEL: '${{ inputs.model }}'
+          AGY_FALLBACK_MODEL: '${{ inputs.fallback_model }}'
+          AGY_EFFORT: '${{ inputs.effort }}'
+          AGY_FALLBACK_EFFORT: '${{ inputs.fallback_effort }}'
+          PRINT_TIMEOUT: '${{ inputs.print_timeout }}'
         run: |-
           set -euo pipefail
 
@@ -1402,17 +1432,38 @@ jobs:
           # MCP flow a retry was unsafe — comments were already on the PR and a
           # second pass would duplicate them. Nothing is posted until the next
           # step now, so re-running the model is free of side effects.
+          # Stagger the four parallel PR review lanes so they do not hit the
+          # backend in a single burst on every push.
+          STARTUP_JITTER=$(( RANDOM % 21 ))
+          echo "Startup stagger: sleeping ${STARTUP_JITTER}s before attempt 1"
+          sleep "${STARTUP_JITTER}"
+
           RESPONSE=''
           for attempt in 1 2; do
+            ATTEMPT_MODEL="${AGY_MODEL}"
+            ATTEMPT_EFFORT="${AGY_EFFORT}"
+            if [[ "${attempt}" -eq 2 ]]; then
+              BACKOFF=$(( 15 + RANDOM % 16 ))
+              echo "Backing off ${BACKOFF}s before attempt 2"
+              sleep "${BACKOFF}"
+              if [[ -n "${AGY_FALLBACK_MODEL}" && "${AGY_FALLBACK_MODEL}" != "${AGY_MODEL}" ]]; then
+                ATTEMPT_MODEL="${AGY_FALLBACK_MODEL}"
+                ATTEMPT_EFFORT="${AGY_FALLBACK_EFFORT}"
+              elif [[ "${AGY_ERROR:-}" == *"print timeout"* || "${AGY_ERROR:-}" == *"DEADLINE_EXCEEDED"* ]]; then
+                ATTEMPT_EFFORT='low'
+              fi
+            fi
+
+            echo "Attempt ${attempt}: model=${ATTEMPT_MODEL} effort=${ATTEMPT_EFFORT} print_timeout=${PRINT_TIMEOUT}"
             set +e
             # agy validates effort against the model: an effort the model does
             # not offer is a hard error and no review is posted. Check both
             # when changing either.
             agy -p "$(cat full_prompt.txt)" \
-              --model 'gemini-3.8-flash' \
-              --effort 'medium' \
+              --model "${ATTEMPT_MODEL}" \
+              --effort "${ATTEMPT_EFFORT}" \
               --output-format json \
-              --print-timeout 5m > agy_result.json 2> agy_stderr.log
+              --print-timeout "${PRINT_TIMEOUT}" > agy_result.json 2> agy_stderr.log
             AGY_EXIT=$?
             set -e
 
