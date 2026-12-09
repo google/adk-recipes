@@ -100,6 +100,38 @@ def test_metric_status_none_verdict_follows_the_score() -> None:
     )
 
 
+def test_metric_status_all_none_verdicts_without_score_are_errored() -> None:
+    # All-None verdicts with no numeric score represent an unexecuted metric
+    # and must report errored.
+    assert results.compute_metric_status(_metric(verdicts=[None])) == "errored"
+    assert (
+        results.compute_metric_status(_metric(verdicts=[None, None]))
+        == "errored"
+    )
+
+
+def test_metric_status_mixed_or_scored_none_verdicts_preserve_outcome() -> None:
+    # At least one decided passing verdict passes even without a numeric score.
+    assert (
+        results.compute_metric_status(_metric(verdicts=[True, None]))
+        == "passed"
+    )
+    # Mixed passing and None verdicts with a passing score still pass.
+    assert (
+        results.compute_metric_status(_metric(score=1.0, verdicts=[True, None]))
+        == "passed"
+    )
+    # A numeric score still decides the outcome when all verdicts are None.
+    assert (
+        results.compute_metric_status(_metric(score=1.0, verdicts=[None, None]))
+        == "passed"
+    )
+    assert (
+        results.compute_metric_status(_metric(score=0.5, verdicts=[None, None]))
+        == "failed"
+    )
+
+
 def test_metric_status_score_fallback_without_verdicts() -> None:
     assert results.compute_metric_status(_metric(score=1.0)) == "passed"
     assert results.compute_metric_status(_metric(score=0.5)) == "failed"
@@ -108,6 +140,10 @@ def test_metric_status_score_fallback_without_verdicts() -> None:
 def test_metric_status_na_when_no_verdicts_and_no_score() -> None:
     # Neither verdicts nor a numeric score -> uncounted (N/A).
     assert results.compute_metric_status(_metric()) is None
+    assert (
+        results.compute_metric_status(EvalCaseMetricResult(rubric_verdicts=[]))
+        is None
+    )
 
 
 # --- count_outcomes -----------------------------------------------------------
@@ -171,6 +207,17 @@ def test_count_outcomes_empty() -> None:
         "failed": 0,
         "errored": 0,
     }
+
+
+def test_outcomes_tally_all_none_verdicts_without_score_as_errored() -> None:
+    page = _page(_metric(verdicts=[None, None]))
+
+    assert results.count_outcomes([page]) == {
+        "passed": 0,
+        "failed": 0,
+        "errored": 1,
+    }
+    assert results.compute_case_outcomes([page]) == {"0": "errored"}
 
 
 # --- build_outcome_keys -------------------------------------------------------------
