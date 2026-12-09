@@ -276,7 +276,7 @@ jobs:
           PROMPT_BYTES="$(wc -c < full_prompt.txt)"
           echo "prompt bytes: ${PROMPT_BYTES}"
           if [[ "${PROMPT_BYTES}" -gt 125000 ]]; then
-            echo "::error::Assembled prompt is ${PROMPT_BYTES} bytes, over the 131072-byte single-argument limit."
+            echo "::error::Assembled prompt is ${PROMPT_BYTES} bytes, over the 125000-byte safety limit (131072-byte Linux single-argument cap)."
             exit 1
           fi
 

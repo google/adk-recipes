@@ -35,15 +35,15 @@ on:
           - handle-comment
         default: scan
       min_deployments:
-        description: "Minimum monthly Agent Garden deployments threshold (default: 5)"
+        description: "Optional override for minimum monthly Agent Garden deployments threshold (defaults to .github/policy.yml)"
         type: string
         required: false
-        default: "5"
+        default: ""
       lookback_days:
-        description: "Days of Agent Garden pull telemetry to aggregate (default: 30)"
+        description: "Optional override for days of Agent Garden pull telemetry to aggregate (defaults to .github/policy.yml)"
         type: string
         required: false
-        default: "30"
+        default: ""
       issue_number:
         description: "Issue number (required only for mode=handle-comment)"
         type: string
@@ -97,7 +97,7 @@ jobs:
           persist-credentials: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # ratchet:astral-sh/setup-uv@v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # ratchet:astral-sh/setup-uv@v10.4.0
         with:
           python-version: "3.12"
           enable-cache: false
@@ -117,8 +117,8 @@ jobs:
           GCP_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
           PROJECT_ID: ${{ env.GCP_PROJECT_ID }}
           SERVICE_ACCOUNT: ${{ env.SERVICE_ACCOUNT }}
-          MIN_DEPLOYMENTS: ${{ inputs.min_deployments || '5' }}
-          LOOKBACK_DAYS: ${{ inputs.lookback_days || '30' }}
+          MIN_DEPLOYMENTS: ${{ inputs.min_deployments }}
+          LOOKBACK_DAYS: ${{ inputs.lookback_days }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
@@ -126,10 +126,14 @@ jobs:
             scan
             --project-id="${PROJECT_ID}"
             --service-account="${SERVICE_ACCOUNT}"
-            --min-deployments="${MIN_DEPLOYMENTS}"
-            --lookback-days="${LOOKBACK_DAYS}"
             --out-md "${RUNNER_TEMP}/contrib-retirement.md"
           )
+          if [ -n "${MIN_DEPLOYMENTS}" ]; then
+            args+=(--min-deployments="${MIN_DEPLOYMENTS}")
+          fi
+          if [ -n "${LOOKBACK_DAYS}" ]; then
+            args+=(--lookback-days="${LOOKBACK_DAYS}")
+          fi
           if [ "${DRY_RUN:-false}" = "true" ]; then
             args+=(--dry-run)
           fi
@@ -176,7 +180,7 @@ jobs:
           persist-credentials: true
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # ratchet:astral-sh/setup-uv@v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # ratchet:astral-sh/setup-uv@v10.4.0
         with:
           python-version: "3.12"
           enable-cache: false

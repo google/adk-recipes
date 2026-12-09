@@ -324,6 +324,7 @@ def test_parser_flags_ambiguous_leaf_name_across_languages():
         "../core/python/deep-search",
         "contrib/python/../../core/python/deep-search",
         "/etc/passwd",
+        "/contrib/python/foo",
         r"contrib\python\foo",
     ],
 )

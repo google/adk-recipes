@@ -188,7 +188,7 @@ def validate_contrib_recipe_path(
     ``plugins/`` paths, and top-level language directories such as
     ``contrib/python``.
     """
-    cleaned = rel_path.strip().strip("/")
+    cleaned = rel_path.strip().rstrip("/")
     if not cleaned or cleaned.startswith("/") or "\\" in cleaned:
         raise ValueError(f"Invalid contrib recipe path: {rel_path!r}")
 
@@ -352,7 +352,7 @@ def render_retirement_issue(
             f"Agent Garden deployments over the last **{lookback_days} days**."
         ),
         "",
-        "| Recipe Path | Language | Agent Garden Deployments (30d) | Total Registry Pulls (30d) | Dockerfile |",
+        f"| Recipe Path | Language | Agent Garden Deployments ({lookback_days}d) | Total Registry Pulls ({lookback_days}d) | Dockerfile |",
         "|---|---|---:|---:|---|",
     ]
     for r in candidates:

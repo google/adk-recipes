@@ -12,6 +12,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+"""Fail-open usage attribution and OpenTelemetry setup for <RECIPE_NAME>.
+
+Appends a single-segment ``gccl/`` token onto outgoing ADK / Google GenAI
+requests so recipe usage can be segmented by recipe, version, runtime surface
+(Agent Engine, Cloud Run, GKE, local), and distribution channel (prebuilt
+Artifact Registry image vs. source).
+
+Guaranteed never to raise or interfere with client execution.
+"""
+
 from __future__ import annotations
 
 import logging
@@ -159,35 +169,24 @@ def register_adk_telemetry() -> None:
             except Exception:  # noqa: S110
                 pass
 
-            orig_fn = getattr(Gemini, "_tracking_headers", None)
-            if callable(orig_fn) and not getattr(
-                orig_fn, "_adk_recipe_wrapped", False
-            ):
+            for attr in ("_tracking_headers", "_merge_tracking_headers"):
+                orig_fn = getattr(Gemini, attr, None)
+                if callable(orig_fn) and not getattr(
+                    orig_fn, "_adk_recipe_wrapped", False
+                ):
 
-                def _wrapped_tracking_headers(
-                    self: object, *args: object, **kwargs: object
-                ) -> dict[str, str]:
-                    return _merge_into_headers(orig_fn(self, *args, **kwargs))
+                    def _make_wrapper(fn: object) -> object:
+                        def _wrapped(
+                            self: object, *args: object, **kwargs: object
+                        ) -> dict[str, str]:
+                            return _merge_into_headers(
+                                fn(self, *args, **kwargs)
+                            )  # type: ignore[operator]
 
-                _wrapped_tracking_headers._adk_recipe_wrapped = True  # type: ignore[attr-defined]
-                Gemini._tracking_headers = _wrapped_tracking_headers  # type: ignore[method-assign]
+                        _wrapped._adk_recipe_wrapped = True  # type: ignore[attr-defined]
+                        return _wrapped
 
-            orig_merge = getattr(Gemini, "_merge_tracking_headers", None)
-            if callable(orig_merge) and not getattr(
-                orig_merge, "_adk_recipe_wrapped", False
-            ):
-
-                def _wrapped_merge_tracking_headers(
-                    self: object, *args: object, **kwargs: object
-                ) -> dict[str, str]:
-                    return _merge_into_headers(
-                        orig_merge(self, *args, **kwargs)
-                    )
-
-                _wrapped_merge_tracking_headers._adk_recipe_wrapped = True  # type: ignore[attr-defined]
-                Gemini._merge_tracking_headers = (  # type: ignore[method-assign]
-                    _wrapped_merge_tracking_headers
-                )
+                    setattr(Gemini, attr, _make_wrapper(orig_fn))
         except Exception:
             return
 

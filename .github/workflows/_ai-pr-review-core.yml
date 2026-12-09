@@ -1467,6 +1467,14 @@ jobs:
             AGY_EXIT=$?
             set -e
 
+            # SECURITY: scan both stdout JSON and stderr before anything is
+            # printed to the world-readable workflow log.
+            if grep -qFf "${NEEDLES}" agy_result.json agy_stderr.log 2>/dev/null; then
+              echo "::error::The reviewer's output contains this runner's credential material. Refusing to emit it. The agy tool allowlist is empty, so this should be unreachable — treat it as a live security incident, preserve the run, and see b/555419958."
+              rm -f agy_result.json agy_stderr.log "${NEEDLES}"
+              exit 1
+            fi
+
             # SECURITY: print the envelope, never the response. The response
             # is model text derived from the PR diff, which on a fork PR is
             # written entirely by the author, and a workflow log on a public
@@ -1545,9 +1553,9 @@ jobs:
           # variants. Neither is the boundary. The empty allowlist is.
           #
           # Never print the match. grep -q, and a message that names nothing.
-          if grep -qFf "${NEEDLES}" agy_result.json; then
+          if grep -qFf "${NEEDLES}" agy_result.json agy_stderr.log 2>/dev/null; then
             echo "::error::The reviewer's response contains this runner's credential material. Refusing to emit it. The agy tool allowlist is empty, so this should be unreachable — treat it as a live security incident, preserve the run, and see b/555419958."
-            rm -f agy_result.json
+            rm -f agy_result.json agy_stderr.log "${NEEDLES}"
             exit 1
           fi
 

@@ -199,7 +199,7 @@ jobs:
             - Always set `close_issue: false`.
 
             Option 2: Provide a simple, quick solution for the user to try.
-            - Choose this for common, known, or straightforward questions/errors (e.g., updating model names to `gemini-3.5-flash`, missing .env setup from .env.example, installing packages with `uv sync`).
+            - Choose this for common, known, or straightforward questions/errors (e.g., updating model names to `gemini-3.7-flash`, missing .env setup from .env.example, installing packages with `uv sync`).
             - Provide a clear, quick 1-3 step fix, including any relevant skill instructions or doc links.
             - Set `close_issue: true` if this completely and definitively resolves a known question, or `false` if it is a suggestion/workaround the user needs to try.
 
@@ -276,7 +276,7 @@ jobs:
                 - [Kotlin Guide](https://github.com/google/adk-recipes/blob/main/docs/recipe-handbook/languages/kotlin.md): Kotlin standards (Kotlin 1.9+, Gradle).
 
             - Language standards:
-              - Python: Minimum Python 3.11, package manager `uv` (`uv sync`, `uv run pytest`), linter/formatter `ruff`, default model: `gemini-3.5-flash`. Environment variables in `.env.example`.
+              - Python: Minimum Python 3.11, package manager `uv` (`uv sync`, `uv run pytest`), linter/formatter `ruff`, default model: `gemini-3.7-flash`. Environment variables in `.env.example`.
               - Go: Go 1.23+, `go test ./...`
               - Java: Java 17+, Maven/Gradle
               - TypeScript: Node 20+, npm/pnpm/yarn

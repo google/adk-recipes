@@ -49,7 +49,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, astuple, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -110,26 +110,7 @@ class RecipeTelemetryRow:
     pulls_external: int
 
     def to_sheet_row(self) -> list[Any]:
-        return [
-            self.snapshot_utc,
-            self.recipe_path,
-            self.root,
-            self.category,
-            self.name,
-            self.language,
-            self.deployable,
-            self.has_dockerfile,
-            self.has_gccl_telemetry,
-            self.gccl_token_pattern,
-            self.published_tags_count,
-            self.latest_build_tag,
-            self.pulls_window_total,
-            self.pulls_latest_tag,
-            self.pulls_pinned_tag,
-            self.pulls_agent_engine,
-            self.pulls_cloud_run,
-            self.pulls_external,
-        ]
+        return list(astuple(self))
 
 
 SHEET_HEADERS: list[str] = [

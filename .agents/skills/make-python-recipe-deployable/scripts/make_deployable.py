@@ -57,7 +57,7 @@ files for a recipe that cannot host them.
         below.
 
   - serving-files
-        The six files from `deployability.required_files`, copied from
+        The seven files from `deployability.required_files`, copied from
         resources/templates/ with `__AGENT_PACKAGE__` / `__PROJECT_NAME__`
         substituted. An existing file is never overwritten without --overwrite.
 
