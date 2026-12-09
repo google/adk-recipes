@@ -32,12 +32,22 @@ on:
         type: 'string'
         default: ''
       model:
-        description: 'agy model id'
+        description: 'Primary agy model id'
         required: false
         type: 'string'
-        default: 'gemini-3.5-flash'
+        default: 'hydrogen-l-tf'
+      fallback_model:
+        description: 'Fallback agy model id used on retry'
+        required: false
+        type: 'string'
+        default: 'gemini-3.8-flash'
       effort:
-        description: 'Reasoning effort (low|medium|high)'
+        description: 'Reasoning effort for the primary model (low|medium|high)'
+        required: false
+        type: 'string'
+        default: 'low'
+      fallback_effort:
+        description: 'Reasoning effort for the fallback model (low|medium|high)'
         required: false
         type: 'string'
         default: 'medium'
@@ -45,7 +55,7 @@ on:
         description: 'How long agy may take for the single model call'
         required: false
         type: 'string'
-        default: '5m'
+        default: '8m'
       app_id:
         description: 'GitHub App ID — used to conditionally generate an app token'
         required: false
@@ -77,7 +87,7 @@ permissions:
 
 jobs:
   respond:
-    timeout-minutes: 15
+    timeout-minutes: 20
     runs-on: 'ubuntu-latest'
     outputs:
       option: '${{ steps.process.outputs.option }}'
@@ -156,7 +166,9 @@ jobs:
           ISSUE_BODY: '${{ inputs.issue_body }}'
           ISSUE_AUTHOR: '${{ inputs.issue_author }}'
           AGY_MODEL: '${{ inputs.model }}'
+          AGY_FALLBACK_MODEL: '${{ inputs.fallback_model }}'
           AGY_EFFORT: '${{ inputs.effort }}'
+          AGY_FALLBACK_EFFORT: '${{ inputs.fallback_effort }}'
           PRINT_TIMEOUT: '${{ inputs.print_timeout }}'
           PROMPT: |-
             ## Role
@@ -187,7 +199,7 @@ jobs:
             - Always set `close_issue: false`.
 
             Option 2: Provide a simple, quick solution for the user to try.
-            - Choose this for common, known, or straightforward questions/errors (e.g., updating model names to `gemini-3.5-flash`, missing .env setup from .env.example, installing packages with `uv sync`).
+            - Choose this for common, known, or straightforward questions/errors (e.g., updating model names to `gemini-3.7-flash`, missing .env setup from .env.example, installing packages with `uv sync`).
             - Provide a clear, quick 1-3 step fix, including any relevant skill instructions or doc links.
             - Set `close_issue: true` if this completely and definitively resolves a known question, or `false` if it is a suggestion/workaround the user needs to try.
 
@@ -264,7 +276,7 @@ jobs:
                 - [Kotlin Guide](https://github.com/google/adk-recipes/blob/main/docs/recipe-handbook/languages/kotlin.md): Kotlin standards (Kotlin 1.9+, Gradle).
 
             - Language standards:
-              - Python: Minimum Python 3.11, package manager `uv` (`uv sync`, `uv run pytest`), linter/formatter `ruff`, default model: `gemini-3.5-flash`. Environment variables in `.env.example`.
+              - Python: Minimum Python 3.11, package manager `uv` (`uv sync`, `uv run pytest`), linter/formatter `ruff`, default model: `gemini-3.7-flash`. Environment variables in `.env.example`.
               - Go: Go 1.23+, `go test ./...`
               - Java: Java 17+, Maven/Gradle
               - TypeScript: Node 20+, npm/pnpm/yarn
@@ -334,10 +346,25 @@ jobs:
           MAX_ATTEMPTS=2
           RESPONSE=''
           for attempt in $(seq 1 "${MAX_ATTEMPTS}"); do
+            ATTEMPT_MODEL="${AGY_MODEL}"
+            ATTEMPT_EFFORT="${AGY_EFFORT}"
+            if [[ "${attempt}" -eq 2 ]]; then
+              BACKOFF=$(( 15 + RANDOM % 16 ))
+              echo "Backing off ${BACKOFF}s before attempt 2"
+              sleep "${BACKOFF}"
+              if [[ -n "${AGY_FALLBACK_MODEL}" && "${AGY_FALLBACK_MODEL}" != "${AGY_MODEL}" ]]; then
+                ATTEMPT_MODEL="${AGY_FALLBACK_MODEL}"
+                ATTEMPT_EFFORT="${AGY_FALLBACK_EFFORT}"
+              elif [[ "${AGY_ERROR:-}" == *"print timeout"* || "${AGY_ERROR:-}" == *"DEADLINE_EXCEEDED"* ]]; then
+                ATTEMPT_EFFORT='low'
+              fi
+            fi
+
+            echo "Attempt ${attempt}: model=${ATTEMPT_MODEL} effort=${ATTEMPT_EFFORT} print_timeout=${PRINT_TIMEOUT}"
             set +e
             agy -p "$(cat full_prompt.txt)" \
-              --model "${AGY_MODEL}" \
-              --effort "${AGY_EFFORT}" \
+              --model "${ATTEMPT_MODEL}" \
+              --effort "${ATTEMPT_EFFORT}" \
               --output-format json \
               --print-timeout "${PRINT_TIMEOUT}" > agy_result.json 2>/dev/null
             AGY_EXIT=$?
@@ -349,13 +376,14 @@ jobs:
             echo "------------------"
 
             STATUS="$(jq -r '.status // "MISSING"' agy_result.json 2>/dev/null || echo 'MISSING')"
+            AGY_ERROR="$(jq -r '.error // ""' agy_result.json 2>/dev/null || echo '')"
             RESPONSE="$(jq -r '.response // ""' agy_result.json 2>/dev/null || echo '')"
 
             if [[ -n "${RESPONSE}" ]]; then
               break
             fi
 
-            echo "::warning::agy attempt ${attempt} produced no response (exit ${AGY_EXIT}, status=${STATUS})"
+            echo "::warning::agy attempt ${attempt} produced no response (exit ${AGY_EXIT}, status=${STATUS}): ${AGY_ERROR:-unknown}"
           done
 
           if [[ -z "${RESPONSE}" ]]; then

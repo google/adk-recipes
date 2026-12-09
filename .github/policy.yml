@@ -395,6 +395,21 @@ recipe_proposals:
     - kgu-here
   label: contribute
 
+# --------------------------------------------------------------------------
+# Contrib retirement — extends recipe telemetry to flag unused contrib/
+# recipes (< min_monthly_deployments Agent Garden deployments over
+# lookback_days) via an issue assigned to Katherine Gu (@kgu-here). Upon her
+# approval reply on the issue, opens a PR removing the approved contrib/
+# recipe(s). Consumed by .github/scripts/contrib_retirement.py.
+# --------------------------------------------------------------------------
+contrib_retirement:
+  assignee: kgu-here
+  approvers:
+    - kgu-here
+  label: contrib-retirement
+  min_monthly_deployments: 5
+  lookback_days: 30
+
 stale_policy:
   # Applied to both pull requests and issues. Only users with write access
   # can apply labels, so `keep_open_label` is a maintainer override rather
@@ -658,6 +673,7 @@ deployability:
     - "<pkg>/app_utils/a2a.py"
     - "<pkg>/app_utils/services.py"
     - "<pkg>/app_utils/reasoning_engine_adapter.py"
+    - "<pkg>/app_utils/telemetry.py"
 
   # Write `agents-cli-manifest.yaml`. Kept out of required_files above because
   # it is metadata rather than a serving file, but emitted because it is
@@ -676,10 +692,12 @@ deployability:
   # generated file.
   emit_agents_cli_manifest: true
 
-  # The old ASP-era app_utils generation. Filenames do not collide with the
-  # new set, but the two wire telemetry and services differently, so a
-  # recipe carrying these needs a human migration decision rather than a
-  # mechanical merge. The skill stops when it finds any of them.
+  # The old ASP-era app_utils generation. Most filenames do not collide with
+  # the new set (telemetry.py overlaps by name and is distinguished by file
+  # content in make_deployable.py), and the two wire telemetry and services
+  # differently, so a recipe carrying legacy modules needs a human migration
+  # decision rather than a mechanical merge. The skill stops when it finds any
+  # legacy module.
   legacy_app_utils_files:
     - telemetry.py
     - typing.py

@@ -4,7 +4,8 @@ description: >
   Makes an existing Python recipe deployable: generates the serving files a
   container needs (Dockerfile, .dockerignore, fast_api_app.py,
   app_utils/a2a.py, app_utils/services.py,
-  app_utils/reasoning_engine_adapter.py) and configures the recipe to match
+  app_utils/reasoning_engine_adapter.py, app_utils/telemetry.py) and configures
+  the recipe to match
   (required serving dependencies, the App object in agent.py, the hatch wheel
   package, manifest.deployable). Interactive by design — it asks the recipe
   owner about runtime data directories and stops for a human decision when a
@@ -28,9 +29,10 @@ A **deployable** recipe is one that can be packaged into a container and run as
 a service. This skill writes the files that requires and configures the recipe
 to match.
 
-It does **not** build an image, deploy anything, or provision infrastructure.
-Image builds happen later via Cloud Build → Artifact Registry; this skill's job
-ends when the files are correct.
+It does **not** push an image, deploy anything, or provision infrastructure.
+Production image builds happen later via Cloud Build → Artifact Registry (Step
+6.5 optionally builds a local container only to verify its own output, then
+deletes it); this skill's job ends when the files are correct.
 
 The standard it implements lives in `.github/policy.yml` under `deployability:`
 — the minimum `google-adk` version, the required dependency list, the required
@@ -88,7 +90,7 @@ A2A" because the file exists.
 ## Rules for the agent
 
 1. **Confirm before applying.** Always run a dry-run first, show the plan, and
-   get a "yes" before `--apply`. The skill writes six files and edits three.
+   get a "yes" before `--apply`. The skill writes seven files and edits three.
 2. **Ask the questions in the Interview below** before applying — but only the
    ones the dry-run shows are relevant. Do not interrogate the owner about
    data directories for a recipe that has none.
@@ -146,9 +148,10 @@ If any check is `needs_input`, **stop**. The three that gate:
 - **`adk-version-floor`** — the specifier itself excludes the required version
   (a `<2.0.0` ceiling, an `==1.31.0` pin). Same conclusion.
 - **`legacy-app-utils`** — the package carries the old ASP-era generation
-  (`telemetry.py`, `typing.py`, `deploy.py`, `memory_config.py`). Filenames do
-  not collide with the new set, but the two wire telemetry and services
-  differently and the existing `fast_api_app.py` imports the old ones.
+  (`telemetry.py`, `typing.py`, `deploy.py`, `memory_config.py`). Most
+  filenames do not collide with the new set (`telemetry.py` overlaps by name
+  and is distinguished by content), and the two wire telemetry and services
+  differently while the existing `fast_api_app.py` imports the old ones.
   Generating over the top orphans them or double-wires telemetry. A human
   decides how to migrate.
 
