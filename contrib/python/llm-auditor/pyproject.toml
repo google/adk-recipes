@@ -14,12 +14,16 @@ requires-python = ">=3.11"
 
 dependencies = [
     "agent-starter-pack>=0.32.0",
-    "google-adk>=1.31.0",
+    "google-adk[gcp,otel-gcp]>=2.6.0,<3.0.0",
     "google-auth>=2.30.0",
     "google-cloud-aiplatform[adk,agent-engines]>=1.93.0",
     "google-genai>=1.9.0",
     "pydantic>=2.10.6",
     "python-dotenv>=1.0.0",
+    "a2a-sdk[http-server]>=1.0,<2",
+    "aiohttp>=3.13.4",
+    "gcsfs>=2024.11.0",
+    "opentelemetry-resourcedetector-gcp<=1.12.0a0",
 ]
 
 [dependency-groups]
