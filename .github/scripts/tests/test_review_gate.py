@@ -243,7 +243,7 @@ def test_marker_round_trips():
     body = g.blocked_body(
         g.Readiness([g.Check("CI / a", None)], False), stored, CFG.label
     )
-    assert g.parse_marker(body) == ("blocked", stored)
+    assert g.parse_marker(body) == ("blocked", stored, g.Reviewers())
 
 
 def test_the_comment_never_mentions_the_removed_reviewers():
@@ -282,7 +282,11 @@ def test_bounce_removes_reviewers_comments_and_labels(api, monkeypatch):
     assert ("POST", "issues/7/comments") in methods
     assert ("POST", "issues/7/labels") in methods
     body = next(p["body"] for m, path, p in api if path == "issues/7/comments")
-    assert g.parse_marker(body) == ("blocked", g.Reviewers(users=["alice"]))
+    assert g.parse_marker(body) == (
+        "blocked",
+        g.Reviewers(users=["alice"]),
+        g.Reviewers(),
+    )
 
 
 def test_bounce_labels_before_it_removes_anyone(api, monkeypatch):
@@ -415,8 +419,11 @@ def test_protected_codeowner_stops_rebouncing_on_next_sweep(monkeypatch):
     # First sweep removes alice and records owner1 as pinned.
     g.process(pr(red(1), requests=2), CFG, dry_run=False)
     body = saved_comments[42]
-    assert g.parse_marker(body) == ("blocked", g.Reviewers(users=["alice"]))
-    assert g.parse_pinned(body) == g.Reviewers(users=["owner1"])
+    assert g.parse_marker(body) == (
+        "blocked",
+        g.Reviewers(users=["alice"]),
+        g.Reviewers(users=["owner1"]),
+    )
     assert sum(1 for m, p, _ in calls if m == "DELETE") == 1
 
     # Second sweep sees only pinned owner1 still requested: zero DELETE calls.
@@ -484,8 +491,8 @@ def test_new_reviewer_added_alongside_pinned_codeowner_is_still_removed(
     assert g.parse_marker(patch_bodies[-1]) == (
         "blocked",
         g.Reviewers(users=["bob"]),
+        g.Reviewers(users=["owner1"]),
     )
-    assert g.parse_pinned(patch_bodies[-1]) == g.Reviewers(users=["owner1"])
 
 
 def test_release_with_only_pinned_codeowner_drops_label_without_rerequest(
@@ -512,8 +519,11 @@ def test_release_with_only_pinned_codeowner_drops_label_without_rerequest(
         for m, path, _ in api
     )
     patch_body = next(p["body"] for m, _, p in api if m == "PATCH")
-    assert g.parse_marker(patch_body) == ("released", g.Reviewers())
-    assert g.parse_pinned(patch_body) == g.Reviewers()
+    assert g.parse_marker(patch_body) == (
+        "released",
+        g.Reviewers(),
+        g.Reviewers(),
+    )
 
 
 def test_disappeared_review_request_before_first_bounce_is_noop(

@@ -336,7 +336,7 @@ def decide(
     return Decision("none", "ready, nothing to do")
 
 
-def parse_marker(body: str) -> tuple[str, Reviewers] | None:
+def parse_marker(body: str) -> tuple[str, Reviewers, Reviewers] | None:
     match = MARKER_RE.search(body)
     if not match:
         return None
@@ -344,24 +344,15 @@ def parse_marker(body: str) -> tuple[str, Reviewers] | None:
         data = json.loads(match.group(1))
     except json.JSONDecodeError:
         return None
-    return data.get("state", ""), Reviewers(
+    stored = Reviewers(
         users=list(data.get("users") or []),
         teams=list(data.get("teams") or []),
     )
-
-
-def parse_pinned(body: str) -> Reviewers:
-    match = MARKER_RE.search(body)
-    if not match:
-        return Reviewers()
-    try:
-        data = json.loads(match.group(1))
-    except json.JSONDecodeError:
-        return Reviewers()
-    return Reviewers(
+    pinned = Reviewers(
         users=list(data.get("pinned_users") or []),
         teams=list(data.get("pinned_teams") or []),
     )
+    return data.get("state", ""), stored, pinned
 
 
 def marker(
@@ -508,22 +499,23 @@ def rest_json(method: str, path: str, payload: dict | None = None) -> object:
     max_attempts = (
         _RETRY_ATTEMPTS if method in ("GET", "DELETE", "PATCH") else 1
     )
-    for attempt in range(1, max_attempts + 1):
+    attempt = 0
+    while True:
+        attempt += 1
         try:
             out = gh(*args, stdin=body)
             return json.loads(out) if out.strip() else None
         except json.JSONDecodeError as exc:
-            if attempt == max_attempts:
+            if attempt >= max_attempts:
                 raise GhError(
                     f"invalid JSON from gh {' '.join(args)}: {exc}"
                 ) from exc
             time.sleep(_RETRY_DELAY_SECONDS)
         except GhError as exc:
             is_transient = any(m in str(exc) for m in _TRANSIENT_MARKERS)
-            if not is_transient or attempt == max_attempts:
+            if not is_transient or attempt >= max_attempts:
                 raise
             time.sleep(_RETRY_DELAY_SECONDS)
-    return None
 
 
 def fetch_pr(number: int) -> dict:
@@ -576,8 +568,7 @@ def fetch_gate_comment(number: int) -> GateComment | None:
             continue
         parsed = parse_marker(comment["body"] or "")
         if parsed:
-            state, stored = parsed
-            pinned = parse_pinned(comment["body"] or "")
+            state, stored, pinned = parsed
             found = GateComment(
                 comment["id"], comment["body"], state, stored, pinned
             )
@@ -591,25 +582,22 @@ def write_comment(
         resp = rest_json(
             "POST", f"repos/{REPO}/issues/{number}/comments", {"body": body}
         )
-        if isinstance(resp, dict) and isinstance(resp.get("id"), int):
-            parsed = parse_marker(body)
-            state, stored = parsed if parsed else ("", Reviewers())
-            return GateComment(
-                resp["id"], body, state, stored, parse_pinned(body)
-            )
-        return None
-    if gate.body != body:
+        if not (isinstance(resp, dict) and isinstance(resp.get("id"), int)):
+            return None
+        comment_id = resp["id"]
+        fallback = ("", Reviewers(), Reviewers())
+    elif gate.body != body:
         rest_json(
             "PATCH",
             f"repos/{REPO}/issues/comments/{gate.comment_id}",
             {"body": body},
         )
-        parsed = parse_marker(body)
-        state, stored = parsed if parsed else (gate.state, gate.stored)
-        return GateComment(
-            gate.comment_id, body, state, stored, parse_pinned(body)
-        )
-    return gate
+        comment_id = gate.comment_id
+        fallback = (gate.state, gate.stored, gate.pinned)
+    else:
+        return gate
+    state, stored, pinned = parse_marker(body) or fallback
+    return GateComment(comment_id, body, state, stored, pinned)
 
 
 def reviewers_payload(reviewers: Reviewers) -> dict:

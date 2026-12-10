@@ -1468,10 +1468,14 @@ jobs:
             AGY_EXIT=$?
             set -e
 
-            # SECURITY: scan both stdout JSON and stderr before anything is
-            # printed to the world-readable workflow log. Fail closed: grep
-            # exit 0 (match) and exit 2 (error) both abort; only exit 1 (no
-            # match) is safe to continue.
+            # SECURITY: this is the only job holding the credential, so scan
+            # both agy_result.json and agy_stderr.log against NEEDLES before
+            # anything is printed to the world-readable workflow log or passed
+            # downstream (the posting job holds no credential). Fail closed:
+            # grep exit 0 (match) and exit 2 (error) both abort without
+            # printing the match; only exit 1 (no match) continues. The empty
+            # tool allowlist is the real boundary; this catches a verbatim leak
+            # if that ever failed.
             SCAN_RC=0
             grep -qFf "${NEEDLES}" agy_result.json agy_stderr.log || SCAN_RC=$?
             if [[ "${SCAN_RC}" -ne 1 ]]; then
@@ -1528,9 +1532,8 @@ jobs:
             #
             # Filtered through NEEDLES on the way out. These are agy's own log
             # lines, not model text, and a DENIED call has no result to leak —
-            # so this is belt and braces. But it is the one place that prints
-            # agy-derived text on a path where the response scan below never
-            # runs, and a public log is a public log.
+            # so this is belt and braces on a failure path where no response
+            # was produced, and a public log is a public log.
             echo "--- agy permission decisions ---"
             grep -hiE 'grant|permission|denied|auto-deny|tool_name' \
               "${HOME}"/.gemini/antigravity-cli/log/*.log 2>/dev/null \
@@ -1538,31 +1541,6 @@ jobs:
               | grep -vFf "${NEEDLES}" | tail -30 || true
             echo "--------------------------------"
             echo "::error::agy produced no response after 2 attempts (exit ${AGY_EXIT}, status=${STATUS}): ${AGY_ERROR:-unknown}"
-            exit 1
-          fi
-
-          # SECURITY: the last check that can still see what it is checking
-          # for. This is the only job that holds the credential, so it is the
-          # only place a scan for the credential is possible — the posting job
-          # deliberately has none, and by then the response has already left in
-          # an artifact. Hence here, and hence a hard failure rather than a
-          # filter: if the response contains this runner's credential material,
-          # the tool allowlist did not hold and nothing downstream should be
-          # trusted to sort the good findings from the bad.
-          #
-          # An exact-match scan against NEEDLES, built above — the actual bytes
-          # this runner is protecting, so unlike a keyword list it cannot be
-          # reworded around. It catches a credential pasted verbatim, which is
-          # the form a working exfiltration takes on the first attempt; the
-          # shape limits in post_review_comments.py cover the laundered
-          # variants. Neither is the boundary. The empty allowlist is.
-          #
-          # Never print the match. grep -q, and a message that names nothing.
-          SCAN_RC=0
-          grep -qFf "${NEEDLES}" agy_result.json agy_stderr.log || SCAN_RC=$?
-          if [[ "${SCAN_RC}" -ne 1 ]]; then
-            echo "::error::The reviewer's response contains this runner's credential material (or scan failed, exit ${SCAN_RC}). Refusing to emit it. The agy tool allowlist is empty, so this should be unreachable — treat it as a live security incident, preserve the run, and see b/555419958."
-            rm -f agy_result.json agy_stderr.log "${NEEDLES}"
             exit 1
           fi
 
