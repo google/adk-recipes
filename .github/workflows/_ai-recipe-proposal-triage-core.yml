@@ -39,12 +39,22 @@ on:
         type: 'string'
         default: ''
       model:
-        description: 'agy model id'
+        description: 'Primary agy model id'
+        required: false
+        type: 'string'
+        default: 'gemini-4-hydrogen'
+      fallback_model:
+        description: 'Fallback agy model id used on retry'
         required: false
         type: 'string'
         default: 'gemini-3.8-flash'
       effort:
-        description: 'Reasoning effort (low|medium|high)'
+        description: 'Reasoning effort for the primary model (low|medium|high)'
+        required: false
+        type: 'string'
+        default: 'low'
+      fallback_effort:
+        description: 'Reasoning effort for the fallback model (low|medium|high)'
         required: false
         type: 'string'
         default: 'medium'
@@ -52,7 +62,7 @@ on:
         description: 'How long agy may take for the single model call'
         required: false
         type: 'string'
-        default: '5m'
+        default: '8m'
       app_id:
         description: 'GitHub App ID — used to conditionally generate an app token'
         required: false
@@ -77,7 +87,7 @@ permissions:
 
 jobs:
   triage:
-    timeout-minutes: 15
+    timeout-minutes: 25
     runs-on: 'ubuntu-latest'
     outputs:
       decision: '${{ steps.process.outputs.decision || steps.gate_a.outputs.decision }}'
@@ -220,7 +230,9 @@ jobs:
           ISSUE_BODY: '${{ inputs.issue_body }}'
           ISSUE_AUTHOR: '${{ inputs.issue_author }}'
           AGY_MODEL: '${{ inputs.model }}'
+          AGY_FALLBACK_MODEL: '${{ inputs.fallback_model }}'
           AGY_EFFORT: '${{ inputs.effort }}'
+          AGY_FALLBACK_EFFORT: '${{ inputs.fallback_effort }}'
           PRINT_TIMEOUT: '${{ inputs.print_timeout }}'
           PROMPT: |-
             ## Role & Goal
@@ -311,6 +323,7 @@ jobs:
 
           # SECURITY: extract credential material to scan agy output.
           NEEDLES="${RUNNER_TEMP}/credential_needles.txt"
+          trap 'rm -f "${NEEDLES}"' EXIT
           {
             if [[ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]]; then
               printf '%s\n' "${ACTIONS_ID_TOKEN_REQUEST_TOKEN}"
@@ -327,14 +340,39 @@ jobs:
           MAX_ATTEMPTS=2
           RESPONSE=''
           for attempt in $(seq 1 "${MAX_ATTEMPTS}"); do
+            ATTEMPT_MODEL="${AGY_MODEL}"
+            ATTEMPT_EFFORT="${AGY_EFFORT}"
+            if [[ "${attempt}" -eq 2 ]]; then
+              BACKOFF=$(( 15 + RANDOM % 16 ))
+              echo "Backing off ${BACKOFF}s before attempt 2"
+              sleep "${BACKOFF}"
+              if [[ -n "${AGY_FALLBACK_MODEL}" && "${AGY_FALLBACK_MODEL}" != "${AGY_MODEL}" ]]; then
+                ATTEMPT_MODEL="${AGY_FALLBACK_MODEL}"
+                ATTEMPT_EFFORT="${AGY_FALLBACK_EFFORT}"
+              elif [[ "${AGY_ERROR:-}" == *"print timeout"* || "${AGY_ERROR:-}" == *"DEADLINE_EXCEEDED"* ]]; then
+                ATTEMPT_EFFORT='low'
+              fi
+            fi
+
+            echo "Attempt ${attempt}: model=${ATTEMPT_MODEL} effort=${ATTEMPT_EFFORT} print_timeout=${PRINT_TIMEOUT}"
             set +e
             agy -p "$(cat full_prompt.txt)" \
-              --model "${AGY_MODEL}" \
-              --effort "${AGY_EFFORT}" \
+              --model "${ATTEMPT_MODEL}" \
+              --effort "${ATTEMPT_EFFORT}" \
               --output-format json \
               --print-timeout "${PRINT_TIMEOUT}" > agy_result.json 2>/dev/null
             AGY_EXIT=$?
             set -e
+
+            # SECURITY: scan before anything from agy_result.json is printed.
+            # Fail closed: grep exit 0 (match) and exit 2 (error) both abort.
+            SCAN_RC=0
+            grep -qFf "${NEEDLES}" agy_result.json || SCAN_RC=$?
+            if [[ "${SCAN_RC}" -ne 1 ]]; then
+              echo "::error::The response contains credential material (or scan failed, exit ${SCAN_RC}). Refusing to emit it."
+              rm -f agy_result.json "${NEEDLES}"
+              exit 1
+            fi
 
             echo "--- agy envelope (attempt ${attempt}) ---"
             jq -r '{status, error} | tostring' agy_result.json 2>/dev/null \
@@ -342,23 +380,18 @@ jobs:
             echo "------------------"
 
             STATUS="$(jq -r '.status // "MISSING"' agy_result.json 2>/dev/null || echo 'MISSING')"
+            AGY_ERROR="$(jq -r '.error // ""' agy_result.json 2>/dev/null || echo '')"
             RESPONSE="$(jq -r '.response // ""' agy_result.json 2>/dev/null || echo '')"
 
             if [[ -n "${RESPONSE}" ]]; then
               break
             fi
 
-            echo "::warning::agy attempt ${attempt} produced no response (exit ${AGY_EXIT}, status=${STATUS})"
+            echo "::warning::agy attempt ${attempt} produced no response (exit ${AGY_EXIT}, status=${STATUS}): ${AGY_ERROR:-unknown}"
           done
 
           if [[ -z "${RESPONSE}" ]]; then
             echo "::error::agy produced no response after ${MAX_ATTEMPTS} attempts."
-            exit 1
-          fi
-
-          if grep -qFf "${NEEDLES}" agy_result.json; then
-            echo "::error::The response contains credential material. Refusing to emit it."
-            rm -f agy_result.json
             exit 1
           fi
 
@@ -393,7 +426,7 @@ jobs:
         id: 'generate_token'
         if: |-
           ${{ inputs.app_id != '' }}
-        uses: 'actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510' # ratchet:actions/create-github-app-token@v2
+        uses: 'actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc' # ratchet:actions/create-github-app-token@v2
         with:
           app-id: '${{ inputs.app_id }}'
           private-key: '${{ secrets.APP_PRIVATE_KEY }}'
