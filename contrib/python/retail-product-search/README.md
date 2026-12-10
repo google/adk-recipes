@@ -1,6 +1,6 @@
 # Retail Product Search Agent
 
-Standalone deployable ADK agent for semantic e-commerce catalog search using **Vector Search 2.0 on Gemini Enterprise Agent Platform**, **BigQuery**, and **Gemini (`gemini-3.5-flash`)**.
+Standalone deployable ADK agent for semantic e-commerce catalog search using **Vector Search 2.0 on Gemini Enterprise Agent Platform**, **BigQuery**, and **Gemini (`hydrogen-l-tf`)**.
 
 > **Looking for the conversational skill plugin (`SKILL.md` + BigQuery/Vector Search catalog ingestion scripts)?**
 > See [`plugins/retail/skills/product-search`](../../../plugins/retail/skills/product-search/README.md).

@@ -4,7 +4,7 @@
       "threshold": 0.8,
       "includeIntermediateResponsesInFinal": true,
       "judgeModelOptions": {
-        "judgeModel": "gemini-3.7-flash",
+        "judgeModel": "hydrogen-l-tf",
         "numSamples": 1
       },
       "rubrics": [

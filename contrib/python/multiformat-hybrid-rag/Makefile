@@ -26,9 +26,9 @@ export TF_VAR_bq_chunks_table=$${BQ_CHUNKS_TABLE:-chunks} && \
 export TF_VAR_bq_gcs_connection_id=$${BQ_GCS_CONNECTION_ID:-rag-gcs-connection} && \
 export TF_VAR_vs_collection_id=$${VS_COLLECTION_ID:-multiformat-hybrid-rag-collection} && \
 export TF_VAR_vs_documents_collection_id=$${VS_DOCUMENTS_COLLECTION_ID:-multiformat-hybrid-rag-documents} && \
-export TF_VAR_markdown_converter_gemini_model=$${MARKDOWN_CONVERTER_GEMINI_MODEL:-gemini-3.7-flash} && \
-export TF_VAR_relevance_gemini_model=$${RELEVANCE_GEMINI_MODEL:-gemini-3.5-flash-lite} && \
-export TF_VAR_contextual_chunking_gemini_model=$${CONTEXTUAL_CHUNKING_GEMINI_MODEL:-gemini-3.5-flash-lite}
+export TF_VAR_markdown_converter_gemini_model=$${MARKDOWN_CONVERTER_GEMINI_MODEL:-hydrogen-l-tf} && \
+export TF_VAR_relevance_gemini_model=$${RELEVANCE_GEMINI_MODEL:-hydrogen-l-tf} && \
+export TF_VAR_contextual_chunking_gemini_model=$${CONTEXTUAL_CHUNKING_GEMINI_MODEL:-hydrogen-l-tf}
 endef
 
 setup-infra:

@@ -103,7 +103,7 @@ def _priority_tier_enabled() -> bool:
     )
 
 
-def _build_gemini(model_id: str = "gemini-3.7-flash") -> Gemini:
+def _build_gemini(model_id: str = "hydrogen-l-tf") -> Gemini:
     cls = _PriorityGemini if _priority_tier_enabled() else Gemini
     return cls(
         model=model_id,
@@ -135,13 +135,13 @@ _MODELS: dict[str, ModelDescriptor] = {
         input_token_limit=1_000_000,
         capabilities=GEMINI_CAPABILITIES,
     ),
-    "gemini-3.7-flash": ModelDescriptor(
-        build=lambda: _build_gemini("gemini-3.7-flash"),
+    "hydrogen-l-tf": ModelDescriptor(
+        build=lambda: _build_gemini("hydrogen-l-tf"),
         input_token_limit=1_000_000,
         capabilities=GEMINI_CAPABILITIES,
     ),
-    "gemini-3.1-pro-preview": ModelDescriptor(
-        build=lambda: _build_gemini("gemini-3.1-pro-preview"),
+    "hydrogen-l-tf": ModelDescriptor(
+        build=lambda: _build_gemini("hydrogen-l-tf"),
         input_token_limit=1_000_000,
         capabilities=GEMINI_CAPABILITIES,
     ),

@@ -73,7 +73,7 @@ def test_slow_tools_ack_silently():
 
 @pytest.mark.asyncio
 async def test_grounding_tools(monkeypatch: pytest.MonkeyPatch):
-    assert GROUNDING_MODEL == "gemini-3.5-flash-lite"
+    assert GROUNDING_MODEL == "hydrogen-l-tf"
 
     async def _fake_specialist(_agent, prompt: str) -> Grounded:
         return Grounded(

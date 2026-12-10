@@ -120,10 +120,10 @@ DEFAULT_ENGINE_LOCATION = "us-central1"
 query-job API answers 501 outside a region, so ``global`` is never usable
 here."""
 
-DEFAULT_BASE_MODEL = "gemini-3.8-flash"
+DEFAULT_BASE_MODEL = "hydrogen-l-tf"
 """Default model for the orchestrator and the dashboard chat agent."""
 
-DEFAULT_INSIGHTS_MODEL = "gemini-3.1-pro-preview"
+DEFAULT_INSIGHTS_MODEL = "hydrogen-l-tf"
 """Default model for clustering findings."""
 
 DEFAULT_INSIGHTS_MATCH_MODEL = "gemini-4-argon"
@@ -131,7 +131,7 @@ DEFAULT_INSIGHTS_MATCH_MODEL = "gemini-4-argon"
 every candidate beside up to `matching.MATCH_WINDOW` existing labels, which
 needs a model that keeps thousands of options apart."""
 
-DEFAULT_VERIFICATION_MODEL = "gemini-3.7-flash"
+DEFAULT_VERIFICATION_MODEL = "hydrogen-l-tf"
 """Default model for the cluster verification pass. Held apart from
 `DEFAULT_INSIGHTS_MODEL`, which clustering and candidate merging are tuned
 against."""
@@ -149,7 +149,7 @@ of the reviewed session, at LOW thinking level. Separate from
 DEFAULT_REVIEW_PRUNE_WATERMARK_TOKENS = 400_000
 """Default for `Config.review_prune_watermark_tokens`."""
 
-DEFAULT_SELECTOR_AI_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_SELECTOR_AI_MODEL = "hydrogen-l-tf"
 """Default model for the `AI.IF` predicate in conversation selectors. Uses a
 lightweight model to optimize cost and latency across row scans."""
 

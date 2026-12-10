@@ -71,7 +71,7 @@ def test_adk_model_calls_carry_the_label() -> None:
 
     asyncio.run(
         LocatedGemini(
-            model="gemini-3.5-flash", location="global"
+            model="hydrogen-l-tf", location="global"
         )._preprocess_request(request)
     )
 
@@ -85,7 +85,7 @@ def test_caller_set_labels_win_over_the_default() -> None:
 
     asyncio.run(
         LocatedGemini(
-            model="gemini-3.5-flash", location="global"
+            model="hydrogen-l-tf", location="global"
         )._preprocess_request(request)
     )
 

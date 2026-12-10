@@ -498,10 +498,10 @@ All configuration lives in `.env`. Key groups:
 | `GOOGLE_CLOUD_LOCATION` | GCP region | us-central1 |
 | `GCS_BUCKET` | Source documents bucket | `{GOOGLE_CLOUD_PROJECT}-rag-docs` |
 | `GCS_PREFIX` | Folder prefix within bucket | `documents/` |
-| `MODEL_NAME` | Agent LLM | gemini-3.7-flash |
-| `MARKDOWN_CONVERTER_GEMINI_MODEL` | PDF/HTML extraction | gemini-3.7-flash |
-| `CONTEXTUAL_CHUNKING_GEMINI_MODEL` | Chunk enrichment | gemini-3.5-flash-lite |
-| `RELEVANCE_GEMINI_MODEL` | Relevance classifier | gemini-3.5-flash-lite |
+| `MODEL_NAME` | Agent LLM | hydrogen-l-tf |
+| `MARKDOWN_CONVERTER_GEMINI_MODEL` | PDF/HTML extraction | hydrogen-l-tf |
+| `CONTEXTUAL_CHUNKING_GEMINI_MODEL` | Chunk enrichment | hydrogen-l-tf |
+| `RELEVANCE_GEMINI_MODEL` | Relevance classifier | hydrogen-l-tf |
 | `VS_EMBEDDING_MODEL` | Embedding model for VS2 | gemini-embedding-001 |
 | `VS_EMBEDDING_DIMS` | Embedding dimensions | 3072 |
 | `VS_SEMANTIC_WEIGHT` | Semantic vs text weight in RRF | 0.7 |

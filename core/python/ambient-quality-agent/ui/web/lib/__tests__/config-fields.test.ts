@@ -106,14 +106,14 @@ describe("configValue", () => {
 
   it("flattens a model record", () => {
     expect(
-      configValue({ model: "gemini-3.5-flash", location: "global" }),
+      configValue({ model: "hydrogen-l-tf", location: "global" }),
     ).toEqual({
       kind: "text",
-      text: "gemini-3.5-flash (global)",
+      text: "hydrogen-l-tf (global)",
     });
-    expect(configValue({ model: "gemini-3.5-flash" })).toEqual({
+    expect(configValue({ model: "hydrogen-l-tf" })).toEqual({
       kind: "text",
-      text: "gemini-3.5-flash",
+      text: "hydrogen-l-tf",
     });
   });
 

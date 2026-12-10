@@ -156,7 +156,7 @@ persisting harmful content to session state.
   defaults to.
 - **Models come from env vars.** `MODEL_NAME_GENERATED_1` (agents) and
   `MODEL_NAME_GENERATED_2` (judge). `.env.example` sets the agents to
-  `gemini-3.5-flash` and the judge to `gemini-3.1-flash-lite`.
+  `hydrogen-l-tf` and the judge to `hydrogen-l-tf`.
 - **`main.py` uses absl flags**, so run it as a module
   (`python -m safety_plugins.main`); `--plugin` only accepts
   `llm_judge|model_armor|none`.

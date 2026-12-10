@@ -172,9 +172,9 @@ def _send_model_request(
         return httpx.Response(200, json=reply, request=request)
 
     monkeypatch.setattr(httpx.AsyncClient, "send", _send)
-    model = LocatedGemini(model="gemini-3.5-flash", location="us-central1")
+    model = LocatedGemini(model="hydrogen-l-tf", location="us-central1")
     request = LlmRequest(
-        model="gemini-3.5-flash",
+        model="hydrogen-l-tf",
         contents=[types.Content(role="user", parts=[types.Part(text="hi")])],
         config=config,
     )
@@ -265,17 +265,17 @@ def test_the_switch_off_leaves_every_client_as_the_library_builds_it(
         clients.create_logging_client(),
     ):
         assert client.kwargs["client_info"].user_agent is None
-    model = LocatedGemini(model="gemini-3.5-flash", location="us-central1")
-    adk = Gemini(model="gemini-3.5-flash")
+    model = LocatedGemini(model="hydrogen-l-tf", location="us-central1")
+    adk = Gemini(model="hydrogen-l-tf")
     assert model._tracking_headers() == adk._tracking_headers()
     request = LlmRequest(
-        model="gemini-3.5-flash", config=types.GenerateContentConfig()
+        model="hydrogen-l-tf", config=types.GenerateContentConfig()
     )
     asyncio.run(model._preprocess_request(request))
     assert request.config.http_options is None
     caller_headers = {"user-agent": "custom/1", "x-extra": "v"}
     request = LlmRequest(
-        model="gemini-3.5-flash",
+        model="hydrogen-l-tf",
         config=types.GenerateContentConfig(
             http_options=types.HttpOptions(headers=dict(caller_headers))
         ),

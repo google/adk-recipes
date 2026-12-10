@@ -188,7 +188,7 @@ _CASES: list[tuple[str, dict[str, Any], bool]] = [
         {
             "name": "m",
             "prompt_template": "judge",
-            "judge_model": "gemini-3.8-flash",
+            "judge_model": "hydrogen-l-tf",
         },
         True,
     ),

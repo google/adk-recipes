@@ -253,9 +253,9 @@ async def test_delegate_accepts_model_override(
 
     monkeypatch.setattr(delegate_mod, "run_delegate", fake_run_delegate)
     await delegate_mod.delegate(
-        goal="deep think", model="gemini-3.1-pro-preview"
+        goal="deep think", model="hydrogen-l-tf"
     )
-    assert captured["model"] == "gemini-3.1-pro-preview"
+    assert captured["model"] == "hydrogen-l-tf"
 
 
 async def test_delegate_rejects_unknown_model_with_structured_error(

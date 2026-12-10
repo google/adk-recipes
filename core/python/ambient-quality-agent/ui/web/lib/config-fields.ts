@@ -172,7 +172,7 @@ export function configValue(value: unknown): ConfigValue {
   }
   if (typeof value === "object") {
     const o = value as Record<string, unknown>;
-    // A model record: "gemini-3.5-flash (global)".
+    // A model record: "hydrogen-l-tf (global)".
     if (o.model) {
       return {
         kind: "text",

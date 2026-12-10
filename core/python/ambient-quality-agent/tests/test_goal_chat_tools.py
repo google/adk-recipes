@@ -98,7 +98,7 @@ def test_the_request_leaves_the_result_to_the_model() -> None:
     """With skip_summarization the result lands in the history as text, and
     Gemini refused the request that resumes after the approval: "400 Requests
     ending with a model turn are not supported", seen against
-    gemini-3.8-flash. A scripted model does not enforce that rule, so this
+    hydrogen-l-tf. A scripted model does not enforce that rule, so this
     pins the setting instead."""
     context = ConfirmingToolContext()
 

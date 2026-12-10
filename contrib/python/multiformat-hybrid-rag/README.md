@@ -274,8 +274,8 @@ All configuration is in `.env`. Key variables:
 | `GOOGLE_CLOUD_PROJECT` | GCP project (required) |
 | `GOOGLE_CLOUD_LOCATION` | GCP region (default: us-central1) |
 | `GCS_BUCKET` | Source documents bucket |
-| `MODEL_NAME` | Agent LLM (default: gemini-3.7-flash) |
-| `MODEL_NAME_MCP_TOOL` | MCP tool answer generation (default: gemini-3.5-flash-lite) |
+| `MODEL_NAME` | Agent LLM (default: hydrogen-l-tf) |
+| `MODEL_NAME_MCP_TOOL` | MCP tool answer generation (default: hydrogen-l-tf) |
 | `VS_SEMANTIC_WEIGHT` | Semantic vs keyword weight in search (default: 0.7) |
 | `CHUNK_SIZE` / `CHUNK_OVERLAP` | Chunking parameters (default: 1500 / 300) |
 

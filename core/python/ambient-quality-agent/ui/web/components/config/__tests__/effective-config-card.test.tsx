@@ -27,13 +27,13 @@ describe("EffectiveConfigCard", () => {
   it("shows the model in use, flattened from its nested object", async () => {
     respond({
       config: {
-        base_model: { model: "gemini-3.7-flash", location: "global" },
+        base_model: { model: "hydrogen-l-tf", location: "global" },
         telemetry_table: "completions_view",
       },
     });
     withClient(<EffectiveConfigCard />);
     expect(
-      await screen.findByText("gemini-3.7-flash (global)"),
+      await screen.findByText("hydrogen-l-tf (global)"),
     ).toBeInTheDocument();
     expect(await screen.findByText("completions_view")).toBeInTheDocument();
   });

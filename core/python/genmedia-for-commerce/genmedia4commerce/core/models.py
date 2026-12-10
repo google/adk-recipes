@@ -47,8 +47,8 @@ def _env(name: str, default: str) -> str:
 def get_models() -> Models:
     """Read the registry from the environment once (cached)."""
     return Models(
-        text=_env("GENMEDIA_TEXT_MODEL", "gemini-3.8-flash"),
-        text_lite=_env("GENMEDIA_TEXT_LITE_MODEL", "gemini-3.5-flash-lite"),
+        text=_env("GENMEDIA_TEXT_MODEL", "hydrogen-l-tf"),
+        text_lite=_env("GENMEDIA_TEXT_LITE_MODEL", "hydrogen-l-tf"),
         judge=_env("GENMEDIA_JUDGE_MODEL", "gemini-4-argon"),
         studio_agent=_env("GENMEDIA_STUDIO_AGENT_MODEL", "gemini-4-argon"),
         image=_env("GENMEDIA_IMAGE_MODEL", "gemini-nano-banana-2.1"),
@@ -57,5 +57,5 @@ def get_models() -> Models:
         embed_catalog=_env(
             "GENMEDIA_EMBED_CATALOG_MODEL", "gemini-embedding-001"
         ),
-        assistant=_env("GENMEDIA_ASSISTANT_MODEL", "gemini-3.8-flash"),
+        assistant=_env("GENMEDIA_ASSISTANT_MODEL", "hydrogen-l-tf"),
     )

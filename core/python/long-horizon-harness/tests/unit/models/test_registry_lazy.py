@@ -106,11 +106,11 @@ def test_registry_membership_is_key_only():
     from horizon.models.registry import MODEL_REGISTRY
 
     # key-only ops never instantiate a backend
-    assert "gemini-3.7-flash" in MODEL_REGISTRY
+    assert "hydrogen-l-tf" in MODEL_REGISTRY
     assert "nope" not in MODEL_REGISTRY
     assert sorted(MODEL_REGISTRY) == [
-        "gemini-3.1-pro-preview",
-        "gemini-3.7-flash",
+        "hydrogen-l-tf",
+        "hydrogen-l-tf",
         "gemini-4-carbon",
     ]
 

@@ -147,7 +147,7 @@ async def test_a_cascaded_session_opens_the_cascade_with_the_users_voice(
     assert isinstance(llm, _MinimalThinking)
     # The cascade's text model isn't pinned: it uses GOOGLE_CLOUD_LOCATION.
     assert not llm.client_kwargs
-    assert model.model == "gemini-3.5-flash-lite"
+    assert model.model == "hydrogen-l-tf"
     stt: Any = model.stt
     tts: Any = model.tts
     assert stt._llm.model == "gemini-3.5-transcribe-live"

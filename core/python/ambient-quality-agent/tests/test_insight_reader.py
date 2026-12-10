@@ -653,7 +653,7 @@ def test_list_occurrences_rehydrates_analyses() -> None:
                 _RUBRIC_JSON,
                 analyses={
                     "verification": {
-                        "model": "gemini-3.7-flash",
+                        "model": "hydrogen-l-tf",
                         "valid": True,
                         "explanation": "Agent omitted the required ticket ID.",
                         "refined_label": "called create_ticket without an id",
@@ -667,7 +667,7 @@ def test_list_occurrences_rehydrates_analyses() -> None:
         insight_id="ins-1", limit=1, offset=0
     )
     result = occurrences[0].analyses["verification"]
-    assert result.model == "gemini-3.7-flash"
+    assert result.model == "hydrogen-l-tf"
     assert result.valid is True
     assert result.explanation == "Agent omitted the required ticket ID."
     assert result.refined_label == "called create_ticket without an id"

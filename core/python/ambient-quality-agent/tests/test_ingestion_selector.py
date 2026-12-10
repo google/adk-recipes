@@ -143,7 +143,7 @@ def test_the_factory_reads_the_table_in_the_project_the_run_names(
 
 # --- AI.IF placeholders: one selector, any deployment ---------------------- #
 
-_MODEL = "gemini-3.5-flash-lite"
+_MODEL = "hydrogen-l-tf"
 
 _AI_SELECTOR = f"""
 SELECT session_id AS target_id

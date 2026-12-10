@@ -24,7 +24,7 @@ import (
 // network access or credentials.
 
 func TestRootAgent(t *testing.T) {
-	rootAgent, err := newRootAgent(newLazyModel(context.Background(), "gemini-3.5-flash"))
+	rootAgent, err := newRootAgent(newLazyModel(context.Background(), "hydrogen-l-tf"))
 	if err != nil {
 		t.Fatalf("newRootAgent() error = %v", err)
 	}
@@ -34,7 +34,7 @@ func TestRootAgent(t *testing.T) {
 }
 
 func TestSpecialistTools(t *testing.T) {
-	tools, err := newSpecialistTools(newLazyModel(context.Background(), "gemini-3.5-flash"))
+	tools, err := newSpecialistTools(newLazyModel(context.Background(), "hydrogen-l-tf"))
 	if err != nil {
 		t.Fatalf("newSpecialistTools() error = %v", err)
 	}

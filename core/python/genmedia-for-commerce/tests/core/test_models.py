@@ -18,8 +18,8 @@ from genmedia4commerce.core.models import get_models
 
 # field -> (env var, default) exactly as spec §2
 _REGISTRY = {
-    "text": ("GENMEDIA_TEXT_MODEL", "gemini-3.8-flash"),
-    "text_lite": ("GENMEDIA_TEXT_LITE_MODEL", "gemini-3.5-flash-lite"),
+    "text": ("GENMEDIA_TEXT_MODEL", "hydrogen-l-tf"),
+    "text_lite": ("GENMEDIA_TEXT_LITE_MODEL", "hydrogen-l-tf"),
     "judge": ("GENMEDIA_JUDGE_MODEL", "gemini-4-argon"),
     "image": ("GENMEDIA_IMAGE_MODEL", "gemini-nano-banana-2.1"),
     "video": ("GENMEDIA_VIDEO_MODEL", "gemini-omni-1.2-flash"),

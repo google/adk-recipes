@@ -103,7 +103,7 @@ def test_load_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert cfg.single_turn_metrics == []
     assert cfg.data_lookback_window == 7
     assert cfg.base_model == config_module.Model(
-        model="gemini-3.8-flash", location="global"
+        model="hydrogen-l-tf", location="global"
     )
     assert cfg.aqa_engine_id == ""
     assert cfg.jobs_gcs_bucket == ""
@@ -115,7 +115,7 @@ def test_load_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_load_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
     """AQuA's own env vars override their defaults."""
     _set_required(monkeypatch)
-    monkeypatch.setenv("AQA_BASE_MODEL", "gemini-3.0-pro")
+    monkeypatch.setenv("AQA_BASE_MODEL", "hydrogen-l-tf")
     monkeypatch.setenv("AQA_BASE_LOCATION", "europe-west4")
     monkeypatch.setenv("GOOGLE_CLOUD_AGENT_ENGINE_ID", "98765")
     monkeypatch.setenv("AQA_JOBS_GCS_BUCKET", "my-bucket")
@@ -125,7 +125,7 @@ def test_load_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
     cfg = config_module.load()
 
     assert cfg.base_model == config_module.Model(
-        model="gemini-3.0-pro", location="europe-west4"
+        model="hydrogen-l-tf", location="europe-west4"
     )
     assert cfg.aqa_engine_id == "98765"
     assert cfg.jobs_gcs_bucket == "my-bucket"
@@ -194,7 +194,7 @@ def test_review_model_defaults_to_hydrogen_global(
         model="gemini-4-hydrogen", location="global"
     )
     assert cfg.insights_model == config_module.Model(
-        model="gemini-3.1-pro-preview", location="global"
+        model="hydrogen-l-tf", location="global"
     )
 
 
@@ -226,7 +226,7 @@ def test_a_claude_attachment_model_is_refused(
 @pytest.mark.parametrize(
     ("field", "env_prefix", "default_model"),
     [
-        ("base_model", "AQA_BASE", "gemini-3.8-flash"),
+        ("base_model", "AQA_BASE", "hydrogen-l-tf"),
         (
             "insights_model",
             "AQA_INSIGHTS",
@@ -262,7 +262,7 @@ def test_model_group_independent_from_env(
     )
     # Other groups keep their defaults; only this one changed.
     defaults = {
-        "base_model": "gemini-3.8-flash",
+        "base_model": "hydrogen-l-tf",
         "insights_model": config_module.DEFAULT_INSIGHTS_MODEL,
         "review_model": config_module.DEFAULT_REVIEW_MODEL,
         "attachment_model": config_module.DEFAULT_ATTACHMENT_MODEL,

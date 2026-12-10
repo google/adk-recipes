@@ -97,7 +97,7 @@ as complete.
 ### Example run
 
 One live run of the workflow against the bundled target with
-`MODEL_NAME=gemini-3.7-flash` and the default budget of 8 patch attempts:
+`MODEL_NAME=hydrogen-l-tf` and the default budget of 8 patch attempts:
 
 | Metric | Result |
 | --- | --- |
@@ -226,7 +226,7 @@ Before you begin, ensure you have:
 
    | Variable | Default | Purpose |
    | --- | --- | --- |
-   | `MODEL_NAME` | `gemini-3.7-flash` | Model that writes the patches |
+   | `MODEL_NAME` | `hydrogen-l-tf` | Model that writes the patches |
    | `TARGET_DIR` | bundled Django target | Repository to fix (copied, never modified) |
    | `TEST_COMMAND` | `unittest` discovery | Test command (no shell) |
    | `BANDIT_SKIPS` | `B101,B404,B603,B607` | Bandit checks that flag usage, not vulnerabilities |
@@ -279,7 +279,7 @@ Deploy it, for example to Cloud Run:
 ```bash
 gcloud run deploy code-security-fixer --source . --region us-central1 \
   --no-allow-unauthenticated \
-  --set-env-vars MODEL_NAME=gemini-3.7-flash,GOOGLE_GENAI_USE_VERTEXAI=True,APP_URL=https://YOUR-SERVICE-URL
+  --set-env-vars MODEL_NAME=hydrogen-l-tf,GOOGLE_GENAI_USE_VERTEXAI=True,APP_URL=https://YOUR-SERVICE-URL
 ```
 
 Set `APP_URL` to the service URL so the agent card points at it, then check

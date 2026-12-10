@@ -1229,7 +1229,7 @@ def _build_run_record(
             error=(
                 "google.api_core.exceptions.ResourceExhausted: 429 Quota exceeded "
                 "for aiplatform.googleapis.com/online_prediction_requests_per_"
-                "base_model with base model: gemini-3.1-pro-preview."
+                "base_model with base model: hydrogen-l-tf."
             ),
         ), 0
 
@@ -1532,7 +1532,7 @@ def _build_verification(
         Populated `ClusterVerification` instance.
     """
     return ClusterVerification(
-        model="gemini-3.7-flash",
+        model="hydrogen-l-tf",
         valid=True,
         explanation=f"The agent {defect.label}. {rng.choice(defect.expected)}",
         rationale=(

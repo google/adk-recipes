@@ -1027,7 +1027,7 @@ def test_each_review_gets_its_own_query_tool(
         ("gemini-4-argon", ARGON_INSTRUCTION_SHA256),
         ("gemini-4-hydrogen", BASE_INSTRUCTION_SHA256),
         ("gemini-4-carbon", BASE_INSTRUCTION_SHA256),
-        ("gemini-3.1-pro-preview", BASE_INSTRUCTION_SHA256),
+        ("hydrogen-l-tf", BASE_INSTRUCTION_SHA256),
         ("claude-opus-5-5", BASE_INSTRUCTION_SHA256),
     ],
 )

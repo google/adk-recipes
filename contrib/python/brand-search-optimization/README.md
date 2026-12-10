@@ -120,7 +120,7 @@ Environment variables are declared in `.env.example`:
 - `GOOGLE_API_KEY`: Google AI Studio API key (when using AI Studio backend)
 - `GOOGLE_CLOUD_PROJECT`: Google Cloud project ID
 - `GOOGLE_CLOUD_LOCATION`: Vertex AI location (e.g., `us-central1` or `global`)
-- `MODEL`: Model name (e.g., `gemini-3.5-flash`)
+- `MODEL`: Model name (e.g., `hydrogen-l-tf`)
 - `DATASET_ID`: BigQuery dataset ID (default: `products_data_agent`)
 - `TABLE_ID`: BigQuery table ID (default: `shoe_items`)
 - `DISABLE_WEB_DRIVER`: Set to `1` to run in offline/mock browser mode for headless testing (default: `0`)

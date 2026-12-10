@@ -272,12 +272,12 @@ class TestSpawnWiderApi:
         monkeypatch.setattr(delegate_module, "run_delegate", _fake_run)
 
         spawn = await agent(
-            action="spawn", goal="deep think", model="gemini-3.1-pro-preview"
+            action="spawn", goal="deep think", model="hydrogen-l-tf"
         )
         await agent(
             action="result", task_id=spawn["task_id"], wait=True, timeout_s=5.0
         )
-        assert captured["kwargs"].get("model_name") == "gemini-3.1-pro-preview"
+        assert captured["kwargs"].get("model_name") == "hydrogen-l-tf"
 
     async def test_spawn_forwards_tools_and_instructions_and_inline_skills(
         self, monkeypatch

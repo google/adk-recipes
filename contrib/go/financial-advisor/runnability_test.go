@@ -33,7 +33,7 @@ import (
 // never calls the model, so it needs no network access or credentials.
 func TestRunnability(t *testing.T) {
 	if _, ok := os.LookupEnv("MODEL_NAME"); !ok {
-		t.Setenv("MODEL_NAME", "gemini-3.5-flash")
+		t.Setenv("MODEL_NAME", "hydrogen-l-tf")
 	}
 
 	config, err := newLauncherConfig(context.Background())

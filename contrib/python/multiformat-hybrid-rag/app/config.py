@@ -115,8 +115,8 @@ def get_documents_collection_path() -> str:
 
 
 # --- Gemini models -------------------------------------------------------
-AGENT_MODEL = env_or("MODEL_NAME", "gemini-3.7-flash")
-MCP_TOOL_MODEL = env_or("MODEL_NAME_MCP_TOOL", "gemini-3.5-flash-lite")
+AGENT_MODEL = env_or("MODEL_NAME", "hydrogen-l-tf")
+MCP_TOOL_MODEL = env_or("MODEL_NAME_MCP_TOOL", "hydrogen-l-tf")
 
 # --- Answer generation ---------------------------------------------------
 CONTEXT_WINDOW = int(env_or("MCP_CONTEXT_WINDOW", "10000"))

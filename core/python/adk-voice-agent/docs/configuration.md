@@ -19,11 +19,11 @@ In this doc:
 | `LIVE_MODEL_LOCATION` | `us-central1` | Regional Vertex AI location for `LIVE_MODEL` ([`app/app_utils/model_locations.py`](../app/app_utils/model_locations.py)). |
 | `GOOGLE_GENAI_USE_ENTERPRISE` | `true` | Use Vertex AI with ADC (defaulted from `.env.example` even when `.env` omits it). Computers receive both this and `GOOGLE_GENAI_USE_VERTEXAI`. |
 | `LIVE_MODEL` | `gemini-3.8-live` | Gemini Live model for the voice agent ([`app/agent.py`](../app/agent.py), [`app/app_utils/models.py`](../app/app_utils/models.py)). |
-| `GROUNDING_MODEL` | `gemini-3.5-flash-lite` | Model for Search, Maps, and turn summaries (`thinking_level=MINIMAL`). |
+| `GROUNDING_MODEL` | `hydrogen-l-tf` | Model for Search, Maps, and turn summaries (`thinking_level=MINIMAL`). |
 | `LIVE_VOICE_NAME` | `Aoede` | Default voice persona ([Settings per user](security-model.md#settings-per-user)). |
 | `VOICE_MODE` | `native` | Default voice mode: `native` or `cascaded` ([Voice modes](architecture.md#voice-modes)). |
 | `CASCADE_STT_MODEL` | `gemini-3.5-transcribe-live` | Cascaded speech-to-text model (always called in `global`). |
-| `CASCADE_LLM_MODEL` | `gemini-3.5-flash-lite` | Cascaded text model (`thinking_level=MINIMAL`, called in `GOOGLE_CLOUD_LOCATION`). |
+| `CASCADE_LLM_MODEL` | `hydrogen-l-tf` | Cascaded text model (`thinking_level=MINIMAL`, called in `GOOGLE_CLOUD_LOCATION`). |
 | `CASCADE_TTS_MODEL` | `gemini-3.8-flash-tts` | Cascaded text-to-speech model (always called in `global`). |
 | `USER_TIMEZONE` | `America/Chicago` | Default IANA timezone; overridable per user in Settings → Timezone. |
 | `GOOGLE_CLOUD_AGENT_ENGINE_ID`, `GOOGLE_CLOUD_AGENT_ENGINE_LOCATION` | set by `make onboard` / `make deploy` | Agent Engine resource name for Memory Bank ([Memory](architecture.md#memory), [`terraform/memory.tf`](../terraform/memory.tf)). `GOOGLE_CLOUD_AGENT_ENGINE_LOCATION` is only used when the ID is bare. |

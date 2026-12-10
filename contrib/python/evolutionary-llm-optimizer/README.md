@@ -116,7 +116,7 @@ id does) before it replaces the production query.
 ### Example run
 
 One run of the workflow on the default `commute_flows` query with
-`gemini-3.7-flash` and the default budget of 8 evaluations, in 9 minutes 31
+`hydrogen-l-tf` and the default budget of 8 evaluations, in 9 minutes 31
 seconds (every number below was measured by the verifier, and every rewrite
 returned the baseline's 15 rows):
 
@@ -180,7 +180,7 @@ Before you begin, ensure you have:
 
    | Variable | Default | Purpose |
    | --- | --- | --- |
-   | `MODEL_NAME` | `gemini-3.7-flash` | Model behind the `propose` and `narrate` nodes |
+   | `MODEL_NAME` | `hydrogen-l-tf` | Model behind the `propose` and `narrate` nodes |
    | `QUERY_ENGINE` | `duckdb` | `duckdb` (bundled sample, no credentials) or `bigquery` |
    | `BIGQUERY_TABLE` | `bigquery-public-data.london_bicycles.cycle_hire` | Table used in BigQuery mode |
    | `BIGQUERY_MAX_BYTES_BILLED` | `10737418240` (10 GiB) | Hard cap on the bytes any single query may bill in BigQuery mode |
@@ -245,7 +245,7 @@ The public agent card is at `/a2a/app/.well-known/agent-card.json`.
 
    ```bash
    gcloud run deploy evolutionary-llm-optimizer --source . --region us-central1 \
-     --set-env-vars MODEL_NAME=gemini-3.7-flash,GOOGLE_GENAI_USE_VERTEXAI=True
+     --set-env-vars MODEL_NAME=hydrogen-l-tf,GOOGLE_GENAI_USE_VERTEXAI=True
    ```
 
    Then set `APP_URL` to the service URL (for example with

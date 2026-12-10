@@ -911,3 +911,27 @@ pr_review_budget:
   # nothing to do with them.
   exempt_lanes:
     - House Rules
+
+# --------------------------------------------------------------------------
+# Scheduled recipe model freshness sync.
+# Consumed by .github/workflows/model-freshness-sync.yml and
+# .github/scripts/check_model_freshness.py. Runs every 4 months to check
+# the Vertex AI / Gemini Models API for newer stable flash/lite models and
+# open a PR updating recipes in core/ and contrib/.
+# --------------------------------------------------------------------------
+model_freshness:
+  primary_model: hydrogen-l-tf
+  fallback_model: gemini-3.8-flash
+  tracked_families:
+    - flash
+    - lite
+  scan_roots:
+    - core
+    - contrib
+  exclude_model_suffixes:
+    - -image
+    - -tts
+    - -live
+    - -transcribe
+    - -customtools
+    - -embedding

@@ -1,0 +1,136 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: "Model Freshness Sync"
+
+on:
+  schedule:
+    # Run every 4 months (1st of Jan, May, Sep at 09:00 UTC)
+    - cron: "0 9 1 */4 *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Check for newer models without opening a PR"
+        type: boolean
+        default: false
+      target_model:
+        description: "Optional explicit model ID override (e.g. gemini-4.0-flash)"
+        type: string
+        required: false
+        default: ""
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  WORKLOAD_IDENTITY_PROVIDER: projects/148460639759/locations/global/workloadIdentityPools/adk-samples-github-pool/providers/adk-samples-github-provider
+  SERVICE_ACCOUNT: wif-service-account@adk-samples-repo-gcp-support.iam.gserviceaccount.com
+  GCP_PROJECT_ID: adk-samples-repo-gcp-support
+
+jobs:
+  check-and-update-models:
+    name: Check for newer flash/lite models
+    if: github.repository == 'google/adk-recipes'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      pull-requests: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # ratchet:actions/checkout@v4
+        with:
+          persist-credentials: true
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # ratchet:astral-sh/setup-uv@v10.4.0
+        with:
+          python-version: "3.12"
+          enable-cache: false
+
+      - name: Authenticate to Google Cloud
+        id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # ratchet:google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ env.WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ env.SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/cloud-platform.read-only
+
+      - name: Check for newer models and update recipes
+        env:
+          GCP_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+          GCP_PROJECT_ID: ${{ env.GCP_PROJECT_ID }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          TARGET_MODEL: ${{ inputs.target_model }}
+        run: |
+          set -euo pipefail
+          args=(
+            --project-id="${GCP_PROJECT_ID}"
+            --out-md "${RUNNER_TEMP}/model-freshness.md"
+          )
+          if [ -n "${TARGET_MODEL}" ]; then
+            args+=(--target-model="${TARGET_MODEL}")
+          fi
+          if [ "${DRY_RUN:-false}" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          uv run --no-project --with pyyaml python3 \
+            .github/scripts/check_model_freshness.py "${args[@]}"
+
+      - name: Publish summary
+        if: always()
+        run: |
+          set -euo pipefail
+          if [ -s "${RUNNER_TEMP}/model-freshness.md" ]; then
+            cat "${RUNNER_TEMP}/model-freshness.md" >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+      - name: Open PR if recipes were updated
+        if: inputs.dry_run != true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "No recipe changes detected; skipping PR creation."
+            exit 0
+          fi
+
+          BRANCH="chore/model-freshness-$(date -u +%Y%m)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "${BRANCH}"
+          git add -A
+          git commit -m "chore: update recipe models to latest stable flash/lite"
+          git push --force-with-lease origin "${BRANCH}"
+
+          EXISTING_PR="$(gh pr list --head "${BRANCH}" --state open --json number --jq '.[0].number // empty')"
+          if [ -n "${EXISTING_PR}" ]; then
+            gh pr edit "${EXISTING_PR}" --body-file "${RUNNER_TEMP}/model-freshness.md"
+          else
+            gh pr create \
+              --base main \
+              --head "${BRANCH}" \
+              --title "chore: update recipe models to latest stable flash/lite" \
+              --body-file "${RUNNER_TEMP}/model-freshness.md"
+          fi

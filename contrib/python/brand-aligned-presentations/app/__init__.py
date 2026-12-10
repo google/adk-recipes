@@ -31,7 +31,7 @@ except google.auth.exceptions.DefaultCredentialsError:
     pass
 os.environ.setdefault("GOOGLE_CLOUD_LOCATION", "global")
 os.environ.setdefault("GOOGLE_GENAI_USE_VERTEXAI", "True")
-os.environ.setdefault("GEMINI_MODEL_NAME", "gemini-3.6-flash")
+os.environ.setdefault("GEMINI_MODEL_NAME", "hydrogen-l-tf")
 os.environ.setdefault("IMAGE_GENERATION_MODEL", "gemini-3.1-flash-image")
 
 from . import agent  # noqa: E402 -- must come after load_dotenv()

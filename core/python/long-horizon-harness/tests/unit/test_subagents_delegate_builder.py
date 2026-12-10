@@ -251,9 +251,9 @@ async def test_build_child_agent_accepts_model_override(skills_home: Path):
         context="",
         toolsets=["file"],
         skills=[],
-        model_name="gemini-3.1-pro-preview",
+        model_name="hydrogen-l-tf",
     )
-    assert child.model.model == "gemini-3.1-pro-preview"
+    assert child.model.model == "hydrogen-l-tf"
 
 
 async def test_build_child_agent_rejects_unknown_model(skills_home: Path):

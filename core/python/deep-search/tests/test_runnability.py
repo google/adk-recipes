@@ -22,7 +22,7 @@ def test_agent_runnability() -> None:
     # provide a dummy GCP project and patch google.auth.default() so import-time
     # credential lookups don't need ADC — the setup must happen before the import.
     os.environ.setdefault("GOOGLE_CLOUD_PROJECT", "test-project")
-    os.environ.setdefault("MODEL_NAME", "gemini-3.5-flash")
+    os.environ.setdefault("MODEL_NAME", "hydrogen-l-tf")
 
     with patch(
         "google.auth.default", return_value=(MagicMock(), "test-project")

@@ -100,19 +100,19 @@ variable "model_location" {
 variable "markdown_converter_gemini_model" {
   type        = string
   description = "Gemini model for PDF/document to markdown conversion (from .env)"
-  default     = "gemini-3.7-flash"
+  default     = "hydrogen-l-tf"
 }
 
 variable "relevance_gemini_model" {
   type        = string
   description = "Gemini model for document relevance classification (from .env)"
-  default     = "gemini-3.5-flash-lite"
+  default     = "hydrogen-l-tf"
 }
 
 variable "contextual_chunking_gemini_model" {
   type        = string
   description = "Gemini model for contextual chunk enrichment (from .env)"
-  default     = "gemini-3.5-flash-lite"
+  default     = "hydrogen-l-tf"
 }
 
 # =============================================================================

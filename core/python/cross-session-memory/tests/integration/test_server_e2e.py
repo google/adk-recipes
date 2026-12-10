@@ -64,7 +64,7 @@ def start_server() -> subprocess.Popen[str]:
     # Clear bucket name so load_dotenv() placeholder doesn't trigger GCS
     env["LOGS_BUCKET_NAME"] = ""
     # Set required vars explicitly so the server doesn't depend on .env
-    env.setdefault("MODEL_NAME", "gemini-3.5-flash")
+    env.setdefault("MODEL_NAME", "hydrogen-l-tf")
     env.setdefault("GOOGLE_CLOUD_LOCATION", "us-central1")
     # Make _e2e_bootstrap AND its sibling tests/_env_stubs.py importable
     # by uvicorn in the subprocess. Both directories go on PYTHONPATH so

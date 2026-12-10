@@ -20,4 +20,4 @@ Set one here so tests never depend on a ``.env`` file being present;
 
 import os
 
-os.environ.setdefault("MODEL_NAME", "gemini-3.5-flash")
+os.environ.setdefault("MODEL_NAME", "hydrogen-l-tf")

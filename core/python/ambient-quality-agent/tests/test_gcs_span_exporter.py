@@ -383,7 +383,7 @@ def _orchestrator_turn_spans() -> list[ReadableSpan]:
             attributes={"gcp.vertex.agent.session_id": "sess-1"},
         ),
         _span(
-            name="generate_content gemini-3.5-flash",
+            name="generate_content hydrogen-l-tf",
             span_id=0x04,
             parent_span_id=0x03,
             attributes={

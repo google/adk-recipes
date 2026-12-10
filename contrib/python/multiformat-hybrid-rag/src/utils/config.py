@@ -171,15 +171,15 @@ config = Config(
     vs_embedding_model=_get("VS_EMBEDDING_MODEL", "gemini-embedding-001"),
     vs_embedding_dims=int(_get("VS_EMBEDDING_DIMS", "3072")),
     vs_batch_size=int(_get("VS_BATCH_SIZE", "250")),
-    agent_gemini_model=_get("MODEL_NAME", "gemini-3.7-flash"),
+    agent_gemini_model=_get("MODEL_NAME", "hydrogen-l-tf"),
     markdown_converter_gemini_model=_get(
-        "MARKDOWN_CONVERTER_GEMINI_MODEL", "gemini-3.7-flash"
+        "MARKDOWN_CONVERTER_GEMINI_MODEL", "hydrogen-l-tf"
     ),
     contextual_chunking_gemini_model=_get(
-        "CONTEXTUAL_CHUNKING_GEMINI_MODEL", "gemini-3.5-flash-lite"
+        "CONTEXTUAL_CHUNKING_GEMINI_MODEL", "hydrogen-l-tf"
     ),
     relevance_gemini_model=_get(
-        "RELEVANCE_GEMINI_MODEL", "gemini-3.5-flash-lite"
+        "RELEVANCE_GEMINI_MODEL", "hydrogen-l-tf"
     ),
     vs_semantic_weight=float(_get("VS_SEMANTIC_WEIGHT", "0.7")),
     chunk_size=int(_get("CHUNK_SIZE", "800")),

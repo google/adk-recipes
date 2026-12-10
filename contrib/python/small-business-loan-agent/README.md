@@ -303,11 +303,11 @@ These mirror [`.env.example`](.env.example) — copy that file to `.env` and rep
 GOOGLE_GENAI_USE_VERTEXAI=TRUE
 GOOGLE_CLOUD_PROJECT=your-gcp-project-id
 GOOGLE_CLOUD_LOCATION=global
-MODEL_NAME=gemini-3.8-flash
+MODEL_NAME=hydrogen-l-tf
 
 # Optional
 GCS_DATA_BUCKET=your-bucket-name   # defaults to <project>-small-business-loan-data
-JUDGE_MODEL=gemini-3.8-flash       # defaults to MODEL_NAME
+JUDGE_MODEL=hydrogen-l-tf       # defaults to MODEL_NAME
 ```
 
 ### Sample Documents
@@ -488,7 +488,7 @@ To implement evaluation for this agent:
    LoanDecisionAgent
    ```
 
-6. **Set the judge model** in your eval config (e.g., `gemini-3.1-pro-preview`) for rubric-based criteria. Both tool use and response quality rubrics use this judge.
+6. **Set the judge model** in your eval config (e.g., `hydrogen-l-tf`) for rubric-based criteria. Both tool use and response quality rubrics use this judge.
 
 See [ADK Evaluation docs](https://google.github.io/adk-docs/evaluate/) and [Evaluation Criteria](https://google.github.io/adk-docs/evaluate/criteria/) for the full evalset schema and available criteria.
 

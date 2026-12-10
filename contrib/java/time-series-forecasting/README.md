@@ -199,7 +199,7 @@ This section describes how to deploy the MCP Toolbox server and the Java agent t
 1. **Deploy to Cloud Run**: This command deploys the agent to Cloud Run using the provided Dockerfile.
 
     ```bash
-    gcloud run deploy time-series-forecasting --source . --region $GOOGLE_CLOUD_LOCATION --project $GOOGLE_CLOUD_PROJECT --allow-unauthenticated --set-env-vars="GOOGLE_CLOUD_PROJECT=$GOOGLE_CLOUD_PROJECT,GOOGLE_CLOUD_LOCATION=$GOOGLE_CLOUD_LOCATION,GOOGLE_GENAI_USE_VERTEXAI=True,MODEL_NAME=gemini-3.5-flash,MCP_TOOLBOX_SERVER_URL=$MCP_TOOLBOX_SERVER_URL"
+    gcloud run deploy time-series-forecasting --source . --region $GOOGLE_CLOUD_LOCATION --project $GOOGLE_CLOUD_PROJECT --allow-unauthenticated --set-env-vars="GOOGLE_CLOUD_PROJECT=$GOOGLE_CLOUD_PROJECT,GOOGLE_CLOUD_LOCATION=$GOOGLE_CLOUD_LOCATION,GOOGLE_GENAI_USE_VERTEXAI=True,MODEL_NAME=hydrogen-l-tf,MCP_TOOLBOX_SERVER_URL=$MCP_TOOLBOX_SERVER_URL"
     ```
 
     * `--source .`: Specifies the current directory as the source code location.

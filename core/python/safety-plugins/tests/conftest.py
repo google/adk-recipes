@@ -39,8 +39,8 @@ import os
 os.environ.setdefault("GOOGLE_CLOUD_PROJECT", "test-project")
 os.environ.setdefault("GOOGLE_CLOUD_LOCATION", "global")
 os.environ.setdefault("GOOGLE_GENAI_USE_VERTEXAI", "true")
-os.environ.setdefault("MODEL_NAME_GENERATED_1", "gemini-3.5-flash")
-os.environ.setdefault("MODEL_NAME_GENERATED_2", "gemini-3.5-flash")
+os.environ.setdefault("MODEL_NAME_GENERATED_1", "hydrogen-l-tf")
+os.environ.setdefault("MODEL_NAME_GENERATED_2", "hydrogen-l-tf")
 
 # --- LLM mock (imports are safe now that env is set) -----------------------
 from collections.abc import AsyncGenerator

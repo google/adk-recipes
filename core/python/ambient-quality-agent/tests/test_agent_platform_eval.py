@@ -179,7 +179,7 @@ _FULL = (
 def test_a_judge_model_is_resolved_in_the_evaluator_s_project_and_location(
     mock_client: mock.MagicMock, given: str | None, sent: str | None
 ) -> None:
-    """agents-cli configs name the judge by a bare id (`gemini-3.8-flash`); the
+    """agents-cli configs name the judge by a bare id (`hydrogen-l-tf`); the
     eval service takes only a full resource name, so the evaluator qualifies it
     with the project and location it evaluates in."""
     from agentplatform._genai.types import LLMMetric
