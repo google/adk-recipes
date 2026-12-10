@@ -59,6 +59,31 @@ on:
         required: false
         type: 'string'
         default: ''
+      model:
+        description: 'Primary agy model id'
+        required: false
+        type: 'string'
+        default: 'gemini-4-hydrogen'
+      fallback_model:
+        description: 'Fallback agy model id used on retry'
+        required: false
+        type: 'string'
+        default: 'gemini-3.8-flash'
+      effort:
+        description: 'Reasoning effort for the primary model (low|medium|high)'
+        required: false
+        type: 'string'
+        default: 'low'
+      fallback_effort:
+        description: 'Reasoning effort for the fallback model (low|medium|high)'
+        required: false
+        type: 'string'
+        default: 'medium'
+      print_timeout:
+        description: 'How long agy may take for a single model call'
+        required: false
+        type: 'string'
+        default: '8m'
       dry_run:
         description: 'When "true", build the review and upload it instead of posting it'
         required: false
@@ -122,7 +147,7 @@ permissions: {}
 # has to reason about what an injected diff can reach.
 jobs:
   review:
-    timeout-minutes: 15
+    timeout-minutes: 25
     runs-on: 'ubuntu-latest'
 
     # No write anywhere. This job reads a PR and talks to Google Cloud; every
@@ -882,6 +907,11 @@ jobs:
           HUNT_LIST: '${{ inputs.hunt_list }}'
           REVIEWABLE_LINES: '${{ steps.prepare_diff.outputs.reviewable_lines }}'
           BUDGET: '${{ steps.prepare_diff.outputs.budget }}'
+          AGY_MODEL: '${{ inputs.model }}'
+          AGY_FALLBACK_MODEL: '${{ inputs.fallback_model }}'
+          AGY_EFFORT: '${{ inputs.effort }}'
+          AGY_FALLBACK_EFFORT: '${{ inputs.fallback_effort }}'
+          PRINT_TIMEOUT: '${{ inputs.print_timeout }}'
         run: |-
           set -euo pipefail
 
@@ -1370,6 +1400,7 @@ jobs:
           # 32 characters, not 16: everything left in the list runs to hundreds,
           # and a low floor is how short config values crept in before.
           NEEDLES="${RUNNER_TEMP}/credential_needles.txt"
+          trap 'rm -f "${NEEDLES}"' EXIT
           {
             if [[ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]]; then
               printf '%s\n' "${ACTIONS_ID_TOKEN_REQUEST_TOKEN}"
@@ -1402,19 +1433,56 @@ jobs:
           # MCP flow a retry was unsafe — comments were already on the PR and a
           # second pass would duplicate them. Nothing is posted until the next
           # step now, so re-running the model is free of side effects.
+          # Stagger the four parallel PR review lanes so they do not hit the
+          # backend in a single burst on every push.
+          STARTUP_JITTER=$(( RANDOM % 21 ))
+          echo "Startup stagger: sleeping ${STARTUP_JITTER}s before attempt 1"
+          sleep "${STARTUP_JITTER}"
+
           RESPONSE=''
           for attempt in 1 2; do
+            ATTEMPT_MODEL="${AGY_MODEL}"
+            ATTEMPT_EFFORT="${AGY_EFFORT}"
+            if [[ "${attempt}" -eq 2 ]]; then
+              BACKOFF=$(( 15 + RANDOM % 16 ))
+              echo "Backing off ${BACKOFF}s before attempt 2"
+              sleep "${BACKOFF}"
+              if [[ -n "${AGY_FALLBACK_MODEL}" && "${AGY_FALLBACK_MODEL}" != "${AGY_MODEL}" ]]; then
+                ATTEMPT_MODEL="${AGY_FALLBACK_MODEL}"
+                ATTEMPT_EFFORT="${AGY_FALLBACK_EFFORT}"
+              elif [[ "${AGY_ERROR:-}" == *"print timeout"* || "${AGY_ERROR:-}" == *"DEADLINE_EXCEEDED"* ]]; then
+                ATTEMPT_EFFORT='low'
+              fi
+            fi
+
+            echo "Attempt ${attempt}: model=${ATTEMPT_MODEL} effort=${ATTEMPT_EFFORT} print_timeout=${PRINT_TIMEOUT}"
             set +e
             # agy validates effort against the model: an effort the model does
             # not offer is a hard error and no review is posted. Check both
             # when changing either.
             agy -p "$(cat full_prompt.txt)" \
-              --model 'gemini-3.8-flash' \
-              --effort 'medium' \
+              --model "${ATTEMPT_MODEL}" \
+              --effort "${ATTEMPT_EFFORT}" \
               --output-format json \
-              --print-timeout 5m > agy_result.json 2> agy_stderr.log
+              --print-timeout "${PRINT_TIMEOUT}" > agy_result.json 2> agy_stderr.log
             AGY_EXIT=$?
             set -e
+
+            # SECURITY: this is the only job holding the credential, so scan
+            # both agy_result.json and agy_stderr.log against NEEDLES before
+            # anything is printed to the world-readable workflow log or passed
+            # downstream (the posting job holds no credential). Fail closed:
+            # grep exit 0 (match) and exit 2 (error) both abort without
+            # printing the match; only exit 1 (no match) continues. The empty
+            # tool allowlist is the real boundary; this catches a verbatim leak
+            # if that ever failed.
+            SCAN_RC=0
+            grep -qFf "${NEEDLES}" agy_result.json agy_stderr.log || SCAN_RC=$?
+            if [[ "${SCAN_RC}" -ne 1 ]]; then
+              echo "::error::Credential scan failed or matched runner credential material (exit ${SCAN_RC}). Refusing to emit output. The agy tool allowlist is empty, so a match should be unreachable — treat it as a live security incident, preserve the run, and see b/555419958."
+              rm -f agy_result.json agy_stderr.log "${NEEDLES}"
+              exit 1
+            fi
 
             # SECURITY: print the envelope, never the response. The response
             # is model text derived from the PR diff, which on a fork PR is
@@ -1464,9 +1532,8 @@ jobs:
             #
             # Filtered through NEEDLES on the way out. These are agy's own log
             # lines, not model text, and a DENIED call has no result to leak —
-            # so this is belt and braces. But it is the one place that prints
-            # agy-derived text on a path where the response scan below never
-            # runs, and a public log is a public log.
+            # so this is belt and braces on a failure path where no response
+            # was produced, and a public log is a public log.
             echo "--- agy permission decisions ---"
             grep -hiE 'grant|permission|denied|auto-deny|tool_name' \
               "${HOME}"/.gemini/antigravity-cli/log/*.log 2>/dev/null \
@@ -1474,29 +1541,6 @@ jobs:
               | grep -vFf "${NEEDLES}" | tail -30 || true
             echo "--------------------------------"
             echo "::error::agy produced no response after 2 attempts (exit ${AGY_EXIT}, status=${STATUS}): ${AGY_ERROR:-unknown}"
-            exit 1
-          fi
-
-          # SECURITY: the last check that can still see what it is checking
-          # for. This is the only job that holds the credential, so it is the
-          # only place a scan for the credential is possible — the posting job
-          # deliberately has none, and by then the response has already left in
-          # an artifact. Hence here, and hence a hard failure rather than a
-          # filter: if the response contains this runner's credential material,
-          # the tool allowlist did not hold and nothing downstream should be
-          # trusted to sort the good findings from the bad.
-          #
-          # An exact-match scan against NEEDLES, built above — the actual bytes
-          # this runner is protecting, so unlike a keyword list it cannot be
-          # reworded around. It catches a credential pasted verbatim, which is
-          # the form a working exfiltration takes on the first attempt; the
-          # shape limits in post_review_comments.py cover the laundered
-          # variants. Neither is the boundary. The empty allowlist is.
-          #
-          # Never print the match. grep -q, and a message that names nothing.
-          if grep -qFf "${NEEDLES}" agy_result.json; then
-            echo "::error::The reviewer's response contains this runner's credential material. Refusing to emit it. The agy tool allowlist is empty, so this should be unreachable — treat it as a live security incident, preserve the run, and see b/555419958."
-            rm -f agy_result.json
             exit 1
           fi
 

@@ -243,7 +243,7 @@ def test_marker_round_trips():
     body = g.blocked_body(
         g.Readiness([g.Check("CI / a", None)], False), stored, CFG.label
     )
-    assert g.parse_marker(body) == ("blocked", stored)
+    assert g.parse_marker(body) == ("blocked", stored, g.Reviewers())
 
 
 def test_the_comment_never_mentions_the_removed_reviewers():
@@ -282,7 +282,11 @@ def test_bounce_removes_reviewers_comments_and_labels(api, monkeypatch):
     assert ("POST", "issues/7/comments") in methods
     assert ("POST", "issues/7/labels") in methods
     body = next(p["body"] for m, path, p in api if path == "issues/7/comments")
-    assert g.parse_marker(body) == ("blocked", g.Reviewers(users=["alice"]))
+    assert g.parse_marker(body) == (
+        "blocked",
+        g.Reviewers(users=["alice"]),
+        g.Reviewers(),
+    )
 
 
 def test_bounce_labels_before_it_removes_anyone(api, monkeypatch):
@@ -377,3 +381,222 @@ def test_one_bad_reviewer_does_not_strand_the_rest(monkeypatch):
     assert failed == g.Reviewers(users=["gone"])
     assert {"reviewers": ["alice"], "team_reviewers": []} in posted
     assert {"reviewers": [], "team_reviewers": ["devex"]} in posted
+
+
+def test_protected_codeowner_stops_rebouncing_on_next_sweep(monkeypatch):
+    """GitHub silently leaves CODEOWNER review requests in place on DELETE.
+
+    Without tracking them as pinned, every 15-minute sweep re-runs DELETE
+    against the same unremovable reviewers forever.
+    """
+    calls = []
+    saved_comments: dict[int, str] = {}
+
+    def rest_json(method, path, payload=None):
+        short = path.split("/", 3)[-1]
+        calls.append((method, short, payload))
+        if method == "POST" and short == "issues/7/comments":
+            saved_comments[42] = payload["body"]
+            return {"id": 42}
+        if method == "PATCH" and short == "issues/comments/42":
+            saved_comments[42] = payload["body"]
+            return {"id": 42}
+        if method == "DELETE" and short == "pulls/7/requested_reviewers":
+            # GitHub removes alice but refuses to remove CODEOWNER owner1.
+            return {
+                "requested_reviewers": [{"login": "owner1"}],
+                "requested_teams": [],
+            }
+        return None
+
+    monkeypatch.setattr(g, "rest_json", rest_json)
+    monkeypatch.setattr(g, "REPO", "o/r")
+    monkeypatch.setattr(g, "fetch_gate_comment", lambda n: None)
+    monkeypatch.setattr(
+        g, "fetch_requested", lambda n: g.Reviewers(users=["alice", "owner1"])
+    )
+
+    # First sweep removes alice and records owner1 as pinned.
+    g.process(pr(red(1), requests=2), CFG, dry_run=False)
+    body = saved_comments[42]
+    assert g.parse_marker(body) == (
+        "blocked",
+        g.Reviewers(users=["alice"]),
+        g.Reviewers(users=["owner1"]),
+    )
+    assert sum(1 for m, p, _ in calls if m == "DELETE") == 1
+
+    # Second sweep sees only pinned owner1 still requested: zero DELETE calls.
+    calls.clear()
+    gate_after = g.GateComment(
+        42,
+        body,
+        "blocked",
+        g.Reviewers(users=["alice"]),
+        g.Reviewers(users=["owner1"]),
+    )
+    monkeypatch.setattr(g, "fetch_gate_comment", lambda n: gate_after)
+    monkeypatch.setattr(
+        g, "fetch_requested", lambda n: g.Reviewers(users=["owner1"])
+    )
+    summary = g.process(
+        pr(red(1), requests=1, labels=[CFG.label]), CFG, dry_run=False
+    )
+    assert "protected" in summary
+    assert calls == []
+
+
+def test_new_reviewer_added_alongside_pinned_codeowner_is_still_removed(
+    monkeypatch,
+):
+    calls = []
+
+    def rest_json(method, path, payload=None):
+        calls.append((method, path.split("/", 3)[-1], payload))
+        if method == "DELETE":
+            return {
+                "requested_reviewers": [{"login": "owner1"}],
+                "requested_teams": [],
+            }
+        return None
+
+    monkeypatch.setattr(g, "rest_json", rest_json)
+    monkeypatch.setattr(g, "REPO", "o/r")
+    pinned = g.Reviewers(users=["owner1"])
+    body = g.blocked_body(
+        g.Readiness([g.Check("CI / job0", "https://ci/job0")], False),
+        g.Reviewers(),
+        CFG.label,
+        pinned,
+    )
+    gate = g.GateComment(99, body, "blocked", g.Reviewers(), pinned)
+    monkeypatch.setattr(g, "fetch_gate_comment", lambda n: gate)
+    monkeypatch.setattr(
+        g, "fetch_requested", lambda n: g.Reviewers(users=["bob", "owner1"])
+    )
+
+    g.process(pr(red(1), requests=2, labels=[CFG.label]), CFG, dry_run=False)
+    delete_payloads = [
+        p
+        for m, path, p in calls
+        if m == "DELETE" and "requested_reviewers" in path
+    ]
+    assert delete_payloads == [{"reviewers": ["bob"], "team_reviewers": []}]
+    patch_bodies = [
+        p["body"]
+        for m, path, p in calls
+        if m == "PATCH" and path == "issues/comments/99"
+    ]
+    assert patch_bodies
+    assert g.parse_marker(patch_bodies[-1]) == (
+        "blocked",
+        g.Reviewers(users=["bob"]),
+        g.Reviewers(users=["owner1"]),
+    )
+
+
+def test_release_with_only_pinned_codeowner_drops_label_without_rerequest(
+    api, monkeypatch
+):
+    pinned = g.Reviewers(users=["owner1"])
+    body = g.blocked_body(
+        g.Readiness([g.Check("CI / job0", "https://ci/job0")], False),
+        g.Reviewers(),
+        CFG.label,
+        pinned,
+    )
+    gate = g.GateComment(55, body, "blocked", g.Reviewers(), pinned)
+    monkeypatch.setattr(g, "fetch_gate_comment", lambda n: gate)
+    g.process(
+        pr([run("ok")], requests=1, labels=[CFG.label]), CFG, dry_run=False
+    )
+
+    assert not any(
+        m == "POST" and "requested_reviewers" in path for m, path, _ in api
+    )
+    assert any(
+        m == "DELETE" and path.startswith("issues/7/labels/")
+        for m, path, _ in api
+    )
+    patch_body = next(p["body"] for m, _, p in api if m == "PATCH")
+    assert g.parse_marker(patch_body) == (
+        "released",
+        g.Reviewers(),
+        g.Reviewers(),
+    )
+
+
+def test_disappeared_review_request_before_first_bounce_is_noop(
+    api, monkeypatch
+):
+    monkeypatch.setattr(g, "fetch_gate_comment", lambda n: None)
+    monkeypatch.setattr(g, "fetch_requested", lambda n: g.Reviewers())
+    summary = g.process(pr(red(1), requests=1), CFG, dry_run=False)
+    assert "disappeared" in summary
+    assert api == []
+
+
+def test_transient_empty_json_on_delete_retries_and_succeeds(monkeypatch):
+    attempts = {"count": 0}
+
+    def fake_gh(*args, stdin=None):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise g.GhError(
+                "gh api -X DELETE repos/o/r/pulls/7/requested_reviewers "
+                "--input - failed (1): unexpected end of JSON input"
+            )
+        return '{"requested_reviewers": [], "requested_teams": []}'
+
+    monkeypatch.setattr(g, "gh", fake_gh)
+    monkeypatch.setattr(g, "_RETRY_DELAY_SECONDS", 0.0)
+    resp = g.rest_json(
+        "DELETE",
+        "repos/o/r/pulls/7/requested_reviewers",
+        {"reviewers": ["alice"], "team_reviewers": []},
+    )
+    assert attempts["count"] == 2
+    assert resp == {"requested_reviewers": [], "requested_teams": []}
+
+
+def test_truncated_stdout_json_retries_and_wraps_into_gh_error(monkeypatch):
+    attempts = {"count": 0}
+
+    def fake_gh(*args, stdin=None):
+        attempts["count"] += 1
+        return "{truncated"
+
+    monkeypatch.setattr(g, "gh", fake_gh)
+    monkeypatch.setattr(g, "_RETRY_DELAY_SECONDS", 0.0)
+    with pytest.raises(g.GhError, match="invalid JSON"):
+        g.rest_json("GET", "repos/o/r/pulls/7/requested_reviewers")
+    assert attempts["count"] == g._RETRY_ATTEMPTS
+
+
+def test_post_and_non_transient_errors_do_not_retry(monkeypatch):
+    attempts = {"count": 0}
+
+    def fake_gh(*args, stdin=None):
+        attempts["count"] += 1
+        raise g.GhError("HTTP 502 Bad Gateway")
+
+    monkeypatch.setattr(g, "gh", fake_gh)
+    monkeypatch.setattr(g, "_RETRY_DELAY_SECONDS", 0.0)
+    with pytest.raises(g.GhError):
+        g.rest_json("POST", "repos/o/r/issues/7/comments", {"body": "hi"})
+    assert attempts["count"] == 1
+
+    attempts["count"] = 0
+
+    def fake_422(*args, stdin=None):
+        attempts["count"] += 1
+        raise g.GhError("HTTP 422 Unprocessable Entity")
+
+    monkeypatch.setattr(g, "gh", fake_422)
+    with pytest.raises(g.GhError):
+        g.rest_json(
+            "DELETE",
+            "repos/o/r/pulls/7/requested_reviewers",
+            {"reviewers": ["alice"], "team_reviewers": []},
+        )
+    assert attempts["count"] == 1

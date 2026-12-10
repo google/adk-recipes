@@ -65,6 +65,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import quote
@@ -204,6 +205,14 @@ class Reviewers:
             teams=sorted(set(self.teams) | set(other.teams)),
         )
 
+    def without(self, other: Reviewers) -> Reviewers:
+        excluded_users = set(other.users)
+        excluded_teams = set(other.teams)
+        return Reviewers(
+            users=[u for u in self.users if u not in excluded_users],
+            teams=[t for t in self.teams if t not in excluded_teams],
+        )
+
 
 @dataclass(frozen=True)
 class Readiness:
@@ -221,6 +230,7 @@ class GateComment:
     body: str
     state: str
     stored: Reviewers
+    pinned: Reviewers = field(default_factory=Reviewers)
 
 
 @dataclass(frozen=True)
@@ -326,7 +336,7 @@ def decide(
     return Decision("none", "ready, nothing to do")
 
 
-def parse_marker(body: str) -> tuple[str, Reviewers] | None:
+def parse_marker(body: str) -> tuple[str, Reviewers, Reviewers] | None:
     match = MARKER_RE.search(body)
     if not match:
         return None
@@ -334,14 +344,28 @@ def parse_marker(body: str) -> tuple[str, Reviewers] | None:
         data = json.loads(match.group(1))
     except json.JSONDecodeError:
         return None
-    return data.get("state", ""), Reviewers(
+    stored = Reviewers(
         users=list(data.get("users") or []),
         teams=list(data.get("teams") or []),
     )
+    pinned = Reviewers(
+        users=list(data.get("pinned_users") or []),
+        teams=list(data.get("pinned_teams") or []),
+    )
+    return data.get("state", ""), stored, pinned
 
 
-def marker(state: str, reviewers: Reviewers) -> str:
-    data = {"state": state, "users": reviewers.users, "teams": reviewers.teams}
+def marker(
+    state: str, reviewers: Reviewers, pinned: Reviewers | None = None
+) -> str:
+    data: dict[str, object] = {
+        "state": state,
+        "users": reviewers.users,
+        "teams": reviewers.teams,
+    }
+    if pinned:
+        data["pinned_users"] = pinned.users
+        data["pinned_teams"] = pinned.teams
     return f"<!-- review-gate {json.dumps(data, sort_keys=True)} -->"
 
 
@@ -353,9 +377,14 @@ def _names(reviewers: Reviewers) -> str:
     return ", ".join(names)
 
 
-def blocked_body(ready: Readiness, stored: Reviewers, label: str) -> str:
+def blocked_body(
+    ready: Readiness,
+    stored: Reviewers,
+    label: str,
+    pinned: Reviewers | None = None,
+) -> str:
     lines = [
-        marker("blocked", stored),
+        marker("blocked", stored, pinned),
         "**This pull request isn't ready for review yet.**",
         "",
     ]
@@ -363,6 +392,13 @@ def blocked_body(ready: Readiness, stored: Reviewers, label: str) -> str:
         lines += [
             f"I removed the review request for {_names(stored)} until the "
             "items below are fixed.",
+            "",
+        ]
+    if pinned:
+        lines += [
+            f"Protected/CODEOWNER review requests ({_names(pinned)}) stay "
+            f"attached on GitHub, so the `{label}` label is holding this PR "
+            "until the items below are fixed.",
             "",
         ]
     if ready.failing:
@@ -374,9 +410,18 @@ def blocked_body(ready: Readiness, stored: Reviewers, label: str) -> str:
                 else f"- {check.name}"
             )
         lines.append("")
+    if stored:
+        footer_action = (
+            "Once everything is green I will re-request the review "
+            "automatically"
+        )
+    else:
+        footer_action = (
+            f"Once everything is green I will remove the `{label}` label "
+            "automatically"
+        )
     lines += [
-        "Fix the failing checks. Once everything is green I will re-request "
-        "the review automatically, so "
+        f"Fix the failing checks. {footer_action}, so "
         "there is no need to ping anyone. This is re-checked every 15 minutes.",
         "",
         f"<sub>Applied by the review gate "
@@ -434,12 +479,43 @@ def graphql(query: str, **variables: str | int | None) -> dict:
     return json.loads(gh(*args))["data"]
 
 
+_TRANSIENT_MARKERS = (
+    "unexpected end of JSON input",
+    "HTTP 502",
+    "HTTP 503",
+    "HTTP 504",
+    "TLS handshake timeout",
+    "connection reset",
+)
+_RETRY_ATTEMPTS = 3
+_RETRY_DELAY_SECONDS = 2.0
+
+
 def rest_json(method: str, path: str, payload: dict | None = None) -> object:
     args = ["api", "-X", method, path]
     if payload is not None:
         args += ["--input", "-"]
-    out = gh(*args, stdin=json.dumps(payload) if payload is not None else None)
-    return json.loads(out) if out.strip() else None
+    body = json.dumps(payload) if payload is not None else None
+    max_attempts = (
+        _RETRY_ATTEMPTS if method in ("GET", "DELETE", "PATCH") else 1
+    )
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            out = gh(*args, stdin=body)
+            return json.loads(out) if out.strip() else None
+        except json.JSONDecodeError as exc:
+            if attempt >= max_attempts:
+                raise GhError(
+                    f"invalid JSON from gh {' '.join(args)}: {exc}"
+                ) from exc
+            time.sleep(_RETRY_DELAY_SECONDS)
+        except GhError as exc:
+            is_transient = any(m in str(exc) for m in _TRANSIENT_MARKERS)
+            if not is_transient or attempt >= max_attempts:
+                raise
+            time.sleep(_RETRY_DELAY_SECONDS)
 
 
 def fetch_pr(number: int) -> dict:
@@ -492,22 +568,36 @@ def fetch_gate_comment(number: int) -> GateComment | None:
             continue
         parsed = parse_marker(comment["body"] or "")
         if parsed:
-            state, stored = parsed
-            found = GateComment(comment["id"], comment["body"], state, stored)
+            state, stored, pinned = parsed
+            found = GateComment(
+                comment["id"], comment["body"], state, stored, pinned
+            )
     return found
 
 
-def write_comment(number: int, gate: GateComment | None, body: str) -> None:
+def write_comment(
+    number: int, gate: GateComment | None, body: str
+) -> GateComment | None:
     if gate is None:
-        rest_json(
+        resp = rest_json(
             "POST", f"repos/{REPO}/issues/{number}/comments", {"body": body}
         )
+        if not (isinstance(resp, dict) and isinstance(resp.get("id"), int)):
+            return None
+        comment_id = resp["id"]
+        fallback = ("", Reviewers(), Reviewers())
     elif gate.body != body:
         rest_json(
             "PATCH",
             f"repos/{REPO}/issues/comments/{gate.comment_id}",
             {"body": body},
         )
+        comment_id = gate.comment_id
+        fallback = (gate.state, gate.stored, gate.pinned)
+    else:
+        return gate
+    state, stored, pinned = parse_marker(body) or fallback
+    return GateComment(comment_id, body, state, stored, pinned)
 
 
 def reviewers_payload(reviewers: Reviewers) -> dict:
@@ -568,9 +658,44 @@ def process(pr: dict, cfg: Config, dry_run: bool) -> str:
 
     if decision.action == "bounce":
         requested = fetch_requested(number)
-        stored = (
+        already_stored = (
             gate.stored if gate and gate.state == "blocked" else Reviewers()
-        ).merged(requested)
+        )
+        already_pinned = (
+            gate.pinned if gate and gate.state == "blocked" else Reviewers()
+        )
+        if not requested:
+            if gate and gate.state == "blocked":
+                write_comment(
+                    number,
+                    gate,
+                    blocked_body(
+                        ready, already_stored, cfg.label, already_pinned
+                    ),
+                )
+                return (
+                    f"#{number}: update (still not ready; "
+                    f"{len(ready.failing)} failing, pending={ready.pending})"
+                )
+            return f"#{number}: none (review request disappeared before bounce)"
+
+        removable = requested.without(already_pinned)
+        if not removable:
+            # Every remaining requested reviewer was already left in place by
+            # GitHub on an earlier bounce (protected CODEOWNERS). Skip DELETE
+            # so scheduled sweeps do not hammer the API every 15 minutes.
+            write_comment(
+                number,
+                gate,
+                blocked_body(ready, already_stored, cfg.label, already_pinned),
+            )
+            return (
+                f"#{number}: update (still not ready; remaining reviewers are "
+                f"protected; {len(ready.failing)} failing, "
+                f"pending={ready.pending})"
+            )
+
+        stored = already_stored.merged(removable)
         # Label first, and record who is removed before removing them. The
         # sweep only revisits PRs with a review request or the label, so
         # once the reviewers are gone the label is the only way back. If a
@@ -581,13 +706,46 @@ def process(pr: dict, cfg: Config, dry_run: bool) -> str:
                 f"repos/{REPO}/issues/{number}/labels",
                 {"labels": [cfg.label]},
             )
-        write_comment(number, gate, blocked_body(ready, stored, cfg.label))
-        if requested:
-            rest_json(
-                "DELETE", reviewers_path(number), reviewers_payload(requested)
+        updated_gate = write_comment(
+            number,
+            gate,
+            blocked_body(ready, stored, cfg.label, already_pinned),
+        )
+        resp = rest_json(
+            "DELETE", reviewers_path(number), reviewers_payload(removable)
+        )
+        if isinstance(resp, dict) and (
+            "requested_reviewers" in resp or "requested_teams" in resp
+        ):
+            still_users = {
+                u["login"]
+                for u in (resp.get("requested_reviewers") or [])
+                if isinstance(u, dict) and u.get("login")
+            }
+            still_teams = {
+                t["slug"]
+                for t in (resp.get("requested_teams") or [])
+                if isinstance(t, dict) and t.get("slug")
+            }
+            newly_pinned = Reviewers(
+                users=[u for u in removable.users if u in still_users],
+                teams=[t for t in removable.teams if t in still_teams],
             )
+            if newly_pinned:
+                pinned = already_pinned.merged(newly_pinned)
+                stored = stored.without(newly_pinned)
+                if updated_gate is not None:
+                    write_comment(
+                        number,
+                        updated_gate,
+                        blocked_body(ready, stored, cfg.label, pinned),
+                    )
     elif decision.action == "update" and gate is not None:
-        write_comment(number, gate, blocked_body(ready, gate.stored, cfg.label))
+        write_comment(
+            number,
+            gate,
+            blocked_body(ready, gate.stored, cfg.label, gate.pinned),
+        )
     elif decision.action == "release" and gate is not None:
         failed = (
             request_reviewers(number, gate.stored)

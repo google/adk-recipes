@@ -228,6 +228,7 @@ jobs:
           fi
 
       - name: 'Fetch the diff'
+        id: 'fetch_diff'
         if: |-
           steps.files.outputs.skip != 'true'
         env:
@@ -240,18 +241,40 @@ jobs:
           # carries the hunk headers a comment anchor is computed from.
           #
           # Retried, like every other `gh` call in these lanes: a transient 5xx
-          # on an unretried fetch fails the whole lane. A 406 is not transient
-          # and the guard above has already ruled it out, so three attempts is
-          # the right ceiling.
+          # on an unretried fetch fails the whole lane. `.changes` counts added
+          # and removed lines only while the API counts context and headers too,
+          # so a PR just under 20000 changed lines (e.g. #2923 at 19692) can
+          # still return HTTP 406 `too_large`. Mirror `_ai-pr-review-core.yml`:
+          # stop retrying immediately on `too_large` and skip inline posting
+          # while still letting the deterministic checker run below.
+          FETCHED='false'
           for attempt in 1 2 3; do
-            gh pr diff "${PR_NUMBER}" > pr_diff.txt && break
-            if (( attempt == 3 )); then
-              echo "::error::gh pr diff failed for PR #${PR_NUMBER} after 3 attempts."
-              exit 1
+            if gh pr diff "${PR_NUMBER}" > pr_diff.txt 2> fetch_err.txt; then
+              FETCHED='true'
+              break
             fi
-            echo "::warning::gh pr diff failed (attempt ${attempt}/3); retrying in 5s..."
-            sleep 5
+            cat fetch_err.txt
+            if grep -q 'too_large' fetch_err.txt; then
+              break
+            fi
+            if (( attempt < 3 )); then
+              echo "::warning::gh pr diff failed (attempt ${attempt}/3); retrying in 5s..."
+              sleep 5
+            fi
           done
+
+          if [[ "${FETCHED}" != 'true' ]]; then
+            if grep -q 'too_large' fetch_err.txt; then
+              rm -f pr_diff.txt
+              echo 'skip=true' >> "${GITHUB_OUTPUT}"
+              echo "::notice::GitHub refused to serve a diff for PR #${PR_NUMBER} (HTTP 406, too large); findings cannot be anchored, so none will be posted."
+              exit 0
+            fi
+            echo "::error::gh pr diff failed for PR #${PR_NUMBER} after 3 attempts."
+            exit 1
+          fi
+
+          echo 'skip=false' >> "${GITHUB_OUTPUT}"
           echo "$(wc -c < pr_diff.txt) bytes of diff."
 
       - name: 'Run the deterministic checks'
@@ -266,7 +289,8 @@ jobs:
       - name: 'Build the review payload'
         id: 'payload'
         if: |-
-          steps.files.outputs.skip != 'true'
+          steps.files.outputs.skip != 'true' &&
+          steps.fetch_diff.outputs.skip != 'true'
         env:
           GH_TOKEN: '${{ github.token }}'
           PR_NUMBER: '${{ steps.pr.outputs.number }}'
