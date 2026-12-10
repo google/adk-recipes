@@ -263,14 +263,14 @@ def test_find_existing_deletion_pr():
 
 
 def test_reopen_pr_dry_run():
-    assert rd.reopen_pr(101, "happyhuman", dry_run=True) is True
+    assert rd.reopen_pr(101, "rohityan", dry_run=True) is True
 
 
 def test_reopen_pr_success():
     mock_res = MagicMock()
     mock_res.returncode = 0
     with patch("subprocess.run", return_value=mock_res):
-        assert rd.reopen_pr(101, "happyhuman", dry_run=False) is True
+        assert rd.reopen_pr(101, "rohityan", dry_run=False) is True
 
 
 def test_create_deletion_pr_dry_run(tmp_path):
@@ -282,7 +282,7 @@ def test_create_deletion_pr_dry_run(tmp_path):
         mtime=datetime.now(UTC) - timedelta(days=90),
     )
     result = rd.create_deletion_pr(
-        recipe, "happyhuman", repo_root=tmp_path, dry_run=True
+        recipe, "rohityan", repo_root=tmp_path, dry_run=True
     )
     assert result is None
 
@@ -309,7 +309,7 @@ def test_create_deletion_pr_success(tmp_path):
 
     with patch("subprocess.run", side_effect=fake):
         result = rd.create_deletion_pr(
-            recipe, "happyhuman", repo_root=tmp_path, dry_run=False
+            recipe, "rohityan", repo_root=tmp_path, dry_run=False
         )
         assert result == 999
 
@@ -321,7 +321,7 @@ def test_create_deletion_pr_success(tmp_path):
 
 def test_process_recipes_orchestration(tmp_path):
     policy_file = tmp_path / "policy.yml"
-    policy_file.write_text("repo_admin: happyhuman\n", encoding="utf-8")
+    policy_file.write_text("repo_admin: rohityan\n", encoding="utf-8")
 
     now = datetime(2026, 9, 25, 12, 0, 0, tzinfo=UTC)
 
@@ -417,7 +417,7 @@ def test_process_recipes_orchestration(tmp_path):
         assert summary["pr_opened"] == 1
 
         mock_reopen.assert_called_once_with(
-            202, "happyhuman", repo=None, dry_run=False
+            202, "rohityan", repo=None, dry_run=False
         )
         assert summary["failed"] == 0
         assert mock_update.call_count == 1
@@ -435,7 +435,7 @@ def _expired_tree(tmp_path: Path) -> Path:
     recipe.mkdir(parents=True)
     (recipe / "manifest.yaml").write_text("status: inactive\n", "utf-8")
     policy_file = tmp_path / "policy.yml"
-    policy_file.write_text("repo_admin: happyhuman\n", encoding="utf-8")
+    policy_file.write_text("repo_admin: rohityan\n", encoding="utf-8")
     return policy_file
 
 

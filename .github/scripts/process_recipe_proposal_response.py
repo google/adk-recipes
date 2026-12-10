@@ -64,6 +64,7 @@ ALLOWED_MENTIONS = {
     "eliasecchig",
     "tommywagz",
     "rohityan",
+    "ymodak",
     "tonicorinne",
 }
 
