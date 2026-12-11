@@ -37,6 +37,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections import deque
 from collections.abc import Mapping
 from typing import Any, NamedTuple
 
@@ -84,6 +85,7 @@ _EVENT_AGENT_RESPONSE = "AGENT_RESPONSE"
 _EVENT_TOOL_STARTING = "TOOL_STARTING"
 _EVENT_TOOL_COMPLETED = "TOOL_COMPLETED"
 _EVENT_TOOL_ERROR = "TOOL_ERROR"
+_EVENT_TOOL_PAUSED = "TOOL_PAUSED"
 _EVENT_LLM_ERROR = "LLM_ERROR"
 _EVENT_AGENT_ERROR = "AGENT_ERROR"
 _EVENT_INVOCATION_ERROR = "INVOCATION_ERROR"
@@ -142,6 +144,17 @@ _HITL_COMPLETED_EVENTS = frozenset(
         _EVENT_HITL_INPUT_REQUEST_COMPLETED,
     }
 )
+# Synthetic HITL tool names logged alongside HITL_*_REQUEST rows; their
+# TOOL_PAUSED copies are excluded so each HITL prompt appears once.
+_HITL_TOOLS = frozenset(
+    {
+        "adk_request_credential",
+        "adk_request_confirmation",
+        "adk_request_input",
+    }
+)
+# Pause kind emitted by the analytics plugin for regular tool pauses (vs HITL).
+_PAUSE_KIND_TOOL = "tool"
 _RUNTIME_ERROR_EVENTS = {
     _EVENT_LLM_ERROR: LLM_ERROR_RESPONSE,
     _EVENT_AGENT_ERROR: AGENT_ERROR_RESPONSE,
@@ -172,8 +185,8 @@ _OBSERVED_AGENT_NAME_SQL = (
 # at, so `agent` names that agent even when a sub-agent wrote the reply. The
 # real author is in `attributes.source_event_author`. An AGENT_RESPONSE logged
 # when a final response tool completes has no such key, and its `agent` already
-# names the tool's agent. HITL request and A2A_INTERACTION rows come from the
-# same callback without an author attribute, so they keep `agent`.
+# names the tool's agent. TOOL_PAUSED, HITL request, and A2A_INTERACTION rows
+# come from the same callback without an author attribute, so they keep `agent`.
 _EVENT_AUTHOR_SQL = """COALESCE(
         IF(
           e.event_type = 'AGENT_RESPONSE',
@@ -184,6 +197,16 @@ _EVENT_AUTHOR_SQL = """COALESCE(
       )"""
 
 _JOIN_BACK_WINDOW = build_join_back_window("e.timestamp")
+
+# Exclude synthetic HITL pauses in SQL because HITL_*_REQUEST rows already
+# carry those prompts.
+_TOOL_PAUSED_FILTER_SQL = (
+    "(\n"
+    f"    e.event_type != '{_EVENT_TOOL_PAUSED}'\n"
+    "    OR COALESCE(JSON_VALUE(e.attributes, '$.adk.pause_kind'), "
+    f"'{_PAUSE_KIND_TOOL}') = '{_PAUSE_KIND_TOOL}'\n"
+    "  )"
+)
 
 
 def _build_multi_turn_targets(projection: str) -> str:
@@ -467,6 +490,7 @@ WHERE {_JOIN_BACK_WINDOW}
     'TOOL_STARTING',
     'TOOL_COMPLETED',
     'TOOL_ERROR',
+    'TOOL_PAUSED',
     'INVOCATION_ERROR',
     'HITL_CREDENTIAL_REQUEST',
     'HITL_CONFIRMATION_REQUEST',
@@ -476,6 +500,7 @@ WHERE {_JOIN_BACK_WINDOW}
     'HITL_INPUT_REQUEST_COMPLETED',
     'A2A_INTERACTION'
 )
+  AND {_TOOL_PAUSED_FILTER_SQL}
 GROUP BY e.session_id
 """  # noqa: S608 - may embed agent selector SQL, gated by precheck_selector's table guard and dry-run allowlist
 
@@ -531,6 +556,7 @@ WHERE {_JOIN_BACK_WINDOW}
     'TOOL_STARTING',
     'TOOL_COMPLETED',
     'TOOL_ERROR',
+    'TOOL_PAUSED',
     'INVOCATION_ERROR',
     'HITL_CREDENTIAL_REQUEST',
     'HITL_CONFIRMATION_REQUEST',
@@ -540,6 +566,7 @@ WHERE {_JOIN_BACK_WINDOW}
     'HITL_INPUT_REQUEST_COMPLETED',
     'A2A_INTERACTION'
 )
+  AND {_TOOL_PAUSED_FILTER_SQL}
 GROUP BY e.invocation_id
 """  # noqa: S608 - trusted identifiers and fixed SQL; values are parameterized
 
@@ -647,6 +674,9 @@ class BigQueryFetcher(BigQueryJobFetcher):
             has `AgentConfig.tools` set to None.
         """
         events = _drop_propagated_errors(row.get("events") or [])
+        events = _drop_started_tool_pauses(
+            events, is_multi_turn=metric_type is MetricType.MULTI_TURN
+        )
         instructions = _collect_agent_instructions(events)
         tool_baselines = _collect_agent_tools(events)
         turn_events = _pair_with_active_config(events, tool_baselines)
@@ -731,6 +761,132 @@ def _drop_propagated_errors(
             continue
         kept.append(event)
     return kept
+
+
+def _extract_pause_kind(event: Mapping[str, Any]) -> str | None:
+    """Extract ``attributes.adk.pause_kind`` from a ``TOOL_PAUSED`` row.
+
+    Args:
+        event: Event mapping.
+
+    Returns:
+        The ``pause_kind`` string when present, or None when absent or invalid.
+    """
+    attributes = event.get("attributes")
+    if isinstance(attributes, str):
+        try:
+            attributes = json.loads(attributes)
+        except (json.JSONDecodeError, RecursionError):
+            return None
+    if not isinstance(attributes, Mapping):
+        return None
+    adk = attributes.get("adk")
+    if not isinstance(adk, Mapping):
+        return None
+    pause_kind = adk.get("pause_kind")
+    return pause_kind if isinstance(pause_kind, str) else None
+
+
+def _extract_tool_args(content: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Extract tool call arguments safe for `FunctionCall.args`.
+
+    The analytics plugin replaces oversized payloads with placeholder strings
+    such as ``[SANITIZE_BUDGET_EXCEEDED]``. Passing a non-mapping value to
+    `FunctionCall.args` fails Pydantic validation, so non-mapping values coerce
+    to an empty dict while ``None`` is preserved.
+
+    Args:
+        content: Event ``content`` mapping.
+
+    Returns:
+        Argument dictionary, ``None`` when absent or null, or ``{}`` when
+        ``args`` is a non-mapping value.
+    """
+    raw_args = content.get("args")
+    if raw_args is None:
+        return None
+    if isinstance(raw_args, Mapping):
+        return dict(raw_args)
+    return {}
+
+
+def _build_tool_call_key(
+    event: Mapping[str, Any], *, is_multi_turn: bool
+) -> tuple[Any, str, str] | None:
+    """Build a matching key for pairing ``TOOL_PAUSED`` with ``TOOL_STARTING``.
+
+    The key intentionally omits ``agent`` because ADK logs ``TOOL_PAUSED`` from
+    the Runner's event callback under the invocation's starting agent while
+    ``TOOL_STARTING`` logs under the active sub-agent executing the tool.
+
+    Args:
+        event: Event mapping for a tool pause or start row.
+        is_multi_turn: Whether events span multiple invocations in one session.
+
+    Returns:
+        ``(invocation_scope, tool, canonical_args)`` when the row names a
+        non-empty tool, or None for orphan or malformed rows.
+    """
+    content = _extract_content(event)
+    tool = content.get("tool")
+    if not isinstance(tool, str) or not tool:
+        return None
+    normalized_args = _extract_tool_args(content) or {}
+    try:
+        canonical_args = json.dumps(
+            normalized_args,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        )
+    except (TypeError, ValueError, RecursionError):
+        canonical_args = repr(normalized_args)
+    invocation_scope = event.get("invocation_id") if is_multi_turn else None
+    return (invocation_scope, tool, canonical_args)
+
+
+def _drop_started_tool_pauses(
+    events: list[Mapping[str, Any]], *, is_multi_turn: bool
+) -> list[Mapping[str, Any]]:
+    """Drop HITL, orphan, and already-started ``TOOL_PAUSED`` rows.
+
+    ADK logs ``TOOL_PAUSED`` when a long-running tool call appears on an event,
+    before tool execution starts. Server-executed tools continue immediately to
+    ``TOOL_STARTING`` in the same invocation, whereas client-handled pauses stop
+    before ``before_tool_callback`` and never log ``TOOL_STARTING``. Matching
+    each pending pause one-for-one against a later ``TOOL_STARTING`` in FIFO
+    order keeps unstarted pauses without duplicating server-executed calls or
+    canceling a later pause that reuses earlier arguments.
+
+    Args:
+        events: Chronological sequence of event mappings.
+        is_multi_turn: Whether events belong to a multi-turn session row.
+
+    Returns:
+        Events with duplicate, HITL, and orphan ``TOOL_PAUSED`` rows omitted.
+    """
+    kept: list[Mapping[str, Any] | None] = []
+    pending_pauses: dict[tuple[Any, str, str], deque[int]] = {}
+    for event in events:
+        event_type = _extract_event_type(event)
+        if event_type == _EVENT_TOOL_PAUSED:
+            pause_kind = _extract_pause_kind(event)
+            if pause_kind is not None and pause_kind != _PAUSE_KIND_TOOL:
+                continue
+            key = _build_tool_call_key(event, is_multi_turn=is_multi_turn)
+            if key is None or key[1] in _HITL_TOOLS:
+                continue
+            pending_pauses.setdefault(key, deque()).append(len(kept))
+            kept.append(event)
+            continue
+        if event_type == _EVENT_TOOL_STARTING:
+            key = _build_tool_call_key(event, is_multi_turn=is_multi_turn)
+            if key is not None:
+                queue = pending_pauses.get(key)
+                if queue:
+                    kept[queue.popleft()] = None
+        kept.append(event)
+    return [event for event in kept if event is not None]
 
 
 def _collect_agent_instructions(
@@ -1036,10 +1192,13 @@ def _build_event_part(event: Mapping[str, Any]) -> Part:
         return Part(text=content.get("text_summary"))
     if event_type == _EVENT_AGENT_RESPONSE:
         return Part(text=_unwrap_formatted_text(content.get("response")))
-    if event_type == _EVENT_TOOL_STARTING or event_type in _HITL_REQUEST_EVENTS:
+    if (
+        event_type in (_EVENT_TOOL_STARTING, _EVENT_TOOL_PAUSED)
+        or event_type in _HITL_REQUEST_EVENTS
+    ):
         return Part(
             function_call=FunctionCall(
-                name=content.get("tool"), args=content.get("args")
+                name=content.get("tool"), args=_extract_tool_args(content)
             )
         )
     if (
