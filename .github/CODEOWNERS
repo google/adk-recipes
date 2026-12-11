@@ -20,17 +20,17 @@
 #     gh api repos/google/adk-recipes/codeowners/errors
 
 # Catch-all: docs, root configs, anything not matched below
-* @tommywagz @rohityan
+* @tommywagz @rohityan @ymodak
 
-# Repository governance (CI, policy, this file) stays with the repo admin.
-/.github/**            @happyhuman
+# Repository governance (CI, policy, this file) stays with the repo admins.
+/.github/**            @rohityan @ymodak @pierpaolo28
 
 # --- core/ ---
 /core/python/**        @eliasecchig
 /core/go/**            @ToniCorinne
 /core/java/**          @eliasecchig
-/core/typescript/**    @tommywagz
-/core/kotlin/**        @tommywagz
+/core/typescript/**    @tommywagz @ymodak
+/core/kotlin/**        @tommywagz @ymodak
 
 # Recipes owned by their authors. Listed after the language lines above,
 # because the last matching rule wins.
@@ -38,11 +38,11 @@
 /core/python/genmedia-for-commerce/** @lspataroG @giuliosalierno @eliasecchig
 
 # --- contrib/ ---
-/contrib/python/**     @tommywagz
+/contrib/python/**     @tommywagz @ymodak
 /contrib/go/**         @ToniCorinne
-/contrib/java/**       @tommywagz
-/contrib/typescript/** @tommywagz
-/contrib/kotlin/**     @tommywagz
+/contrib/java/**       @tommywagz @ymodak
+/contrib/typescript/** @tommywagz @ymodak
+/contrib/kotlin/**     @tommywagz @ymodak
 
 # --- plugins/ ---
-/plugins/**            @tommywagz
+/plugins/**            @tommywagz @ymodak
