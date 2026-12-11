@@ -2845,3 +2845,676 @@ def test_map_page_logs_the_trajectory_file_counts_of_a_page_with_files(
         "Trajectory files on this page: 0 stored, 1 not stored, 0 failed."
         in caplog.text
     )
+
+
+# --- model text sent alongside a tool call -----------------------------------
+
+
+def _build_scoped_event(
+    invocation_id: str | None,
+    event_type: str,
+    agent: str,
+    **fields: Any,
+) -> dict[str, Any]:
+    """Build an event row with ``invocation_id`` included only when set.
+
+    Args:
+        invocation_id: Invocation identifier for multi-turn rows, or None to
+            omit the key as the single-turn query does.
+        event_type: Analytics ``event_type`` value.
+        agent: Agent name on the row.
+        **fields: Additional projected columns such as ``content``,
+            ``system_prompt``, or ``tools``.
+
+    Returns:
+        Event dictionary matching the scope's query projection.
+    """
+    event: dict[str, Any] = {
+        "event_type": event_type,
+        "agent": agent,
+        **fields,
+    }
+    if invocation_id is not None:
+        event["invocation_id"] = invocation_id
+    return event
+
+
+def _build_llm_response_event(
+    invocation_id: str | None,
+    agent: str,
+    response: Any,
+    *,
+    is_final_response: bool | None = None,
+    attributes: Any = None,
+) -> dict[str, Any]:
+    """Build an ``LLM_RESPONSE`` row dictionary for ingestion tests.
+
+    Args:
+        invocation_id: Invocation identifier, or None to omit it on single-turn
+            rows.
+        agent: Name of the model-calling agent.
+        response: Formatted ``content.response`` payload.
+        is_final_response: Projected terminal-response flag, or None to omit.
+        attributes: Optional raw ``attributes`` mapping or JSON string.
+
+    Returns:
+        Event dictionary shaped like a projected ``LLM_RESPONSE`` row.
+    """
+    extra: dict[str, Any] = {}
+    if is_final_response is not None:
+        extra["is_final_response"] = is_final_response
+    if attributes is not None:
+        extra["attributes"] = attributes
+    return _build_scoped_event(
+        invocation_id,
+        "LLM_RESPONSE",
+        agent,
+        content={"response": response},
+        **extra,
+    )
+
+
+@pytest.mark.parametrize(
+    "metric_type", [MetricType.MULTI_TURN, MetricType.SINGLE_TURN]
+)
+def test_both_queries_select_tool_call_llm_responses(
+    metric_type: MetricType,
+) -> None:
+    """Both ingestion queries select terminal-marked ``LLM_RESPONSE`` rows that
+    pair text with a tool call without reading ``content_parts``."""
+    fetcher = _make_fetcher(mock.MagicMock())
+
+    sql = fetcher._build_ingestion_sql(metric_type)
+    multi_turn = _parse_event_type_filter(
+        fetcher._build_ingestion_sql(MetricType.MULTI_TURN)
+    )
+    single_turn = _parse_event_type_filter(
+        fetcher._build_ingestion_sql(MetricType.SINGLE_TURN)
+    )
+    normalized = " ".join(sql.split())
+
+    assert "LLM_RESPONSE" in _parse_event_type_filter(sql)
+    assert multi_turn == single_turn
+    assert "content_parts" not in sql
+    assert "AS is_final_response" in normalized
+    assert "$.finish_reason" in normalized
+    assert "$.cache_type" in normalized
+    assert (
+        "STRPOS(JSON_VALUE(e.content, '$.response'), \"text: '\") > 0"
+        in normalized
+    )
+    assert (
+        "REGEXP_CONTAINS( JSON_VALUE(e.content, '$.response'),"
+        " r'(?:^| \\| )call: ' )" in normalized
+    )
+
+
+@pytest.mark.parametrize(
+    "metric_type", [MetricType.MULTI_TURN, MetricType.SINGLE_TURN]
+)
+def test_text_sent_with_a_tool_call_reaches_the_case_before_the_call(
+    metric_type: MetricType,
+) -> None:
+    """When a model turn combines narration and a tool call, the plugin skips
+    ``AGENT_RESPONSE``; the narration comes from ``LLM_RESPONSE`` ahead of the
+    call while text-only ``LLM_RESPONSE`` rows stay ignored."""
+    fetcher = _make_fetcher(mock.MagicMock())
+    inv_id = "inv-1" if metric_type is MetricType.MULTI_TURN else None
+    events: list[dict[str, Any]] = [
+        _build_scoped_event(
+            inv_id,
+            "USER_MESSAGE_RECEIVED",
+            "assistant",
+            content={"text_summary": "Rename my project to Apollo"},
+        ),
+        _build_scoped_event(
+            inv_id,
+            "LLM_REQUEST",
+            "assistant",
+            content=None,
+            system_prompt="Always tell the user before mutating state.",
+            tools=["rename_project"],
+        ),
+        _build_llm_response_event(
+            inv_id,
+            "assistant",
+            "text: 'I am about to rename your project to Apollo.'"
+            " | call: rename_project",
+            is_final_response=True,
+        ),
+        _build_scoped_event(
+            inv_id,
+            "TOOL_STARTING",
+            "assistant",
+            content={
+                "tool": "rename_project",
+                "args": {"new_name": "Apollo"},
+            },
+        ),
+        _build_scoped_event(
+            inv_id,
+            "TOOL_COMPLETED",
+            "assistant",
+            content={
+                "tool": "rename_project",
+                "result": {"status": "renamed"},
+            },
+        ),
+        _build_scoped_event(
+            inv_id,
+            "LLM_REQUEST",
+            "assistant",
+            content=None,
+            system_prompt="Always tell the user before mutating state.",
+            tools=["rename_project"],
+        ),
+        _build_llm_response_event(
+            inv_id, "assistant", "text: 'Done.'", is_final_response=True
+        ),
+        _build_scoped_event(
+            inv_id,
+            "AGENT_RESPONSE",
+            "assistant",
+            content={"response": "text: 'Done.'"},
+        ),
+    ]
+    row = (
+        {"session_id": "sess-1", "events": events}
+        if metric_type is MetricType.MULTI_TURN
+        else {"invocation_id": "inv-1", "events": events}
+    )
+
+    case = fetcher.build_case(row, metric_type)
+
+    [turn] = case.agent_data.turns
+    assert [(e.author, e.content.role) for e in turn.events] == [
+        ("user", "user"),
+        ("assistant", "model"),
+        ("assistant", "model"),
+        ("assistant", "model"),
+        ("assistant", "model"),
+    ]
+    assert turn.events[0].content.parts[0].text == "Rename my project to Apollo"
+    assert (
+        turn.events[1].content.parts[0].text
+        == "I am about to rename your project to Apollo."
+    )
+    assert (
+        turn.events[2].content.parts[0].function_call.name == "rename_project"
+    )
+    assert turn.events[2].content.parts[0].function_call.args == {
+        "new_name": "Apollo"
+    }
+    assert (
+        turn.events[3].content.parts[0].function_response.name
+        == "rename_project"
+    )
+    assert turn.events[4].content.parts[0].text == "Done."
+
+    trajectory = build_trajectory_json(
+        case, AgentRevisionCache().build_revisions(case)
+    )
+    narration_part = trajectory["turns"][0]["events"][1]["content"]["parts"][0]
+    assert (
+        narration_part["text"] == "I am about to rename your project to Apollo."
+    )
+    assert "text_wrapper" not in narration_part
+
+
+@pytest.mark.parametrize(
+    ("response", "expected_text"),
+    [
+        pytest.param(
+            "call: rename_project | text: 'Renaming it now.'",
+            "Renaming it now.",
+            id="call_before_text",
+        ),
+        pytest.param(
+            "text: 'Step one.' | call: first_tool"
+            " | text: 'Step two.' | call: second_tool",
+            "Step one.\nStep two.",
+            id="interleaved_text_and_calls",
+        ),
+        pytest.param(
+            "text: 'You're welcome! It's 'on' | me.' | call: book_table",
+            "You're welcome! It's 'on' | me.",
+            id="embedded_quotes_and_pipe_delimiter",
+        ),
+        pytest.param(
+            "text: 'Syntax is 'x' | call: fake with spaces.' | call: real_tool",
+            "Syntax is 'x' | call: fake with spaces.",
+            id="fake_call_header_with_spaces_inside_text",
+        ),
+        pytest.param(
+            "Executable code (PYTHON): x = 1 | 2"
+            " | text: 'Running.' | call: mcp.bq:run-sql_v2",
+            "Running.",
+            id="executable_code_and_mcp_tool_name",
+        ),
+        pytest.param(
+            "Code execution result (OUTCOME_OK): a | b"
+            " | text: 'Checked.' | other | call: finish_step",
+            "Checked.",
+            id="code_execution_result_and_other_part",
+        ),
+        pytest.param(
+            "text: 'Example: 'hello' | call: my_tool'",
+            None,
+            id="pure_text_ending_in_quote_after_fake_call",
+        ),
+        pytest.param(
+            "call: tool_one | not_a_part_header | text: 'Hello.'",
+            None,
+            id="malformed_segment_after_atomic_call",
+        ),
+        pytest.param(
+            "call: rename_project",
+            None,
+            id="call_only",
+        ),
+        pytest.param(
+            "text: 'Done.'",
+            None,
+            id="text_only",
+        ),
+        pytest.param(
+            "text: '' | call: rename_project",
+            None,
+            id="empty_text_part",
+        ),
+        pytest.param(
+            "None",
+            None,
+            id="empty_content_marker",
+        ),
+        pytest.param(
+            "[FORMATTER_FAILED]",
+            None,
+            id="formatter_error_placeholder",
+        ),
+        pytest.param(
+            "text: 'unterminated | call: rename_project",
+            None,
+            id="unterminated_text_quote",
+        ),
+        pytest.param(
+            None,
+            None,
+            id="missing_response",
+        ),
+    ],
+)
+def test_extract_tool_call_response_text_handles_part_orders_and_embedded_delimiters(
+    response: Any, expected_text: str | None
+) -> None:
+    """Multi-part ``LLM_RESPONSE`` unwrapping extracts ordered text parts only
+    when paired with a real ``call:`` part, and drops malformed or single-kind
+    payloads without emitting empty ``Part()`` events."""
+    fetcher = _make_fetcher(mock.MagicMock())
+    row = _build_session_row(
+        _build_llm_response_event(
+            "inv-1", "root-agent", response, is_final_response=True
+        ),
+        {
+            "invocation_id": "inv-1",
+            "event_type": "TOOL_STARTING",
+            "agent": "root-agent",
+            "content": {"tool": "real_tool", "args": {}},
+        },
+    )
+
+    case = fetcher.build_case(row, MetricType.MULTI_TURN)
+
+    turn_events = case.agent_data.turns[0].events
+    assert all(
+        event.content.parts[0].model_dump(exclude_none=True)
+        for event in turn_events
+    )
+    texts = [
+        event.content.parts[0].text
+        for event in turn_events
+        if event.author == "root-agent"
+        and event.content.parts[0].text is not None
+    ]
+    if expected_text is None:
+        assert texts == []
+    else:
+        assert texts == [expected_text]
+
+
+@pytest.mark.parametrize(
+    "metric_type", [MetricType.MULTI_TURN, MetricType.SINGLE_TURN]
+)
+def test_streamed_partial_llm_responses_do_not_duplicate_the_text(
+    metric_type: MetricType,
+) -> None:
+    """Under ``StreamingMode.SSE``, partial ``LLM_RESPONSE`` chunks are dropped
+    when the turn has a terminal ``LLM_RESPONSE``, while older plugin tables
+    and bare test rows without terminal markers still ingest."""
+    fetcher = _make_fetcher(mock.MagicMock())
+    inv_id = "inv-1" if metric_type is MetricType.MULTI_TURN else None
+
+    # 1. SSE partial chunk + terminal response (via projected bool).
+    sse_events = [
+        _build_scoped_event(
+            inv_id,
+            "USER_MESSAGE_RECEIVED",
+            "assistant",
+            content={"text_summary": "Rename it"},
+        ),
+        _build_llm_response_event(
+            inv_id,
+            "assistant",
+            "text: 'I am about to...' | call: rename_project",
+            is_final_response=False,
+        ),
+        _build_llm_response_event(
+            inv_id,
+            "assistant",
+            "text: 'I am about to rename it.' | call: rename_project",
+            is_final_response=True,
+        ),
+        _build_scoped_event(
+            inv_id,
+            "TOOL_STARTING",
+            "assistant",
+            content={"tool": "rename_project", "args": {}},
+        ),
+    ]
+    sse_row = (
+        {"session_id": "sess-sse", "events": sse_events}
+        if metric_type is MetricType.MULTI_TURN
+        else {"invocation_id": "inv-1", "events": sse_events}
+    )
+    sse_case = fetcher.build_case(sse_row, metric_type)
+    assert [
+        e.content.parts[0].text
+        for e in sse_case.agent_data.turns[0].events
+        if e.author == "assistant" and e.content.parts[0].text is not None
+    ] == ["I am about to rename it."]
+
+    # 2. Raw attributes fallback (partial attributes without finish_reason or
+    # cache_type vs terminal attributes with cache_type).
+    attr_events = [
+        _build_scoped_event(
+            inv_id,
+            "USER_MESSAGE_RECEIVED",
+            "assistant",
+            content={"text_summary": "Rename it"},
+        ),
+        _build_llm_response_event(
+            inv_id,
+            "assistant",
+            "text: 'Draft...' | call: rename_project",
+            attributes=json.dumps({"adk": {"schema_version": "1.0"}}),
+        ),
+        _build_llm_response_event(
+            inv_id,
+            "assistant",
+            "text: 'Final narration.' | call: rename_project",
+            attributes=json.dumps({"cache_type": "none"}),
+        ),
+    ]
+    attr_row = (
+        {"session_id": "sess-attr", "events": attr_events}
+        if metric_type is MetricType.MULTI_TURN
+        else {"invocation_id": "inv-1", "events": attr_events}
+    )
+    attr_case = fetcher.build_case(attr_row, metric_type)
+    assert [
+        e.content.parts[0].text
+        for e in attr_case.agent_data.turns[0].events
+        if e.author == "assistant" and e.content.parts[0].text is not None
+    ] == ["Final narration."]
+
+    # 3. ADK 1.35 rows (all LLM_RESPONSE rows marked False) and minimal test
+    # rows (is_final_response omitted) still emit their narration.
+    for flag in (False, None):
+        fallback_events = [
+            _build_scoped_event(
+                inv_id,
+                "USER_MESSAGE_RECEIVED",
+                "assistant",
+                content={"text_summary": "Rename it"},
+            ),
+            _build_llm_response_event(
+                inv_id,
+                "assistant",
+                "text: 'Legacy narration.' | call: rename_project",
+                is_final_response=flag,
+            ),
+        ]
+        fallback_row = (
+            {"session_id": "sess-legacy", "events": fallback_events}
+            if metric_type is MetricType.MULTI_TURN
+            else {"invocation_id": "inv-1", "events": fallback_events}
+        )
+        fallback_case = fetcher.build_case(fallback_row, metric_type)
+        assert [
+            e.content.parts[0].text
+            for e in fallback_case.agent_data.turns[0].events
+            if e.author == "assistant" and e.content.parts[0].text is not None
+        ] == ["Legacy narration."]
+
+
+def test_an_llm_response_followed_by_an_agent_response_is_not_duplicated() -> (
+    None
+):
+    """A text-only reply whose prose mimics ``' | call: fn | text: '...`` also
+    logs ``AGENT_RESPONSE`` for the same agent; dropping that ``LLM_RESPONSE``
+    prevents duplicate replies without dropping genuine tool-call narration."""
+    fetcher = _make_fetcher(mock.MagicMock())
+    mimic_text = "text: 'Use 'x' | call: my_tool | text: 'y''"
+    mimic_row = _build_session_row(
+        _build_llm_response_event(
+            "inv-1", "root-agent", mimic_text, is_final_response=True
+        ),
+        _build_agent_response_event("inv-1", "root-agent", "Plain reply."),
+    )
+    mimic_case = fetcher.build_case(mimic_row, MetricType.MULTI_TURN)
+    assert [
+        (e.author, e.content.parts[0].text)
+        for e in mimic_case.agent_data.turns[0].events
+    ] == [
+        ("user", "Book a table for two."),
+        ("root-agent", "Plain reply."),
+    ]
+
+    # A parallel sub-agent's AGENT_RESPONSE or a final-response tool's
+    # AGENT_RESPONSE after TOOL_STARTING leaves genuine narration intact.
+    parallel_row = _build_session_row(
+        _build_llm_response_event(
+            "inv-1",
+            "root-agent",
+            "text: 'Submitting answer.' | call: submit_final_response",
+            is_final_response=True,
+        ),
+        _build_agent_response_event("inv-1", "parallel-peer", "Peer note."),
+        {
+            "invocation_id": "inv-1",
+            "event_type": "TOOL_STARTING",
+            "agent": "root-agent",
+            "content": {
+                "tool": "submit_final_response",
+                "args": {"answer": "Booked."},
+            },
+        },
+        {
+            "invocation_id": "inv-1",
+            "event_type": "TOOL_COMPLETED",
+            "agent": "root-agent",
+            "content": {
+                "tool": "submit_final_response",
+                "result": {"ok": True},
+            },
+        },
+        _build_agent_response_event("inv-1", "root-agent", "Booked."),
+    )
+    parallel_case = fetcher.build_case(parallel_row, MetricType.MULTI_TURN)
+    root_texts = [
+        e.content.parts[0].text
+        for e in parallel_case.agent_data.turns[0].events
+        if e.author == "root-agent" and e.content.parts[0].text is not None
+    ]
+    assert root_texts == ["Submitting answer.", "Booked."]
+
+
+def test_interleaved_invocations_track_agent_response_guard_per_invocation() -> (
+    None
+):
+    """Rows of a concurrent invocation that land between an ``LLM_RESPONSE``
+    and its ``AGENT_RESPONSE`` neither break the same-invocation lookahead nor
+    falsely suppress another invocation's tool-call narration."""
+    fetcher = _make_fetcher(mock.MagicMock())
+    mimic_text = "text: 'Use 'x' | call: my_tool | text: 'y''"
+    interleaved_mimic_row = {
+        "session_id": "sess-interleaved",
+        "events": [
+            _build_event("inv-1", "USER_MESSAGE_RECEIVED", "root-agent"),
+            _build_llm_response_event(
+                "inv-1", "root-agent", mimic_text, is_final_response=True
+            ),
+            _build_event("inv-2", "USER_MESSAGE_RECEIVED", "root-agent"),
+            _build_agent_response_event("inv-2", "root-agent", "Turn 2 reply."),
+            _build_agent_response_event("inv-1", "root-agent", "Turn 1 reply."),
+        ],
+    }
+    mimic_case = fetcher.build_case(
+        interleaved_mimic_row, MetricType.MULTI_TURN
+    )
+    assert [
+        [(e.author, e.content.parts[0].text) for e in turn.events]
+        for turn in mimic_case.agent_data.turns
+    ] == [
+        [("user", "Go on."), ("root-agent", "Turn 1 reply.")],
+        [("user", "Go on."), ("root-agent", "Turn 2 reply.")],
+    ]
+
+    interleaved_narration_row = {
+        "session_id": "sess-interleaved-call",
+        "events": [
+            _build_event("inv-1", "USER_MESSAGE_RECEIVED", "root-agent"),
+            _build_llm_response_event(
+                "inv-1",
+                "root-agent",
+                "text: 'Booking table.' | call: book_table",
+                is_final_response=True,
+            ),
+            _build_event("inv-2", "USER_MESSAGE_RECEIVED", "root-agent"),
+            _build_agent_response_event("inv-2", "root-agent", "Turn 2 reply."),
+            {
+                "invocation_id": "inv-1",
+                "event_type": "TOOL_STARTING",
+                "agent": "root-agent",
+                "content": {"tool": "book_table", "args": {"party": 2}},
+            },
+        ],
+    }
+    narration_case = fetcher.build_case(
+        interleaved_narration_row, MetricType.MULTI_TURN
+    )
+    assert [
+        e.content.parts[0].text
+        for e in narration_case.agent_data.turns[0].events
+        if e.author == "root-agent" and e.content.parts[0].text is not None
+    ] == ["Booking table."]
+
+
+def test_changed_instruction_attaches_to_the_narration_event_and_not_dropped_responses() -> (
+    None
+):
+    """Kept ``LLM_RESPONSE`` narration is the agent's first utterance under a
+    changed instruction and toolset, while dropped ``LLM_RESPONSE`` rows never
+    consume ``state_delta`` early."""
+    fetcher = _make_fetcher(mock.MagicMock())
+    row = {
+        "session_id": "sess-inst",
+        "events": [
+            _build_event("inv-1", "USER_MESSAGE_RECEIVED", "worker"),
+            _llm_request("inv-1", "worker", "v1", ["lookup"]),
+            _build_event("inv-1", "AGENT_RESPONSE", "worker"),
+            _build_event("inv-2", "USER_MESSAGE_RECEIVED", "worker"),
+            _llm_request("inv-2", "worker", "v2", ["lookup", "rename"]),
+            # Dropped call-only LLM_RESPONSE must not consume v2.
+            _build_llm_response_event(
+                "inv-2", "worker", "call: lookup", is_final_response=True
+            ),
+            _build_event("inv-2", "TOOL_STARTING", "worker"),
+            _build_event("inv-2", "TOOL_COMPLETED", "worker"),
+            _llm_request("inv-2", "worker", "v3", ["rename"]),
+            _build_llm_response_event(
+                "inv-2",
+                "worker",
+                "text: 'Renaming under v3.' | call: rename",
+                is_final_response=True,
+            ),
+            {
+                "invocation_id": "inv-2",
+                "event_type": "TOOL_STARTING",
+                "agent": "worker",
+                "content": {"tool": "rename", "args": {"name": "Apollo"}},
+            },
+        ],
+    }
+
+    case = fetcher.build_case(row, MetricType.MULTI_TURN)
+    turn_two_events = case.agent_data.turns[1].events
+
+    # Event 0: user message; Event 1: TOOL_STARTING (carries v2); Event 2:
+    # TOOL_COMPLETED; Event 3: LLM_RESPONSE narration (carries v3 + active
+    # tools); Event 4: TOOL_STARTING (v3 already shown, active tools kept).
+    assert [e.state_delta for e in turn_two_events] == [
+        None,
+        _build_instruction_delta("v2"),
+        None,
+        _build_instruction_delta("v3"),
+        None,
+    ]
+    assert turn_two_events[3].content.parts[0].text == "Renaming under v3."
+    assert _list_tool_names(turn_two_events[3].active_tools) == ["rename"]
+    assert _list_tool_names(turn_two_events[4].active_tools) == ["rename"]
+
+
+def test_large_llm_responses_with_embedded_delimiters_unwrap_only_closed_calls() -> (
+    None
+):
+    """Large multi-KB payloads containing thousands of embedded ``' | ``
+    lookalikes keep valid tool-call narration intact while dropping unclosed
+    segments."""
+    fetcher = _make_fetcher(mock.MagicMock())
+    embedded = "' | not_a_header " * 4000
+    valid_large = f"text: '{embedded}' | call: finish"
+    unclosed_exec = "text: '" + ("' | Executable code (" * 3000) + "unclosed"
+    unclosed_calls = (
+        "text: 'a" + ("' | call: valid_tool | text: 'b" * 2500) + "unterminated"
+    )
+    row = _build_session_row(
+        _build_llm_response_event(
+            "inv-1", "root-agent", valid_large, is_final_response=True
+        ),
+        _build_llm_response_event(
+            "inv-1", "root-agent", unclosed_exec, is_final_response=True
+        ),
+        _build_llm_response_event(
+            "inv-1", "root-agent", unclosed_calls, is_final_response=True
+        ),
+        {
+            "invocation_id": "inv-1",
+            "event_type": "TOOL_STARTING",
+            "agent": "root-agent",
+            "content": {"tool": "finish", "args": {}},
+        },
+    )
+
+    case = fetcher.build_case(row, MetricType.MULTI_TURN)
+
+    turn_events = case.agent_data.turns[0].events
+    assert all(
+        e.content.parts[0].model_dump(exclude_none=True) for e in turn_events
+    )
+    texts = [
+        e.content.parts[0].text
+        for e in turn_events
+        if e.author == "root-agent" and e.content.parts[0].text is not None
+    ]
+    assert texts == [embedded]
