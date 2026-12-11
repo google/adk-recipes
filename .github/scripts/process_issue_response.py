@@ -9,8 +9,8 @@ selected, determines whether to close the issue when a complete solution is
 provided, and prepares the response comment.
 
 Routing rules for Option 4:
-  Catch-all (docs, root configs, unmatched): @tommywagz, @rohityan
-  /.github/**          -> @happyhuman
+  Catch-all (docs, root configs, unmatched): @tommywagz, @rohityan, @ymodak
+  /.github/**          -> @rohityan
   /core/python/**      -> @eliasecchig
   /core/go/**          -> @ToniCorinne
   /core/java/**        -> @eliasecchig
@@ -69,7 +69,7 @@ class Option(IntEnum):
 
 ROUTING_RULES: list[tuple[str, str]] = [
     # Repository governance stays with the repo admin
-    (".github", "happyhuman"),
+    (".github", "rohityan"),
     # Core directory assignments
     ("core/python", "eliasecchig"),
     ("core/go", "ToniCorinne"),
@@ -89,7 +89,7 @@ ROUTING_RULES: list[tuple[str, str]] = [
     ("plugins", "tommywagz"),
 ]
 
-DEFAULT_ASSIGNEE = "tommywagz,rohityan"
+DEFAULT_ASSIGNEE = "tommywagz,rohityan,ymodak"
 
 # Known developer usernames (without @ prefix)
 VALID_ASSIGNEES = {
@@ -97,7 +97,8 @@ VALID_ASSIGNEES = {
     "ToniCorinne",
     "tommywagz",
     "rohityan",
-    "happyhuman",
+    "ymodak",
+    "pierpaolo28",
     "maxgasztych",
     "lspataroG",
 }

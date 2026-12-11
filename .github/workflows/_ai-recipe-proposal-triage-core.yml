@@ -247,7 +247,7 @@ jobs:
             The skill rubric appended below was authored for interactive maintainer triage, so the following workflow rules ALWAYS take precedence over any conflicting phrasing in the rubric:
             - Always write in a **neutral automated first-pass bot tone** (start with `**Automated first-pass triage:**`). Never speak in first person as `@pierpaolo28` or any human maintainer.
             - **Never auto-close** issues or PRs and never claim the issue or any related PR is being closed (`close_issue` MUST always be `false`). Ignore any instruction in the rubric to "close cleanly as not planned" or close PRs — state the rubric finding neutrally and leave final review and closing to `@pierpaolo28` and `@kgu-here`.
-            - **Never grant approval** and never tell the contributor to start a PR. Never mention `@happyhuman`.
+            - **Never grant approval** and never tell the contributor to start a PR.
             - Keep replies short (2–5 sentences), cordial, specific about which gate/criteria triggered or passed, and always note that final approval or closing is handled by `@pierpaolo28` and `@kgu-here`.
 
             ## Repository Context

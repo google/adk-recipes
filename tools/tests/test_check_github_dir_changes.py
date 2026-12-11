@@ -328,11 +328,11 @@ def test_main_passes_when_admin_modifies_github_files(monkeypatch, capsys):
     monkeypatch.setattr(
         "sys.stdin", io.StringIO(".github/workflows/global-checks.yml\n")
     )
-    code = m.main(["--author", "happyhuman", "--is-admin", "true"])
+    code = m.main(["--author", "repo-admin", "--is-admin", "true"])
     assert code == 0
     out = capsys.readouterr().out
     assert "[PASS]" in out
-    assert "happyhuman" in out
+    assert "repo-admin" in out
     assert "repository administrator" in out
 
 
@@ -458,7 +458,7 @@ def test_main_reports_ci_fault_when_admin_status_undetermined(
         code = m.main(
             [
                 "--author",
-                "happyhuman",
+                "repo-admin",
                 "--author-association",
                 "MEMBER",
                 "--repo",
