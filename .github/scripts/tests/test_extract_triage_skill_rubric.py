@@ -46,7 +46,7 @@ def test_extracts_only_gates_b_to_f_from_repo_skill():
     assert "### Gate G" not in extracted
     assert "## 3. Draft the comment" not in extracted
     assert "Draft in first person for Pier" not in extracted
-    assert "@happyhuman" not in extracted
+    assert "@rohityan" not in extracted
 
 
 def test_extract_raises_when_gate_b_missing():

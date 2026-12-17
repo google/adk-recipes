@@ -443,6 +443,76 @@ def test_a_correctly_placed_solution_is_unaffected(tmp_path):
     ]
 
 
+def test_agent_plugins_v1_container_resolves_skills_not_container_dirs(
+    tmp_path,
+):
+    """Spec-compliant Agent Plugins v1.0.0 containers hold plugin.json at
+    plugins/<plugin>/ and skills at plugins/<plugin>/skills/<skill>/ without a
+    legacy manifest.yaml. Container subdirs (hooks/, mcp_replay/, skills/) must
+    not be misread as depth-3 legacy recipes."""
+    (tmp_path / "plugins/quant-research/skills/qr-flow/scripts").mkdir(
+        parents=True
+    )
+    (tmp_path / "plugins/quant-research/hooks").mkdir(parents=True)
+    (tmp_path / "plugins/quant-research/mcp_replay/ui").mkdir(parents=True)
+    (tmp_path / "plugins/quant-research/plugin.json").write_text(
+        '{"name": "quant-research"}\n'
+    )
+    changed = [
+        "plugins/quant-research/plugin.json",
+        "plugins/quant-research/mcp.json",
+        "plugins/quant-research/hooks/guard_locked_oracles.py",
+        "plugins/quant-research/mcp_replay/ui/holdout_tearsheet_app.html",
+        "plugins/quant-research/skills/qr-flow/SKILL.md",
+        "plugins/quant-research/skills/qr-flow/scripts/setup.py",
+    ]
+    assert lane.recipe_roots(changed, tmp_path) == [
+        "plugins/quant-research/skills/qr-flow"
+    ]
+
+
+def test_agent_plugins_v1_skill_fallback_without_repo_root():
+    """When `repo_root=None` (no checkout available), string-only fallback
+    still resolves `plugins/<plugin>/skills/<skill>/...` to 4 segments."""
+    assert lane.recipe_roots(
+        ["plugins/quant-research/skills/qr-flow/scripts/setup.py"],
+        repo_root=None,
+    ) == ["plugins/quant-research/skills/qr-flow"]
+
+
+@pytest.mark.skipif(not CHECKER.exists(), reason="checker not in this checkout")
+def test_agent_plugins_v1_skill_has_no_false_h21_h23_h3_and_still_catches_h1(
+    tmp_path,
+):
+    """A clean Agent Plugins v1.0.0 skill avoids legacy depth-3 false positives
+    while still running per-skill checks like H1 ([tool.ruff]) and H3."""
+    (tmp_path / "plugins/demo").mkdir(parents=True)
+    (tmp_path / "plugins/demo/plugin.json").write_text('{"name": "demo"}\n')
+    _recipe(
+        tmp_path,
+        "plugins/demo/skills/alpha",
+        **{
+            "SKILL.md": "---\nname: demo-alpha\n---\n",
+            "EVAL.yaml": "cases: []\n",
+            "README.md": "# Demo\n",
+            ".env.example": "FOO=bar\n",
+            "pyproject.toml": (
+                '[project]\nname = "demo-alpha"\nrequires-python = ">=3.11"\n'
+                "[tool.ruff]\n"
+            ),
+        },
+    )
+    module = lane.load_checker(CHECKER)
+    findings, _ = lane.run_checker(
+        module, str(tmp_path), "plugins/demo/skills/alpha", None
+    )
+    rules = {f["rule"] for f in findings}
+    assert "H1" in rules
+    assert not (rules & {"H3", "H21", "H23", "H41"}), (
+        f"unexpected legacy-layout findings: {findings}"
+    )
+
+
 def test_a_long_citation_is_shortened_rather_than_dropped():
     """`evidence` can be six full repository paths. Appended whole it pushed
     bodies to 788 characters, past the 600-char shape gate — which then

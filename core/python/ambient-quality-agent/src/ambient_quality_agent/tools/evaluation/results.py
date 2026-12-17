@@ -89,9 +89,11 @@ def compute_metric_status(metric_result: Any) -> str | None:
     1. Returns ``ERRORED`` if an error message is present.
     2. Returns ``FAILED`` if any rubric verdict failed according to
        `list_failed_rubric_verdicts`.
-    3. Returns ``PASSED`` if rubric verdicts are present and none failed.
+    3. Returns ``PASSED`` if any rubric verdict is decided (non-``None``).
     4. Evaluates numeric score against `PASS_SCORE` (>= passes, < fails).
-    5. Returns ``None`` (N/A) if neither verdicts nor a numeric score exist.
+    5. Returns ``ERRORED`` if rubric verdicts are present without a numeric
+       score (all verdicts undecided).
+    6. Returns ``None`` (N/A) if neither verdicts nor a numeric score exist.
 
     Args:
         metric_result: Metric result to evaluate.
@@ -103,11 +105,17 @@ def compute_metric_status(metric_result: Any) -> str | None:
         return ERRORED
     if list_failed_rubric_verdicts(metric_result):
         return FAILED
-    if getattr(metric_result, "rubric_verdicts", None):
-        return PASSED  # Rubric verdicts were present and none failed.
+    verdicts = getattr(metric_result, "rubric_verdicts", None) or []
+    if any(v.verdict is not None for v in verdicts):
+        return PASSED  # At least one rubric was decided, and none failed.
     score = getattr(metric_result, "score", None)
     if isinstance(score, (int, float)) and not isinstance(score, bool):
         return PASSED if score >= PASS_SCORE else FAILED
+    if verdicts:
+        # The SDK returns undecided verdicts with no score when a metric raises.
+        # Because list_failed_rubric_verdicts reads scoreless results as passing,
+        # treat this shape as errored so unexecuted metrics do not report clean.
+        return ERRORED
     return None
 
 

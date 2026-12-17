@@ -97,12 +97,12 @@ def test_normalize_path():
         ("/plugins/finance/analyst", "tommywagz"),
         ("plugins/customer-service", "tommywagz"),
         # Catch-all
-        ("docs/recipe-handbook/README.md", "tommywagz,rohityan"),
-        ("pyproject.toml", "tommywagz,rohityan"),
+        ("docs/recipe-handbook/README.md", "tommywagz,rohityan,ymodak"),
+        ("pyproject.toml", "tommywagz,rohityan,ymodak"),
         # Repository governance
-        (".github/workflows/ci.yml", "happyhuman"),
-        ("", "tommywagz,rohityan"),
-        (None, "tommywagz,rohityan"),
+        (".github/workflows/ci.yml", "rohityan"),
+        ("", "tommywagz,rohityan,ymodak"),
+        (None, "tommywagz,rohityan,ymodak"),
     ],
 )
 def test_resolve_assignee_from_path(path, expected_assignee):
@@ -508,7 +508,7 @@ def test_process_response_option_4_fallback():
     }
     opt, _resp, assignee, close_issue = process_response(d4_unknown)
     assert opt == Option.ACKNOWLEDGE_AND_ASSIGN
-    assert assignee == "tommywagz,rohityan"
+    assert assignee == "tommywagz,rohityan,ymodak"
     assert close_issue is False
 
 
