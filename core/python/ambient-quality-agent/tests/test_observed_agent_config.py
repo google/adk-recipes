@@ -37,6 +37,7 @@ AQA_OWNED_FIELDS = frozenset(
         "insights_model",
         "verification_model",
         "review_model",
+        "attachment_model",
         "review_prune_watermark_tokens",
         "insights_match_model",
         "selector_ai_model",
@@ -54,6 +55,7 @@ AQA_OWNED_FIELDS = frozenset(
         "sync_investigation",
         "standalone",
         "pending_investigation_lease_minutes",
+        "store_trajectory_files",
     }
 )
 """The `Config` fields one AQuA deployment owns, whatever it is watching.

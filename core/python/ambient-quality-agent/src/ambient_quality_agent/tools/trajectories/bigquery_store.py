@@ -23,6 +23,13 @@ Writes across three tables in `Config.aqa_dataset`:
   (`STEPS_TABLE`) for `TrajectoryBundle` manifests and steps, keyed by
   ``(observed_agent_key, trajectory_id)`` across investigations.
 
+Every ATIF-specific column is nullable, and an `AgentData` bundle omits those
+keys so BigQuery stores them as SQL NULL. Load jobs use ``CREATE_NEVER`` with
+schema autodetection disabled, so they never add columns. Terraform must add
+declared columns before this code runs, and
+`startup_checks.check_trajectory_payloads_schema` rejects startup if any live
+table lacks a declared column.
+
 When a trajectory is sampled by multiple investigations, each appends its own
 bundle copy; `bigquery_reader.PAYLOAD_PREFERENCE` selects the preferred copy at
 read time. `standalone.InMemoryTrajectoryStore` applies the same rule at write
@@ -36,6 +43,14 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from ambient_quality_agent.core.labels import build_request_labels
+from ambient_quality_agent.tools.trajectories.models import (
+    INVESTIGATION_TRAJECTORY_FIELD_TO_COLUMN,
+    InvestigationTrajectory,
+    SamplingSignals,
+    TrajectoryManifest,
+    TrajectoryStep,
+    list_columns,
+)
 from google.cloud import bigquery
 
 if TYPE_CHECKING:
@@ -43,11 +58,6 @@ if TYPE_CHECKING:
 
     from ambient_quality_agent.tools.trajectories.bundles import (
         TrajectoryBundle,
-    )
-    from ambient_quality_agent.tools.trajectories.models import (
-        InvestigationTrajectory,
-        TrajectoryManifest,
-        TrajectoryStep,
     )
 
 logger = logging.getLogger(__name__)
@@ -66,6 +76,32 @@ failed wrote nothing to duplicate.
 """
 
 _RETRY_BACKOFF_SECONDS = 2.0
+
+_SCHEMA_CHECK_TIMEOUT_SECONDS = 10
+"""Cap on the boot-time schema read: a wedged metadata call must not hold up
+the first request."""
+
+_SAMPLING_SIGNALS_COLUMN = "sampling_signals"
+
+
+def list_investigation_trajectory_columns() -> list[str]:
+    """Lists the columns an investigation trajectory row is written to.
+
+    Returns:
+        The ``trajectories`` columns `record_investigation_trajectories`
+        writes, followed by the fields of its ``sampling_signals`` record as
+        ``sampling_signals.<field>``: a load naming a field the table lacks
+        fails like one naming a missing column.
+    """
+    return [
+        *list_columns(
+            InvestigationTrajectory, INVESTIGATION_TRAJECTORY_FIELD_TO_COLUMN
+        ),
+        *(
+            f"{_SAMPLING_SIGNALS_COLUMN}.{name}"
+            for name in SamplingSignals.model_fields
+        ),
+    ]
 
 
 class BigQueryTrajectoryStore:
@@ -132,6 +168,60 @@ class BigQueryTrajectoryStore:
             ],
         )
 
+    def list_missing_columns(self) -> dict[str, list[str] | None]:
+        """Lists declared columns missing from the live trajectory tables.
+
+        Checks the two payload tables and ``trajectories`` independently so one
+        unreachable table does not hide drift in another.
+
+        Returns:
+            Mapping of table name to missing column names, or None for a table
+            whose schema could not be read.
+        """
+        return {
+            _INVESTIGATION_TRAJECTORIES_TABLE: self._list_missing_columns_in(
+                _INVESTIGATION_TRAJECTORIES_TABLE,
+                list_investigation_trajectory_columns(),
+            ),
+            MANIFESTS_TABLE: self._list_missing_columns_in(
+                MANIFESTS_TABLE, list_columns(TrajectoryManifest)
+            ),
+            STEPS_TABLE: self._list_missing_columns_in(
+                STEPS_TABLE, list_columns(TrajectoryStep)
+            ),
+        }
+
+    def _list_missing_columns_in(
+        self, table: str, declared: Sequence[str]
+    ) -> list[str] | None:
+        """Lists the declared columns one live table lacks.
+
+        Args:
+            table: Table name.
+            declared: Columns the model is stored in, plus dotted record fields.
+
+        Returns:
+            The missing column names, or None if the schema could not be read.
+        """
+        try:
+            bq_table = self._client.get_table(
+                self._build_table_ref(table),
+                timeout=_SCHEMA_CHECK_TIMEOUT_SECONDS,
+            )
+        except Exception:
+            logger.warning(
+                "could not read %s's schema; skipping the check",
+                table,
+                exc_info=True,
+            )
+            return None
+        have: set[str] = set()
+        for field in bq_table.schema:
+            have.add(field.name)
+            for sub_field in getattr(field, "fields", ()) or ():
+                have.add(f"{field.name}.{sub_field.name}")
+        return [name for name in declared if name not in have]
+
     def record_investigation_trajectories(
         self, investigation_trajectories: Sequence[InvestigationTrajectory]
     ) -> None:
@@ -142,20 +232,13 @@ class BigQueryTrajectoryStore:
         """
         if not investigation_trajectories:
             return
-        rows = [
-            {
-                "run_id": t.investigation_id,
-                "agent_name": t.observed_agent_key,
-                "trajectory_id": t.trajectory_id,
-                "created_at": t.created_at.isoformat(),
-                "source": t.ingestion_source,
-                "source_session_id": t.source_session_id,
-                "source_trace_ids": list(t.source_trace_ids),
-                "ingest_status": t.ingest_status.value,
-            }
-            for t in investigation_trajectories
-        ]
-        self._insert_rows(_INVESTIGATION_TRAJECTORIES_TABLE, rows)
+        self._insert_rows(
+            _INVESTIGATION_TRAJECTORIES_TABLE,
+            [
+                _investigation_trajectory_to_row(t)
+                for t in investigation_trajectories
+            ],
+        )
 
     def record_trajectory_bundles(
         self, bundles: Sequence[TrajectoryBundle]
@@ -251,8 +334,43 @@ class BigQueryTrajectoryStore:
         del errors  # result() raises on failure; nothing to inspect on success.
 
 
+def _investigation_trajectory_to_row(
+    trajectory: InvestigationTrajectory,
+) -> dict[str, Any]:
+    """Converts an InvestigationTrajectory model into a BigQuery row dictionary.
+
+    Args:
+        trajectory: Investigation trajectory to convert.
+
+    Returns:
+        Row dictionary formatted for BigQuery JSON loading.
+    """
+    return {
+        "run_id": trajectory.investigation_id,
+        "agent_name": trajectory.observed_agent_key,
+        "trajectory_id": trajectory.trajectory_id,
+        "created_at": trajectory.created_at.isoformat(),
+        "source": trajectory.ingestion_source,
+        "source_session_id": trajectory.source_session_id,
+        "source_trace_ids": list(trajectory.source_trace_ids),
+        "ingest_status": trajectory.ingest_status.value,
+        "sampling_weight": trajectory.sampling_weight,
+        "inclusion_probability": trajectory.inclusion_probability,
+        "sampling_signals": (
+            trajectory.sampling_signals.model_dump()
+            if trajectory.sampling_signals
+            else None
+        ),
+        "ingest_reason": trajectory.ingest_reason,
+    }
+
+
 def _manifest_to_row(manifest: TrajectoryManifest) -> dict[str, Any]:
     """Converts a TrajectoryManifest model into a BigQuery row dictionary.
+
+    ATIF-specific columns are written only when set. BigQuery loads an explicit
+    `None` into a JSON column as JSON `null` rather than SQL NULL, so omitting
+    unset keys keeps `AgentData` rows SQL NULL.
 
     Args:
         manifest: Manifest model to convert.
@@ -260,7 +378,7 @@ def _manifest_to_row(manifest: TrajectoryManifest) -> dict[str, Any]:
     Returns:
         Row dictionary formatted for BigQuery JSON loading.
     """
-    return {
+    row: dict[str, Any] = {
         "agent_name": manifest.observed_agent_key,
         "trajectory_id": manifest.trajectory_id,
         "created_at": manifest.created_at.isoformat(),
@@ -269,6 +387,24 @@ def _manifest_to_row(manifest: TrajectoryManifest) -> dict[str, Any]:
         "agents": manifest.agents,
         "agent_revision": manifest.agent_revision,
     }
+    added: dict[str, Any] = {
+        "trajectory_format": manifest.trajectory_format,
+        "header": manifest.header,
+        "source_uri": manifest.source_uri,
+        "source_updated_at": manifest.source_updated_at.isoformat()
+        if manifest.source_updated_at is not None
+        else None,
+        "attachments": [
+            attachment.model_dump(mode="json")
+            for attachment in manifest.attachments
+        ]
+        if manifest.attachments is not None
+        else None,
+    }
+    row.update(
+        {key: value for key, value in added.items() if value is not None}
+    )
+    return row
 
 
 def _step_to_row(step: TrajectoryStep) -> dict[str, Any]:
@@ -280,10 +416,15 @@ def _step_to_row(step: TrajectoryStep) -> dict[str, Any]:
     Returns:
         Row dictionary formatted for BigQuery JSON loading.
     """
-    return {
+    row: dict[str, Any] = {
         "agent_name": step.observed_agent_key,
         "trajectory_id": step.trajectory_id,
         "turn_index": step.step_index,
         "created_at": step.created_at.isoformat(),
         "turn": step.step,
     }
+    # Omit for `AgentData` turns so the JSON column holds SQL NULL rather than
+    # JSON `null`; keep `[]` for ATIF roots.
+    if step.subagent_path is not None:
+        row["subagent_path"] = step.subagent_path
+    return row

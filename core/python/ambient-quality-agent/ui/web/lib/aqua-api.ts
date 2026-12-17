@@ -104,6 +104,8 @@ export interface RootCause {
   occurrence_id: string;
   /** Snapshot revision used to resolve edit line ranges. */
   agent_revision: string;
+  /** Conversation context ID where this diagnosis was recorded, when known. */
+  context_id?: string;
   summary: string;
   edits: ProposedEdit[];
   created_at: string;
@@ -122,7 +124,14 @@ export interface InsightView {
   tool_name: string;
   status: "NEW" | "RECURRING" | "RESOLVED";
   occurrence_count: number;
+  /** Reviewed conversations, summed over the occurrences. */
   trajectory_count: number;
+  /** Conversations of all traffic the reviewed ones stand for; null when no
+   *  occurrence has an estimate. */
+  estimated_trajectory_count?: number | null;
+  /** Estimated share, from 0 to 1, of all conversations that show the issue;
+   *  null when it cannot be estimated. */
+  estimated_share?: number | null;
   impact: number;
   last_investigation_id?: string | null;
   last_investigation_at: string | null;
@@ -143,6 +152,8 @@ export interface InsightView {
   confidence: number;
   /** Whether a root cause has been recorded for this insight. */
   has_root_cause?: boolean;
+  /** Distinct chat context IDs where root causes were recorded for this insight. */
+  root_cause_context_ids?: string[];
 }
 
 /** Evaluates whether an insight is diagnosed via an autorater diagnosis or a
@@ -260,7 +271,7 @@ export interface InvestigationListItem {
   created_at: string;
   finished_at: string | null;
   /** Lifecycle state: scheduled / pending / running / done / failed /
-   *  skipped. What `lib/investigation-state` reads to decide whether a sweep is
+   *  skipped / cancelled. What `lib/investigation-state` reads to decide whether a sweep is
    *  still in flight, and the only field that says an investigation has not
    *  finished. */
   status: string;
@@ -286,7 +297,33 @@ export interface InvestigationListItem {
    *  an investigation that has produced none yet. `format_investigation` emits
    *  it on list rows as well as on the detail record. */
   counters?: InvestigationCounters;
+  /** For an investigation still pending or running, how far it got, once its
+   *  pipeline has said; null otherwise, and absent from a backend older than
+   *  the field. Its `updated_at` is the investigation's last sign of life,
+   *  which `lib/investigation-state` reads to tell a long investigation from
+   *  a stalled one. */
+  progress?: InvestigationProgress | null;
   error: string | null;
+}
+
+/** How far a running investigation got, from the newest stage row its
+ *  pipeline wrote (`StageProgress` in tools/investigations/models.py). Each
+ *  count belongs to the stage that has it: a sweep counts trajectories against
+ *  a total and the findings it filed, clustering the findings it groups,
+ *  verification the clusters it checks. */
+export interface InvestigationProgress {
+  /** The stage the investigation is in, such as "Session review". */
+  stage: string;
+  /** Trajectories the sweep has judged so far. */
+  evaluated?: number;
+  /** Most trajectories the sweep will read. */
+  total?: number;
+  /** Findings filed so far, or being clustered. */
+  findings?: number;
+  /** Clusters being verified. */
+  clusters?: number;
+  /** When the stage row was written. */
+  updated_at: string;
 }
 
 /** Ask for a sweep now.
@@ -315,6 +352,34 @@ export async function startInvestigation(
   return body;
 }
 
+/** Stop a scheduled, pending or running investigation.
+ *
+ * Throws with the agent's own reason when it refuses (an unknown
+ * investigation, or one that has already finished), so the confirmation
+ * dialog can say why.
+ */
+export async function cancelInvestigation(
+  agentKey: AgentKey,
+  investigationId: string,
+): Promise<Investigation> {
+  const r = await fetch(
+    buildAgentPath(
+      `/api/investigations/${encodeURIComponent(investigationId)}/cancel`,
+      agentKey,
+    ),
+    { method: "POST" },
+  );
+  const body = (await r.json().catch(() => ({}))) as {
+    investigation?: Investigation;
+    error?: string;
+  };
+  if (body.error) throw new Error(body.error);
+  if (!r.ok || !body.investigation) {
+    throw new HttpError(`cancel ${investigationId} -> ${r.status}`, r.status);
+  }
+  return body.investigation;
+}
+
 export interface InsightOccurrence {
   occurrence_id: string;
   investigation_id?: string;
@@ -339,6 +404,28 @@ export interface InsightOccurrence {
   examples?: Array<Record<string, unknown>>;
   /** Root-cause records associated with this occurrence. */
   root_causes?: RootCause[];
+  /** The risk signals behind each trajectory's sampling weight, keyed like
+   *  `console_urls`; a trajectory picked without one has no entry. */
+  sampling_signals?: Record<string, SamplingSignals>;
+}
+
+/** The risk properties weighted sampling scored a trajectory on. Each
+ *  percentile ranks the measure among the window's trajectories, from 0 to 1;
+ *  each tail score is the share of its signal's weight the trajectory got,
+ *  above 0 only in the top of the window. */
+export interface SamplingSignals {
+  has_error: boolean;
+  has_abnormal_finish: boolean;
+  has_tool_reported_error: boolean;
+  busy_turn_calls?: number | null;
+  total_tokens?: number | null;
+  slowest_turn_ms?: number | null;
+  busy_turn_percentile?: number | null;
+  cost_percentile?: number | null;
+  latency_percentile?: number | null;
+  busy_turn_tail: number;
+  cost_tail: number;
+  latency_tail: number;
 }
 
 /** Evaluates whether an individual occurrence is diagnosed via its verification
@@ -443,6 +530,9 @@ export const insightsQuery = (
     /** A UTC day, `YYYY-MM-DD`: only the insights found or resolved on it, with
      *  `status` choosing which of the two. Omit for every day. */
     day?: string;
+    /** Text the label contains or the id starts with, ignoring case. Searched
+     *  over every stored insight, not one page. Omit for no text filter. */
+    query?: string;
   },
 ) => ({
   queryKey: [
@@ -456,6 +546,7 @@ export const insightsQuery = (
     // Page 1 and no page are the same read, so they share one cache entry.
     args?.page && args.page > 1 ? args.page : null,
     args?.day ?? null,
+    args?.query ?? null,
   ] as const,
   queryFn: async (): Promise<InsightsPage> => {
     const params = new URLSearchParams();
@@ -470,6 +561,7 @@ export const insightsQuery = (
     if (args?.orderBy) params.set("orderBy", args.orderBy);
     if (args?.page && args.page > 1) params.set("page", String(args.page));
     if (args?.day) params.set("day", args.day);
+    if (args?.query) params.set("q", args.query);
     const qs = params.toString();
     const page = await getJson<InsightsPage>(
       buildAgentPath(qs ? `/api/insights?${qs}` : "/api/insights", agentKey),
@@ -524,6 +616,29 @@ export async function mergeInsights(
   return { merged: Boolean(body.merged) };
 }
 
+/** Compact summary of an ongoing (`running`, `pending`, or `scheduled`)
+ *  investigation reported by `/api/config` and `/api/health`. */
+export interface OngoingInvestigation {
+  investigation_id: string;
+  status: string;
+  trigger_type?: string | null;
+  created_at?: string | null;
+  due_at?: string | null;
+  window_start?: string | null;
+  window_end?: string | null;
+  progress?: InvestigationProgress | null;
+}
+
+/** Continuous-trigger status reported alongside `/api/config`. */
+export interface AmbientConfigStatus {
+  attached?: boolean | null;
+  scheduled_trigger_enabled: boolean | null;
+  investigation_schedule: string | null;
+  update_trigger_enabled: boolean | null;
+  observed_engine_id: string;
+  error?: string;
+}
+
 /** Whether the ambient loop is turning. Mirrors `investigations/health.py`. */
 export type AmbientVerdict =
   | "watching"
@@ -543,12 +658,33 @@ export interface AmbientHealth {
     finished_at: string | null;
     status: string;
     trigger_type: string;
-    /** Null when the investigation evaluated nothing, never 0. */
+    /** Evaluated trajectories, errored evaluations included. Null when the
+     *  investigation evaluated nothing, never 0. */
     trajectories: number | null;
-    /** Absolute count behind `pass_rate`; null when nothing was evaluated. */
+    /** The denominator of `pass_rate`: trajectories that passed or failed.
+     *  Null when none did, never 0. Absent from an engine that predates it,
+     *  whose `pass_rate` is a share of every evaluated trajectory. */
+    trajectories_judged?: number | null;
+    /** Absolute count behind `pass_rate`; null when nothing was judged. */
     trajectories_passed: number | null;
+    /** Evaluations the eval service errored on, which are no judgement either
+     *  way. Null when the investigation evaluated nothing, and absent from an
+     *  engine that predates it. */
+    trajectories_errored?: number | null;
+    /** The sample's own pass rate: passed over judged, as `passRate` in
+     *  lib/investigation-summary.ts computes it for the investigation lists.
+     *  Null when nothing was judged, including a sweep whose every evaluation
+     *  errored. */
     pass_rate: number | null;
+    /** The pass rate estimated for all traffic in the window; null for an
+     *  investigation recorded without estimates. Absent from older engines. */
+    estimated_pass_rate?: number | null;
+    /** Trajectories in the window, before sampling. */
+    trajectories_scanned?: number | null;
+    /** Evaluated trajectories picked with at least one risk signal. */
+    trajectories_with_risk_signals?: number | null;
   } | null;
+  ongoing_investigations?: OngoingInvestigation[];
   open_findings: number;
   worst_finding: { insight_id: string; label: string } | null;
 }
@@ -575,6 +711,10 @@ export interface ScheduleResponse {
   investigation_schedule?: string;
   /** Whether the agent is investigated on its schedule at all. */
   scheduled_trigger_enabled?: boolean;
+  /** Engine ID whose updates trigger investigations, when recorded. */
+  observed_engine_id?: string;
+  /** Whether the observed engine's update trigger is wired and applied. */
+  update_trigger_enabled?: boolean;
   updated_at?: string | null;
 }
 
@@ -748,6 +888,9 @@ export const sourceQuery = (agentKey: AgentKey) => ({
 
 export interface EffectiveConfigResponse {
   config?: Record<string, unknown>;
+  ambient?: AmbientConfigStatus;
+  ongoing_investigations?: OngoingInvestigation[] | null;
+  ongoing_investigations_error?: string;
   /** The selector that picks what the random sample picks, which a new
    *  selector starts from. */
   starter_selector?: string;
@@ -941,11 +1084,11 @@ export interface MemoriesResponse {
 }
 
 /**
- * One part of an event: text, a tool call, or a tool's reply.
+ * One part of an event: text, a tool call, a tool's reply, or an attached file.
  *
- * All three optional rather than a union, because that is how `genai` models a
- * part; re-encoding it here would be a second schema to hold level with the
- * one the trajectory bundle stores.
+ * Fields are optional rather than a union to match the `genai` part schema
+ * stored in the trajectory bundle. `file_uri` is a `gs://` URI for a stored
+ * file, a local path in standalone mode, or the original URI from telemetry.
  */
 export interface ConversationPart {
   text?: string;
@@ -954,6 +1097,10 @@ export interface ConversationPart {
     id?: string | null;
     name?: string | null;
     response?: unknown;
+  };
+  file_data?: {
+    file_uri?: string | null;
+    mime_type?: string | null;
   };
 }
 
@@ -991,7 +1138,16 @@ export interface TrajectoryBundle {
   trajectory?: {
     console_url?: string | null;
     ingestion_source?: string | null;
+    /** Null under uniform sampling. */
+    sampling_weight?: number | null;
+    inclusion_probability?: number | null;
+    sampling_signals?: SamplingSignals | null;
   } | null;
+  /** `"atif"` for a stored ATIF document; absent for `AgentData`. */
+  format?: string;
+  /** The stored ATIF document, its steps included; null when its header was
+   *  not stored. Set only when `format` is `"atif"`. */
+  atif?: Record<string, unknown> | null;
 }
 
 /** A tool call reconciled with its reply, as the timeline hands it to a view. */
@@ -1016,10 +1172,16 @@ export interface InvestigationCounters {
   trajectories_ingested: number;
   trajectories_ingested_partial: number;
   trajectories_ingested_failed: number;
+  trajectories_unread: number;
   trajectories_evaluated: number;
   trajectories_eval_passed: number;
   trajectories_eval_failed: number;
   trajectories_eval_errored: number;
+  /** Trajectories of all traffic the sample's passed and failed ones stand
+   *  for; both 0 when the investigation recorded no estimate. */
+  estimated_trajectories_eval_passed: number;
+  estimated_trajectories_eval_failed: number;
+  trajectories_evaluated_with_risk_signals: number;
   rubrics_generated: number;
   findings_generated: number;
   findings_errored: number;
@@ -1094,6 +1256,8 @@ export interface Investigation {
   metrics_errored?: number | null;
   counters?: InvestigationCounters;
   events?: InvestigationEvent[];
+  /** As on `InvestigationListItem`. */
+  progress?: InvestigationProgress | null;
   summary?: InvestigationSummary | null;
   error?: string | null;
   idempotency_key?: string | null;

@@ -44,6 +44,7 @@ const ZERO = {
   trajectories_ingested: 0,
   trajectories_ingested_partial: 0,
   trajectories_ingested_failed: 0,
+  trajectories_unread: 0,
   trajectories_evaluated: 0,
   trajectories_eval_passed: 0,
   trajectories_eval_failed: 0,
@@ -286,5 +287,31 @@ describe("the only-with-failures filter", () => {
     expect(
       screen.getByText(/All investigations passed every metric/),
     ).toBeInTheDocument();
+  });
+});
+
+describe("InvestigationsTable memory limit badge", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("badges a sweep that left sampled trajectories unread near the memory limit", async () => {
+    serve([
+      buildInvestigation({
+        investigation_id: "memtrunc11",
+        counters: {
+          ...ZERO,
+          trajectories_scanned: 500,
+          trajectories_ingested: 35,
+          trajectories_unread: 65,
+          trajectories_evaluated: 35,
+          trajectories_eval_passed: 35,
+        },
+      }),
+    ]);
+
+    const badge = await screen.findByText("Memory limit (65 unread)");
+    expect(badge).toHaveAttribute(
+      "title",
+      "65 of 100 sampled trajectories were left unread so the 35 already in memory could finish evaluation.",
+    );
   });
 });

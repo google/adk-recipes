@@ -50,6 +50,9 @@ const TITLE = "Telemetry table";
  *  command, matching `aqua attach` while a new IAM binding takes effect. */
 const RECHECK_DELAYS_SECONDS = [15, 45, 60, 60];
 
+/** The source that reads ATIF trajectory files under a prefix, not a table. */
+const ATIF_FILES_SOURCE = "atif_files";
+
 /** The sources whose ingestion reads message content from a bucket. */
 const PAYLOAD_SOURCES = new Set(["cloud_logging", "cloud_ops"]);
 
@@ -286,6 +289,15 @@ export function TelemetryCard() {
     readString(config, "observed_project_id") ||
     readString(config, "project_id");
   const storedSource = readString(config, "telemetry_ingestion_source");
+  if (storedSource === ATIF_FILES_SOURCE) {
+    return (
+      <AtifFilesSummary
+        agentName={agentName}
+        prefix={readString(config, "atif_uri")}
+        glob={readString(config, "atif_glob")}
+      />
+    );
+  }
   // Use the last check's source even after inputs are edited, so the payload
   // bucket input does not disappear while the user is editing it.
   const source =
@@ -614,6 +626,37 @@ export function TelemetryCard() {
           </>
         )}
       </div>
+    </section>
+  );
+}
+
+/** Renders the card for an agent whose trajectories are ATIF files: the
+ *  prefix they are read from and how root files are picked. The prefix is
+ *  changed with `aqua attach`, which checks it as AQuA's service account. */
+function AtifFilesSummary({
+  agentName,
+  prefix,
+  glob,
+}: {
+  agentName: string;
+  prefix: string;
+  glob: string;
+}) {
+  return (
+    <section className="flex flex-col gap-4 rounded-lg border bg-card p-4">
+      <div className="flex flex-col gap-1">
+        <h2 className={textStyle.sectionTitle}>Trajectory files</h2>
+        <p className={textStyle.meta}>
+          AQuA reads <span className={mono}>{agentName}</span>&apos;s
+          trajectories from the ATIF files under this prefix. Change it with{" "}
+          <span className={mono}>agents-cli aqua attach --atif-uri</span>.
+        </p>
+      </div>
+      <dl className="grid grid-cols-1 gap-x-6 sm:grid-cols-2">
+        <Row label="Prefix" value={prefix} wide />
+        <Row label="Root files" value={glob || "Default rule"} wide />
+        <Row label="Source" value={ATIF_FILES_SOURCE} />
+      </dl>
     </section>
   );
 }

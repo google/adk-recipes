@@ -101,6 +101,7 @@ from ambient_quality_shared.protocol import (
     INSIGHTS_GET_ROUTE,
     INSIGHTS_LIST_ROUTE,
     INSIGHTS_MERGE_ROUTE,
+    INVESTIGATIONS_CANCEL_ROUTE,
     INVESTIGATIONS_DAILY_ROUTE,
     INVESTIGATIONS_GET_ROUTE,
     INVESTIGATIONS_LIST_ROUTE,
@@ -161,6 +162,9 @@ config page linking at a path nothing is stored under."""
 AGENTS_PREFIX = "agents/"
 """Mirrors `observed_agent_config.store.AGENTS_PREFIX`."""
 
+TRAJECTORY_FILES_PREFIX = "aqa-trajectory-files/"
+"""Mirrors `ingestion.trajectory_files.TRAJECTORY_FILES_PREFIX`."""
+
 DEFAULT_INVESTIGATION_SCHEDULE = "0 12 * * *"
 """Mirrors `observed_agent_config.store.DEFAULT_INVESTIGATION_SCHEDULE`."""
 
@@ -186,9 +190,17 @@ IN_FLIGHT = frozenset({"pending", "running"})
 from `InvestigationStatus`, as `INSIGHT_STATUSES` is, and pinned by the same
 tests."""
 
+TERMINAL_STATUSES = frozenset({"done", "failed", "skipped", "cancelled"})
+"""Run states that end a run, so a cancel refuses them. Hand-copied from
+`TERMINAL_STATUSES` and pinned by the same tests."""
+
+CANCELLED_EVENT_TEXT = "**Cancelled:** _A user cancelled this investigation._\n"
+"""Hand-copy of `investigation.model.CANCELLED_EVENT_TEXT`."""
+
 WATCHING = "watching"
 OVERDUE = "overdue"
 NEVER = "never"
+DISABLED = "disabled"
 """Verdicts `_get_ambient_health` returns. Hand-copies of the names in
 `investigations.health`; `failing` is absent because nothing here decides a
 sweep failed."""
@@ -424,6 +436,15 @@ class Dataset:
         )
         self._settling[str(investigation_id)] = (due, finished)
 
+    def cancel_settling(self, investigation_id: str) -> None:
+        """Drops an investigation's queued completion, so a cancelled one stays
+        cancelled.
+
+        Args:
+            investigation_id: Identifier of the cancelled investigation.
+        """
+        self._settling.pop(str(investigation_id), None)
+
     def settle_due(self, now: dt.datetime | None = None) -> int:
         """Transitions due pending investigations to completed status.
 
@@ -560,6 +581,36 @@ class Dataset:
             newest.append(record)
         return newest
 
+    def list_root_cause_context_ids(self, insight_id: str) -> list[str]:
+        """Return distinct non-empty chat context IDs across matching root causes.
+
+        Resolves ownership through `resolve_owner_id` so deduplicated insights
+        contribute their root-cause chat links to the surviving target.
+
+        Args:
+            insight_id: The ID of the insight.
+
+        Returns:
+            Distinct non-empty `context_id` strings ordered newest first.
+        """
+        matching = [
+            r
+            for r in self.root_causes
+            if self.resolve_owner_id(str(r.get("insight_id") or ""))
+            == insight_id
+        ]
+        ordered = sorted(
+            matching, key=lambda r: str(r.get("root_cause_id") or "")
+        )
+        ordered.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
+        return list(
+            dict.fromkeys(
+                str(r.get("context_id") or "").strip()
+                for r in ordered
+                if str(r.get("context_id") or "").strip()
+            )
+        )
+
     def compute_case_index(self, case_id: str) -> int:
         """Finds a trajectory's index within its sighting's trajectory list.
 
@@ -635,6 +686,53 @@ def _get_investigation(data: Dataset, investigation_id: str) -> dict[str, Any]:
         return {
             "error": f"No investigation found with id {investigation_id!r}."
         }
+    return run
+
+
+def _cancel_investigation(
+    data: Dataset, investigation_id: str
+) -> dict[str, Any]:
+    """Cancels an investigation that has not finished, as the agent's route does.
+
+    Args:
+        data: Active mock dataset.
+        investigation_id: Identifier of the investigation to cancel.
+
+    Returns:
+        The cancelled investigation, or an error dictionary if it is unknown or
+        finished.
+    """
+    if not investigation_id:
+        return {"error": "investigation_id is required"}
+    run = data.get_stored_investigation(investigation_id)
+    if run is None:
+        return {
+            "error": f"No investigation found with id {investigation_id!r}."
+        }
+    status = str(run.get("status") or "").lower()
+    if status in TERMINAL_STATUSES:
+        return {
+            "error": (
+                f"investigation {investigation_id!r} has already finished as "
+                f"{status}; there is nothing to cancel"
+            )
+        }
+    data.cancel_settling(investigation_id)
+    now = dt.datetime.now(tz=dt.UTC).isoformat()
+    run.update(
+        status="cancelled",
+        finished_at=now,
+        updated_at=now,
+        events=[
+            *(run.get("events") or []),
+            {
+                "investigation_id": "",
+                "created_at": now,
+                "text": CANCELLED_EVENT_TEXT,
+                "source": "cancel",
+            },
+        ],
+    )
     return run
 
 
@@ -948,6 +1046,7 @@ def _list_agents(data: Dataset) -> dict[str, Any]:
                 "scheduled_trigger_enabled": data.scheduled_trigger_enabled,
                 "updated_at": data.agent_updated_at,
                 "unapplied_fields": [],
+                "update_trigger_enabled": False,
                 "grants": [],
                 "watched": True,
             }
@@ -965,15 +1064,27 @@ def _show_config(data: Dataset) -> dict[str, Any]:
 
     Returns:
         Dictionary matching the `config` response: the generated configuration
-        including the attachment's key, which the engine sets from the
-        attachment.
+        including the attachment's key, ambient trigger status, and ongoing
+        investigations.
     """
+    data.settle_due()
+    in_flight = [r for r in reversed(data.runs) if _is_running(r)]
     return {
         "config": {
             **data.config,
             "agent_key": data.agent_key,
             SELECTOR_FIELD: data.investigation_selector_sql,
         },
+        "ambient": {
+            "attached": True,
+            "scheduled_trigger_enabled": data.scheduled_trigger_enabled,
+            "investigation_schedule": data.investigation_schedule,
+            "update_trigger_enabled": False,
+            "observed_engine_id": "",
+        },
+        "ongoing_investigations": [
+            _format_ongoing_investigation(r) for r in in_flight
+        ],
         "starter_selector": _build_starter_selector(data.config),
     }
 
@@ -1016,8 +1127,11 @@ def _build_starter_selector(config: dict[str, Any]) -> str:
         config: The dataset's generated configuration.
 
     Returns:
-        The selector that picks what random sampling picks.
+        The selector that picks what random sampling picks; empty for
+        ``atif_files``, which has no selector table.
     """
+    if config["telemetry_ingestion_source"] == "atif_files":
+        return ""
     project = config.get("observed_project_id") or config.get("project_id")
     table = f"{project}.{_name_selector_table(config)}"
     return _STARTER_SELECTORS[config["telemetry_ingestion_source"]].format(
@@ -1157,7 +1271,12 @@ def _get_ambient_health(data: Dataset) -> dict[str, Any]:
         Dictionary matching the health check response schema.
     """
     data.settle_due()
-    finished = [r for r in data.runs if r.get("finished_at")]
+    # Cancelled runs say nothing about the loop, as in `investigations.health`.
+    finished = [
+        r
+        for r in data.runs
+        if r.get("finished_at") and r.get("status") != "cancelled"
+    ]
     in_flight = [r for r in data.runs if _is_running(r)]
     last_run = max(
         finished, key=lambda r: str(r.get("finished_at")), default=None
@@ -1169,7 +1288,9 @@ def _get_ambient_health(data: Dataset) -> dict[str, Any]:
         default=None,
     )
 
-    if not finished:
+    if not data.scheduled_trigger_enabled and not in_flight:
+        verdict, reason = DISABLED, "Automatic investigations are off."
+    elif not finished:
         verdict, reason = NEVER, "No sweep has ever finished."
     elif in_flight:
         verdict, reason = OVERDUE, f"{len(in_flight)} sweep(s) running now."
@@ -1190,6 +1311,9 @@ def _get_ambient_health(data: Dataset) -> dict[str, Any]:
         "last_investigation": _format_last_investigation(last_run)
         if last_run
         else None,
+        "ongoing_investigations": [
+            _format_ongoing_investigation(r) for r in reversed(in_flight)
+        ],
         "open_findings": len(open_findings),
         "worst_finding": {
             "insight_id": str(worst.get("insight_id") or ""),
@@ -1197,6 +1321,27 @@ def _get_ambient_health(data: Dataset) -> dict[str, Any]:
         }
         if worst
         else None,
+    }
+
+
+def _format_ongoing_investigation(run: dict[str, Any]) -> dict[str, Any]:
+    """Formats an active mock investigation into the ongoing summary shape.
+
+    Args:
+        run: Mock investigation dictionary.
+
+    Returns:
+        Summary dictionary matching `ongoing.format_ongoing_investigation`.
+    """
+    return {
+        "investigation_id": str(run.get("investigation_id") or ""),
+        "status": str(run.get("status") or ""),
+        "trigger_type": str(run.get("trigger_type") or ""),
+        "created_at": run.get("created_at"),
+        "due_at": run.get("due_at"),
+        "window_start": run.get("window_start"),
+        "window_end": run.get("window_end"),
+        "progress": run.get("progress"),
     }
 
 
@@ -1225,19 +1370,47 @@ def _format_last_investigation(run: dict[str, Any]) -> dict[str, Any]:
         run: Completed investigation dictionary.
 
     Returns:
-        Formatted summary dictionary with trajectory counts and pass rate.
+        Formatted summary dictionary with trajectory counts, the sample's pass
+        rate and the pass rate estimated for all traffic, as
+        `investigations.health` formats it.
     """
     counters = run.get("counters") or {}
     evaluated = int(counters.get("trajectories_evaluated") or 0)
     passed = int(counters.get("trajectories_eval_passed") or 0)
+    judged = passed + int(counters.get("trajectories_eval_failed") or 0)
+    estimated_passed = int(
+        counters.get("estimated_trajectories_eval_passed") or 0
+    )
+    estimated_judged = estimated_passed + int(
+        counters.get("estimated_trajectories_eval_failed") or 0
+    )
     return {
         "investigation_id": str(run.get("investigation_id") or ""),
         "finished_at": run.get("finished_at"),
         "status": str(run.get("status") or ""),
         "trigger_type": str(run.get("trigger_type") or ""),
         "trajectories": evaluated or None,
-        "trajectories_passed": passed if evaluated else None,
-        "pass_rate": (passed / evaluated) if evaluated else None,
+        "trajectories_judged": judged or None,
+        "trajectories_passed": passed if judged else None,
+        "trajectories_errored": (
+            int(counters.get("trajectories_eval_errored") or 0)
+            if evaluated
+            else None
+        ),
+        "pass_rate": (passed / judged) if judged else None,
+        "estimated_pass_rate": (
+            estimated_passed / estimated_judged if estimated_judged else None
+        ),
+        "trajectories_scanned": (
+            int(counters.get("trajectories_scanned") or 0)
+            if evaluated
+            else None
+        ),
+        "trajectories_with_risk_signals": (
+            int(counters.get("trajectories_evaluated_with_risk_signals") or 0)
+            if evaluated
+            else None
+        ),
     }
 
 
@@ -1314,6 +1487,14 @@ def _list_insights(data: Dataset, args: dict[str, Any]) -> dict[str, Any]:
             "error": f"invalid has_root_cause {has_root_cause!r}; expected "
             "'true', 'false', or ''."
         }
+    # As `_build_insight_filters` matches it: label contains, or id starts with.
+    if needle := str(args.get("query") or "").strip().lower():
+        insights = [
+            i
+            for i in insights
+            if needle in str(i.get("label") or "").lower()
+            or str(i.get("insight_id") or "").lower().startswith(needle)
+        ]
     # On `updated_at` -- the last sighting -- as `_build_insight_filters` does.
     window_start = str(args.get("window_start") or "")
     window_end = str(args.get("window_end") or "")
@@ -1326,10 +1507,14 @@ def _list_insights(data: Dataset, args: dict[str, Any]) -> dict[str, Any]:
 
     # Ranked over everything that matched and only then sliced, as the ``ORDER
     # BY ... LIMIT`` does. A mock that paged an unranked list would hand the
-    # dashboard a first page the deployment would never send. Impact ranks on
-    # the folded `trajectory_count`, so the views are built before the sort.
+    # dashboard a first page the deployment would never send.
+    windows = _list_share_windows(data)
     views = _sort_insight_views(
-        [_build_insight_view(data, i) for i in insights], order_by
+        [
+            _build_insight_view(data, i, investigation_id, windows)
+            for i in insights
+        ],
+        order_by,
     )
     page = views[offset : offset + page_size]
     next_offset = offset + len(page)
@@ -1404,7 +1589,9 @@ def _parse_page_number(requested: Any) -> int:
 def _sort_insight_views(
     views: list[dict[str, Any]], order_by: str
 ) -> list[dict[str, Any]]:
-    """Sorts insight views by recent timestamp or impact count with ID tie-breaking.
+    """Sorts insight views by recent timestamp or impact with ID tie-breaking.
+
+    Impact is each view's ``impact`` (`_compute_impact`).
 
     Args:
         views: List of insight view dictionaries.
@@ -1417,7 +1604,7 @@ def _sort_insight_views(
         return sorted(
             views,
             key=lambda v: (
-                -int(v.get("trajectory_count") or 0),
+                -float(v.get("impact") or 0),
                 str(v.get("insight_id") or ""),
             ),
         )
@@ -1426,14 +1613,117 @@ def _sort_insight_views(
     return ordered
 
 
+def _list_share_windows(data: Dataset) -> dict[str, tuple[str, int]]:
+    """Lists the investigations an insight's share is estimated from.
+
+    `reader.is_share_investigation`: an investigation with estimates, a
+    counted window, a window end and no selector. The generated
+    investigations carry no effective config, and so no stored selector,
+    which leaves a custom one to check.
+
+    Args:
+        data: Active mock dataset.
+
+    Returns:
+        Each such investigation's window end and `trajectories_scanned`,
+        keyed by id.
+    """
+    windows: dict[str, tuple[str, int]] = {}
+    for run in data.runs:
+        counters = run.get("counters") or {}
+        scanned = int(counters.get("trajectories_scanned") or 0)
+        estimated_judged = int(
+            counters.get("estimated_trajectories_eval_passed") or 0
+        ) + int(counters.get("estimated_trajectories_eval_failed") or 0)
+        selector_sql = (run.get("custom_overrides") or {}).get("selector_sql")
+        if (
+            run.get("window_end")
+            and estimated_judged > 0
+            and scanned > 0
+            and not selector_sql
+        ):
+            windows[str(run.get("investigation_id"))] = (
+                str(run["window_end"]),
+                scanned,
+            )
+    return windows
+
+
+def _compute_estimated_share(
+    owned: list[dict[str, Any]],
+    windows: dict[str, tuple[str, int]],
+    investigation_id: str,
+) -> float | None:
+    """Estimates an insight's share of all conversations, as
+    `reader.compute_estimated_share` does.
+
+    Args:
+        owned: The insight's occurrences.
+        windows: `_list_share_windows` of the dataset.
+        investigation_id: When set, the share in that investigation alone.
+
+    Returns:
+        The share, from 0 to 1 unless overlapping occurrences push it
+        higher, or None when no counted investigation saw it.
+    """
+    sighted = [
+        o
+        for o in owned
+        if o.get("estimated_trajectory_count") is not None
+        and o.get("investigation_id") in windows
+        and investigation_id in ("", o.get("investigation_id"))
+    ]
+    if not sighted:
+        return None
+    ends = [windows[str(o["investigation_id"])][0] for o in sighted]
+    first, last = min(ends), max(ends)
+    window_total = sum(
+        scanned
+        for key, (end, scanned) in windows.items()
+        if first <= end <= last and investigation_id in ("", key)
+    )
+    return (
+        sum(float(o["estimated_trajectory_count"]) for o in sighted)
+        / window_total
+        if window_total
+        else None
+    )
+
+
+def _compute_impact(owned: list[dict[str, Any]]) -> float:
+    """Computes an insight's impact, as `reader.compute_impact` does.
+
+    Args:
+        owned: The insight's occurrences.
+
+    Returns:
+        Each occurrence's estimated trajectories, or its trajectory count
+        where it has no estimate, summed.
+    """
+    return sum(
+        float(
+            o.get("trajectory_count") or 0
+            if o.get("estimated_trajectory_count") is None
+            else o["estimated_trajectory_count"]
+        )
+        for o in owned
+    )
+
+
 def _build_insight_view(
-    data: Dataset, insight: dict[str, Any]
+    data: Dataset,
+    insight: dict[str, Any],
+    investigation_id: str = "",
+    windows: dict[str, tuple[str, int]] | None = None,
 ) -> dict[str, Any]:
     """Builds an insight view dictionary with aggregated occurrence metrics.
 
     Args:
         data: Active mock dataset.
         insight: Raw stored insight record.
+        investigation_id: When set, the estimated share is that
+            investigation's alone.
+        windows: `_list_share_windows` of `data`; listed from it when None.
 
     Returns:
         Populated insight view dictionary.
@@ -1441,15 +1731,28 @@ def _build_insight_view(
     insight_id = str(insight.get("insight_id") or "")
     owned = data.list_occurrences(insight_id)
     newest = owned[0] if owned else {}
+    estimates = [
+        float(o["estimated_trajectory_count"])
+        for o in owned
+        if o.get("estimated_trajectory_count") is not None
+    ]
     return {
         **insight,
         "occurrence_count": len(owned),
         "trajectory_count": sum(
             int(o.get("trajectory_count") or 0) for o in owned
         ),
+        "estimated_trajectory_count": sum(estimates) if estimates else None,
+        "impact": _compute_impact(owned),
+        "estimated_share": _compute_estimated_share(
+            owned,
+            _list_share_windows(data) if windows is None else windows,
+            investigation_id,
+        ),
         "last_investigation_id": newest.get("investigation_id"),
         "last_investigation_at": newest.get("created_at"),
         "has_root_cause": bool(data.list_root_causes(insight_id)),
+        "root_cause_context_ids": data.list_root_cause_context_ids(insight_id),
     }
 
 
@@ -1582,13 +1885,14 @@ def _format_occurrence(
 ) -> dict[str, Any]:
     """Formats an occurrence dictionary for API responses.
 
-    Strips finding examples' conversation turns when `include_traces` is False,
-    resolves investigation trajectories, and attaches sighting-specific
-    root-cause records.
+    Strips the conversation turns stored finding examples carry when
+    `include_traces` is False, resolves investigation trajectories, and
+    attaches sighting-specific root-cause records.
 
     Args:
         occurrence: Raw occurrence record.
-        include_traces: Whether to include finding examples' conversation turns.
+        include_traces: Whether to keep the conversation turns stored finding
+            examples carry.
         include_trajectories: Whether to resolve investigation trajectories.
         root_causes: Root-cause records to filter and attach.
         include_edits: Whether to keep code diffs in attached records.
@@ -1659,12 +1963,38 @@ def _build_mock_trajectory(
     """
     linkable = index % 3 != 2
     trace_ids = [f"{abs(hash((case_id, index))):032x}"[:32]] if linkable else []
+    # Three of every four trajectories were picked for a risk signal, the
+    # rest at the base weight of 1.
+    costly = index % 4 == 2
+    signals = {
+        "has_error": index % 4 == 0,
+        "has_abnormal_finish": False,
+        "has_tool_reported_error": index % 4 == 3,
+        "busy_turn_calls": 1 + index % 3,
+        "total_tokens": 48_000 if costly else 6_000 + 500 * index,
+        "slowest_turn_ms": 4_000 + 250 * index,
+        "busy_turn_percentile": 0.3 + 0.2 * (index % 3),
+        "cost_percentile": 0.95 if costly else 0.4,
+        "latency_percentile": 0.5,
+        "busy_turn_tail": 0.0,
+        "cost_tail": 0.5 if costly else 0.0,
+        "latency_tail": 0.0,
+    }
+    weight = (
+        1
+        + 4 * signals["has_error"]
+        + signals["has_tool_reported_error"]
+        + signals["cost_tail"]
+    )
     return {
         "investigation_id": investigation_id,
         "trajectory_id": case_id,
         "ingestion_source": "cloud_logging" if linkable else "big_query",
         "source_trace_ids": trace_ids,
         "ingest_status": "ingested",
+        "sampling_weight": weight,
+        "inclusion_probability": min(1.0, weight / 40),
+        "sampling_signals": signals,
         "console_url": (
             f"{_TRACE_CONSOLE_BASE}?project={MOCK_PROJECT}&tid={trace_ids[0]}"
             if trace_ids
@@ -1717,7 +2047,12 @@ def _build_conversation(case_id: str, anchor: dt.datetime) -> dict[str, Any]:
             "recorded_at": None,
         }
 
-    turns = _build_conversation_turns(rng, started)
+    # Key on `ordinal` rather than `rng` so the remaining random draws for the
+    # conversation stay unchanged whether or not it includes a receipt.
+    receipt = (
+        _build_receipt_part(case_id, started) if ordinal % 3 == 1 else None
+    )
+    turns = _build_conversation_turns(rng, started, receipt=receipt)
     expired = ordinal % 11 == 0
     return {
         "trajectory_id": case_id,
@@ -1739,14 +2074,44 @@ def _build_conversation(case_id: str, anchor: dt.datetime) -> dict[str, Any]:
     }
 
 
+def _build_receipt_part(case_id: str, started: dt.datetime) -> dict[str, Any]:
+    """Builds the `file_data` part for an attached receipt image.
+
+    Uses the URI format produced by ingestion so the dashboard renders the
+    same output as a live deployment.
+
+    Args:
+        case_id: Conversation identifier, hashed into the object name.
+        started: Conversation start timestamp, used for the object date path.
+
+    Returns:
+        A genai part dictionary with `file_data`.
+    """
+    digest = hashlib.sha256(f"receipt:{case_id}".encode()).hexdigest()
+    return {
+        "file_data": {
+            "file_uri": (
+                f"gs://{MOCK_JOBS_BUCKET}/{TRAJECTORY_FILES_PREFIX}"
+                f"travel_desk_agent/{started.date().isoformat()}/{digest}"
+            ),
+            "mime_type": "image/jpeg",
+        }
+    }
+
+
 def _build_conversation_turns(
-    rng: random.Random, started: dt.datetime
+    rng: random.Random,
+    started: dt.datetime,
+    *,
+    receipt: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Generates dialogue turns simulating user interactions and tool execution.
 
     Args:
         rng: Seeded random number generator.
         started: Conversation start timestamp.
+        receipt: A `file_data` part the user attaches to the expense request,
+            or None for a request without one.
 
     Returns:
         List of turn dictionaries.
@@ -1755,12 +2120,12 @@ def _build_conversation_turns(
     failed = rng.random() < 0.25
     clock = started
 
-    def build_event(author: str, part: dict[str, Any]) -> dict[str, Any]:
+    def build_event(author: str, *parts: dict[str, Any]) -> dict[str, Any]:
         """Creates a single dialogue event, advancing the simulated clock.
 
         Args:
             author: Event author ("user" or agent name).
-            part: Content part dictionary (text, function_call, etc.).
+            *parts: Content part dictionaries (text, function_call, etc.).
 
         Returns:
             Formatted event dictionary.
@@ -1771,7 +2136,7 @@ def _build_conversation_turns(
             "author": author,
             "content": {
                 "role": "user" if author == "user" else "model",
-                "parts": [part],
+                "parts": list(parts),
             },
             "event_time": clock.isoformat(),
         }
@@ -1781,6 +2146,14 @@ def _build_conversation_turns(
         {"error": "PERMISSION_DENIED: the policy table is not readable"}
         if failed
         else {"result": "EUR 62/day for EMEA, effective 2026-07-01"}
+    )
+    # Put the receipt in the request event because `build_event` advances
+    # `clock` with `rng`, and an extra event would shift all subsequent draws.
+    request_text = "And can you file yesterday's flight?"
+    expense_request = (
+        [{"text": f"{request_text} Here is the receipt."}, receipt]
+        if receipt
+        else [{"text": request_text}]
     )
     turns: list[dict[str, Any]] = [
         {
@@ -1831,9 +2204,7 @@ def _build_conversation_turns(
             "turn_index": 1,
             "turn_id": f"t-{rng.randrange(16**6):06x}",
             "events": [
-                build_event(
-                    "user", {"text": "And can you file yesterday's flight?"}
-                ),
+                build_event("user", *expense_request),
                 # An agent turn with no text and no tool call is the
                 # `empty_final_response` signal, which the timeline draws as its
                 # own item rather than as silence.
@@ -2019,6 +2390,42 @@ CHUNK_WORDS = 5
 typing indicator and the mid-turn cancel are never exercised."""
 
 
+def _render_root_cause_reply(
+    insight_id: str, label: str, record: dict[str, Any]
+) -> str:
+    """Renders markdown prose for a mock RCA turn from a root-cause record.
+
+    Args:
+        insight_id: Diagnosed insight identifier.
+        label: Insight triage label.
+        record: Root-cause dictionary containing summary and optional edits.
+
+    Returns:
+        Markdown reply summarizing the root cause and proposed edits.
+    """
+    summary = str(record.get("summary") or "").strip()
+    lines = [
+        f"Recorded root cause for `{insight_id}` (**{label}**):",
+        "",
+        summary,
+    ]
+    edits = record.get("edits")
+    if isinstance(edits, list) and edits:
+        first = edits[0] if isinstance(edits[0], dict) else {}
+        path = str(first.get("path") or "app/agent.py")
+        start_line = first.get("start_line") or 1
+        end_line = first.get("end_line") or start_line
+        rationale = str(first.get("rationale") or "").strip()
+        lines.extend(
+            [
+                "",
+                f"Proposed edit in `{path}` (lines {start_line}-{end_line})"
+                + (f": {rationale}" if rationale else "."),
+            ]
+        )
+    return "\n".join(lines)
+
+
 def _extract_a2a_parts(message: dict[str, Any]) -> list[dict[str, Any]]:
     parts = message.get("parts")
     return (
@@ -2129,6 +2536,13 @@ class Chat:
         """
         context_id = str(message.get("contextId") or uuid.uuid4().hex[:16])
         answered = _extract_confirmation_answer(message)
+        metadata = message.get("metadata")
+        raw_insight_id = (
+            metadata.get("insight_id") if isinstance(metadata, dict) else None
+        )
+        insight_id = (
+            raw_insight_id.strip() if isinstance(raw_insight_id, str) else ""
+        )
         # Every message opens a task of its own, the answer to a confirmation
         # included: `sendConfirmation` sends `taskId: ""`, so it is not asking
         # to continue the task that asked. Continuing it anyway makes the
@@ -2142,7 +2556,10 @@ class Chat:
         task_id = task["id"]
 
         prose, confirmation = self._resolve_answer(
-            _extract_a2a_text(message), answered, context_id=context_id
+            _extract_a2a_text(message),
+            answered,
+            context_id=context_id,
+            insight_id=insight_id,
         )
         frames: list[dict[str, Any]] = [
             {"task": {k: task[k] for k in ("id", "contextId", "status")}},
@@ -2209,6 +2626,7 @@ class Chat:
         answered: dict[str, Any] | None,
         *,
         context_id: str = "",
+        insight_id: str = "",
     ) -> tuple[str, dict[str, Any] | None]:
         """Resolves canned prose and optional confirmation requests for a message.
 
@@ -2216,7 +2634,8 @@ class Chat:
             text: Normalized user message text.
             answered: Optional confirmation answer payload.
             context_id: The chat the message belongs to, which records any
-                memory it asks for.
+                memory or root cause it produces.
+            insight_id: Insight identifier carried on message metadata, if any.
 
         Returns:
             Tuple of `(response_prose, optional_confirmation_dict)`.
@@ -2242,11 +2661,75 @@ class Chat:
                 "so it needs your say-so first.",
                 self._build_confirmation_request(),
             )
+        if insight_id and not any(
+            r.get("context_id") == context_id
+            and r.get("insight_id") == insight_id
+            for r in self.data.root_causes
+        ):
+            return (
+                self._record_mock_root_cause(insight_id, context_id=context_id),
+                None,
+            )
         if "insight" in asked or "issue" in asked or "problem" in asked:
             return self._render_top_insights(), None
         if "run" in asked or "investigation" in asked or "sweep" in asked:
             return self._render_newest_run(), None
         return self._render_orientation(), None
+
+    def _record_mock_root_cause(
+        self, insight_id: str, *, context_id: str
+    ) -> str:
+        """Records a synthetic root-cause diagnosis on `insight_id` for an RCA turn.
+
+        Args:
+            insight_id: Target insight identifier from the RCA prompt.
+            context_id: Conversation context identifier recording the diagnosis.
+
+        Returns:
+            Markdown prose summarizing the recorded diagnosis.
+        """
+        insight = self.data.get_insight(insight_id)
+        if insight is None:
+            return self._render_top_insights()
+        label = str(insight.get("label") or insight_id)
+        occurrences = self.data.list_occurrences(insight_id)
+        newest = occurrences[0] if occurrences else {}
+        occurrence_id = str(newest.get("occurrence_id") or "")
+        record: dict[str, Any] = {
+            "root_cause_id": uuid.uuid4().hex,
+            "insight_id": insight_id,
+            "occurrence_id": occurrence_id,
+            "agent_revision": str(newest.get("agent_revision") or ""),
+            "context_id": context_id,
+            "summary": (
+                f"The agent {label} because the instruction covering that step "
+                "is stated as a preference rather than a constraint, so the "
+                "model treats it as optional."
+            ),
+            "edits": [
+                {
+                    "path": "app/agent.py",
+                    "start_line": 42,
+                    "end_line": 44,
+                    "before": (
+                        "    instruction=(\n"
+                        '        "Help the user with their request."\n'
+                        "    ),\n"
+                    ),
+                    "after": (
+                        "    instruction=(\n"
+                        '        "Help the user with their request. "\n'
+                        f'        "You must not {label}."\n'
+                        "    ),\n"
+                    ),
+                    "rationale": "States the missing step as a constraint.",
+                }
+            ],
+            "created_at": _format_utc_now_iso(),
+        }
+        self.data.root_causes.append(record)
+        insight["has_root_cause"] = True
+        return _render_root_cause_reply(insight_id, label, record)
 
     def _remember(self, text: str, source: str) -> str:
         """Stores a memory, as the agent's `remember` does.
@@ -2557,6 +3040,13 @@ def build_app(data: Dataset, *, app_name: str, latency_ms: int) -> FastAPI:
     @app.post(f"/{INVESTIGATIONS_SCHEDULE_ROUTE}")
     async def schedule_investigation() -> dict[str, Any]:
         return _schedule_investigation(data)
+
+    @app.post(f"/{INVESTIGATIONS_CANCEL_ROUTE}")
+    async def cancel_investigation(request: Request) -> dict[str, Any]:
+        args = await _read_route_args(request)
+        return _cancel_investigation(
+            data, str(args.get("investigation_id", ""))
+        )
 
     @app.post(f"/{INVESTIGATIONS_GET_ROUTE}")
     async def get_investigation(request: Request) -> dict[str, Any]:

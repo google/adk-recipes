@@ -628,11 +628,12 @@ def _build_funnel_counters(
     drop_rate: float,
     eval_error_rate: float,
     clustering_broke: bool,
+    memory_truncated: bool = False,
 ) -> tuple[InvestigationCounters, int]:
     """Builds consistent investigation funnel counters across pipeline stages.
 
     Maintains arithmetic invariants across stages:
-    1. sampled = min(scanned, cap) = ingested + partial + dropped
+    1. sampled = min(scanned, cap) = ingested + partial + dropped + unread
     2. evaluated = ingested + partial = passed + failed + errored
     3. rubrics partition into failed, errored, and unclustered subsets
 
@@ -645,6 +646,7 @@ def _build_funnel_counters(
         drop_rate: Probability of trace ingestion failure.
         eval_error_rate: Probability of evaluation execution error.
         clustering_broke: Whether to simulate an unhandled clustering error.
+        memory_truncated: Whether the sweep stopped early near the memory limit.
 
     Returns:
         Tuple of `(InvestigationCounters, failed_rubrics_count)`.
@@ -675,11 +677,22 @@ def _build_funnel_counters(
     )
     unclustered = _sample_binomial(rng, failed_rubrics - errored_findings, 0.04)
 
+    unread = min(ingested // 3, passed // 2) if memory_truncated else 0
+    if unread > 0:
+        ingested -= unread
+        evaluated -= unread
+        passed -= unread
+        rubrics = max(failed_rubrics, rubrics - unread * metric_count * 3)
+    sampling_counters = _build_sampling_counters(
+        scanned, sampled, passed, failed, errored
+    )
+
     counters = InvestigationCounters(
         trajectories_scanned=scanned,
         trajectories_ingested=ingested,
         trajectories_ingested_partial=partial,
         trajectories_ingested_failed=dropped,
+        trajectories_unread=unread,
         trajectories_evaluated=evaluated,
         trajectories_eval_passed=passed,
         trajectories_eval_failed=failed,
@@ -687,8 +700,49 @@ def _build_funnel_counters(
         rubrics_generated=rubrics,
         findings_errored=errored_findings,
         findings_unclustered=unclustered,
+        **sampling_counters,
     )
     return counters, failed_rubrics
+
+
+def _build_sampling_counters(
+    scanned: int, sampled: int, passed: int, failed: int, errored: int
+) -> dict[str, int]:
+    """Builds a weighted sweep's estimate counters.
+
+    Drawn from a generator of their own, seeded by the sweep's counts, so that
+    adding them leaves every other generated value as it was.
+
+    Args:
+        scanned: Trajectories in the window.
+        sampled: Trajectories the sweep picked.
+        passed: Evaluated trajectories that passed.
+        failed: Evaluated trajectories that failed.
+        errored: Evaluated trajectories whose evaluation errored.
+
+    Returns:
+        Keyword arguments for `InvestigationCounters`.
+    """
+    rng = random.Random(f"sampling-{scanned}-{sampled}-{passed}-{failed}")  # noqa: S311 - reproducible mock data; non-cryptographic
+    evaluated = passed + failed + errored
+    # A window that fits the budget is picked whole, every trajectory at p = 1.
+    scale = scanned / sampled if sampled and scanned > sampled else 1.0
+    # Weighting picks failing trajectories more often than their share of the
+    # window, so their estimate is scaled up by less than the passing ones'.
+    failed_scale = scale * rng.uniform(0.35, 0.6) if scale > 1 else 1.0
+    raw_passed = passed * scale * (1.1 if scale > 1 else 1.0)
+    raw_failed = max(failed, failed * failed_scale)
+    raw_total = raw_passed + raw_failed + errored * scale
+    # The sweep scales its estimates so that they sum to the window
+    # (`_sweep.compute_trajectories_represented`).
+    to_window = scanned / raw_total if scanned and raw_total else 1.0
+    return {
+        "estimated_trajectories_eval_passed": round(raw_passed * to_window),
+        "estimated_trajectories_eval_failed": round(raw_failed * to_window),
+        "trajectories_evaluated_with_risk_signals": _sample_binomial(
+            rng, evaluated, 0.3
+        ),
+    }
 
 
 def _sample_binomial(
@@ -868,6 +922,17 @@ def build_dataset(scenario: Scenario, config: Config) -> dict[str, Any]:
     # The newest sweep is still running, so the one before it is the newest that
     # produced findings -- and the only one that sees the `guaranteed` defect.
     newest_sweep_index = total_runs - 2
+    # One recent sweep hits the memory guard mid-page and leaves part of its
+    # sample unread while still evaluating the rest.
+    memory_truncated_index = total_runs - 3
+    while memory_truncated_index in (
+        failed_index,
+        skipped_index,
+        broken_clustering_index,
+        newest_sweep_index,
+        total_runs - 1,
+    ):
+        memory_truncated_index -= 1
 
     runs: list[dict[str, Any]] = []
     occurrences: list[InsightOccurrence] = []
@@ -896,6 +961,7 @@ def build_dataset(scenario: Scenario, config: Config) -> dict[str, Any]:
             failed_index=failed_index,
             skipped_index=skipped_index,
             broken_clustering_index=broken_clustering_index,
+            memory_truncated_index=memory_truncated_index,
         )
 
         # Findings: which defects this sweep saw, and how they land against the
@@ -941,18 +1007,30 @@ def build_dataset(scenario: Scenario, config: Config) -> dict[str, Any]:
                 seen_occurrences[defect.key] = (
                     seen_occurrences.get(defect.key, 0) + 1
                 )
+                occurrence = _build_occurrence(
+                    rng,
+                    defect=defect,
+                    insight_id=insight_id,
+                    investigation_id=record.investigation_id,
+                    created_at=window_end,
+                    agent_name=config.observed_agent_name,
+                    item_count=item_count,
+                    trajectory_count=trajectory_count,
+                    verified_rate=scenario.verified_rate,
+                )
+                # Each failing trajectory stands for as many conversations of
+                # all traffic as the sweep's failures do on average.
+                failed = record.counters.trajectories_eval_failed
                 occurrences.append(
-                    _build_occurrence(
-                        rng,
-                        defect=defect,
-                        insight_id=insight_id,
-                        investigation_id=record.investigation_id,
-                        created_at=window_end,
-                        agent_name=config.observed_agent_name,
-                        item_count=item_count,
-                        trajectory_count=trajectory_count,
-                        verified_rate=scenario.verified_rate,
+                    occurrence.model_copy(
+                        update={
+                            "estimated_trajectory_count": trajectory_count
+                            * record.counters.estimated_trajectories_eval_failed
+                            / failed
+                        }
                     )
+                    if failed
+                    else occurrence
                 )
             record = record.model_copy(
                 update={
@@ -983,6 +1061,7 @@ def build_dataset(scenario: Scenario, config: Config) -> dict[str, Any]:
         auto_resolve_days=config.insights_auto_resolve_days,
         cadence_seconds=cadence,
         diagnosed={r.insight_id for r in root_causes},
+        root_causes=root_causes,
     )
 
     return {
@@ -1043,6 +1122,7 @@ def _build_run_record(
     failed_index: int,
     skipped_index: int,
     broken_clustering_index: int,
+    memory_truncated_index: int = -1,
 ) -> tuple[Investigation, int]:
     """Builds a single investigation record with lifecycle events and counters.
 
@@ -1060,6 +1140,7 @@ def _build_run_record(
         failed_index: Run index selected to simulate a failed sweep.
         skipped_index: Run index selected to simulate a skipped sweep.
         broken_clustering_index: Run index selected to simulate a clustering failure.
+        memory_truncated_index: Run index selected to simulate an early memory stop.
 
     Returns:
         Tuple of `(Investigation, unallocated_failed_rubrics_count)`.
@@ -1187,6 +1268,7 @@ def _build_run_record(
         drop_rate=scenario.drop_rate,
         eval_error_rate=0.012 if rng.random() > 0.15 else 0.06,
         clustering_broke=index == broken_clustering_index,
+        memory_truncated=index == memory_truncated_index,
     )
     # Long enough to be worth the elapsed column, and longer when there is more
     # to evaluate.
@@ -1586,6 +1668,7 @@ def _build_insight_views(
     auto_resolve_days: int,
     cadence_seconds: int,
     diagnosed: set[str] | None = None,
+    root_causes: list[RootCause] | None = None,
 ) -> list[InsightView]:
     """Assembles read-view `InsightView` objects from insights and occurrences.
 
@@ -1602,6 +1685,7 @@ def _build_insight_views(
         auto_resolve_days: Stale duration threshold before auto-resolving an insight.
         cadence_seconds: Investigation cadence in seconds.
         diagnosed: Set of insight IDs that have recorded root causes.
+        root_causes: Optional generated `RootCause` records for rolling up `context_id`s.
 
     Returns:
         List of `InsightView` records sorted by `updated_at` descending.
@@ -1612,6 +1696,17 @@ def _build_insight_views(
             occurrence.investigation_id,
             occurrence.created_at,
         )
+    context_ids_by_insight: dict[str, list[str]] = {}
+    for record in sorted(
+        root_causes or [],
+        key=lambda r: (-r.created_at.timestamp(), r.root_cause_id),
+    ):
+        cid = record.context_id.strip()
+        if not cid:
+            continue
+        bucket = context_ids_by_insight.setdefault(record.insight_id, [])
+        if cid not in bucket:
+            bucket.append(cid)
 
     views = []
     for key, insight in insights.items():
@@ -1642,6 +1737,9 @@ def _build_insight_views(
                 last_investigation_id=investigation_id,
                 last_investigation_at=run_at,
                 has_root_cause=insight.insight_id in (diagnosed or frozenset()),
+                root_cause_context_ids=context_ids_by_insight.get(
+                    insight.insight_id, []
+                ),
             )
         )
     # Newest sighting first, the order a triage list is read in.
@@ -1734,7 +1832,12 @@ def _build_progress_events(
         (
             "eval_multi_turn",
             f"**MULTI_TURN evaluation:** {counters.trajectories_evaluated} case(s) "
-            f"evaluated.\n",
+            "evaluated"
+            + (
+                " (stopped early near the memory limit).\n"
+                if counters.trajectories_unread > 0
+                else ".\n"
+            ),
         ),
     ]
     if not config.single_turn_metrics:

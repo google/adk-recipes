@@ -20,12 +20,16 @@ import {
   investigationsQuery,
   type InvestigationListItem,
 } from "@/lib/aqua-api";
+import { hasEstimates } from "@/lib/estimates";
 import { count } from "@/lib/funnel";
 import {
   ABSENT,
+  describeProgress,
+  extractCurrentProgress,
   isAmbient,
   isPastDue,
   formatInvestigationStateWord,
+  passRate,
   renderScheduledText,
 } from "@/lib/investigation-summary";
 import { textStyle } from "@/lib/typography";
@@ -45,6 +49,7 @@ import {
   useRailScroll,
 } from "@/components/chat/use-rail-scroll";
 import { useAgentKey } from "@/lib/agent-selection";
+import { ProgressBar } from "./investigation-progress";
 import { TriggerBadge } from "./trigger-badge";
 
 /** The last ten investigations, newest first, as a sidebar section.
@@ -140,6 +145,32 @@ function startedAt(investigation: InvestigationListItem): number {
  *  "failed", "stalled" and "no data" are different from a low pass rate, so
  *  they are named rather than drawn. */
 function Outcome({ investigation }: { investigation: InvestigationListItem }) {
+  // While it is going, a sweep's bar and the word "Running" in the slot the
+  // pass rate takes once it finishes: a fraction there would read as one. The
+  // stage and its counts are the tooltip, and the words a screen reader reads
+  // in place of the bar, which inside the row's link would add its bare value
+  // to the link's name.
+  const progress = extractCurrentProgress(investigation);
+  if (progress) {
+    const counts = describeProgress(progress);
+    const detail = counts ? `${progress.stage}: ${counts}` : progress.stage;
+    return (
+      <>
+        <span aria-hidden="true" className="flex shrink-0">
+          <ProgressBar progress={progress} className="h-1 w-7 rounded-sm" />
+        </span>
+        <span
+          title={detail}
+          className={cn(
+            SIDEBAR_META_CLASS,
+            "min-w-[3.25rem] shrink-0 text-right",
+          )}
+        >
+          Running<span className="sr-only">, {detail}</span>
+        </span>
+      </>
+    );
+  }
   const state = formatInvestigationStateWord(investigation);
   if (state) {
     // The rail's slot is a badge, and a badge says "no data" for an
@@ -171,10 +202,12 @@ function Outcome({ investigation }: { investigation: InvestigationListItem }) {
   }
   const passed = count(investigation.counters?.trajectories_eval_passed);
   const failed = count(investigation.counters?.trajectories_eval_failed);
-  const judged = passed + failed;
+  // The same pass rate the investigations table shows for the investigation, so
+  // the two agree: estimated for all traffic where it can be.
+  const rate = passRate(investigation);
   // Eval-service errors are no verdict on the agent, so an investigation with
   // nothing else has no share to draw.
-  if (judged === 0) {
+  if (rate === null) {
     return (
       <span
         title="Every evaluation hit an eval service error"
@@ -184,9 +217,10 @@ function Outcome({ investigation }: { investigation: InvestigationListItem }) {
       </span>
     );
   }
-  // The same pass rate the investigations table shows for the investigation, so
-  // the two agree.
-  const ratio = `${passed.toLocaleString()} passed, ${failed.toLocaleString()} failed`;
+  const sample = `${passed.toLocaleString()} passed, ${failed.toLocaleString()} failed`;
+  const ratio = hasEstimates(investigation.counters)
+    ? `${Math.round(rate * 100)}% estimated for all traffic; ${sample} in the sample`
+    : sample;
   return (
     <>
       <span
@@ -195,7 +229,7 @@ function Outcome({ investigation }: { investigation: InvestigationListItem }) {
       >
         <span
           className="block h-full bg-teal-600 dark:bg-teal-400"
-          style={{ width: `${(passed / judged) * 100}%` }}
+          style={{ width: `${rate * 100}%` }}
         />
       </span>
       <span
@@ -205,7 +239,7 @@ function Outcome({ investigation }: { investigation: InvestigationListItem }) {
           "min-w-[3.25rem] shrink-0 text-right",
         )}
       >
-        <span aria-hidden="true">{Math.round((passed / judged) * 100)}%</span>
+        <span aria-hidden="true">{Math.round(rate * 100)}%</span>
         <span className="sr-only">{ratio}</span>
       </span>
     </>

@@ -51,6 +51,7 @@ from ambient_quality_agent.tools.investigations.models import (
     InvestigationCounters,
     list_counter_names,
 )
+from ambient_quality_agent.tools.trajectories.models import SamplingSignals
 
 
 def _load(name: str) -> Any:
@@ -181,12 +182,19 @@ def test_ingestion_splits_the_sample(dataset) -> None:
             c.trajectories_ingested
             + c.trajectories_ingested_partial
             + c.trajectories_ingested_failed
+            + c.trajectories_unread
         )
         assert sampled <= c.trajectories_scanned
         assert (
             c.trajectories_evaluated
             == c.trajectories_ingested + c.trajectories_ingested_partial
         )
+
+
+def test_one_sweep_stops_early_near_the_memory_limit(dataset) -> None:
+    truncated = [c for c in _measured(dataset) if c.trajectories_unread > 0]
+    assert len(truncated) == 1
+    assert truncated[0].trajectories_evaluated > 0
 
 
 def test_evaluation_outcomes_partition_the_evaluated(dataset) -> None:
@@ -665,8 +673,18 @@ def test_the_insight_list_pages_a_ranking_of_every_match(served) -> None:
 
     assert len(seen) == len(served.list_visible_insights())
     assert len({i["insight_id"] for i in seen}) == len(seen)
-    traces = [int(i["trajectory_count"]) for i in seen]
-    assert traces == sorted(traces, reverse=True)
+    # `reader.compute_impact`: estimated conversations, or reviewed ones for an
+    # occurrence without an estimate.
+    impact = [
+        sum(
+            o["trajectory_count"]
+            if o.get("estimated_trajectory_count") is None
+            else o["estimated_trajectory_count"]
+            for o in served.list_occurrences(i["insight_id"])
+        )
+        for i in seen
+    ]
+    assert impact == sorted(impact, reverse=True)
 
 
 def test_the_insight_list_serves_a_page_by_number(served) -> None:
@@ -969,6 +987,7 @@ def test_the_config_names_the_attachment_it_is_for(dataset) -> None:
         ("big_query", "acme-prod"),
         ("cloud_ops", ""),
         ("cloud_logging", "acme-prod"),
+        ("atif_files", ""),
     ],
 )
 def test_the_config_carries_the_engines_starter_selector(
@@ -1015,8 +1034,15 @@ def test_a_schedule_change_reaches_the_listing_and_the_health(dataset) -> None:
 
 
 def test_a_paused_schedule_is_none_in_the_health(dataset) -> None:
-    # As the engine reports it: a paused agent has no schedule its ticks run.
-    served = mock_server.Dataset(dataset, settle_seconds=0)
+    served = mock_server.Dataset(copy.deepcopy(dataset), settle_seconds=0)
+    for run in served.runs:
+        if str(run.get("status")) in mock_server.IN_FLIGHT:
+            run.update(
+                {
+                    "status": "done",
+                    "finished_at": mock_server._format_utc_now_iso(),
+                }
+            )
     mock_server._attach_agent(
         served,
         {
@@ -1024,7 +1050,13 @@ def test_a_paused_schedule_is_none_in_the_health(dataset) -> None:
             "fields": {"scheduled_trigger_enabled": False},
         },
     )
-    assert mock_server._get_ambient_health(served)["schedule"] is None
+
+    health = mock_server._get_ambient_health(served)
+    assert health["schedule"] is None
+    assert health["verdict"] == mock_server.DISABLED
+    config_body = mock_server._show_config(served)
+    assert config_body["ambient"]["scheduled_trigger_enabled"] is False
+    assert config_body["ongoing_investigations"] == []
     assert (
         mock_server._list_agents(served)["agents"][0][
             "scheduled_trigger_enabled"
@@ -1949,10 +1981,39 @@ def test_the_health_vocabulary_is_the_agents(dataset) -> None:
     assert mock_server.WATCHING == health.WATCHING
     assert mock_server.OVERDUE == health.OVERDUE
     assert mock_server.NEVER == health.NEVER
+    assert mock_server.DISABLED == health.DISABLED
     assert mock_server.IN_FLIGHT == {s.value for s in health.IN_FLIGHT}
     assert mock_server.IN_FLIGHT <= {
         s.value for s in models.InvestigationStatus
     }
+
+
+def test_the_cancel_vocabulary_is_the_agents() -> None:
+    from ambient_quality_agent.core.investigation import model
+    from ambient_quality_agent.tools.investigations import models
+
+    assert mock_server.TERMINAL_STATUSES == {
+        s.value for s in models.TERMINAL_STATUSES
+    }
+    assert mock_server.CANCELLED_EVENT_TEXT == model.CANCELLED_EVENT_TEXT
+
+
+def test_a_cancelled_investigation_stays_cancelled(dataset) -> None:
+    data = mock_server.Dataset(copy.deepcopy(dataset), settle_seconds=1)
+    investigation_id = mock_server._schedule_investigation(data)[
+        "investigation_id"
+    ]
+
+    cancelled = mock_server._cancel_investigation(data, investigation_id)
+    data.settle_due(dt.datetime.now(dt.UTC) + dt.timedelta(seconds=60))
+
+    assert cancelled["status"] == "cancelled"
+    stored = data.get_stored_investigation(investigation_id)
+    assert stored["status"] == "cancelled"
+    assert stored["events"][-1]["source"] == "cancel"
+    refused = mock_server._cancel_investigation(data, investigation_id)
+    assert "already finished" in refused["error"]
+    assert "status" not in refused
 
 
 def test_health_answers_in_the_shape_the_badge_reads(dataset) -> None:
@@ -1970,6 +2031,37 @@ def test_health_answers_in_the_shape_the_badge_reads(dataset) -> None:
     assert payload["last_investigation"]["investigation_id"]
     assert payload["open_findings"] > 0
     assert payload["worst_finding"]["insight_id"]
+
+
+def test_the_mock_formats_the_last_investigation_as_the_engine_does(
+    dataset,
+) -> None:
+    """The badge reads one shape whichever server answered, so the mirrored
+    formatter has to agree with the engine's field for field -- including the
+    counts that keep errored evaluations out of the pass rate."""
+    from ambient_quality_agent.tools.investigations import health
+
+    data = mock_server.Dataset(copy.deepcopy(dataset), settle_seconds=0)
+    finished = [r for r in data.runs if r.get("finished_at")]
+    newest = max(finished, key=lambda r: str(r["finished_at"]))
+
+    assert mock_server._format_last_investigation(
+        newest
+    ) == health._format_last_investigation(newest)
+
+    # And on the sweep the two formulas disagree about, which the generated
+    # month does not contain: every evaluation errored, so nothing was judged.
+    outage = copy.deepcopy(newest)
+    outage["counters"].update(
+        trajectories_eval_passed=0,
+        trajectories_eval_failed=0,
+        trajectories_eval_errored=outage["counters"]["trajectories_evaluated"],
+    )
+    mirrored = mock_server._format_last_investigation(outage)
+
+    assert mirrored == health._format_last_investigation(outage)
+    assert mirrored["pass_rate"] is None
+    assert mirrored["trajectories_errored"] > 0
 
 
 def test_a_sweep_in_flight_turns_the_badge_amber(dataset) -> None:
@@ -2176,7 +2268,11 @@ def test_the_knob_changes_the_root_causes_and_nothing_else() -> None:
     assert plain["runs"] == diagnosed["runs"]
     assert plain["occurrences"] == diagnosed["occurrences"]
     without = lambda d: [  # noqa: E731
-        {k: v for k, v in i.items() if k != "has_root_cause"}
+        {
+            k: v
+            for k, v in i.items()
+            if k not in {"has_root_cause", "root_cause_context_ids"}
+        }
         for i in d["insights"]
     ]
     assert without(plain) == without(diagnosed)
@@ -2423,6 +2519,41 @@ def test_a_tool_call_sits_between_the_text_around_it() -> None:
     assert kinds.index("function_response") < len(kinds) - 1
 
 
+def test_some_conversations_attach_a_receipt_as_ingestion_stores_it() -> None:
+    """Verifies that mock conversations include receipt attachments with valid
+    SDK schemas and `TrajectoryFileStore` URIs so the dashboard file-chip path
+    is exercised."""
+    from agentplatform._genai.types.evals import ConversationTurn
+    from ambient_quality_agent.tools.ingestion.trajectory_files import (
+        TRAJECTORY_FILES_PREFIX,
+    )
+
+    assert mock_server.TRAJECTORY_FILES_PREFIX == TRAJECTORY_FILES_PREFIX
+    uri = re.compile(
+        rf"gs://{re.escape(mock_server.MOCK_JOBS_BUCKET)}/"
+        rf"{re.escape(TRAJECTORY_FILES_PREFIX)}travel_desk_agent/"
+        r"\d{4}-\d{2}-\d{2}/[0-9a-f]{64}"
+    )
+    receipts = []
+    for n in range(60):
+        for turn in mock_server._build_conversation(f"case-{n:06x}", _ANCHOR)[
+            "steps"
+        ]:
+            for event in turn["events"]:
+                files = [
+                    p for p in event["content"]["parts"] if "file_data" in p
+                ]
+                if files:
+                    ConversationTurn.model_validate(turn)
+                    assert event["author"] == "user"
+                    receipts.extend(files)
+
+    assert receipts
+    for part in receipts:
+        assert uri.fullmatch(part["file_data"]["file_uri"])
+        assert part["file_data"]["mime_type"] == "image/jpeg"
+
+
 def test_both_degradations_are_reachable() -> None:
     """A conversation nobody archived and one whose turns expired, neither of
     which a healthy fixture would otherwise show."""
@@ -2469,6 +2600,17 @@ def test_the_trajectory_bundle_route_answers_the_shape_the_agent_does(
         body["trajectory_bundle"]["trajectory"]["trajectory_id"]
         == trajectory_id
     )
+
+
+def test_a_mock_trajectory_carries_every_sampling_signal() -> None:
+    """The dashboard reads the percentiles to say how high a trajectory
+    ranked; a mock without them shows a label the engine never sends."""
+    trajectory = mock_server._build_mock_trajectory("run-1", "case-1", 2)
+
+    assert set(trajectory["sampling_signals"]) == set(
+        SamplingSignals.model_fields
+    )
+    SamplingSignals.model_validate(trajectory["sampling_signals"])
 
 
 def test_the_trajectory_bundle_route_needs_an_id() -> None:
@@ -2620,6 +2762,36 @@ def test_merging_moves_the_duplicates_diagnosis_with_its_sightings(
     assert emptied["insight"]["has_root_cause"] is False
 
 
+def test_merging_moves_root_cause_context_ids_with_diagnoses(
+    judged_diagnosed,
+) -> None:
+    """Verifies `root_cause_context_ids` rolls up onto the merge target."""
+    served = mock_server._list_insights(judged_diagnosed, {})["insights"]
+    duplicate = next(i["insight_id"] for i in served if i["has_root_cause"])
+    target = next(i["insight_id"] for i in served if not i["has_root_cause"])
+    for record in judged_diagnosed.root_causes:
+        if record["insight_id"] == duplicate:
+            record["context_id"] = "ctx-dup"
+
+    assert mock_server._get_insight(
+        judged_diagnosed, {"insight_id": duplicate}
+    )["insight"]["root_cause_context_ids"] == ["ctx-dup"]
+
+    mock_server._merge_insight(
+        judged_diagnosed, {"insight_id": duplicate, "target_insight_id": target}
+    )
+
+    assert mock_server._get_insight(judged_diagnosed, {"insight_id": target})[
+        "insight"
+    ]["root_cause_context_ids"] == ["ctx-dup"]
+    assert (
+        mock_server._get_insight(judged_diagnosed, {"insight_id": duplicate})[
+            "insight"
+        ]["root_cause_context_ids"]
+        == []
+    )
+
+
 def test_the_diagnosed_filter_follows_the_merge_too(judged_diagnosed) -> None:
     """The filter and the badge are one claim; a row the list draws as diagnosed
     has to survive "diagnosed only"."""
@@ -2706,3 +2878,58 @@ def test_a_merged_insight_still_shows_under_the_run_that_found_it(
     }
     assert duplicate not in in_run
     assert target in in_run
+
+
+def test_mock_rca_turn_records_root_cause_with_context_id() -> None:
+    """Sending an insight-associated turn in mock chat records a root cause linked to that context."""
+    scenario = mock_data.Scenario(
+        days=7, runs_per_day=2, seed=5, anchor=_ANCHOR, root_cause_rate=0.0
+    )
+    dataset = mock_server.Dataset(
+        mock_data.build_dataset(scenario, mock_data.load_mock_config()),
+        settle_seconds=0,
+    )
+    app = mock_server.build_app(dataset, app_name=_CHAT_APP, latency_ms=0)
+    insight = dataset.insights[0]
+    insight_id = insight["insight_id"]
+    label = insight["label"]
+
+    results = _turn(
+        app,
+        {
+            "messageId": "m-live-rca",
+            "contextId": "ctx-live-rca",
+            "role": "ROLE_USER",
+            "parts": [
+                {
+                    "text": f'Diagnose insight {insight_id} ("{label}") — what is the root cause?'
+                }
+            ],
+            "metadata": {"insight_id": insight_id},
+        },
+    )
+
+    assert insight_id in _streamed_text(results)
+    detail = mock_server._get_insight(dataset, {"insight_id": insight_id})
+    assert detail["insight"]["has_root_cause"] is True
+    assert detail["insight"]["root_cause_context_ids"] == ["ctx-live-rca"]
+    assert detail["root_causes"][0]["context_id"] == "ctx-live-rca"
+
+
+def test_a_search_finds_insights_beyond_the_first_page(served) -> None:
+    """The point of searching on the server: an insight far down the list is
+    found by its words, and the count is of what matched."""
+    everything = mock_server._list_insights(served, {"page_size": 100})[
+        "insights"
+    ]
+    last = everything[-1]
+    word = max(last["label"].split(), key=len)
+
+    found = mock_server._list_insights(served, {"query": word.upper()})
+
+    assert last["insight_id"] in [i["insight_id"] for i in found["insights"]]
+    assert found["total"] == len(found["insights"])
+    by_id = mock_server._list_insights(
+        served, {"query": last["insight_id"][:8]}
+    )
+    assert [i["insight_id"] for i in by_id["insights"]] == [last["insight_id"]]

@@ -45,12 +45,8 @@ and progress on stderr, so pipe stdout into `jq`.
 
 When you start using this skill, always run `agents-cli aqua -- --help` to
 discover AQuA's commands, and `agents-cli aqua <command> -- --help` for a
-command's flags and the fields of its JSON output. Without the `--`, agents-cli
-prints its own help instead. Two
-commands are missing from that list: `agents-cli aqua info` (the
-deployment record and dashboard URL, or one value with `--resource`,
-`--region`, `--ui-service` or `--ui-url`) and `agents-cli aqua ui-proxy` (see
-[Dashboard](#dashboard)).
+command's flags and the fields of its JSON output. Without `--`, `agents-cli`
+versions that intercept `--help` print the extension wrapper's help.
 
 ## Vocabulary
 
@@ -63,7 +59,9 @@ deployment record and dashboard URL, or one value with `--resource`,
   at a time.
 - **Insight**: one deduplicated defect with a stable `insight_id` and status
   `NEW`, `RECURRING` or `RESOLVED`. An insight unseen for 14 days (by default)
-  resolves, and a later recurrence gets a new insight.
+  resolves, and a later recurrence gets a new insight. Only a sweep that judged
+  at least one trajectory ages insights out, so a telemetry or reviewer outage
+  does not resolve a live defect.
 - **Occurrence**: one investigation's sighting of an insight, with evidence for
   up to 10 of its trajectories.
 - **Root cause**: a diagnosis of an insight, with proposed edits against a
@@ -126,6 +124,18 @@ AQuA is deployed. Otherwise, pick one of two ways:
      --telemetry-dataset <telemetry_dataset_id> \
      --telemetry-table gen_ai_client_inference_operation_details \
      --telemetry-location <region>
+   ```
+
+   An agent whose trajectories are ATIF (Agent Trajectory Interchange Format)
+   files names the prefix they are written under instead of a table: a
+   `gs://` prefix, or a local directory for a standalone AQuA. `--atif-glob`
+   picks the root files when the default rule does not; it matches paths
+   relative to the prefix. If AQuA cannot read the files, the attach offers a
+   grant of `roles/storage.objectViewer` on the whole bucket:
+
+   ```bash
+   agents-cli aqua attach <agent_name> --dry-run \
+     --telemetry-source atif_files --atif-uri gs://<bucket>/<prefix>/
    ```
 
    From the agent's project, naming AQuA's engine. The project's files supply
@@ -322,12 +332,13 @@ To switch modes, change `TF_VAR_ui_iap_enabled` and run
    ```
 
 4. **Read the evidence.** Start with `--no-traces` for the insight (or each
-   insight in the group), and fetch the traces, which are the large payload,
-   once you need the conversation turns.
+   insight in the group), and read a conversation with `get-trajectory` once
+   you need its turns.
 
    ```bash
    agents-cli aqua get-insight <insight_id> --no-traces
    agents-cli aqua get-insight <insight_id>
+   agents-cli aqua get-trajectory <trajectory_id>
    ```
 
    Occurrences are listed newest first. In `occurrences[0]`, read
@@ -335,9 +346,12 @@ To switch modes, change `TF_VAR_ui_iap_enabled` and run
    only when the verification pass ran, which is off by default), each
    `examples[].finding.expected_behavior` against `actual_behavior`,
    `examples[].finding.agent_id` (the root or sub-agent at fault),
-   `examples[].turns` (the conversation), and `agent_revision` (the deployment
-   it ran on). `investigation_trajectories[].console_url` links each conversation to Cloud
-   Trace; only the full call fills it.
+   `examples[].trajectory_id` (the conversation to pass to `get-trajectory`),
+   and `agent_revision` (the deployment it ran on).
+   `investigation_trajectories[].console_url` links each conversation to Cloud
+   Trace; only the full call fills it. `get-trajectory` returns the turns in
+   `trajectory_bundle.steps`. AQuA keeps conversations for a retention period,
+   so `steps_returned` below `step_count` means turns have expired.
 
 5. **Find the root cause.** If `root_causes` holds a diagnosis, start from its
    `summary` and `edits`. Otherwise, pick one of two ways:
@@ -387,7 +401,8 @@ To switch modes, change `TF_VAR_ui_iap_enabled` and run
    lookback window (7 days by default), so it can add an occurrence from
    conversations that predate the fix. Check whether the new occurrence's
    conversations started after the redeploy: look at the event times in
-   `examples[].turns`, or at `trajectory_ids` already listed in earlier
+   `get-trajectory`'s `trajectory_bundle.steps[].events[]` for each of its
+   `trajectory_ids`, or at `trajectory_ids` already listed in earlier
    occurrences. Don't rely on the occurrence's `agent_revision`, which can name
    the new revision even when some conversations ran on the old one. Pre-fix
    conversations stop recurring once they age out of the lookback window, and
@@ -421,12 +436,13 @@ conversations that …"`. Approve its preview with
 |---|---|
 | Run an investigation now | `agents-cli aqua schedule-investigation --wait` |
 | Inspect runs | `list-investigations`, `get-investigation <investigation_id>`, `investigation-stats` |
+| Stop a run | `agents-cli aqua cancel-investigation <investigation_id> --yes` once the user confirms. A running investigation stops at its next write and creates no insights |
 | Read what the developer asked AQuA to remember | `agents-cli aqua list-memories`, newest first, with a `note` to read them as reference data. `agents-cli aqua run "Remember that …"` saves one when the developer asks |
 | Redeploy only the agent | `agents-cli deploy`, which still publishes the source snapshot AQuA diagnoses from. Add `--deploy-aqua` to redeploy AQuA and its dashboard too |
 | Score sessions with deterministic Python metrics | `agents-cli aqua metrics publish tests/eval --dry-run`, then again without `--dry-run`. Published code runs inside AQuA with its credentials, and a metric that calls a model costs one call per session per investigation |
 | Change a setting the user asked for | `agents-cli aqua attach --dry-run <flag>`, show the plan, then repeat with `--yes`. `show-config` reads the settings back |
 | Change the schedule | `agents-cli aqua attach --dry-run --schedule "<cron, UTC>"` (or `--no-scheduled-trigger` to pause it), show the plan, then repeat with `--yes`. The dashboard's Configuration page edits the same two settings for the agent AQuA investigates. AQuA runs the schedule of the agent it investigates, from its next 15-minute tick |
-| Review only some conversations in every investigation | Write a selector file: one `SELECT` that returns `target_id`, the session id. It must use `@window_start`, `@window_end` and `@agent_name`, and read only the telemetry table (`completions_view` for `cloud_logging`). Run `agents-cli aqua attach --dry-run --selector-file <file>`, show the plan, then repeat with `--yes`. `--selector-file /dev/null` clears it. The attachment must use `session_review` mode |
+| Review only some conversations in every investigation | Write a selector file: one `SELECT` that returns `target_id`, the session id. It must use `@window_start`, `@window_end` and `@agent_name`, and read only the telemetry table (`completions_view` for `cloud_logging`). Run `agents-cli aqua attach --dry-run --selector-file <file>`, show the plan, then repeat with `--yes`. `--selector-file /dev/null` clears it. The attachment must use `session_review` mode, and `atif_files` takes no selector |
 | Change failure emails or trace readers | Set `TF_VAR_notification_emails` or `TF_VAR_trace_readers`, then run `agents-cli infra single-project --apply-aqua --apply`. Keep them exported for later applies, which otherwise restore the defaults |
 | Stop observing an attached agent | `agents-cli aqua detach <agent key> --yes` (the key `list-agents` shows) once the user confirms, which revokes the grants `attach` made and removes its update trigger |
 | Package AQuA's own spans for a bug report | `agents-cli aqua dump-traces --since 36h`. The spans hold conversations verbatim, so prefer adding the reader to `TF_VAR_trace_readers` over sending the zip |
@@ -437,7 +453,7 @@ conversations that …"`. Approve its preview with
 - **Branch on the exit code.** `0` means success and `1` means the call failed,
   with `{"error": "..."}` on stdout. `2` means a usage error or, from
   `get-investigation` and `schedule-investigation`, a failed run. `3` means
-  `--wait` timed out. `list-investigations` and `investigation-stats` print an
+  `--wait` timed out. `4` means the investigation was cancelled. `list-investigations` and `investigation-stats` print an
   empty result beside a failed read's `error`, so check the exit code before
   you trust an empty result. `run` prints no JSON (see Talk to AQuA).
 - **An empty result is not a clean bill of health.** A finished run with no

@@ -36,6 +36,8 @@ Each telemetry source has exactly one selector table, fixed by deployment
 configuration and source rather than chosen by the agent: the telemetry table
 for `big_query` and `cloud_ops`, and the agents-cli `CLOUD_LOGGING_SELECTOR_VIEW`
 for `cloud_logging`, which exposes conversation content inline for `AI.IF`.
+`atif_files` reads files and has no selector table, so every selector on it is
+refused (`find_source_violation`).
 A dry run reports a logical view by name among its logical views, apart from
 the tables, and reports the view's base tables only when it can show them:
 `CLOUD_LOGGING_SELECTOR_VIEW` comes with the sink table and the BigLake table
@@ -123,6 +125,10 @@ CLOUD_OPS_SOURCE = "cloud_ops"
 
 CLOUD_LOGGING_SOURCE = "cloud_logging"
 """Telemetry source key whose selector table is `CLOUD_LOGGING_SELECTOR_VIEW`."""
+
+ATIF_FILES_SOURCE = "atif_files"
+"""Telemetry source key for ATIF trajectory files, which has no selector
+table."""
 
 CLOUD_LOGGING_SELECTOR_VIEW = "completions_view"
 """Selector table for the `cloud_logging` source.
@@ -300,6 +306,10 @@ class RejectionReason(enum.StrEnum):
     """A dry run resolves a routine, such as a user-defined or remote function,
     that is not in the selector table's footprint."""
 
+    SOURCE_TAKES_NO_SELECTOR = "source_takes_no_selector"
+    """The telemetry source has no selector table, so no selector can run
+    over it."""
+
 
 @dataclasses.dataclass(frozen=True)
 class Rejection:
@@ -343,6 +353,46 @@ class PrecheckResult:
     def is_valid(self) -> bool:
         """Whether the selector passed all validation checks."""
         return self.rejection is None
+
+
+SOURCES_WITHOUT_SELECTOR = frozenset({ATIF_FILES_SOURCE})
+"""Telemetry sources with no selector table, over which no selector runs."""
+
+
+def find_source_violation(source: str) -> Rejection | None:
+    """Refuses any selector on a telemetry source that has no selector table.
+
+    Runs before the lexical checks, since a selector there is refused
+    whatever it says.
+
+    Args:
+        source: Telemetry source key.
+
+    Returns:
+        `build_source_rejection(source)` for a source in
+        `SOURCES_WITHOUT_SELECTOR`, or None when the source takes selectors.
+    """
+    if source not in SOURCES_WITHOUT_SELECTOR:
+        return None
+    return build_source_rejection(source)
+
+
+def build_source_rejection(source: str) -> Rejection:
+    """Builds the refusal of a selector on a source with no selector table.
+
+    Args:
+        source: The telemetry source, named in the explanation.
+
+    Returns:
+        A `SOURCE_TAKES_NO_SELECTOR` rejection.
+    """
+    return Rejection(
+        reason=RejectionReason.SOURCE_TAKES_NO_SELECTOR,
+        explanation=(
+            f"{source} has no selector table, so it takes no selector; an "
+            "investigation over it samples the trajectories in its window."
+        ),
+    )
 
 
 def build_standalone_selector(

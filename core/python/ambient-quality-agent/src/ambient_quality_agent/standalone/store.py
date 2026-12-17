@@ -90,7 +90,9 @@ class InMemoryStore:
         self._investigation_trajectories: Mapping[
             tuple[str, str], InvestigationTrajectory
         ] = {}
-        self._trajectory_bundles: Mapping[str, TrajectoryBundle] = {}
+        self._trajectory_bundles: Mapping[
+            tuple[str, str], TrajectoryBundle
+        ] = {}
 
     # --- Investigations ----------------------------------------------------- #
 
@@ -214,11 +216,15 @@ class InMemoryStore:
         return self._investigation_trajectories
 
     @property
-    def trajectory_bundles(self) -> Mapping[str, TrajectoryBundle]:
-        """Trajectory bundles keyed by trajectory ID.
+    def trajectory_bundles(
+        self,
+    ) -> Mapping[tuple[str, str], TrajectoryBundle]:
+        """Trajectory bundles keyed by ``(observed_agent_key, trajectory_id)``.
 
-        Stores a single preferred copy per trajectory ID across all
-        investigations.
+        Stores a single preferred copy per agent and trajectory ID across all
+        investigations. The agent is part of the key, as on the BigQuery
+        tables, because an ATIF trajectory id defaults to the file's path
+        under the attached prefix, which two agents can share.
         """
         return self._trajectory_bundles
 
@@ -279,7 +285,10 @@ class InMemoryStore:
             better: Callable returning True if the arriving manifest should
                 replace the currently stored manifest.
         """
-        key = bundle.manifest.trajectory_id
+        key = (
+            bundle.manifest.observed_agent_key,
+            bundle.manifest.trajectory_id,
+        )
         with self._write:
             stored = self._trajectory_bundles.get(key)
             if stored is not None and not better(

@@ -27,11 +27,15 @@ Persistence, recording, and querying live in `TrajectoryStore`,
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import enum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 
 class IngestStatus(enum.StrEnum):
@@ -53,6 +57,60 @@ class IngestStatus(enum.StrEnum):
     """Sampled, but yielded no usable conversation content. Recorded so sample
     counts match the investigation's budget and source trace IDs remain
     inspectable."""
+
+
+class SamplingSignals(BaseModel):
+    """The risk properties weighted sampling scored one trajectory on.
+
+    Each value is relative to the investigation's window or selection, so the
+    same trajectory can score differently in another investigation. See
+    `ambient_quality_agent.tools.ingestion.sampling` for the definitions.
+    """
+
+    has_error: bool = False
+    """Whether the trajectory recorded an error."""
+
+    has_abnormal_finish: bool = False
+    """Whether a model call stopped for a reason other than a normal stop."""
+
+    has_tool_reported_error: bool = False
+    """Whether a tool returned a result that reports a failure."""
+
+    busy_turn_calls: int | None = None
+    """The most calls to one tool in any one turn (on Cloud Logging, the most
+    model calls in any one turn), or None without any call."""
+
+    total_tokens: int | None = None
+    """The trajectory's total tokens, or None when no model call recorded its
+    usage."""
+
+    slowest_turn_ms: int | None = None
+    """Duration of the trajectory's slowest turn in milliseconds, or None when
+    the source recorded none."""
+
+    busy_turn_percentile: float | None = None
+    """Percentile, from 0 to 1, of `busy_turn_calls` among the candidates, or
+    None where it is None."""
+
+    cost_percentile: float | None = None
+    """Percentile, from 0 to 1, of `total_tokens` among the candidates, or None
+    where it is None."""
+
+    latency_percentile: float | None = None
+    """Percentile, from 0 to 1, of `slowest_turn_ms` among the candidates, or
+    None where it is None."""
+
+    busy_turn_tail: float = 0.0
+    """Tail score, from 0 to 1, of `busy_turn_percentile`: the share of the
+    busy-turn coefficient the weight added."""
+
+    cost_tail: float = 0.0
+    """Tail score, from 0 to 1, of `cost_percentile`: the share of the cost
+    coefficient the weight added."""
+
+    latency_tail: float = 0.0
+    """Tail score, from 0 to 1, of `latency_percentile`: the share of the
+    latency coefficient the weight added."""
 
 
 class InvestigationTrajectory(BaseModel):
@@ -90,8 +148,8 @@ class InvestigationTrajectory(BaseModel):
     partition column."""
 
     ingestion_source: str | None = None
-    """Telemetry source: ``big_query``, ``cloud_ops``, or ``cloud_logging``.
-    Stored in BigQuery in the ``source`` column."""
+    """Telemetry source: ``big_query``, ``cloud_ops``, ``cloud_logging`` or
+    ``atif_files``. Stored in BigQuery in the ``source`` column."""
 
     source_session_id: str | None = None
     """Parent session ID for single-turn trajectories, linking the turn to its
@@ -106,6 +164,25 @@ class InvestigationTrajectory(BaseModel):
     ingest_status: IngestStatus
     """Outcome of ingesting this trajectory during the investigation. Required
     so uningestible rows cannot default to ``INGESTED``."""
+
+    sampling_weight: float | None = None
+    """Weight weighted sampling gave the trajectory (see
+    `ambient_quality_agent.tools.ingestion.sampling`). ``None`` under uniform
+    sampling, and on a record without sampling recorded."""
+
+    inclusion_probability: float | None = Field(default=None, gt=0, le=1)
+    """Probability that the investigation picked this trajectory, given the
+    rest of its sample. A figure for all traffic counts the trajectory as
+    ``1 / inclusion_probability`` trajectories. ``None`` on a record without
+    sampling recorded."""
+
+    sampling_signals: SamplingSignals | None = None
+    """The risk properties behind `sampling_weight`; ``None`` where it is."""
+
+    ingest_reason: str | None = None
+    """Why the trajectory is ``not_ingested``, such as ``duplicate
+    trajectory_id`` or a validation error; set only by an ATIF source, and
+    ``None`` for every other row."""
 
 
 class TrajectoryProcessingState(enum.StrEnum):
@@ -155,6 +232,13 @@ class DailyOutcome(BaseModel):
 
     outcome: TrajectoryProcessingState
     trajectories: int
+    """Sampled trajectories with this outcome on this day."""
+
+    estimated_trajectories: float | None = None
+    """Trajectories of all traffic that `trajectories` stands for: the sum of
+    ``1 / InvestigationTrajectory.inclusion_probability`` over them, without
+    the scaling an investigation's own estimates get. ``None`` when any of
+    them was recorded without a probability."""
 
 
 class TrajectoryStatus(enum.StrEnum):
@@ -176,7 +260,54 @@ class TrajectoryStatus(enum.StrEnum):
     TRUNCATED = "truncated"
     """Cut at write time because a step or agent configuration exceeded
     `bundles.MAX_JSON_BYTES`. Distinct from `PARTIAL` because re-ingesting the
-    same telemetry will not repair an oversized payload."""
+    same telemetry will not repair an oversized payload. For an ATIF bundle
+    the cut is a step or the header."""
+
+
+ATIF_TRAJECTORY_FORMAT = "atif"
+"""`TrajectoryManifest.trajectory_format` of a bundle that stores an ATIF
+document. A manifest without a format stores `AgentData`."""
+
+
+class TrajectoryAttachment(BaseModel):
+    """One object a stored ATIF document refers to in the trajectory file store.
+
+    Lists a copied attachment: the file a part's `source.path` names.
+    """
+
+    location: str
+    """Where the copy belongs in the document, written by
+    `aqua_atif.format_json_path`: the part, such as ``steps[0].message[1]``.
+    Identifies one copy even when two parts in different files share a
+    relative `source.path`."""
+
+    uri: str
+    """Link to the copy in the trajectory file store, as
+    `TrajectoryFileStore.store_file` returns it."""
+
+    media_type: str
+    """Media type of the stored bytes."""
+
+    sha256: str
+    """Lowercase hexadecimal SHA-256 digest of the stored bytes."""
+
+    size_bytes: int = Field(ge=0)
+    """Size of the stored bytes."""
+
+
+@dataclasses.dataclass(frozen=True)
+class AtifProvenance:
+    """Original ATIF trajectory file metadata and copied attachments."""
+
+    source_uri: str | None = None
+    """Location where the original ATIF trajectory file was read: a `gs://` URL
+    or local path."""
+
+    source_updated_at: dt.datetime | None = None
+    """Object modification time of the original ATIF trajectory file."""
+
+    attachments: tuple[TrajectoryAttachment, ...] = ()
+    """Copied attachment entries."""
 
 
 class TrajectoryManifest(BaseModel):
@@ -185,7 +316,8 @@ class TrajectoryManifest(BaseModel):
     Keyed by ``(observed_agent_key, trajectory_id)`` without `investigation_id`,
     so a trajectory sampled by multiple investigations is stored once. Kept
     separate from `TrajectoryStep` rows so trajectory-level metadata (`agents`,
-    `agent_revision`, `status`, `step_count`) is stored once per trajectory.
+    `header`, `agent_revision`, `status`, `step_count`, `attachments`) is stored
+    once per trajectory.
 
     Maps to the BigQuery ``trajectory_payloads`` table, which stores
     `observed_agent_key` in ``agent_name`` and `step_count` in ``turn_count``.
@@ -207,25 +339,49 @@ class TrajectoryManifest(BaseModel):
     """Completeness status of this stored copy."""
 
     step_count: int = Field(ge=0)
-    """Number of `TrajectoryStep` rows belonging to this manifest, allowing
-    readers to detect expired or missing steps."""
+    """Number of `TrajectoryStep` rows belonging to this manifest (for an ATIF
+    document, the steps of the root and of every subagent), allowing readers to
+    detect expired or missing steps."""
 
     agents: dict[str, Any] | None = None
     """Static agent configurations (`AgentData.agents`, including system
     instructions and tool declarations) stored as untyped JSON dicts so stored
-    manifests remain readable across SDK schema changes."""
+    manifests remain readable across SDK schema changes. ``None`` for an ATIF
+    document, whose agents are in `header`."""
 
     agent_revision: str | None = None
     """Deployment revision of the agent that served the trajectory (the latest
     revision if a multi-turn conversation spanned a redeploy, or ``None`` when
     the telemetry source reports no revision)."""
 
+    trajectory_format: str | None = None
+    """`ATIF_TRAJECTORY_FORMAT` for an ATIF document, or ``None`` for
+    `AgentData`."""
+
+    header: dict[str, Any] | None = None
+    """The ATIF document without the `steps` array of the root and of every
+    embedded subagent. With the `TrajectoryStep` rows it rebuilds the
+    document."""
+
+    source_uri: str | None = None
+    """Location where the producer's file was read: a ``gs://`` URL or a local
+    path."""
+
+    source_updated_at: dt.datetime | None = None
+    """Object time of the producer's file when read. Ranks copies of a file
+    updated between sweeps (`store.compute_manifest_rank`)."""
+
+    attachments: list[TrajectoryAttachment] | None = None
+    """Copied attachments stored in the trajectory file store, or ``None`` for
+    `AgentData`."""
+
 
 class TrajectoryStep(BaseModel):
-    """One stored step of a trajectory (`ConversationTurn`).
+    """One stored step of a trajectory (`ConversationTurn` or an ATIF step).
 
-    Keyed by ``(observed_agent_key, trajectory_id, step_index)``. Splitting a
-    trajectory into per-step rows keeps each row within database size limits.
+    Keyed by ``(observed_agent_key, trajectory_id, subagent_path,
+    step_index)``. Splitting a trajectory into per-step rows keeps each row
+    within database size limits.
 
     Maps to the BigQuery ``trajectory_payload_turns`` table, which stores
     `observed_agent_key` in ``agent_name``, `step_index` in ``turn_index``, and
@@ -238,13 +394,58 @@ class TrajectoryStep(BaseModel):
     trajectory_id: str
     """Trajectory this step belongs to; second part of the step key."""
 
+    subagent_path: list[str] | None = None
+    """For an ATIF step, the chain of `trajectory_id` values from the root to
+    the trajectory holding the step: ``[]`` for the root, ``["qa"]`` for a
+    subagent, ``["qa", "inner"]`` for one nested in it. A list rather than a
+    joined string because an id can contain any character, ``/`` included.
+    ``None`` for an `AgentData` turn."""
+
     step_index: int = Field(ge=0)
-    """Zero-based step position within the trajectory; third part of the step
-    key and the sort order for reassembling the trajectory."""
+    """Zero-based step position within the trajectory (for an ATIF step,
+    ``step_id - 1`` within its trajectory); the sort order for reassembling
+    the trajectory."""
 
     created_at: dt.datetime
     """Timestamp when this step was stored, matching its
     `TrajectoryManifest.created_at` so both expire together."""
 
     step: dict[str, Any]
-    """Serialized ``ConversationTurn`` stored as an untyped JSON dict."""
+    """Serialized ``ConversationTurn``, or an ATIF step, stored as an untyped
+    JSON dict."""
+
+
+FIELD_TO_COLUMN = {
+    "observed_agent_key": "agent_name",
+    "step_count": "turn_count",
+    "step_index": "turn_index",
+    "step": "turn",
+}
+"""`TrajectoryManifest` and `TrajectoryStep` fields whose column in
+``trajectory_payloads`` or ``trajectory_payload_turns`` has another name."""
+
+
+INVESTIGATION_TRAJECTORY_FIELD_TO_COLUMN = {
+    "investigation_id": "run_id",
+    "observed_agent_key": "agent_name",
+    "ingestion_source": "source",
+}
+"""`InvestigationTrajectory` fields whose column in ``trajectories`` has
+another name."""
+
+
+def list_columns(
+    model: type[BaseModel],
+    mapping: Mapping[str, str] = FIELD_TO_COLUMN,
+) -> tuple[str, ...]:
+    """Returns the BigQuery column names a trajectory model is stored in.
+
+    Args:
+        model: Trajectory model (`InvestigationTrajectory`, `TrajectoryManifest`,
+            or `TrajectoryStep`).
+        mapping: Field-to-column rename map for `model`.
+
+    Returns:
+        Tuple of column names `model` is stored in.
+    """
+    return tuple(mapping.get(field, field) for field in model.model_fields)

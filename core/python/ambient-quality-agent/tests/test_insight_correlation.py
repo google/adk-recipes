@@ -191,6 +191,10 @@ def _finding_set(
 def _state(**overrides: Any) -> dict[str, Any]:
     """Builds a seeded sweep state with verification enabled and enforced.
 
+    The counters stand for a sweep that judged its trajectories, which is what
+    auto-resolution requires; tests covering a sweep that judged nothing
+    override them.
+
     Args:
         **overrides: State field overrides.
 
@@ -204,6 +208,11 @@ def _state(**overrides: Any) -> dict[str, Any]:
         "insights_verification_enabled": True,
         "insights_verification_enforced": True,
         "finding_sets": [],
+        "counters": {
+            "trajectories_evaluated": 3,
+            "trajectories_eval_passed": 2,
+            "trajectories_eval_failed": 1,
+        },
     }
     state.update(overrides)
     return state
@@ -360,7 +369,14 @@ def test_counts_the_clusters_and_the_insights_they_became(
 
     insight_correlation_node._func(_ctx(state))
 
-    assert state["counters"] == {
+    # The sweep's own trajectory counters are seeded by `_state`; what this test
+    # pins is everything the correlation node adds on top of them.
+    node_counters = {
+        name: value
+        for name, value in state["counters"].items()
+        if not name.startswith("trajectories_")
+    }
+    assert node_counters == {
         "clusters_created": 2,
         "clusters_verified": 2,
         "clusters_rejected": 0,
@@ -449,6 +465,31 @@ def test_an_occurrence_names_the_trajectories_behind_its_cluster(
     _new_insights, _matched, occurrences = fake_store.saved[0]
     assert occurrences[0].trajectory_ids == ["case-1", "case-2"]
     assert occurrences[0].trajectory_count == len(occurrences[0].trajectory_ids)
+
+
+def test_an_occurrence_estimates_the_conversations_its_trajectories_stand_for(
+    fake_call: FakeInsightModelCall, fake_store: FakeInsightStore
+) -> None:
+    """Each trajectory counts as 1 / p conversations of all traffic."""
+    fake_call.response = json.dumps(
+        {
+            "clusters": [
+                {"label": "made no tool call", "finding_ids": ["0", "1", "2"]}
+            ]
+        }
+    )
+    state = _state(
+        finding_sets=[
+            _finding_set("r-1", "r-2", case_id="case-1"),
+            _finding_set("r-3", case_id="case-2"),
+        ]
+    )
+    state["trajectories_represented"] = {"case-1": 2.0, "case-2": 4.0}
+
+    insight_correlation_node._func(_ctx(state))
+
+    _new_insights, _matched, occurrences = fake_store.saved[0]
+    assert occurrences[0].estimated_trajectory_count == pytest.approx(6.0)
 
 
 def test_event_names_the_source_cases_of_each_candidate(
@@ -1632,6 +1673,56 @@ def test_an_ambient_run_still_resolves_stale_insights(
     assert [window for _now, window in fake_store.resolve_calls] == [14]
 
 
+@pytest.mark.parametrize(
+    "counters",
+    [
+        pytest.param(
+            {"trajectories_evaluated": 0},
+            id="window_held_no_trajectory",
+        ),
+        pytest.param(
+            {
+                "trajectories_evaluated": 50,
+                "trajectories_eval_errored": 50,
+            },
+            id="every_evaluation_errored",
+        ),
+        pytest.param({}, id="sweep_recorded_no_counter"),
+    ],
+)
+def test_a_sweep_that_judged_nothing_resolves_nothing(
+    fake_call: FakeInsightModelCall,
+    fake_store: FakeInsightStore,
+    counters: dict[str, int],
+) -> None:
+    """Resolution reads absence as evidence, so a sweep that reached no verdict
+    has none to offer. Both an empty window and a reviewer erroring on every
+    session end the sweep successfully, and neither says a defect went away."""
+    state = _state(counters=counters)
+
+    insight_correlation_node._func(_ctx(state))
+
+    assert fake_store.calls == ["cleanup"]
+    assert fake_store.resolve_calls == []
+
+
+def test_a_sweep_that_judged_some_of_its_trajectories_still_resolves(
+    fake_call: FakeInsightModelCall, fake_store: FakeInsightStore
+) -> None:
+    """One verdict among many errors is still an examined window: the gate asks
+    whether the sweep looked, not how much of it succeeded."""
+    state = _one_cluster_state(fake_call)
+    state["counters"] = {
+        "trajectories_evaluated": 50,
+        "trajectories_eval_failed": 1,
+        "trajectories_eval_errored": 49,
+    }
+
+    insight_correlation_node._func(_ctx(state))
+
+    assert [window for _now, window in fake_store.resolve_calls] == [14]
+
+
 def test_a_zero_window_ambient_run_leaves_the_switch_to_the_store(
     fake_call: FakeInsightModelCall, fake_store: FakeInsightStore
 ) -> None:
@@ -1747,3 +1838,167 @@ def test_occurrence_records_the_newest_revision_it_was_seen_on(
 
     _, _, occurrences = fake_store.saved[0]
     assert [o.agent_revision for o in occurrences] == ["10"]
+
+
+# --- example turns ------------------------------------------------------------
+
+
+def _run_sweep_on_every_example_path(
+    fake_call: FakeInsightModelCall,
+    fake_merge: FakeInsightModelCall,
+    monkeypatch: pytest.MonkeyPatch,
+) -> FakeInsightStore:
+    """Runs a sweep whose candidates take every path that hands examples to the store.
+
+    Two candidates fold into one by merge and mint a new insight; one matches
+    a stored insight; one is rejected; one is left unjudged by a failed call.
+
+    Args:
+        fake_call: The clustering fake.
+        fake_merge: The merge fake.
+        monkeypatch: Pytest monkeypatch fixture.
+
+    Returns:
+        The store the sweep wrote to.
+    """
+    fake_call.response = json.dumps(
+        {
+            "clusters": [
+                {"label": "made no tool call", "finding_ids": ["0"]},
+                {"label": "did not call a tool", "finding_ids": ["1"]},
+                {"label": "invented a ticket id", "finding_ids": ["2"]},
+                {
+                    "label": "answered in the wrong language",
+                    "finding_ids": ["3"],
+                },
+                {"label": "forgot to greet", "finding_ids": ["4"]},
+            ]
+        }
+    )
+    fake_merge.response = json.dumps({"groups": [{"ids": [0, 1]}]})
+
+    def verify(prompt: str) -> str:
+        if "answered in the wrong language" in prompt:
+            return _verdict(valid=False, description="")
+        if "forgot to greet" in prompt:
+            raise RuntimeError("quota exceeded")
+        return _verdict()
+
+    monkeypatch.setattr(
+        _common, "verification_call_factory", lambda ctx: verify
+    )
+    # After the merge the candidates are [merged, invented, wrong language,
+    # greet]; the rejected one is never matched, so position 1 is "invented".
+    store = FakeInsightStore(matches={1: "ins-existing"})
+    monkeypatch.setattr(_common, "insight_store_factory", lambda ctx: store)
+    state = _state(
+        finding_sets=[
+            _finding_set(f"r-{i}", case_id=f"case-{i}") for i in range(5)
+        ]
+    )
+
+    insight_correlation_node._func(_ctx(state))
+
+    new_insights, matched_ids, occurrences = store.saved[0]
+    # Every path is taken, so an assertion over the examples covers them all.
+    assert [i.label for i in new_insights] == ["made no tool call"]
+    assert matched_ids == ["ins-existing"]
+    assert [(o.label, o.occurrence_state) for o in occurrences] == [
+        ("made no tool call", OccurrenceState.TRACKED),
+        ("invented a ticket id", OccurrenceState.TRACKED),
+        ("answered in the wrong language", OccurrenceState.REJECTED),
+        ("forgot to greet", OccurrenceState.UNJUDGED),
+    ]
+    return store
+
+
+def test_examples_are_stored_without_turns(
+    fake_call: FakeInsightModelCall,
+    fake_merge: FakeInsightModelCall,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The store gets no conversation turns on any path, and keeps the
+    finding, the trajectory it came from, and what the models wrote about it.
+
+    The conversation stays readable by trajectory id from the trajectory
+    archive, which expires it; a copy on the occurrence would not. Verification
+    still reads the turns: they are dropped only once nothing but the store
+    would see them.
+    """
+    store = _run_sweep_on_every_example_path(fake_call, fake_merge, monkeypatch)
+
+    new_insights, _matched, occurrences = store.saved[0]
+    stored = [e for o in occurrences for e in o.examples]
+    matched = [e for c in store.candidates for e in c.examples]
+    assert len(stored) == 4 and len(matched) == 3
+    assert [e.turns for e in stored + matched] == [[]] * 7
+    # The merge keeps the surviving candidate's examples, not the folded one's.
+    assert [e.trajectory_id for e in stored] == [
+        "case-0",
+        "case-2",
+        "case-3",
+        "case-4",
+    ]
+    assert all(
+        e.finding.actual_behavior and e.finding.trajectory_id == e.trajectory_id
+        for e in stored
+    )
+    # The pass read the conversation and its verdict is kept.
+    assert [e.examined for e in occurrences[0].examples] == [True]
+    assert occurrences[0].analyses["verification"].explanation == "described"
+    assert new_insights[0].label == "made no tool call"
+
+
+# --- live progress ------------------------------------------------------------
+
+
+def test_each_stage_is_reported_as_it_starts(
+    fake_call: FakeInsightModelCall,
+    fake_store: FakeInsightStore,
+    investigation_store: Any,
+) -> None:
+    """Clustering and verification each take model calls, so a running
+    investigation names the one it is in."""
+    state = _one_cluster_state(fake_call)
+
+    insight_correlation_node._func(_ctx(state))
+
+    assert [
+        json.loads(r["text"])
+        for r in investigation_store.event_rows
+        if r["source"] == "stage"
+    ] == [
+        {"stage": "Clustering", "findings": 1},
+        {"stage": "Verification", "clusters": 1},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("verification_enabled", "response"),
+    [
+        (False, None),
+        (True, {"clusters": []}),
+    ],
+    ids=["pass-off", "nothing-clustered"],
+)
+def test_no_verification_stage_is_reported_when_nothing_is_verified(
+    fake_call: FakeInsightModelCall,
+    fake_store: FakeInsightStore,
+    investigation_store: Any,
+    verification_enabled: bool,
+    response: dict[str, Any] | None,
+) -> None:
+    """The live view does not name a step that does not run: verification
+    switched off, or nothing clustered to verify."""
+    state = _one_cluster_state(fake_call)
+    state["insights_verification_enabled"] = verification_enabled
+    if response is not None:
+        fake_call.response = json.dumps(response)
+
+    insight_correlation_node._func(_ctx(state))
+
+    assert [
+        json.loads(r["text"])
+        for r in investigation_store.event_rows
+        if r["source"] == "stage"
+    ] == [{"stage": "Clustering", "findings": 1}]

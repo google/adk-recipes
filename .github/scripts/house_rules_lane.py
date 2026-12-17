@@ -84,6 +84,13 @@ RECIPE_AREAS = ("core/", "contrib/", "plugins/")
 SOLUTION_MARKERS = ("SKILL.md", "EVAL.yaml")
 
 
+def _spec_skill_root(parts: list[str]) -> str | None:
+    """Return `plugins/<plugin>/skills/<skill>` for a spec skill path, else None."""
+    if parts[0] == "plugins" and len(parts) >= 5 and parts[2] == "skills":
+        return "/".join(parts[:4])
+    return None
+
+
 def recipe_roots(
     changed: list[str], repo_root: Path | None = None
 ) -> list[str]:
@@ -117,7 +124,10 @@ def recipe_roots(
             # requirement keeps `contrib/python/README.md`, a file sitting
             # BESIDE the recipes, from parsing as a recipe named README.md.
             parts = path.split("/")
-            if len(parts) > 3:
+            skill_root = _spec_skill_root(parts)
+            if skill_root is not None:
+                roots.add(skill_root)
+            elif len(parts) > 3:
                 roots.add("/".join(parts[:3]))
             continue
         # Walk up from the file to the nearest directory holding a manifest,
@@ -141,6 +151,20 @@ def recipe_roots(
         # Requires four segments, so a file sitting BESIDE the recipes
         # (contrib/python/README.md) still resolves to nothing.
         parts = path.split("/")
+        # Agent Plugins v1.0.0 containers hold plugin.json at plugins/<plugin>/
+        # and ship skills at plugins/<plugin>/skills/<skill>/ without a legacy
+        # manifest.yaml. Resolve skill files to the 4-segment skill package and
+        # skip container-level files (hooks/, mcp_replay/, agents/, rules/,
+        # assets/) so they are not misread as depth-3 legacy recipes.
+        if (
+            parts[0] == "plugins"
+            and len(parts) >= 3
+            and (repo_root / parts[0] / parts[1] / "plugin.json").is_file()
+        ):
+            skill_root = _spec_skill_root(parts)
+            if skill_root is not None:
+                roots.add(skill_root)
+            continue
         # Under plugins/ a solution may sit at depth 2 (misplaced -- which is
         # H41's entire subject) or depth 3 (correct). With no manifest to
         # settle it, a marker file does: plugins/store-ops/SKILL.md means the

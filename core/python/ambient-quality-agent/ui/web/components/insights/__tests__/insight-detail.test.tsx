@@ -303,6 +303,38 @@ describe("Occurrence", () => {
     }
   });
 
+  it("marks a prioritized conversation with its signals' icons", async () => {
+    const occ = occurrence({
+      investigation_id: "inv-7",
+      evidence_trajectory_ids: ["case-0123456789ab", "case-abcdef012345"],
+      sampling_signals: {
+        "case-0123456789ab": {
+          has_error: false,
+          has_abnormal_finish: false,
+          has_tool_reported_error: true,
+          busy_turn_tail: 0,
+          cost_percentile: 0.95,
+          cost_tail: 0.5,
+          latency_tail: 0,
+        },
+      },
+    });
+
+    renderOccurrence(occ);
+
+    const chip = await screen.findByTitle(/Replay case-0123456789ab/);
+    expect(chip).toHaveAttribute(
+      "title",
+      "Replay case-0123456789ab · prioritized for: Tool reported failure, High token usage (top 5%)",
+    );
+    expect(chip.querySelectorAll("svg[aria-hidden]")).toHaveLength(3);
+    expect(
+      (await screen.findByTitle(/Replay case-abcdef012345/)).querySelectorAll(
+        "svg",
+      ),
+    ).toHaveLength(1);
+  });
+
   it("shows a plain chip when the sighting records no investigation", async () => {
     // The replay lives under an investigation. Without one there is no URL to
     // build, and an id with nowhere to go is still worth showing.
@@ -441,6 +473,30 @@ describe("a finding recorded from chat", () => {
 
     expect(await screen.findByText(/Recorded in chat/i)).toBeInTheDocument();
     expect(screen.queryByRole("link")).toBeNull();
+    expect(
+      screen.getByTitle("Recorded from a chat that was not identified."),
+    ).toBeInTheDocument();
+  });
+
+  it("says a read-only viewer has no chats, not that this one is unknown", async () => {
+    const meta = document.createElement("meta");
+    meta.name = "aqua-viewer";
+    meta.content = "1";
+    document.head.prepend(meta);
+    try {
+      renderOcc(
+        occurrence({ investigation_id: "chat-ctx-abc" }),
+        "chat-ctx-abc",
+      );
+
+      const note = await screen.findByText(/Recorded in chat/i);
+      expect(note.getAttribute("title")).toBe(
+        "Chats are not available in this view.",
+      );
+      expect(screen.queryByRole("link", { name: /Open the chat/i })).toBeNull();
+    } finally {
+      meta.remove();
+    }
   });
 
   it("opens a chat finding's evidence in Cloud Trace like any other", async () => {

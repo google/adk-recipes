@@ -130,6 +130,18 @@ def test_bytes_round_trip_unchanged(store: ObjectStore) -> None:
     assert store.read_bytes("agent/1/files/absent.png") is None
 
 
+def test_a_bytes_write_without_overwrite_leaves_an_existing_object(
+    store: ObjectStore,
+) -> None:
+    """How a trajectory file is stored once under the digest of its content."""
+    assert store.write_bytes("files/a", b"\x00first", overwrite=False) is True
+    assert store.write_bytes("files/a", b"\x00second", overwrite=False) is False
+
+    assert store.read_bytes("files/a") == b"\x00first"
+    assert store.write_bytes("files/a", b"\x00third") is True
+    assert store.read_bytes("files/a") == b"\x00third"
+
+
 def test_list_prefixes_returns_one_level_below_the_prefix(
     store: ObjectStore,
 ) -> None:
@@ -195,6 +207,16 @@ def test_gcs_objects_carry_a_content_type_from_their_name() -> None:
         (BUCKET, "agents/a.json"): "application/json",
         (BUCKET, "goal.md"): "text/markdown",
     }
+
+
+def test_a_gcs_bytes_write_without_overwrite_asks_gcs_to_create_only() -> None:
+    client = FakeGcsClient()
+    store = GcsObjectStore(BUCKET, client_factory=lambda: client)
+
+    store.write_bytes("files/a", b"x", overwrite=False)
+    store.write_bytes("files/b", b"y")
+
+    assert [upload[2] for upload in client.uploads] == [0, None]
 
 
 def test_a_gcs_uri_names_the_bucket() -> None:
@@ -325,3 +347,59 @@ def test_dot_segments_are_object_names_like_any_other(
         "a/1/files/.eslintrc.json",
         "a/1/files/.github/ci.yml",
     ]
+
+
+def test_gcs_store_copy_from_gcs_rewrites_across_buckets_and_deduplicates() -> (
+    None
+):
+    from google.api_core import exceptions as api_exceptions
+
+    client = FakeGcsClient({("producer-bucket", "runs/shot.png"): b"png-bytes"})
+    client.rewrite_steps[("producer-bucket", "runs/shot.png")] = 3
+    store = GcsObjectStore(BUCKET, client_factory=lambda: client)
+
+    copied = store.copy_from_gcs(
+        "aqa-trajectory-files/agent/2026-06-01/abc",
+        "producer-bucket",
+        "runs/shot.png",
+        source_generation=1,
+        overwrite=False,
+    )
+
+    assert copied is True
+    assert len(client.rewrites) == 3
+    assert [r[2]["token"] for r in client.rewrites] == [None, "1", "2"]
+    assert client.uploads == []
+    assert store.read_bytes("aqa-trajectory-files/agent/2026-06-01/abc") == (
+        b"png-bytes"
+    )
+
+    # A second create-if-absent copy skips rewrite altogether.
+    client.rewrites.clear()
+    copied_again = store.copy_from_gcs(
+        "aqa-trajectory-files/agent/2026-06-01/abc",
+        "producer-bucket",
+        "runs/shot.png",
+        source_generation=1,
+        overwrite=False,
+    )
+    assert copied_again is False
+    assert client.rewrites == []
+
+    # A stale source generation raises PreconditionFailed instead of copying.
+    with pytest.raises(api_exceptions.PreconditionFailed):
+        store.copy_from_gcs(
+            "aqa-trajectory-files/agent/2026-06-01/def",
+            "producer-bucket",
+            "runs/shot.png",
+            source_generation=999,
+            overwrite=False,
+        )
+    assert store.read_bytes("aqa-trajectory-files/agent/2026-06-01/def") is None
+
+
+def test_gcs_store_copy_from_gcs_refuses_unconfigured_bucket() -> None:
+    store = GcsObjectStore("", client_factory=FakeGcsClient)
+
+    with pytest.raises(StorageNotConfiguredError):
+        store.copy_from_gcs("dest", "src-bucket", "src-obj")

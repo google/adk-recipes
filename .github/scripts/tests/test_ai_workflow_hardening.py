@@ -43,9 +43,10 @@ WORKFLOWS = Path(__file__).resolve().parents[3] / ".github" / "workflows"
 PR_REVIEW = WORKFLOWS / "_ai-pr-review-core.yml"
 ISSUE_TRIAGE = WORKFLOWS / "_ai-issue-triage-core.yml"
 ISSUE_RESPONSE = WORKFLOWS / "_ai-issue-response-core.yml"
+PROPOSAL_TRIAGE = WORKFLOWS / "_ai-recipe-proposal-triage-core.yml"
 
 # All workflows that hand an untrusted string to an agy agent.
-AGENT_WORKFLOWS = [PR_REVIEW, ISSUE_TRIAGE, ISSUE_RESPONSE]
+AGENT_WORKFLOWS = [PR_REVIEW, ISSUE_TRIAGE, ISSUE_RESPONSE, PROPOSAL_TRIAGE]
 
 
 def _load(path: Path) -> dict:
@@ -189,6 +190,12 @@ def test_the_job_that_can_write_holds_no_cloud_credential():
     [
         (PR_REVIEW, "review", "build_review", "post_review_comments.py"),
         (ISSUE_RESPONSE, "respond", "process", "process_issue_response.py"),
+        (
+            PROPOSAL_TRIAGE,
+            "triage",
+            "process",
+            "process_recipe_proposal_response.py",
+        ),
     ],
     ids=lambda item: getattr(item, "name", str(item)),
 )
@@ -415,7 +422,12 @@ def test_no_job_asks_for_more_than_every_caller_grants():
                     (f"{path.name}:{job_name}", _effective(doc, job))
                 )
 
-    for callee_name in (PR_REVIEW.name, ISSUE_TRIAGE.name, ISSUE_RESPONSE.name):
+    for callee_name in (
+        PR_REVIEW.name,
+        ISSUE_TRIAGE.name,
+        ISSUE_RESPONSE.name,
+        PROPOSAL_TRIAGE.name,
+    ):
         assert callers.get(callee_name), f"no caller found for {callee_name}"
         callee = _load(WORKFLOWS / callee_name)
 
@@ -447,6 +459,7 @@ def test_no_job_asks_for_more_than_every_caller_grants():
         (PR_REVIEW, "review"),
         (ISSUE_RESPONSE, "respond"),
         (ISSUE_TRIAGE, "triage"),
+        (PROPOSAL_TRIAGE, "triage"),
     ],
     ids=lambda item: getattr(item, "name", str(item)),
 )
@@ -480,6 +493,7 @@ def test_the_response_is_scanned_against_real_credential_material(path, job):
         (PR_REVIEW, "review"),
         (ISSUE_RESPONSE, "respond"),
         (ISSUE_TRIAGE, "triage"),
+        (PROPOSAL_TRIAGE, "triage"),
     ],
     ids=lambda item: getattr(item, "name", str(item)),
 )
@@ -900,4 +914,55 @@ def test_the_too_large_comment_names_the_limit_it_actually_hit():
     assert "MAX_DIFF_LINES" in code, (
         "no branch of the message can state the line limit, so a line-limit "
         "skip is reported with a file count that is not why it was skipped"
+    )
+
+
+@pytest.mark.parametrize("path", AGENT_WORKFLOWS, ids=lambda p: p.name)
+def test_agent_workflows_use_public_model_ids_only(path):
+    """Public workflows must use public Gemini model IDs, never internal
+    serving slugs."""
+    doc = _load(path)
+    triggers = doc.get("on") or doc.get(True) or {}
+    inputs = triggers["workflow_call"]["inputs"]
+    assert "model" in inputs and "fallback_model" in inputs, (
+        f"{path.name}: expected model and fallback_model workflow_call inputs"
+    )
+    for key in ("model", "fallback_model"):
+        val = str(inputs[key].get("default") or "")
+        assert re.fullmatch(r"gemini-[0-9]+(?:\.[0-9]+)?-[a-z0-9-]+", val), (
+            f"{path.name}: inputs.{key}.default={val!r} is not a public "
+            "gemini-* model ID"
+        )
+        assert not val.endswith("-tf"), (
+            f"{path.name}: inputs.{key}.default={val!r} looks like an "
+            "internal serving slug"
+        )
+
+
+@pytest.mark.parametrize(
+    ("path", "job"),
+    [
+        (PR_REVIEW, "review"),
+        (ISSUE_RESPONSE, "respond"),
+        (ISSUE_TRIAGE, "triage"),
+        (PROPOSAL_TRIAGE, "triage"),
+    ],
+    ids=lambda item: getattr(item, "name", str(item)),
+)
+def test_credential_scan_runs_before_any_envelope_output(path, job):
+    """Even the `{status, error}` envelope must not be printed before
+    `agy_result.json` has been scanned against `NEEDLES`."""
+    script = _code(
+        next(
+            s["run"]
+            for s in _steps(path, job)
+            if isinstance(s.get("run"), str) and "grep -qFf" in s["run"]
+        )
+    )
+    assert "trap 'rm -f \"${NEEDLES}\"' EXIT" in script, (
+        f"{path.name}: NEEDLES must be cleaned up on EXIT so failure paths "
+        "do not leave credentials on disk"
+    )
+    assert script.index("grep -qFf") < script.index("jq -r '{status, error}"), (
+        f"{path.name}: envelope printed before credential scan"
     )

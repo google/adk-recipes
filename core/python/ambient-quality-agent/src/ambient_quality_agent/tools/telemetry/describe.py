@@ -17,7 +17,9 @@
 Resolves the telemetry source and selector table from the effective
 configuration on every call so the response reflects `agents-cli aqua attach`
 updates. Matches the selector validator's table resolution so the reported
-table is always the one selectors are checked against.
+table is always the one selectors are checked against. An ``atif_files``
+source has no table: the tool describes its prefix and the rule that picks
+its root files instead.
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ from typing import TYPE_CHECKING, Any
 from ambient_quality_agent import clients
 from ambient_quality_agent.core import custom_investigation_skill
 from ambient_quality_agent.tools.ingestion import selector
+from ambient_quality_agent.tools.ingestion.atif_source import ATIF_ROOT_RULE
 from ambient_quality_agent.tools.observed_agent_config import effective_config
 from ambient_quality_agent.tools.telemetry import schema
 from google.adk.tools import ToolContext
@@ -111,6 +114,35 @@ def _format_read_error(exc: Exception) -> str:
     return str(exc).strip()
 
 
+def _describe_atif_files(config: Config) -> dict[str, Any]:
+    """Describes an ``atif_files`` source: its prefix and how roots are picked.
+
+    Args:
+        config: Effective configuration with an ``atif_files`` source.
+
+    Returns:
+        The tool's answer for the source.
+    """
+    root_rule = (
+        f"A root file is a path relative to the prefix that matches the glob "
+        f"{config.atif_glob!r}."
+        if config.atif_glob
+        else f"A root file is {ATIF_ROOT_RULE}. Other files are read only "
+        "when a root references them."
+    )
+    return {
+        "source": config.telemetry_ingestion_source,
+        "atif_uri": config.atif_uri,
+        "root_rule": root_rule,
+        "selector": selector.build_source_rejection(
+            config.telemetry_ingestion_source
+        ).explanation,
+        "selector_recipes": custom_investigation_skill.resolve_selector_recipes(
+            config.telemetry_ingestion_source
+        ),
+    }
+
+
 async def describe_telemetry(tool_context: ToolContext) -> dict[str, Any]:
     """Describe the observed agent's telemetry table as a selector must read it.
 
@@ -118,8 +150,12 @@ async def describe_telemetry(tool_context: ToolContext) -> dict[str, Any]:
     read from the live table, so a column missing from them does not exist.
 
     Returns:
-        `source`: the telemetry source (`big_query`, `cloud_ops` or
-        `cloud_logging`). `table`: the one fully-qualified table a selector may
+        `source`: the telemetry source (`big_query`, `cloud_ops`,
+        `cloud_logging` or `atif_files`). For `atif_files`, which reads ATIF
+        trajectory files and takes no selector: `atif_uri`, the prefix;
+        `root_rule`, how its root files are picked; `selector`, why no
+        selector runs on it; and `selector_recipes`; no `table` or `columns`.
+        Otherwise, `table`: the one fully-qualified table a selector may
         read. `selector_recipes`: the `skill_name` and `file_path` to pass to
         `load_skill_resource` for this source's column notes and recipes.
         `columns`: the table's columns with type, mode, description and nested
@@ -130,6 +166,8 @@ async def describe_telemetry(tool_context: ToolContext) -> dict[str, Any]:
     try:
         config = effective_config.load(tool_context.state)
         source = config.telemetry_ingestion_source
+        if source == selector.ATIF_FILES_SOURCE:
+            return _describe_atif_files(config)
         table = selector.build_selector_table_ref(
             source,
             project_id=config.resolve_observed_project_id(),

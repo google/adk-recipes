@@ -457,3 +457,23 @@ def test_this_lane_does_not_post_its_own_too_large_comment(raw):
         "this lane posts its own size complaint; the Correctness lane in "
         "_ai-pr-review-core.yml is the elected one"
     )
+
+
+def test_a_refused_diff_is_a_skip_and_not_a_failed_lane(workflow):
+    """`.changes` undercounts diff headers/context, so a PR just under 20000
+    changed lines (e.g. #2923 at 19692) still hits HTTP 406 `too_large`.
+
+    Mirror `_ai-pr-review-core.yml`: stop retrying on `too_large` and skip
+    inline payload building while still letting genuine transport errors fail.
+    """
+    job = workflow["jobs"]["check"]
+    fetch = _step_named(job, "Fetch the diff")
+    code = fetch["run"]
+    assert fetch.get("id") == "fetch_diff"
+    assert "too_large" in code
+    assert "skip=true" in code
+    assert "exit 1" in code
+
+    payload = _step_named(job, "Build the review payload")
+    cond = " ".join(str(payload.get("if", "")).split())
+    assert "steps.fetch_diff.outputs.skip != 'true'" in cond

@@ -18,23 +18,29 @@ Wiring::
 
     insight_correlation_node ── delete_failed_insights() ──► InsightWriter (Protocol)
         │ merge_finding_sets() ◄── state["finding_sets"]        ▲ implements
-        ▼                                                   BigQueryInsightStore,
-    clustering.cluster_and_label() ◄── model_call_factory()  InMemoryInsightStore
+        │                                                   BigQueryInsightStore,
+        │ _stage.StageReporter                              InMemoryInsightStore
+        │   write() as clustering and verification start,
+        │   keep_alive() from clustering through matching
+        ▼
+    clustering.cluster_and_label() ◄── model_call_factory()
         │ validate_clusters(), attach_examples()
         ▼
     merge.merge_clusters() ◄── merge_call_factory()
         │
         ▼
     _verify() ──► verification.verify_clusters() ◄── verification_call_factory()
-        │ _Verdicts.to_match, _build_match_candidate()
+        │ _build_cluster_without_turns(), _Verdicts.to_match,
+        │ _build_match_candidate()
         ▼
     InsightWriter.find_existing_insights()
         │
         ▼
     _build_records_to_save() ──► InsightWriter.save_investigation_result()
-        │
+        │ compute_estimated_trajectory_count() ◄── state["trajectories_represented"]
         ▼
-    InsightWriter.resolve_stale_insights(), skipped on custom-triggered investigations
+    InsightWriter.resolve_stale_insights(), skipped on custom-triggered
+    investigations and on sweeps that judged no trajectory
 
 Clusters this investigation's findings into labeled candidate issues, one
 attributed agent (root or sub-agent) at a time. When
@@ -69,11 +75,16 @@ from __future__ import annotations
 import dataclasses
 import datetime as dt
 import logging
+from collections.abc import Mapping, Sequence
 
 from ambient_quality_agent import config as config_module
 from ambient_quality_agent.core._logging import log_node_run
-from ambient_quality_agent.core.nodes import _common
-from ambient_quality_agent.core.state import WorkflowState, add_counts
+from ambient_quality_agent.core.nodes import _common, _stage, _sweep
+from ambient_quality_agent.core.state import (
+    WorkflowState,
+    add_counts,
+    count_judged_trajectories,
+)
 from ambient_quality_agent.tools.agent_revision import (
     AgentRevision,
     resolve_latest_revision,
@@ -98,6 +109,7 @@ from ambient_quality_agent.tools.insights.models import (
 from ambient_quality_agent.tools.insights.verification import VerifyInfo
 from ambient_quality_agent.tools.investigations.models import (
     CUSTOM_TRIGGER_TYPE,
+    StageProgress,
 )
 from google.adk.agents.context import Context
 from google.adk.events.event import Event
@@ -211,49 +223,65 @@ def insight_correlation_node(ctx: Context) -> Event:
         len(finding_set.agent_revisions),
     )
     if findings:
-        clusters, findings_skipped_to_errors = clustering.cluster_and_label(
-            findings,
-            root_agent_id=state["observed_agent_name"],
-            model_call=_common.model_call_factory(ctx),
-        )
-        clusters = clustering.validate_clusters(clusters, len(findings))
-        clustered = len({fid for c in clusters for fid in c.finding_ids})
-        clustering_info = ClusteringInfo(
-            errored_findings=findings_skipped_to_errors,
-            unclustered_findings=len(findings)
-            - findings_skipped_to_errors
-            - clustered,
-        )
-        clusters = clustering.attach_examples(
-            clusters, findings, finding_set.turns_by_trajectory
-        )
-        # After the evidence, so a folded candidate keeps a real trace, and
-        # before the store, which matches candidates against saved insights but
-        # never against each other -- two chunks' wordings of one defect would
-        # otherwise mint an insight each.
-        clusters = merge.merge_clusters(
-            clusters, model_call=_common.merge_call_factory(ctx)
-        )
-        verdicts = _verify(
-            clusters,
-            ctx,
-            agent_definitions=finding_set.agent_revisions,
-            enabled=verification_enabled,
-            enforced=verification_enforced,
-        )
-        # `find_existing_insights` keys its answer by position in the list it was
-        # given, so the candidate's own index has to be read back out of
-        # `to_match` -- a sighting filed under the wrong cluster would attach to
-        # someone else's insight.
-        to_match = verdicts.to_match
-        matches = store.find_existing_insights(
-            [
-                _build_match_candidate(
-                    clusters[index], verdicts.per_cluster[index]
+        reporter = _stage.StageReporter(state)
+        # Clustering, merging, verifying and matching are each one long model
+        # call that reports nothing until it returns.
+        with reporter.keep_alive():
+            reporter.write(
+                StageProgress(stage="Clustering", findings=len(findings))
+            )
+            clusters, findings_skipped_to_errors = clustering.cluster_and_label(
+                findings,
+                root_agent_id=state["observed_agent_name"],
+                model_call=_common.model_call_factory(ctx),
+            )
+            clusters = clustering.validate_clusters(clusters, len(findings))
+            clustered = len({fid for c in clusters for fid in c.finding_ids})
+            clustering_info = ClusteringInfo(
+                errored_findings=findings_skipped_to_errors,
+                unclustered_findings=len(findings)
+                - findings_skipped_to_errors
+                - clustered,
+            )
+            clusters = clustering.attach_examples(
+                clusters, findings, finding_set.turns_by_trajectory
+            )
+            # After the evidence, so a folded candidate keeps a real trace, and
+            # before the store, which matches candidates against saved insights but
+            # never against each other -- two chunks' wordings of one defect would
+            # otherwise mint an insight each.
+            clusters = merge.merge_clusters(
+                clusters, model_call=_common.merge_call_factory(ctx)
+            )
+            if verification_enabled and clusters:
+                reporter.write(
+                    StageProgress(stage="Verification", clusters=len(clusters))
                 )
-                for index in to_match
-            ]
-        )
+            verdicts = _verify(
+                clusters,
+                ctx,
+                agent_definitions=finding_set.agent_revisions,
+                enabled=verification_enabled,
+                enforced=verification_enforced,
+            )
+            # Verification has read the turns, and from here on only the store
+            # sees the examples. The trajectory archive keeps the conversation
+            # under the example's trajectory id and expires it after its
+            # retention period; a copy on the occurrence would never expire.
+            clusters = [_build_cluster_without_turns(c) for c in clusters]
+            # `find_existing_insights` keys its answer by position in the list it was
+            # given, so the candidate's own index has to be read back out of
+            # `to_match` -- a sighting filed under the wrong cluster would attach to
+            # someone else's insight.
+            to_match = verdicts.to_match
+            matches = store.find_existing_insights(
+                [
+                    _build_match_candidate(
+                        clusters[index], verdicts.per_cluster[index]
+                    )
+                    for index in to_match
+                ]
+            )
         matched_by_cluster = {
             to_match[position]: insight_id
             for position, insight_id in matches.items()
@@ -326,17 +354,32 @@ def insight_correlation_node(ctx: Context) -> Event:
     # as though the defect were seen today. Bounded, and visible on the investigation
     # record; the fix if it bites is a `last_ambient_seen_at` column that only
     # ambient sweeps advance.
+    judged = count_judged_trajectories(state)
     if trigger_type == CUSTOM_TRIGGER_TYPE:
         logger.info(
             "insight_correlation: investigation_id=%s custom run; skipped auto-resolution.",
             investigation_id,
         )
+    elif not judged:
+        # Resolution reads absence as evidence, so it needs a sweep that looked.
+        # A sweep can finish having judged nothing and still succeed: the window
+        # held no trajectories, or every evaluation errored (a reviewer whose
+        # every reply is unparsable does not fail the sweep). Retiring insights
+        # on that evidence would turn a telemetry or reviewer outage lasting
+        # longer than the window into a clean board.
+        logger.warning(
+            "insight_correlation: investigation_id=%s no trajectory was judged; "
+            "skipped auto-resolution.",
+            investigation_id,
+        )
     else:
         store.resolve_stale_insights(now, auto_resolve_days)
         logger.info(
-            "insight_correlation: investigation_id=%s resolved insights stale beyond %s day(s).",
+            "insight_correlation: investigation_id=%s resolved insights stale beyond "
+            "%s day(s), on %d judged trajectory/trajectories.",
             investigation_id,
             auto_resolve_days,
+            judged,
         )
 
     return WorkflowState.record_progress_event(
@@ -550,6 +593,28 @@ def _resolve_best_label(cluster: Cluster, verdict: _Verdict) -> str:
     return refined or cluster.label
 
 
+def _build_cluster_without_turns(cluster: Cluster) -> Cluster:
+    """Builds a copy of the cluster whose examples carry no conversation turns.
+
+    Only the turns go: the finding and the trajectory id stay, and
+    model-written text in the finding can still quote the conversation.
+
+    Args:
+        cluster: The candidate, its examples' turns included.
+
+    Returns:
+        The candidate with every example's `turns` empty.
+    """
+    return cluster.model_copy(
+        update={
+            "examples": [
+                example.model_copy(update={"turns": []})
+                for example in cluster.examples
+            ]
+        }
+    )
+
+
 def _build_match_candidate(cluster: Cluster, verdict: _Verdict) -> Cluster:
     """The candidate as the recurrence judge should see it.
 
@@ -565,6 +630,30 @@ def _build_match_candidate(cluster: Cluster, verdict: _Verdict) -> Cluster:
     return cluster.model_copy(
         update={"label": _resolve_best_label(cluster, verdict)}
     )
+
+
+def compute_estimated_trajectory_count(
+    trajectory_ids: Sequence[str], represented: Mapping[str, float]
+) -> float | None:
+    """Estimates the conversations a cluster's trajectories stand for.
+
+    Each trajectory counts as the conversations it stands for, about
+    ``1 / p`` where ``p`` is its probability of being picked, scaled as the
+    sweep scaled its own estimates, so the cluster's share of them is its
+    share of the window.
+
+    Args:
+        trajectory_ids: The cluster's distinct trajectory ids.
+        represented: The conversations each evaluated trajectory stands for,
+            keyed by id (`_sweep.compute_trajectories_represented`).
+
+    Returns:
+        The estimate, or None when the cluster names no trajectory or one
+        that stands for an unknown number.
+    """
+    if not trajectory_ids or any(t not in represented for t in trajectory_ids):
+        return None
+    return sum(represented[t] for t in trajectory_ids)
 
 
 def _build_records_to_save(
@@ -594,6 +683,7 @@ def _build_records_to_save(
     """
     agent_name = config_module.extract_agent_key(state)
     investigation_id = state.get("investigation_id", "")
+    represented = state.get(_sweep.TRAJECTORIES_REPRESENTED_KEY) or {}
 
     new_insights: list[Insight] = []
     seen_ids: list[str] = []
@@ -647,6 +737,9 @@ def _build_records_to_save(
                 trajectory_count=cluster.trajectory_count,
                 analyses=verdict.analyses,
                 trajectory_ids=cluster.trajectory_ids,
+                estimated_trajectory_count=compute_estimated_trajectory_count(
+                    cluster.trajectory_ids, represented
+                ),
                 examples=[
                     example.model_copy(update={"examined": True})
                     if example.trajectory_id in verdict.examined_trajectory_ids

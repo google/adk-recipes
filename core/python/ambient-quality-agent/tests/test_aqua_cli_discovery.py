@@ -1674,8 +1674,11 @@ def test_rediscover_replaces_the_stored_values_with_discovered_ones(
     assert fields["observed_deployment_name"] == "it-support-agent"
     assert fields["telemetry_ingestion_source"] == "cloud_logging"
     assert "Stored values kept" not in result.output
-    # Nothing is kept, so no plan is asked for what the agent stores.
-    assert [r for r in deployment.requests if not r.get("check_access")] == []
+    # Without --telemetry-source, one dry-run probe checks whether the stored
+    # agent reads ATIF files, while keeping none of its stored values.
+    assert (
+        len([r for r in deployment.requests if not r.get("check_access")]) == 1
+    )
 
 
 def test_rediscover_and_no_discover_are_refused_together(deployment):

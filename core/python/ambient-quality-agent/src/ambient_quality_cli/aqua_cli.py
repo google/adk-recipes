@@ -36,8 +36,10 @@ Two ways to use it
       aqua_cli.py investigation-stats
       aqua_cli.py schedule-investigation --wait
       aqua_cli.py get-investigation <investigation_id> --wait
+      aqua_cli.py cancel-investigation <investigation_id> [--yes]
       aqua_cli.py list-insights [--status RECURRING] [--investigation-id <id>]
       aqua_cli.py get-insight <insight_id> [--investigation-id <id>] [--no-traces]
+      aqua_cli.py get-trajectory <trajectory_id> [--investigation-id <id>]
       aqua_cli.py show-config
       aqua_cli.py list-memories
       aqua_cli.py list-agents
@@ -156,6 +158,7 @@ from ambient_quality_cli import trace_link as trace_link_lib
 from ambient_quality_cli import traces as traces_lib
 from ambient_quality_cli import update_trigger as update_trigger_lib
 from ambient_quality_shared import grant_commands
+from ambient_quality_shared.access_checks import ATIF_READS, is_refusing_check
 from ambient_quality_shared.agent_client import (
     AdkHttpClient,
     AgentRuntimeClient,
@@ -164,6 +167,7 @@ from ambient_quality_shared.agent_client import (
     resolve_a2a_base_url,
 )
 from ambient_quality_shared.agent_key import AGENT_KEY_RE, is_storage_key
+from ambient_quality_shared.atif_uri import GcsPrefix, parse_atif_uri
 from ambient_quality_shared.attached_aqua import (
     ATTACHED_AQUA_FILE,
     normalize_target,
@@ -179,6 +183,7 @@ from ambient_quality_shared.protocol import (
     CONFIG_ROUTE,
     INSIGHTS_GET_ROUTE,
     INSIGHTS_LIST_ROUTE,
+    INVESTIGATIONS_CANCEL_ROUTE,
     INVESTIGATIONS_GET_ROUTE,
     INVESTIGATIONS_LIST_ROUTE,
     INVESTIGATIONS_SCHEDULE_ROUTE,
@@ -190,13 +195,16 @@ from ambient_quality_shared.protocol import (
     SOURCE_COMMIT_ROUTE,
     SOURCE_ROUTE,
     SOURCE_UPLOAD_ROUTE,
+    TRAJECTORY_BUNDLE_ROUTE,
     AgentKeyArgs,
     AgentSelector,
     AttachAgentArgs,
+    CancelInvestigationArgs,
     DestroyMetricsArgs,
     GetInsightArgs,
     GetInvestigationArgs,
     GetSourceSnapshotArgs,
+    GetTrajectoryBundleArgs,
     ListInsightsArgs,
     PublishMetricsArgs,
     RecordAppliedArgs,
@@ -214,9 +222,10 @@ EXIT_ERROR = 1  # Matches click.ClickException exit code.
 EXIT_FAILED = 2  # Indicates investigation status is "failed".
 # Returned when the --wait deadline expires before reaching a terminal status.
 EXIT_TIMEOUT = 3
+EXIT_CANCELLED = 4  # Indicates investigation status is "cancelled".
 
 # Statuses indicating a completed investigation.
-_TERMINAL_STATUSES = frozenset({"done", "failed", "skipped"})
+_TERMINAL_STATUSES = frozenset({"done", "failed", "skipped", "cancelled"})
 
 # Complete set of investigation statuses, distinguishing investigation records
 # from statusless error envelopes.
@@ -492,6 +501,8 @@ def _emit_investigation_record(
         sys.exit(EXIT_TIMEOUT)
     if status == "failed":
         sys.exit(EXIT_FAILED)
+    if status == "cancelled":
+        sys.exit(EXIT_CANCELLED)
 
 
 # --------------------------------------------------------------------------- #
@@ -741,7 +752,8 @@ def get_investigation_cmd(
     \b
     Fields of an investigation record:
       status        scheduled (waiting for its delayed trigger), pending,
-                    running, done, failed, or skipped (duplicate trigger)
+                    running, done, failed, skipped (duplicate trigger), or
+                    cancelled (stopped by a user)
       trigger_type  manual, custom (selected conversations), scheduled, or
                     task_fire (delayed run after an agent update)
       due_at        when a scheduled investigation's delayed trigger is due
@@ -824,6 +836,52 @@ def schedule_investigation_cmd(
     except Exception as exc:
         raise click.ClickException(f"{type(exc).__name__}: {exc}") from exc
     _emit_investigation_record(payload, timed_out=timed_out)
+
+
+def _is_stdin_interactive() -> bool:
+    """Whether stdin is a terminal a confirmation prompt can be answered on.
+
+    Returns:
+        True if stdin is a TTY.
+    """
+    return sys.stdin.isatty()
+
+
+@cli.command("cancel-investigation")
+@click.argument("investigation_id")
+@click.option("--yes", is_flag=True, help="Do not ask before cancelling.")
+@_add_target_options
+@_add_agent_option
+def cancel_investigation_cmd(
+    investigation_id: str, yes: bool, *, url, resource, agent_key
+) -> None:
+    """Stop a scheduled, pending or running investigation; print it as JSON.
+
+    A running investigation stops at its next write: what it already stored
+    stays, and it creates no insights. Asks before cancelling unless --yes is
+    given; without a terminal to ask on, --yes is required. Exits 4 once the
+    investigation is cancelled.
+    """
+    if not yes:
+        if not _is_stdin_interactive():
+            raise click.ClickException(
+                "Refusing to cancel without confirmation: pass --yes."
+            )
+        # On stderr, so stdout carries only the JSON result.
+        click.confirm(
+            f"Cancel investigation {investigation_id}?", abort=True, err=True
+        )
+    _emit_investigation_record(
+        _fetch_command_result(
+            url=url,
+            resource=resource,
+            path=INVESTIGATIONS_CANCEL_ROUTE,
+            payload=_build_agent_args(
+                CancelInvestigationArgs(investigation_id=investigation_id),
+                _resolve_agent_key(agent_key, url=url, resource=resource),
+            ),
+        )
+    )
 
 
 @cli.command("list-insights")
@@ -909,8 +967,8 @@ def list_insights_cmd(
     is_flag=True,
     default=False,
     help=(
-        "Omit rubric conversation traces and occurrence trajectories "
-        "(Cloud Trace links) to reduce payload size."
+        "Omit occurrence trajectories (Cloud Trace links) to reduce payload "
+        "size. Read a conversation with get-trajectory."
     ),
 )
 @click.option(
@@ -961,6 +1019,40 @@ def get_insight_cmd(
             url=url,
             resource=resource,
             path=INSIGHTS_GET_ROUTE,
+            payload=_build_agent_args(
+                args, _resolve_agent_key(agent_key, url=url, resource=resource)
+            ),
+        )
+    )
+
+
+@cli.command("get-trajectory")
+@click.argument("trajectory_id")
+@click.option(
+    "--investigation-id",
+    default="",
+    help="Investigation whose trace links and ingestion status to attach.",
+)
+@_add_target_options
+@_add_agent_option
+def get_trajectory_cmd(
+    trajectory_id: str, *, investigation_id, url, resource, agent_key
+) -> None:
+    """Get one stored conversation as JSON (``{"trajectory_bundle": {...}}``).
+
+    Takes the ``trajectory_id`` a finding example carries, or one of an
+    occurrence's ``trajectory_ids``. The archive expires conversations after
+    its retention period: ``steps_returned`` below ``step_count`` means steps
+    have expired, and ``status`` is ``not_archived`` when none was stored.
+    """
+    args = GetTrajectoryBundleArgs(trajectory_id=trajectory_id)
+    if investigation_id:
+        args["investigation_id"] = investigation_id
+    _emit_result(
+        _fetch_command_result(
+            url=url,
+            resource=resource,
+            path=TRAJECTORY_BUNDLE_ROUTE,
             payload=_build_agent_args(
                 args, _resolve_agent_key(agent_key, url=url, resource=resource)
             ),
@@ -1550,8 +1642,11 @@ def _add_attach_options(func):
             default=None,
             help=(
                 "Where the telemetry is read from: big_query, cloud_ops or "
-                "cloud_logging. Without it, a table in only one source's "
-                "format is read as that source."
+                "cloud_logging, a BigQuery table; or atif_files, ATIF "
+                "trajectory files under --atif-uri. Without it, a table in "
+                "only one source's format is read as that source. --atif-uri "
+                "and --atif-glob need atif_files, unless the agent already "
+                "reads ATIF files."
             ),
         ),
         click.option(
@@ -1566,6 +1661,27 @@ def _add_attach_options(func):
             help=(
                 "Its BigQuery location. Without it, the table's, once AQuA "
                 "can read the table."
+            ),
+        ),
+        click.option(
+            "--atif-uri",
+            default=None,
+            help=(
+                "For atif_files, the gs:// prefix the agent's ATIF trajectory "
+                "files are written under, or, for a standalone AQuA, a local "
+                "directory, sent as an absolute path."
+            ),
+        ),
+        click.option(
+            "--atif-glob",
+            default=None,
+            help=(
+                "For atif_files, a glob over paths relative to --atif-uri that "
+                "picks the root trajectory files, such as "
+                "'*/trajectory.atif.json' for <prefix>/<run>/trajectory.atif.json, "
+                "in place of the default rule: *.atif.json directly in "
+                "the prefix or in a trajectories/ directory directly under it. "
+                "An empty value restores the rule."
             ),
         ),
         click.option(
@@ -1627,6 +1743,17 @@ def _add_attach_options(func):
             type=int,
             default=None,
             help="Most records one investigation pulls in.",
+        ),
+        click.option(
+            "--data-sampling",
+            type=click.Choice(["weighted", "uniform"]),
+            default=None,
+            help=(
+                "How an investigation picks the conversations it reviews: "
+                "weighted (the default) picks those with risk signals, such "
+                "as errors, more often and corrects its figures for it; "
+                "uniform gives every conversation the same chance."
+            ),
         ),
         click.option(
             "--auto-resolve-days",
@@ -1747,6 +1874,9 @@ def _extract_requested_fields(flags: dict[str, Any]) -> dict[str, Any]:
         elif flag == "selector_file":
             if value is not None:
                 fields["investigation_selector_sql"] = value.read()
+        elif flag == "atif_uri":
+            if value is not None:
+                fields["atif_uri"] = _resolve_atif_uri(value)
         elif flag in _LIST_FLAGS:
             # Click gives an empty tuple for a repeatable option nobody passed,
             # and that means the list is unchanged.
@@ -1755,6 +1885,152 @@ def _extract_requested_fields(flags: dict[str, Any]) -> dict[str, Any]:
         elif value is not None:
             fields[_FLAG_TO_FIELD.get(flag, flag)] = value
     return fields
+
+
+_ATIF_FILES_SOURCE = "atif_files"
+"""The telemetry source `--atif-uri` points at."""
+
+
+def _probe_stored_attach_plan(
+    agent_name: str,
+    fields: dict[str, Any],
+    flags: dict[str, Any],
+    target: dict[str, Any],
+    *,
+    resolve_project_number: bool = True,
+) -> dict[str, Any]:
+    """Queries the deployment for an agent's current attach plan without checks.
+
+    Args:
+        agent_name: AGENT_NAME as given or hinted.
+        fields: The fields the flags set.
+        flags: Parsed flag values keyed by Click parameter name.
+        target: The `url` and `resource` of the deployment.
+        resolve_project_number: Whether to resolve a numeric project number in
+            `observed_agent_resource` to its project id (False under
+            `--no-discover`, matching the attach request).
+
+    Returns:
+        Dry-run plan response from `AGENTS_ATTACH_ROUTE`.
+
+    Raises:
+        click.ClickException: If `observed_agent_resource` is malformed or the
+            deployment refuses the probe.
+    """
+    probe = dict(fields)
+    if (
+        observed := flags.get("observed_agent_resource")
+    ) and "observed_project_id" not in probe:
+        try:
+            project = discovery_lib.parse_engine_resource(observed).project
+        except discovery_lib.DiscoveryError as exc:
+            raise click.ClickException(str(exc)) from exc
+        if resolve_project_number and project.isdigit():
+            project = discovery_lib._resolve_project_id(
+                rest_client_lib.RestClient(get_adc_token),
+                project,
+                discovery_lib.Discovery(),
+            )
+        probe["observed_project_id"] = project
+    return _fetch_agents_result(
+        AGENTS_ATTACH_ROUTE,
+        AttachAgentArgs(agent_name=agent_name, fields=probe, dry_run=True),
+        **target,
+    )
+
+
+def _check_atif_source_given(
+    agent_name: str,
+    fields: dict[str, Any],
+    flags: dict[str, Any],
+    target: dict[str, Any],
+    *,
+    resolve_project_number: bool = True,
+) -> dict[str, Any] | None:
+    """Refuses `--atif-uri` or `--atif-glob` without the source they serve.
+
+    Neither flag chooses the source: an agent moves to `atif_files` only with
+    `--telemetry-source atif_files`. An agent stored as reading files keeps
+    them, so a re-attach that changes its prefix or glob needs no source flag;
+    asking the deployment costs one dry-run plan, made only in that case.
+
+    Args:
+        agent_name: AGENT_NAME as given; empty if not, and then the stored
+            source cannot be asked for.
+        fields: The fields the flags set.
+        flags: Parsed flag values keyed by Click parameter name.
+        target: The `url` and `resource` of the deployment.
+        resolve_project_number: Whether to resolve a numeric project number in
+            `observed_agent_resource` to its project id.
+
+    Returns:
+        The probed plan when one was fetched, else None.
+
+    Raises:
+        click.ClickException: If `observed_agent_resource` is malformed.
+        click.UsageError: If an ATIF flag is given without
+            `--telemetry-source` and the agent is not stored as reading
+            ATIF files.
+    """
+    given = [
+        f"--atif-{name}"
+        for name, is_given in (
+            ("uri", bool(flags.get("atif_uri"))),
+            ("glob", flags.get("atif_glob") is not None),
+        )
+        if is_given
+    ]
+    if not given or flags.get("telemetry_source") is not None:
+        return None
+    stored_source = ""
+    plan: dict[str, Any] | None = None
+    if agent_name:
+        plan = _probe_stored_attach_plan(
+            agent_name,
+            fields,
+            flags,
+            target,
+            resolve_project_number=resolve_project_number,
+        )
+        if plan.get("attached"):
+            stored_source = str(plan.get("stored_source") or "")
+    if stored_source != _ATIF_FILES_SOURCE:
+        raise click.UsageError(
+            f"{' and '.join(given)} {'need' if len(given) > 1 else 'needs'} "
+            f"--telemetry-source {_ATIF_FILES_SOURCE}, unless the agent "
+            "already reads ATIF files. Pass --telemetry-source "
+            f"{_ATIF_FILES_SOURCE} to read its trajectory files."
+        )
+    return plan
+
+
+def _resolve_atif_uri(value: str) -> str:
+    """Resolves `--atif-uri` to what the deployment stores.
+
+    A local directory is read by a standalone AQuA on this machine, from its own
+    working directory, so a relative path is made absolute here. A value with a
+    URL scheme is never treated as a path.
+
+    Args:
+        value: The flag's value.
+
+    Returns:
+        A ``gs://`` URI unchanged, an empty value unchanged, or the local path
+        made absolute, with ``~`` expanded.
+
+    Raises:
+        click.BadParameter: If the value has a scheme other than ``gs://``, or
+            is not a well-formed ``gs://`` prefix.
+    """
+    if not value:
+        return value
+    try:
+        parsed = parse_atif_uri(value)
+    except ValueError as exc:
+        raise click.BadParameter(f"{exc}.", param_hint="--atif-uri") from exc
+    if isinstance(parsed, GcsPrefix):
+        return value
+    return os.path.abspath(os.path.expanduser(parsed.path))
 
 
 def _fetch_agents_result(
@@ -1959,11 +2235,44 @@ def _render_access_lines(access: dict[str, Any]) -> list[str]:
         for c in checks
         if c.get("status") == "denied"
     ]
-    if denied:
+    if denied and access.get("standalone"):
+        lines.append(
+            f"\nInvestigations cannot read {', '.join(str(d) for d in denied)} "
+            "until the credentials this standalone AQuA runs with may read it: "
+            "file permissions for a local directory, IAM for a bucket."
+        )
+    elif denied:
         lines.append(
             f"\nInvestigations cannot read {', '.join(str(d) for d in denied)} until "
             f"{account} is granted read access."
         )
+    lines.extend(_render_atif_notes(checks))
+    return lines
+
+
+def _render_atif_notes(checks: list[dict[str, Any]]) -> list[str]:
+    """Says plainly what an ``atif_files`` check found that does not refuse.
+
+    An empty window is how a mistyped prefix or glob shows, and every
+    investigation skips a rejected document, so neither may pass unnoticed in
+    a plan that otherwise goes ahead.
+
+    Args:
+        checks: The access check results.
+
+    Returns:
+        Lines to print; empty when there is nothing to say.
+    """
+    lines = []
+    for check in checks:
+        name, status = check.get("name"), check.get("status")
+        if name == "prefix" and status == "empty":
+            lines.append(
+                "\nAttaching, but no ATIF document is in the window: "
+                f"{check.get('detail', '')}"
+            )
+        elif name == "document" and status == "error":
+            lines.append(f"\nAttaching, but {check.get('detail', '')}")
     return lines
 
 
@@ -1983,7 +2292,10 @@ def _echo_access_check(
         click.echo(line)
     grants, ungranted = grant_commands.build_grants(access)
     for line in grants_lib.render_grant_lines(
-        grants, ungranted, account=str(access.get("service_account") or "")
+        grants,
+        ungranted,
+        account=str(access.get("service_account") or ""),
+        standalone=bool(access.get("standalone")),
     ):
         click.echo(line)
     return grants, ungranted
@@ -1995,7 +2307,10 @@ def _validate_access(access: dict[str, Any]) -> str:
     A table with no rows, or one AQuA may not read yet, does not stop the attach:
     a new agent may have had no traffic, and a grant can follow. A schema
     mismatch, or a `table` or `rows` read that fails otherwise, does:
-    investigations run the same queries, so they would fail the same way.
+    investigations run the same queries, so they would fail the same way. For
+    an ``atif_files`` source, so does a prefix that does not exist or cannot be
+    listed. The rule is `access_checks.is_refusing_check`, which the
+    deployment and the dashboard apply too.
 
     Args:
         access: The plan's `access` section.
@@ -2004,18 +2319,27 @@ def _validate_access(access: dict[str, Any]) -> str:
         The reason the attach is refused, or an empty string if it is not.
     """
     checks = access.get("checks") or []
-    missing = [c for c in checks if c.get("status") == "missing"]
+    refusing = [c for c in checks if is_refusing_check(c)]
+    missing = [c for c in refusing if c.get("status") == "missing"]
     if missing:
         targets = ", ".join(
             str(c.get("target") or c.get("name")) for c in missing
         )
+        if any(c.get("name") in ATIF_READS for c in missing):
+            return (
+                f"Not attaching: {targets} does not exist, so there is nothing "
+                "to investigate. Pass --atif-uri with the gs:// prefix or local "
+                "directory the trajectory files are written to."
+            )
         return (
             f"Not attaching: {targets} does not exist, so there is nothing to "
             "investigate. For an agents-cli project, `agents-cli infra "
             "single-project --apply` creates the telemetry sink and dataset; "
             "`agents-cli deploy` alone creates neither."
         )
-    mismatch = next((c for c in checks if c.get("status") == "mismatch"), None)
+    mismatch = next(
+        (c for c in refusing if c.get("status") == "mismatch"), None
+    )
     if mismatch is not None:
         # With no other source that fits, another --telemetry-source would
         # only mismatch again, so the hint names the table instead.
@@ -2034,16 +2358,16 @@ def _validate_access(access: dict[str, Any]) -> str:
             "not in the telemetry source's format, as the schema check above "
             f"shows. {hint}"
         )
-    failed = [
-        c
-        for c in checks
-        if c.get("status") == "error" and c.get("name") in ("table", "rows")
-    ]
-    if not failed:
+    if not refusing:
         return ""
     targets = ", ".join(
-        sorted({str(c.get("target") or c.get("name")) for c in failed})
+        sorted({str(c.get("target") or c.get("name")) for c in refusing})
     )
+    if any(c.get("name") in ATIF_READS for c in refusing):
+        return (
+            f"Not attaching: listing {targets} failed, and investigations "
+            "would list it the same way; the error is in the reads above."
+        )
     return (
         f"Not attaching: reading {targets} failed, and investigations would run "
         "the same query. If the table holds another source's telemetry, pass "
@@ -2542,6 +2866,18 @@ def _record_grants(
     )
 
 
+_TELEMETRY_FIELDS = frozenset(
+    {
+        "telemetry_ingestion_source",
+        "telemetry_dataset",
+        "telemetry_table",
+        "telemetry_location",
+        "telemetry_payload_bucket",
+    }
+)
+"""The fields discovery fills from the agent's telemetry, none of which an
+agent reading ATIF files uses."""
+
 _KEY_FIELDS = frozenset({"observed_project_id"})
 """Fields whose discovered value is always sent: the attachment's key is built
 from them, and the deployment refuses a change."""
@@ -2559,11 +2895,7 @@ dataset of the old source, or the location of the old dataset."""
 
 
 def _list_kept_stored_values(
-    agent_name: str,
-    fields: dict[str, Any],
-    *,
-    discovered: list[str],
-    target: dict[str, Any],
+    plan: dict[str, Any], *, discovered: list[str]
 ) -> list[dict[str, Any]]:
     """Lists the discovered values an attached agent keeps its stored ones over.
 
@@ -2573,23 +2905,14 @@ def _list_kept_stored_values(
     replace the fields resolved for it (`_FIELDS_DISCOVERED_FOR`).
 
     Args:
-        agent_name: The agent's name, as resolved.
-        fields: Fields to send: the flags' and the discovered ones.
-        discovered: Which of ``fields`` discovery or a hint filled in.
-        target: The `url` and `resource` of the deployment.
+        plan: The dry-run plan of the fields to send: the flags' and the
+            discovered ones.
+        discovered: Which of those fields discovery or a hint filled in.
 
     Returns:
         The plan's `{field, before, after}` change of each discovered field to
         leave out; empty when the agent is not attached yet.
-
-    Raises:
-        click.ClickException: If the deployment refuses the plan.
     """
-    plan = _fetch_agents_result(
-        AGENTS_ATTACH_ROUTE,
-        AttachAgentArgs(agent_name=agent_name, fields=fields, dry_run=True),
-        **target,
-    )
     if not plan.get("attached"):
         return []
     changes = {c["field"]: c for c in plan.get("changes") or []}
@@ -2691,11 +3014,47 @@ def _resolve_discovered_fields(
         else:
             filled[value.field] = value.value
     discovered = [field for field in filled if field not in fields]
+    plan = (
+        _fetch_agents_result(
+            AGENTS_ATTACH_ROUTE,
+            AttachAgentArgs(agent_name=agent_name, fields=filled, dry_run=True),
+            **target,
+        )
+        if (keep_stored and set(discovered) - _KEY_FIELDS)
+        or (
+            not keep_stored
+            and "telemetry_ingestion_source" not in fields
+            and bool(agent_name)
+        )
+        else {}
+    )
+    notes: list[str] = []
+    if (
+        plan.get("attached")
+        and plan.get("stored_source") == _ATIF_FILES_SOURCE
+        and "telemetry_ingestion_source" not in fields
+    ):
+        if not keep_stored:
+            raise click.UsageError(
+                f"{plan.get('agent_key') or agent_name} reads ATIF files, "
+                "which have no telemetry to rediscover. Pass "
+                "--telemetry-source to read a table instead."
+            )
+        # A table discovered for an agent that reads files would move it off
+        # them, or, kept, be shown as passed over for nothing.
+        dropped = {f for f in discovered if f in _TELEMETRY_FIELDS}
+        filled = {f: v for f, v in filled.items() if f not in dropped}
+        resolved = [r for r in resolved if r.field not in dropped]
+        discovery = None
+        notes.append(
+            f"{agent_name} reads ATIF files, so no telemetry is discovered; "
+            "pass --telemetry-source to read a table instead."
+        )
     kept = (
         _list_kept_stored_values(
-            agent_name, filled, discovered=discovered, target=target
+            plan, discovered=[f for f in discovered if f in filled]
         )
-        if keep_stored and set(discovered) - _KEY_FIELDS
+        if keep_stored and plan
         else []
     )
     kept_fields = {change["field"] for change in kept}
@@ -2704,6 +3063,7 @@ def _resolve_discovered_fields(
     lines = discovery_lib.render_discovery_lines(
         observed_agent_resource, resolved, discovery
     )
+    lines.extend(notes)
     lines.extend(_render_kept_lines(kept))
     link = discovery.trace_link if discovery else None
     if (
@@ -2941,6 +3301,15 @@ def attach_agent_cmd(
     every discovered value replaces the stored one, for example to take the
     deployment name or payload bucket of an agent redeployed to its engine.
 
+    With --telemetry-source atif_files and --atif-uri, AQuA reads the agent's
+    ATIF trajectory files under that gs:// prefix, or, for a standalone AQuA,
+    local directory, in place of a table. --atif-uri or --atif-glob without
+    --telemetry-source is refused, unless the agent already reads ATIF files.
+    The deployment lists the prefix, counts the root documents in the lookback
+    window and validates one; a denied read is granted
+    roles/storage.objectViewer on the whole bucket. atif_files takes no
+    selector and needs session_review mode with verification off.
+
     The observed agent may be in another project than AQuA. Its telemetry is
     read there, the grant commands name that project's dataset, and the audit
     sink on the agent's updates is created there, so your credentials need to
@@ -2977,9 +3346,10 @@ def attach_agent_cmd(
     is recorded in ./.aqua/attached_aqua.json, and later commands in this
     directory that reach the same AQuA act on the agent without --agent-key.
     """
-    # 1. Fill in what no flag gave: discovered from the observed engine, then
-    #    the wrapper's hints, unless --no-discover. An attached agent keeps
-    #    its stored values, unless --rediscover.
+    # 1. Refuse an ATIF flag given without its source. Fill in what no flag
+    #    gave: discovered from the observed engine, then the wrapper's hints,
+    #    unless --no-discover. An attached agent keeps its stored values,
+    #    unless --rediscover.
     # 2. Ask the deployment for the plan and its access check, and show both,
     #    with a grant command for each denied read. A Cloud Trace link still
     #    to be created leaves the access check for after it. What the plan
@@ -3006,12 +3376,52 @@ def attach_agent_cmd(
             "--no-discover."
         )
     fields = _extract_requested_fields(flags)
-    pending_link: discovery_lib.TraceLink | None = None
+    parsed_hints: dict[str, discovery_lib.DiscoveredValue] = {}
     if not no_discover:
         try:
             parsed_hints = discovery_lib.parse_hints(hints)
         except ValueError as exc:
             raise click.BadParameter(str(exc), param_hint="--hints") from exc
+    hinted_name = (
+        str(parsed_hints["observed_agent_name"].value)
+        if "observed_agent_name" in parsed_hints
+        else ""
+    )
+    known_name = agent_name or hinted_name
+    deferred_atif_check = (
+        not known_name
+        and not no_discover
+        and bool(flags.get("observed_agent_resource"))
+    )
+    probed_plan: dict[str, Any] | None = None
+    if not deferred_atif_check:
+        probed_plan = _check_atif_source_given(
+            known_name,
+            fields,
+            flags,
+            target,
+            resolve_project_number=not no_discover,
+        )
+    if rediscover and flags.get("telemetry_source") is None and known_name:
+        if probed_plan is None:
+            probed_plan = _probe_stored_attach_plan(
+                known_name,
+                fields,
+                flags,
+                target,
+                resolve_project_number=True,
+            )
+        if (
+            probed_plan.get("attached")
+            and probed_plan.get("stored_source") == _ATIF_FILES_SOURCE
+        ):
+            raise click.UsageError(
+                f"{probed_plan.get('agent_key') or known_name} reads ATIF "
+                "files, which have no telemetry to rediscover. Pass "
+                "--telemetry-source to read a table instead."
+            )
+    pending_link: discovery_lib.TraceLink | None = None
+    if not no_discover:
         lookback = flags.get("lookback_days")
         # The deployment checks the stored value; discovery only needs a
         # window that can hold rows.
@@ -3027,6 +3437,14 @@ def attach_agent_cmd(
             target=target,
             keep_stored=not rediscover,
         )
+        if deferred_atif_check:
+            _check_atif_source_given(
+                agent_name,
+                fields,
+                flags,
+                target,
+                resolve_project_number=True,
+            )
         if pending_link:
             lines.extend(_render_link_lines(pending_link))
         for line in lines:
@@ -3050,6 +3468,16 @@ def attach_agent_cmd(
         ),
         **target,
     )
+    if (
+        rediscover
+        and plan.get("stored_source") == _ATIF_FILES_SOURCE
+        and flags.get("telemetry_source") is None
+    ):
+        raise click.UsageError(
+            f"{plan.get('agent_key') or agent_name} reads ATIF files, which "
+            "have no telemetry to rediscover. Pass --telemetry-source to read "
+            "a table instead."
+        )
     fields.update(_extract_filled(plan))
     default_agent = (
         _fetch_default_agent(target) if _is_ignored_by_triggers(plan) else ""
@@ -3248,6 +3676,50 @@ def _revoke_grants(
         ) from failure
 
 
+def _split_shared_bucket_grants(
+    agent_key: str,
+    revocations: list[grant_commands.Revocation],
+    entries: dict[str, dict[str, Any]],
+) -> tuple[
+    list[grant_commands.Revocation],
+    list[tuple[grant_commands.Revocation, str]],
+]:
+    """Sets apart the bucket grants another agent reading ATIF files needs.
+
+    Agents attached under one bucket, each to its own prefix, read through a
+    grant on the whole bucket that only the first attach ran and recorded.
+
+    Args:
+        agent_key: Key of the agent being detached.
+        revocations: Commands for its recorded grants.
+        entries: Every attached agent's listing entry, by key.
+
+    Returns:
+        Tuple of (the revocations to run, each kept revocation with the key
+        of the other agent that reads the bucket).
+    """
+    readers: dict[str, str] = {}
+    for key, entry in entries.items():
+        uri = str(entry.get("atif_uri") or "")
+        if key == agent_key or not uri:
+            continue
+        try:
+            parsed = parse_atif_uri(uri)
+        except ValueError:
+            continue
+        if isinstance(parsed, GcsPrefix):
+            readers.setdefault(f"gs://{parsed.bucket}", key)
+    revoke: list[grant_commands.Revocation] = []
+    handed: list[tuple[grant_commands.Revocation, str]] = []
+    for revocation in revocations:
+        reader = readers.get(revocation.resource)
+        if reader is not None and revocation.role == grant_commands.BUCKET_ROLE:
+            handed.append((revocation, reader))
+        else:
+            revoke.append(revocation)
+    return revoke, handed
+
+
 @cli.command("detach")
 @click.argument("agent_key")
 @click.option("--yes", is_flag=True, help="Do not ask before detaching.")
@@ -3288,6 +3760,19 @@ def detach_agent_cmd(agent_key, yes, keep_grants, *, url, resource) -> None:
     revocations, unrevocable = grant_commands.build_revocations(
         entry.get("grants") or []
     )
+    revocations, handed = (
+        (revocations, [])
+        if keep_grants
+        else _split_shared_bucket_grants(agent_key, revocations, entries)
+    )
+    if handed:
+        click.echo(
+            "Grants kept, because another attached agent reads ATIF files in "
+            "the same bucket; recorded on that agent, whose detach revokes "
+            "them:"
+        )
+        for revocation, other in handed:
+            click.echo(f"  {revocation.resource} ({other})")
     if revocations:
         if keep_grants:
             click.echo(
@@ -3345,6 +3830,15 @@ def detach_agent_cmd(agent_key, yes, keep_grants, *, url, resource) -> None:
         _delete_agent_key(agent_key, target)
         return
 
+    for revocation, other in handed:
+        _fetch_agents_result(
+            AGENTS_APPLIED_ROUTE,
+            RecordAppliedArgs(
+                **_build_agent_selector(other),
+                granted=[revocation.to_record()],
+            ),
+            **target,
+        )
     _fetch_agents_result(
         AGENTS_DETACH_ROUTE, _build_agent_selector(agent_key), **target
     )

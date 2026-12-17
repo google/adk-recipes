@@ -169,6 +169,9 @@ _EXPECTED_TABLES = {
 }
 """The table each source's default configuration lets a selector read."""
 
+_TABLE_SOURCES = sorted(ALLOWED_TELEMETRY_INGESTION_SOURCES - {"atif_files"})
+"""The sources that read a table; `atif_files` reads files and has none."""
+
 
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch) -> _Client:
@@ -216,7 +219,7 @@ def _read_skill_resource(args: dict[str, str]) -> dict[str, Any]:
 # --- what the tool reports ------------------------------------------------- #
 
 
-@pytest.mark.parametrize("source", sorted(ALLOWED_TELEMETRY_INGESTION_SOURCES))
+@pytest.mark.parametrize("source", _TABLE_SOURCES)
 def test_the_answer_follows_the_effective_config(
     source: str, client: _Client, attached: _Attached
 ) -> None:
@@ -451,7 +454,7 @@ def test_the_model_sees_a_tool_without_arguments() -> None:
     assert not (declaration.parameters and declaration.parameters.properties)
 
 
-@pytest.mark.parametrize("source", sorted(ALLOWED_TELEMETRY_INGESTION_SOURCES))
+@pytest.mark.parametrize("source", _TABLE_SOURCES)
 def test_the_reported_recipes_load_through_load_skill_resource(
     source: str, client: _Client, attached: _Attached
 ) -> None:
