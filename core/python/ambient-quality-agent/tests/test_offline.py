@@ -368,6 +368,13 @@ def test_state_overrides_reach_the_workflow_state() -> None:
     assert run.state["insights_auto_resolve_days"] == 0
 
 
+def test_a_run_stores_no_trajectory_files() -> None:
+    """An offline run binds no jobs store, so file storage is off in its state."""
+    run = _run()
+
+    assert run.state["store_trajectory_files"] is False
+
+
 def test_an_unknown_state_override_is_refused_before_anything_is_bound() -> (
     None
 ):
@@ -389,6 +396,7 @@ def test_an_unknown_state_override_is_refused_before_anything_is_bound() -> (
         ("budget_per_metric", 1),
         ("window_start", "2026-01-01T00:00:00+00:00"),
         ("window_end", "2026-01-02T00:00:00+00:00"),
+        ("store_trajectory_files", True),
     ],
 )
 def test_a_state_override_of_a_field_the_arguments_set_is_refused(

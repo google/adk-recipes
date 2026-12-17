@@ -114,6 +114,62 @@ class GcsObjectStore:
             return False
         return True
 
+    def copy_from_gcs(
+        self,
+        name: str,
+        source_bucket: str,
+        source_name: str,
+        *,
+        source_generation: int | None = None,
+        overwrite: bool = True,
+    ) -> bool:
+        """Copies an object server-side from another Cloud Storage location.
+
+        Uses GCS `rewrite` so the bytes transfer directly between buckets
+        without passing through this process's memory.
+
+        Args:
+            name: Destination object name relative to this store's bucket.
+            source_bucket: Source Cloud Storage bucket name.
+            source_name: Source object name within `source_bucket`.
+            source_generation: Optional source object generation to pin with
+                `if_source_generation_match` so a concurrent overwrite fails
+                instead of copying different bytes.
+            overwrite: When False, skips the copy and returns False if `name`
+                already exists in this store's bucket.
+
+        Returns:
+            True if the object was copied, False if `overwrite` is False and
+            the destination object already existed.
+
+        Raises:
+            StorageNotConfiguredError: If this store has no bucket configured.
+        """
+        from google.api_core import exceptions as api_exceptions
+
+        client = self._client()
+        dest_blob = client.bucket(self._bucket_name).blob(name)
+        if not overwrite and dest_blob.exists():
+            return False
+        src_blob = client.bucket(source_bucket).blob(source_name)
+        options: dict[str, Any] = {}
+        if not overwrite:
+            options["if_generation_match"] = 0
+        if source_generation is not None:
+            options["if_source_generation_match"] = source_generation
+        token: str | None = None
+        while True:
+            try:
+                token, _, _ = dest_blob.rewrite(
+                    src_blob, token=token, **options
+                )
+            except api_exceptions.PreconditionFailed:
+                if not overwrite and dest_blob.exists():
+                    return False
+                raise
+            if token is None:
+                return True
+
     def delete(self, name: str) -> bool:
         from google.api_core import exceptions as api_exceptions
 

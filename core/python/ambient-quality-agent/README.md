@@ -2,11 +2,12 @@
 
 AQuA gives production ADK agents continuous observability and autonomous
 diagnosis from the telemetry they already emit. It is an ADK agent that runs
-beside the agent it observes, evaluates production conversations in BigQuery,
-and tracks recurring defects as insights. It works with ADK agents that emit
-traces through the [BigQuery Agent Analytics plugin](https://adk.dev/integrations/bigquery-agent-analytics/),
+beside the agent it observes, evaluates production conversations in BigQuery
+or in ATIF trajectory files, and tracks recurring defects as insights. It works
+with ADK agents that emit traces through the [BigQuery Agent Analytics plugin](https://adk.dev/integrations/bigquery-agent-analytics/),
 Cloud Telemetry with a [linked BigQuery dataset (`_AllSpans`)](https://docs.cloud.google.com/trace/docs/analytics-query-linked-dataset),
-or [`agents-cli` default telemetry](https://google.github.io/agents-cli/guide/observability/cloud-trace/).
+or [`agents-cli` default telemetry](https://google.github.io/agents-cli/guide/observability/cloud-trace/),
+and with any agent whose runs are written as ATIF trajectory files.
 
 ## Features
 
@@ -14,9 +15,11 @@ or [`agents-cli` default telemetry](https://google.github.io/agents-cli/guide/ob
   Agent Analytics plugin](https://adk.dev/integrations/bigquery-agent-analytics/)
   (`big_query`), Cloud Telemetry [linked BigQuery datasets
   (`_AllSpans`)](https://docs.cloud.google.com/trace/docs/analytics-query-linked-dataset)
-  (`cloud_ops`), and [`agents-cli` default
+  (`cloud_ops`), [`agents-cli` default
   telemetry](https://google.github.io/agents-cli/guide/observability/cloud-trace/)
-  (`cloud_logging`).
+  (`cloud_logging`), and ATIF (Agent Trajectory Interchange Format) trajectory
+  files under a Cloud Storage prefix or, in a standalone run, a local directory
+  (`atif_files`).
 - **Scheduled, deployment-triggered, and on-demand trace evaluation:** Runs
   investigations on a schedule, after each deployment of the observed agent, or
   on demand (`agents-cli aqua schedule-investigation`), or over a custom
@@ -63,7 +66,7 @@ Run these commands in your agent's agents-cli project:
 
 ```sh
 agents-cli extension add google/adk-recipes#core/python/ambient-quality-agent \
-  --ref ambient-quality-agent/v0.4.0
+  --ref ambient-quality-agent/v0.5.0
 agents-cli install
 ```
 
@@ -127,7 +130,9 @@ its storage in the agent process, and serves the dashboard on
 http://localhost:8080. Its Application Default Credentials need Gemini platform
 model access and read access to the observed agent's telemetry dataset (and,
 for the `cloud_ops` and `cloud_logging` sources, to the bucket the rows point
-into).
+into). For the `atif_files` source, they need read access to the bucket
+instead, or, for a local directory, the user running AQuA needs read permission
+on its files.
 
 ```sh
 make install
@@ -138,7 +143,16 @@ make standalone
 Then attach your agent once from a second terminal, as the
 [agents-cli-aqua skill](skills/agents-cli-aqua/SKILL.md#deploy-aqua-on-its-own-and-attach-the-agent)
 shows, with `AGENT_ADK_BASE_URL=http://localhost:8000 uv run python src/ambient_quality_cli/aqua_cli.py attach`
-in place of `agents-cli aqua attach`.
+in place of `agents-cli aqua attach`. For trajectory files in a local
+directory, with one `trajectory.atif.json` per run in `./runs/<run>/`:
+
+```sh
+AGENT_ADK_BASE_URL=http://localhost:8000 uv run python src/ambient_quality_cli/aqua_cli.py \
+    attach my_agent --telemetry-source atif_files \
+    --atif-uri ./runs --atif-glob '*/trajectory.atif.json'
+```
+
+`--atif-glob` matches paths relative to `--atif-uri`.
 
 `make demo` shows the dashboard on a generated month of data, with no Google
 Cloud project needed, and prints a link that opens the guided tour on it.

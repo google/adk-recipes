@@ -115,6 +115,18 @@ _EXPERIMENTAL_CONTENT_MODES = frozenset(
 _CLOUD_LOGGING = "cloud_logging"
 _CLOUD_OPS = "cloud_ops"
 _BIG_QUERY = "big_query"
+_ATIF_FILES = "atif_files"
+
+# The fields that name a telemetry table, which an `atif_files` source, reading
+# files under `atif_uri`, has none of.
+_TABLE_FIELDS = frozenset(
+    {
+        "telemetry_dataset",
+        "telemetry_table",
+        "telemetry_location",
+        "telemetry_payload_bucket",
+    }
+)
 
 # Where the BigQuery Agent Analytics plugin writes, as the agent code
 # agents-cli renders for `--bq-analytics` configures it: the dataset from this
@@ -276,9 +288,10 @@ def discover_observed_agent(
        rows.
 
     Fields in ``given`` are not discovered. A given `big_query` source skips
-    sinks and spans, `cloud_ops` skips sinks, `cloud_logging` skips spans, and
-    a given dataset or table filters the candidates. A given dataset matching a
-    sink also skips spans.
+    sinks and spans, `cloud_ops` skips sinks, `cloud_logging` skips spans,
+    `atif_files` skips both and the content-capture check, and a given dataset
+    or table filters the candidates. A given dataset matching a sink also skips
+    spans.
 
     Args:
         resource: The observed engine's resource name.
@@ -324,8 +337,9 @@ def discover_observed_agent(
             found["observed_agent_name"] = DiscoveredValue(
                 agent_name, "rootAgentName from list-apps"
             )
-    # The analytics plugin behind `big_query` records content on its own.
-    if given.get("telemetry_ingestion_source") != _BIG_QUERY:
+    # The analytics plugin behind `big_query` records content on its own, and
+    # an ATIF file carries the content it holds.
+    if given.get("telemetry_ingestion_source") not in (_BIG_QUERY, _ATIF_FILES):
         _check_content_capture(env, bucket, discovery)
 
     # A given project is the one sinks are matched against, and needs no
@@ -1257,11 +1271,12 @@ def resolve_attach_fields(
 
     Returns:
         The fields not given, with their values, in discovery's order and then
-        the hints'.
+        the hints'. A given `atif_files` source takes no table fields.
     """
     resolved = []
+    reads_files = given.get("telemetry_ingestion_source") == _ATIF_FILES
     for field in dict.fromkeys([*discovered, *hints]):
-        if field in given:
+        if field in given or (reads_files and field in _TABLE_FIELDS):
             continue
         hint = hints.get(field)
         if field in discovered:

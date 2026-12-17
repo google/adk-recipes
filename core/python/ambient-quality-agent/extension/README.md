@@ -162,8 +162,12 @@ bq mk --table --schema /tmp/turns.json \
 
 To update tables in an existing deployment when new columns are added (for
 example, `agent_id` on `insights`, `analyses`, `analysis_mode`,
-`occurrence_state`, and `trajectory_ids` on `insight_occurrences`, or
-`agent_revision` on `trajectory_payloads`):
+`occurrence_state`, `trajectory_ids`, and `estimated_trajectory_count` on
+`insight_occurrences`, `agent_revision`, `trajectory_format`, `header`,
+`source_uri`, `source_updated_at`, and `attachments` on
+`trajectory_payloads`, `subagent_path` on `trajectory_payload_turns`, or
+`sampling_weight`, `inclusion_probability`, `sampling_signals`, and
+`ingest_reason` on `trajectories`):
 
 ```bash
 jq '.schema' terraform/modules/aqa/schemas/insights.json > /tmp/insights.json
@@ -172,9 +176,19 @@ bq update --schema /tmp/insights.json "$PROJECT:$DATASET.insights"
 jq '.schema' terraform/modules/aqa/schemas/insight_occurrences.json > /tmp/occ.json
 bq update --schema /tmp/occ.json "$PROJECT:$DATASET.insight_occurrences"
 
+jq '.schema' terraform/modules/aqa/schemas/trajectories.json > /tmp/traj.json
+bq update --schema /tmp/traj.json "$PROJECT:$DATASET.trajectories"
+
 jq '.schema' terraform/modules/aqa/schemas/trajectory_payloads.json > /tmp/payloads.json
 bq update --schema /tmp/payloads.json "$PROJECT:$DATASET.trajectory_payloads"
+
+jq '.schema' terraform/modules/aqa/schemas/trajectory_payload_turns.json > /tmp/turns.json
+bq update --schema /tmp/turns.json "$PROJECT:$DATASET.trajectory_payload_turns"
 ```
+
+Update the three trajectory tables before deploying an engine that writes their
+columns. Load jobs never add columns, and the engine refuses to start when a
+table lacks a declared column, naming each missing column in the error.
 
 `bq` reads only table schemas from these files. Clustering, partitioning, and
 labels must be provided through CLI flags that match the Terraform

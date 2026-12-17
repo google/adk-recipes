@@ -42,6 +42,7 @@ import {
   isScheduled,
   noCountsText,
   buildInvestigationStats,
+  renderMemoryTruncatedText,
   renderScheduledText,
   telemetryWindow,
 } from "@/lib/investigation-summary";
@@ -142,6 +143,7 @@ export function InvestigationDetailView({
   const failure = investigation.error
     ? describeFailure(investigation.error)
     : null;
+  const memoryTruncatedText = renderMemoryTruncatedText(investigation.counters);
   const stats = buildInvestigationStats(investigation);
   const progress = extractCurrentProgress(investigation);
   // Evaluate fields individually because either override can be set independently.
@@ -180,6 +182,17 @@ export function InvestigationDetailView({
                   scheduled one that found the same thing mean different things:
                   one is somebody looking, the other is the loop turning. */}
             <TriggerBadge investigation={investigation} className="py-0.5" />
+            {memoryTruncatedText && (
+              <span
+                title={memoryTruncatedText}
+                className={cn(
+                  textStyle.label,
+                  "rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-amber-700 dark:text-amber-400",
+                )}
+              >
+                Memory limit
+              </span>
+            )}
             <span
               className={cn(
                 textStyle.label,
@@ -315,6 +328,25 @@ export function InvestigationDetailView({
             lead="This investigation stopped early"
             error={investigation.error}
           />
+        </div>
+      )}
+
+      {memoryTruncatedText && (
+        <div
+          role="status"
+          className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3"
+        >
+          <p
+            className={cn(
+              textStyle.itemTitle,
+              "text-amber-800 dark:text-amber-300",
+            )}
+          >
+            Stopped early near the memory limit
+          </p>
+          <p className={cn(textStyle.meta, "mt-0.5 text-foreground/90")}>
+            {memoryTruncatedText}
+          </p>
         </div>
       )}
 

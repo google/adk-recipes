@@ -210,7 +210,7 @@ def test_deletion_rungs_tag_a_maintainer_not_only_the_owner(calls):
 
 def test_a_recipe_with_no_poc_is_not_mentioned_twice(calls, monkeypatch):
     """`mention` already falls back to the maintainer, so naming them again
-    rendered "@happyhuman @happyhuman" on the deletion-scheduled notice."""
+    rendered "@maintainer @maintainer" on the deletion-scheduled notice."""
     monkeypatch.setattr(m, "read_owner", lambda r, repo_root=None: None)
     already = {m.LABEL_REMINDED, m.LABEL_ROTTING}
     m.escalate("core/python/demo", _issue(400, already), dry=False, now=NOW)

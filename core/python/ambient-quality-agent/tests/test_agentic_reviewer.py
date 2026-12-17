@@ -51,6 +51,7 @@ from ambient_quality_agent.tools.review.agentic_reviewer.reviewer import (
     ReviewOutcome,
 )
 from ambient_quality_agent.tools.review.agentic_reviewer.tools.jq import (
+    AGENT_DATA_EXAMPLES,
     QUERY_TOOL,
     JqQueryTool,
     ToolOutput,
@@ -391,9 +392,9 @@ def _review(
         plugins: ADK plugins observing the run.
 
     Returns:
-        `ReviewOutcome` from `agentic_reviewer.review_session`.
+        `ReviewOutcome` from `agentic_reviewer.review_trajectory`.
     """
-    return agentic_reviewer.review_session(
+    return agentic_reviewer.review_trajectory(
         _build_case(), _build_revisions(), client=client, plugins=plugins
     )
 
@@ -467,12 +468,12 @@ def test_tool_calls_then_a_text_answer_return_the_parsed_findings() -> None:
     assert response.id is None
 
 
-def test_the_focus_reaches_the_model_through_review_session() -> None:
+def test_the_focus_reaches_the_model_through_review_trajectory() -> None:
     """A focus that stops short of the request leaves the review unscoped while
     the user believes it is narrowed."""
     client = FakeClient([_answer()])
 
-    agentic_reviewer.review_session(
+    agentic_reviewer.review_trajectory(
         _build_case(),
         _build_revisions(),
         session_review_focus="only refunds",
@@ -493,7 +494,9 @@ def test_the_request_carries_the_exact_instruction_and_declaration() -> None:
 
     ((contents, config),) = client.models.requests
     prompt = agentic_reviewer.build_review_prompt(
-        _build_case(), _build_revisions()
+        agentic_reviewer.build_review_document(
+            _build_case(), _build_revisions()
+        )
     )
     assert config.system_instruction == prompt.system_instruction
     assert config.system_instruction == (
@@ -981,7 +984,9 @@ def test_an_override_reaches_the_prompt_with_the_session_rules(
     monkeypatch.setattr(prompts, "SYSTEM_INSTRUCTION_OVERRIDE", "Review it.\n")
 
     assert agentic_reviewer.build_review_prompt(
-        _build_case(), _build_revisions()
+        agentic_reviewer.build_review_document(
+            _build_case(), _build_revisions()
+        )
     ).system_instruction == ("Review it.\n" + prompts.UNRECORDED_SCHEMAS_RULE)
 
 
@@ -994,8 +999,13 @@ def test_each_review_gets_its_own_query_tool(
     built: list[JqQueryTool] = []
 
     class RecordingQueryTool(JqQueryTool):
-        def __init__(self, trajectory_json: dict[str, Any]) -> None:
-            super().__init__(trajectory_json)
+        def __init__(
+            self,
+            trajectory_json: dict[str, Any],
+            *,
+            examples: str = AGENT_DATA_EXAMPLES,
+        ) -> None:
+            super().__init__(trajectory_json, examples=examples)
             built.append(self)
 
     monkeypatch.setattr(
@@ -1063,10 +1073,15 @@ def test_the_system_instruction_adds_the_attachment_note_and_focus() -> None:
     )
 
     plain = agentic_reviewer.build_review_prompt(
-        _build_case(), _build_revisions()
+        agentic_reviewer.build_review_document(
+            _build_case(), _build_revisions()
+        )
     ).system_instruction
     attached = agentic_reviewer.build_review_prompt(
-        attached_case, _build_revisions(), session_review_focus="only refunds"
+        agentic_reviewer.build_review_document(
+            attached_case, _build_revisions()
+        ),
+        session_review_focus="only refunds",
     ).system_instruction
 
     assert plain == (
@@ -1090,7 +1105,9 @@ def test_recorded_schemas_drop_the_unrecorded_schemas_rule() -> None:
         )
     ]
 
-    prompt = agentic_reviewer.build_review_prompt(_build_case(), revisions)
+    prompt = agentic_reviewer.build_review_prompt(
+        agentic_reviewer.build_review_document(_build_case(), revisions)
+    )
 
     assert prompt.system_instruction == prompts.resolve_system_instruction()
 
@@ -1312,7 +1329,9 @@ def test_every_request_holds_the_exact_model_visible_content(
     outcome = _review(client)
 
     prompt = agentic_reviewer.build_review_prompt(
-        _build_case(), _build_revisions()
+        agentic_reviewer.build_review_document(
+            _build_case(), _build_revisions()
+        )
     )
     jq_error = (
         "jq compile error: jq: error: syntax error, unexpected end of file at "
@@ -1455,6 +1474,39 @@ def test_the_client_is_built_by_the_client_factory(
     ]
 
 
+def test_the_client_runs_at_a_given_location(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The attachment model's client is built with its own location and the
+    reviewer's retry options and HTTP timeout."""
+    from ambient_quality_agent import clients
+    from ambient_quality_agent.config import Model
+
+    from .conftest import make_config
+
+    monkeypatch.setattr(
+        "ambient_quality_agent.config.config",
+        make_config(
+            project_id="cfg-project",
+            review_model=Model(model="review", location="review-loc"),
+        ),
+    )
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        clients, "create_genai_client", lambda **kwargs: calls.append(kwargs)
+    )
+
+    agent.create_client(location="attachment-loc")
+    agent.create_client()
+
+    assert [call["location"] for call in calls] == [
+        "attachment-loc",
+        "review-loc",
+    ]
+    assert calls[0]["retry_options"] == calls[1]["retry_options"]
+    assert calls[0]["timeout_ms"] == agent.REVIEW_DEADLINE_SECONDS * 1000
+
+
 def test_the_reviewer_runs_on_the_review_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1488,7 +1540,10 @@ def test_the_focus_block_strips_its_delimiters_and_skips_a_blank_focus() -> (
 ):
     def build_instruction(focus: str) -> str:
         return agentic_reviewer.build_review_prompt(
-            _build_case(), _build_revisions(), session_review_focus=focus
+            agentic_reviewer.build_review_document(
+                _build_case(), _build_revisions()
+            ),
+            session_review_focus=focus,
         ).system_instruction
 
     plain = build_instruction("")
@@ -1948,7 +2003,9 @@ def test_the_outcome_carries_the_prompt_the_review_sent() -> None:
 
     ((contents, config),) = client.models.requests
     assert outcome.prompt == agentic_reviewer.build_review_prompt(
-        _build_case(), _build_revisions()
+        agentic_reviewer.build_review_document(
+            _build_case(), _build_revisions()
+        )
     )
     assert config.system_instruction == outcome.prompt.system_instruction
     assert contents[0].parts[0].text == outcome.prompt.initial_message  # type: ignore[index]
@@ -2133,7 +2190,7 @@ def test_a_claude_model_runs_on_vertex_with_adaptive_thinking(
     ]
     capture = SessionCapturePlugin()
 
-    outcome = agentic_reviewer.review_session(
+    outcome = agentic_reviewer.review_trajectory(
         _build_case(), _build_revisions(), plugins=(capture,)
     )
 
@@ -2212,7 +2269,9 @@ def test_a_forced_claude_call_keeps_the_tools_and_chooses_none(
         _build_claude_message({"type": "text", "text": '{"findings": []}'}),
     ]
 
-    outcome = agentic_reviewer.review_session(_build_case(), _build_revisions())
+    outcome = agentic_reviewer.review_trajectory(
+        _build_case(), _build_revisions()
+    )
 
     (client,) = fake_claude.created
     first, forced = client.requests
@@ -2256,13 +2315,15 @@ def test_only_a_retriable_claude_error_is_retried(
     ]
 
     if retried:
-        outcome = agentic_reviewer.review_session(
+        outcome = agentic_reviewer.review_trajectory(
             _build_case(), _build_revisions()
         )
         assert outcome.findings == []
     else:
         with pytest.raises(anthropic.BadRequestError):
-            agentic_reviewer.review_session(_build_case(), _build_revisions())
+            agentic_reviewer.review_trajectory(
+                _build_case(), _build_revisions()
+            )
 
     (client,) = fake_claude.created
     assert len(client.requests) == calls

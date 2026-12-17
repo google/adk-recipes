@@ -297,6 +297,9 @@ def _build_seed_state(
         "budget_per_metric": budget,
         "window_start": window[0],
         "window_end": window[1],
+        # An offline run binds no jobs store, so it can neither store files nor
+        # read them back for the reviewer.
+        "store_trajectory_files": False,
     }
     taken = set(state_overrides) & set(fields)
     if taken:

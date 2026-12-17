@@ -14,6 +14,9 @@
 
 """Reviewer `grep` and `read` tools over the trajectory JSON.
 
+The tools read any JSON document. Callers pass format-specific path wording
+and examples in a `GrepReadCopy` (defaulting to `AGENT_DATA_COPY`).
+
 Both tools take a path: a chain of keys, indexes and ``[*]`` steps in jq
 syntax (such as ``.agents[0].instruction``), or an event ID (such as ``t0.e8``)
 that can continue with such a chain. `parse_path` parses the path and
@@ -134,14 +137,98 @@ _WILDCARD_STEP = "[*]"
 # Models also write a wildcard step as `.*`, or a whole-session wildcard as `*`.
 _BARE_WILDCARD = "*"
 
-_PATH_USAGE = (
-    "`path` must be a chain of keys, indexes and [*] steps in jq syntax, "
-    'such as .agents[0].instruction, .turns[-1], .a["ship-to"] or '
-    ".turns[0].events[*].author; an event id, such as t0.e8, optionally "
-    "followed by such a chain, such as t0.e8.content.parts[*]; or "
-    '"." for the whole session. Filters such as |, .[] and select() are '
-    "not accepted"
+
+@dataclasses.dataclass(frozen=True)
+class GrepReadCopy:
+    """Path examples and wording for `grep` and `read` in one document format."""
+
+    path_examples: str
+    """Example paths inserted into `build_path_usage`."""
+
+    grep_text_note: str
+    """Optional note in `grep` about parsed text fields; empty if none."""
+
+    grep_example_intro: str
+    """Clause introducing the `grep` sample hit, ending with the sample path line."""
+
+    grep_examples: str
+    """Indented example `grep(...)` calls for the tool declaration."""
+
+    read_path_intro: str
+    """Path and `[*]` introduction for `read`, using this format's path syntax."""
+
+    read_match_intro: str
+    """Lead-in for `[*]` match formatting in `read`, up to the line-length cut."""
+
+    read_fields_example: str
+    """Parenthetical examples for `fields` in `read`."""
+
+    read_examples: str
+    """Indented example `read(...)` calls for the tool declaration."""
+
+
+AGENT_DATA_COPY = GrepReadCopy(
+    path_examples=(
+        '.agents[0].instruction, .turns[-1], .a["ship-to"] or '
+        ".turns[0].events[*].author; an event id, such as t0.e8, optionally "
+        "followed by such a chain, such as t0.e8.content.parts[*]"
+    ),
+    grep_text_note=(
+        " A text that has a parsed\n`text_json` form is searched in that form "
+        "only."
+    ),
+    grep_example_intro=(
+        ". A path inside an\nevent starts with its event id, as in:\n"
+        "  t0.e8.content.parts[0].text:"
+    ),
+    grep_examples="""\
+  grep("must|never", ".agents[0].instruction")
+  grep("status", "t0.e8")
+  grep("error", ".turns[*].events[*].content.parts[*].function_response")
+  grep("error")""",
+    read_path_intro=(
+        "`path` is a path of keys and indexes in jq\nsyntax, such as "
+        '.agents[0].instruction, .turns[-1] or .a["ship-to"]; or an\nevent id '
+        "(t0.e8), which such a path can follow (t0.e8.content.parts[0]).\nA [*] "
+        "step matches every element of an array or every value of an object,\n"
+        "as in .turns[0].events[*].author."
+    ),
+    read_match_intro=(
+        "A part's raw `text` is left out when its parsed `text_json` is shown; "
+        "read\nthe `text` path to see it. A [*] path returns one line per match,"
+        "\n`<path>: <compact JSON>`, where a path inside an event starts with "
+        "its event\nid; a match over "
+    ),
+    read_fields_example=(
+        "(name) or relative paths\n(.content.parts[0].function_call.name)"
+    ),
+    read_examples="""\
+  read(".agents[0].instruction", 1200, 200)
+  read("t0.e8")
+  read(".turns[0].events[*].content.parts[0].function_response", fields=["name", "response"])
+  read(".turns[0].events[*]", fields=["author", ".content.parts[0].function_call.name"])""",
 )
+"""Default `grep`/`read` path wording and examples for `AgentData` trajectories."""
+
+
+def build_path_usage(copy: GrepReadCopy = AGENT_DATA_COPY) -> str:
+    """Build the error hint describing valid `path` syntax for `copy`.
+
+    Args:
+        copy: Format-specific path wording.
+
+    Returns:
+        Usage sentence appended to path parse errors.
+    """
+    return (
+        "`path` must be a chain of keys, indexes and [*] steps in jq syntax, "
+        f"such as {copy.path_examples}; or "
+        '"." for the whole session. Filters such as |, .[] and select() are '
+        "not accepted"
+    )
+
+
+_PATH_USAGE = build_path_usage(AGENT_DATA_COPY)
 
 # `json.dumps(..., ensure_ascii=False)` leaves these line breaks unescaped,
 # and `str.splitlines` would split a compact JSON line at them.
@@ -177,79 +264,76 @@ class ToolOutput:
     is_error: bool = False
 
 
-_GREP_DESCRIPTION = (
-    """\
-Search this session with a regular expression. `path` limits the search
-to one value, as in read, or to every value that a [*] path matches; "."
-searches the whole session. Every string is searched line by line, and
-every other value as its `"key": value` line. A text that has a parsed
-`text_json` form is searched in that form only. Hits are grouped by value:
-the value's path comes once, then each hit as `  <line>: <text>` and the
-`context` lines before and after it as `  <line>- <text>`. A path inside an
-event starts with its event id, as in:
-  t0.e8.content.parts[0].text:
-    4- The order has shipped.
-    5: Refund refused.
-read(path, line) shows the hit in its value. The output stops after
-max_hits hits or """
-    + f"{TOOL_OUTPUT_CHARS:,}"
-    + """ characters, with a note that says how many hits
-are left out.
-Examples:
-  grep("must|never", ".agents[0].instruction")
-  grep("status", "t0.e8")
-  grep("error", ".turns[*].events[*].content.parts[*].function_response")
-  grep("error")"""
-)
+def build_grep_description(copy: GrepReadCopy = AGENT_DATA_COPY) -> str:
+    """Build the `grep` tool description for a document format.
 
-_READ_DESCRIPTION = (
-    """\
-Read values of this session. `path` is a path of keys and indexes in jq
-syntax, such as .agents[0].instruction, .turns[-1] or .a["ship-to"]; or an
-event id (t0.e8), which such a path can follow (t0.e8.content.parts[0]).
-A [*] step matches every element of an array or every value of an object,
-as in .turns[0].events[*].author. Filters such as |, .[] or select() do
-not work.
-One value comes as lines: a string as its own lines, any other value as
-compact JSON. Both are cut into lines of """
-    + f"{LINE_CHARS:,}"
-    + f""" characters. Only a page's
-first line and every {LINE_NUMBER_INTERVAL}th line ({LINE_NUMBER_INTERVAL}, \
-{2 * LINE_NUMBER_INTERVAL}, ...) show their number, as
-`<line>: <text>`; count from the nearest number to find a line.
-A part's raw `text` is left out when its parsed `text_json` is shown; read
-the `text` path to see it. A [*] path returns one line per match,
-`<path>: <compact JSON>`, where a path inside an event starts with its event
-id; a match over """
-    + f"{LINE_CHARS:,}"
-    + """ characters is cut, so read its own path to
-see all of it.
-`fields` keeps only the given keys (name) or relative paths
-(.content.parts[0].function_call.name) of each object value.
-`offset` is the first line, or match, to return; `limit` the number of
-lines, or matches. The output stops after """
-    + f"{TOOL_OUTPUT_CHARS:,}"
-    + """ characters. A cut
-output ends with a note that gives the next offset: call read again with
-it to continue.
-Examples:
-  read(".agents[0].instruction", 1200, 200)
-  read("t0.e8")
-  read(".turns[0].events[*].content.parts[0].function_response", fields=["name", "response"])
-  read(".turns[0].events[*]", fields=["author", ".content.parts[0].function_call.name"])"""
-)
-
-
-def build_grep_declaration() -> types.FunctionDeclaration:
-    """Build the function declaration for `grep`.
+    Args:
+        copy: Path wording and examples for the document format.
 
     Returns:
-        `FunctionDeclaration` with `_GREP_DESCRIPTION`, a required ``pattern``
-        and optional ``path``, ``context``, ``ignore_case`` and ``max_hits``.
+        Full `grep` tool description string.
+    """
+    return (
+        "Search this session with a regular expression. `path` limits the "
+        "search\nto one value, as in read, or to every value that a [*] path "
+        'matches; "."\nsearches the whole session. Every string is searched '
+        'line by line, and\nevery other value as its `"key": value` line.'
+        f"{copy.grep_text_note} Hits are grouped by value:\nthe value's path "
+        "comes once, then each hit as `  <line>: <text>` and the\n`context` "
+        f"lines before and after it as `  <line>- <text>`{copy.grep_example_intro}\n"
+        "    4- The order has shipped.\n"
+        "    5: Refund refused.\n"
+        "read(path, line) shows the hit in its value. The output stops after\n"
+        f"max_hits hits or {TOOL_OUTPUT_CHARS:,} characters, with a note that "
+        "says how many hits\nare left out.\n"
+        f"Examples:\n{copy.grep_examples}"
+    )
+
+
+def build_read_description(copy: GrepReadCopy = AGENT_DATA_COPY) -> str:
+    """Build the `read` tool description for a document format.
+
+    Args:
+        copy: Path wording and examples for the document format.
+
+    Returns:
+        Full `read` tool description string.
+    """
+    return (
+        f"Read values of this session. {copy.read_path_intro} Filters such as "
+        "|, .[] or select() do\nnot work.\nOne value comes as lines: a string "
+        "as its own lines, any other value as\ncompact JSON. Both are cut into "
+        f"lines of {LINE_CHARS:,} characters. Only a page's\nfirst line and "
+        f"every {LINE_NUMBER_INTERVAL}th line ({LINE_NUMBER_INTERVAL}, "
+        f"{2 * LINE_NUMBER_INTERVAL}, ...) show their number, as\n"
+        "`<line>: <text>`; count from the nearest number to find a line.\n"
+        f"{copy.read_match_intro}{LINE_CHARS:,} characters is cut, so read its "
+        "own path to\nsee all of it.\n`fields` keeps only the given keys "
+        f"{copy.read_fields_example} of each object value.\n`offset` is the "
+        "first line, or match, to return; `limit` the number of\nlines, or "
+        f"matches. The output stops after {TOOL_OUTPUT_CHARS:,} characters. "
+        "A cut\noutput ends with a note that gives the next offset: call read "
+        "again with\nit to continue.\n"
+        f"Examples:\n{copy.read_examples}"
+    )
+
+
+def build_grep_declaration(
+    *, copy: GrepReadCopy = AGENT_DATA_COPY
+) -> types.FunctionDeclaration:
+    """Build the function declaration for `grep`.
+
+    Args:
+        copy: Path wording and examples for the document format; defaults to
+            `AGENT_DATA_COPY`.
+
+    Returns:
+        `FunctionDeclaration` with a required ``pattern`` and optional
+        ``path``, ``context``, ``ignore_case`` and ``max_hits``.
     """
     return types.FunctionDeclaration(
         name=GREP_TOOL,
-        description=_GREP_DESCRIPTION,
+        description=build_grep_description(copy),
         parameters=types.Schema(
             type=types.Type.OBJECT,
             properties={
@@ -276,16 +360,22 @@ def build_grep_declaration() -> types.FunctionDeclaration:
     )
 
 
-def build_read_declaration() -> types.FunctionDeclaration:
+def build_read_declaration(
+    *, copy: GrepReadCopy = AGENT_DATA_COPY
+) -> types.FunctionDeclaration:
     """Build the function declaration for `read`.
 
+    Args:
+        copy: Path wording and examples for the document format; defaults to
+            `AGENT_DATA_COPY`.
+
     Returns:
-        `FunctionDeclaration` with `_READ_DESCRIPTION`, a required ``path``
-        and optional ``offset``, ``limit`` and ``fields``.
+        `FunctionDeclaration` with a required ``path`` and optional
+        ``offset``, ``limit`` and ``fields``.
     """
     return types.FunctionDeclaration(
         name=READ_TOOL,
-        description=_READ_DESCRIPTION,
+        description=build_read_description(copy),
         parameters=types.Schema(
             type=types.Type.OBJECT,
             properties={
@@ -385,7 +475,9 @@ def render_short_path(components: Sequence[str | int]) -> str:
     return render_jq_path(components)
 
 
-def parse_path(path: str) -> list[PathStep] | ToolOutput:
+def parse_path(
+    path: str, *, usage: str = _PATH_USAGE
+) -> list[PathStep] | ToolOutput:
     """Parse a `grep` or `read` path into object keys and array indexes.
 
     The path is ``.`` for the whole document, or a chain of steps that starts
@@ -406,6 +498,8 @@ def parse_path(path: str) -> list[PathStep] | ToolOutput:
     Args:
         path: Path written by the model; surrounding whitespace is ignored and
             an empty path means ``.``.
+        usage: The accepted forms, which end the error for an invalid path:
+            `build_path_usage` output for the document's `GrepReadCopy`.
 
     Returns:
         Keys, indexes and `WILDCARD` steps from the root, with an event ID
@@ -414,7 +508,7 @@ def parse_path(path: str) -> list[PathStep] | ToolOutput:
     """
     spec = path.strip() or "."
     invalid = ToolOutput(
-        f"{path!r} is not a path that this tool accepts\n{_PATH_USAGE}",
+        f"{path!r} is not a path that this tool accepts\n{usage}",
         is_error=True,
     )
     components: list[PathStep] = []
@@ -559,6 +653,7 @@ def search_values(
     path: str,
     *,
     ignore_case: bool,
+    usage: str = _PATH_USAGE,
 ) -> SearchHits | ToolOutput:
     """Search every value under a path with a regular expression.
 
@@ -571,12 +666,14 @@ def search_values(
 
     Args:
         trajectory_json: Trajectory JSON built by
-            `trajectory_json.build_trajectory_json`.
+            `agentdata.trajectory.build_trajectory_json`.
         pattern: Python regular expression.
         path: Path in a form that `parse_path` accepts; ``.`` searches the
             whole trajectory JSON, and ``[*]`` steps search under every
             match.
         ignore_case: Whether to match case-insensitively.
+        usage: The accepted path forms for the error of an invalid path, as
+            in `parse_path`.
 
     Returns:
         The searched values and their hits, or an error `ToolOutput` if
@@ -590,7 +687,7 @@ def search_values(
         return ToolOutput(
             f"invalid regular expression {pattern!r}: {exc}", is_error=True
         )
-    components = parse_path(path)
+    components = parse_path(path, usage=usage)
     if isinstance(components, ToolOutput):
         return components
     roots = _match_components(trajectory_json, components, path)
@@ -699,19 +796,26 @@ def render_grep_hits(
 class GrepTool(BaseTool):
     """ADK `grep` tool bound to a single trajectory JSON."""
 
-    def __init__(self, trajectory_json: dict[str, Any]) -> None:
+    def __init__(
+        self,
+        trajectory_json: dict[str, Any],
+        *,
+        copy: GrepReadCopy = AGENT_DATA_COPY,
+    ) -> None:
         """Initialize the tool.
 
         Args:
-            trajectory_json: Trajectory JSON built by
-                `trajectory_json.build_trajectory_json`. The tool only reads
-                it, so concurrent calls can share it.
+            trajectory_json: Full trajectory document queried by `grep`. The
+                tool only reads it, so concurrent calls can share it.
+            copy: Path wording and examples for the document format; defaults
+                to `AGENT_DATA_COPY`.
         """
-        self._declaration = build_grep_declaration()
+        self._declaration = build_grep_declaration(copy=copy)
         super().__init__(
             name=GREP_TOOL, description=self._declaration.description or ""
         )
         self._trajectory_json = trajectory_json
+        self._path_usage = build_path_usage(copy)
 
     def _get_declaration(self) -> types.FunctionDeclaration:
         """Return the tool's function declaration.
@@ -748,7 +852,11 @@ class GrepTool(BaseTool):
             `pattern` or `path` is invalid.
         """
         searched = search_values(
-            self._trajectory_json, pattern, path, ignore_case=ignore_case
+            self._trajectory_json,
+            pattern,
+            path,
+            ignore_case=ignore_case,
+            usage=self._path_usage,
         )
         if isinstance(searched, ToolOutput):
             return searched
@@ -794,19 +902,26 @@ class GrepTool(BaseTool):
 class ReadTool(BaseTool):
     """ADK `read` tool bound to a single trajectory JSON."""
 
-    def __init__(self, trajectory_json: dict[str, Any]) -> None:
+    def __init__(
+        self,
+        trajectory_json: dict[str, Any],
+        *,
+        copy: GrepReadCopy = AGENT_DATA_COPY,
+    ) -> None:
         """Initialize the tool.
 
         Args:
-            trajectory_json: Trajectory JSON built by
-                `trajectory_json.build_trajectory_json`. The tool only reads
-                it, so concurrent calls can share it.
+            trajectory_json: Full trajectory document queried by `read`. The
+                tool only reads it, so concurrent calls can share it.
+            copy: Path wording and examples for the document format; defaults
+                to `AGENT_DATA_COPY`.
         """
-        self._declaration = build_read_declaration()
+        self._declaration = build_read_declaration(copy=copy)
         super().__init__(
             name=READ_TOOL, description=self._declaration.description or ""
         )
         self._trajectory_json = trajectory_json
+        self._path_usage = build_path_usage(copy)
 
     def _get_declaration(self) -> types.FunctionDeclaration:
         """Return the tool's function declaration.
@@ -848,7 +963,7 @@ class ReadTool(BaseTool):
         selected = _parse_fields(fields or ())
         if isinstance(selected, ToolOutput):
             return selected
-        components = parse_path(path)
+        components = parse_path(path, usage=self._path_usage)
         if isinstance(components, ToolOutput):
             return components
         matches = _match_components(self._trajectory_json, components, path)

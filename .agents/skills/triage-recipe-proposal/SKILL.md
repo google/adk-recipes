@@ -134,7 +134,7 @@ If none of A–G fires, the next question is **customer value**.  contrib/  is a
 
 **Clear customer value** — vertical / finance / retail / healthcare / forecasting / support customer-facing agent with an obvious end-user scenario → **Pier accepts on his own** (or after quick alignment with  @kgu-here ). Optionally cc  @kgu-here  for parallel Agent Garden surfacing coordination (informational, not a PR blocker), or ask  @kgu-here  for her read once any scope overlap is trimmed (as in  #2858 ).
 Precedent: #2717 (Economic Research Agent), #2835 (Personal Health Agent), #2843 (Idea Generation / Co-Scientist), #2845 (auto-hill-climb), #2810–#2812 (AlphaEvolve, CodeMender, WeatherNext).
-Default reviewer: @happyhuman or @tommywagz (first PR review).
+Default reviewer: @tommywagz, @rohityan, or @ymodak (first PR review).
 
 
 **Technically clean but customer value is unclear** — infra / plumbing / safety / developer-tool patterns with no obvious customer-facing surface → **Defer the accept/decline decision to  @kgu-here ** (unless it already fails Gate F/G overlap like  #2823 , in which case decline directly). Draft a reply that says Pier is deferring the decision to her, and ask her to weigh in on whether the use case has an Agent Garden angle. If yes, Pier approves and routes the PR; if the use case doesn't resonate, close as not planned. The recipe does not earn its place in  contrib/  on technical merit alone.
@@ -189,7 +189,7 @@ Do **not** post the comment or close the issue on your first turn — present th
 @kgu-here — Agent Garden decision authority. Her role depends on the proposal:
 **Clear customer-facing proposal:** parallel coordination for AG surfacing — informational, not a PR blocker (or consulted after a hybrid proposal is narrowed to its core vertical, as in #2858).
 **Technically clean but customer value is unclear (infra / plumbing / safety / developer-tool):** Katherine is the **gate** — Pier defers the accept/decline decision to her. If she doesn't see an AG angle, the recipe does not land in contrib/ on technical merit alone.
-@happyhuman / @tommywagz — not proposal deciders; the first PR reviewers once a proposal is accepted.
+@tommywagz / @rohityan / @ymodak — not proposal deciders; the first PR reviewers once a proposal is accepted.
 
 
 The user running this skill is almost certainly Pier. Draft in first person for Pier unless told otherwise.

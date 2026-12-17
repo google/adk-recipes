@@ -47,7 +47,11 @@ class GrantError(Exception):
 
 
 def render_grant_lines(
-    grants: Sequence[Grant], ungranted: Sequence[str], *, account: str
+    grants: Sequence[Grant],
+    ungranted: Sequence[str],
+    *,
+    account: str,
+    standalone: bool = False,
 ) -> list[str]:
     """Renders the grant commands as lines of the attach plan.
 
@@ -55,6 +59,8 @@ def render_grant_lines(
         grants: Commands to show.
         ungranted: Denied targets that got no command.
         account: AQuA's service account, as the deployment reported it.
+        standalone: Whether the deployment runs standalone, as the user's own
+            credentials, which attach grants nothing to.
 
     Returns:
         Lines to print, in order; empty when nothing was denied.
@@ -65,8 +71,16 @@ def render_grant_lines(
             f"\nTo let {account} make those reads, run with your own "
             "credentials:"
         )
-        lines.extend(f"  {grant.render()}" for grant in grants)
-    if ungranted:
+        for grant in grants:
+            lines.append(f"  {grant.render()}")
+            if grant.scope_note:
+                lines.append(f"    {grant.scope_note}")
+    if ungranted and standalone:
+        lines.append(
+            f"\nNo grant command for {', '.join(ungranted)}: this AQuA runs "
+            "standalone, as your own credentials. Give them read access."
+        )
+    elif ungranted:
         whom = account or "AQuA's service account"
         lines.append(
             f"\nNo grant command for {', '.join(ungranted)}: grant {whom} "

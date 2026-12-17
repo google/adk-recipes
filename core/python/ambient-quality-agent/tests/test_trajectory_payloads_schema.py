@@ -55,9 +55,11 @@ from ambient_quality_agent.tools.trajectories.bigquery_store import (
 from ambient_quality_agent.tools.trajectories.bundles import TrajectoryBundle
 from ambient_quality_agent.tools.trajectories.models import (
     IngestStatus,
+    TrajectoryAttachment,
     TrajectoryManifest,
     TrajectoryStatus,
     TrajectoryStep,
+    list_columns,
 )
 from pydantic import BaseModel, ValidationError
 
@@ -83,12 +85,12 @@ _SECONDS_A_DAY = 24 * 60 * 60
 
 # Python type the model has to hold for each declared column type. A TIMESTAMP
 # is a datetime here and crosses as ISO-8601 text; a JSON column takes the
-# object, not text of it -- see `test_a_json_column_holds_an_object`.
-_PYTHON_TYPE: dict[str, type] = {
+# object or array, not text of it (see `test_a_json_column_holds_an_object`).
+_PYTHON_TYPE: dict[str, type | tuple[type, ...]] = {
     "STRING": str,
     "TIMESTAMP": dt.datetime,
     "INT64": int,
-    "JSON": dict,
+    "JSON": (dict, list),
 }
 
 _NOW = dt.datetime(2026, 6, 1, tzinfo=dt.UTC)
@@ -106,6 +108,20 @@ _TABLES: dict[str, tuple[type[BaseModel], BaseModel]] = {
             status=TrajectoryStatus.INGESTED,
             step_count=3,
             agents={"root_agent": {"instruction": "be helpful"}},
+            agent_revision="rev-1",
+            trajectory_format="atif",
+            header={"schema_version": "ATIF-v1.7", "agent": {"name": "a"}},
+            source_uri="gs://bucket/runs/1/agent/trajectory.json",
+            source_updated_at=_NOW,
+            attachments=[
+                TrajectoryAttachment(
+                    location="steps[0].message[1]",
+                    uri="gs://jobs/aqa-trajectory-files/root_agent/2026-06-01/cd",
+                    media_type="image/png",
+                    sha256="cd",
+                    size_bytes=3,
+                )
+            ],
         ),
     ),
     "trajectory_payload_turns": (
@@ -113,6 +129,7 @@ _TABLES: dict[str, tuple[type[BaseModel], BaseModel]] = {
         TrajectoryStep(
             observed_agent_key="root_agent",
             trajectory_id="session-abc",
+            subagent_path=["qa", "qa/inner"],
             step_index=0,
             created_at=_NOW,
             step={"turn_index": 0, "events": [{"author": "user"}]},
@@ -516,6 +533,88 @@ def test_written_columns_fit_the_terraform_schema(table_id: str) -> None:
         f"{table_id} names {sorted(set(rows[table_id][0]) ^ set(columns))} "
         "on one side only"
     )
+
+
+@pytest.mark.parametrize(
+    ("table_id", "model"),
+    [
+        ("trajectory_payloads", TrajectoryManifest),
+        ("trajectory_payload_turns", TrajectoryStep),
+    ],
+)
+def test_the_startup_check_looks_for_every_declared_column(
+    table_id: str, model: type[BaseModel]
+) -> None:
+    """`startup_checks.check_trajectory_payloads_schema` names a column the
+    deployed table lacks; one it does not look for would fail every load
+    instead, at the first sweep."""
+    assert set(list_columns(model)) == set(_columns(table_id))
+
+
+_ATIF_COLUMNS = {
+    "trajectory_payloads": [
+        "trajectory_format",
+        "header",
+        "source_uri",
+        "source_updated_at",
+        "attachments",
+    ],
+    "trajectory_payload_turns": ["subagent_path"],
+}
+"""Columns added for ATIF documents, in declared order."""
+
+
+@pytest.mark.parametrize("table_id", _TABLE_IDS)
+def test_the_atif_columns_are_nullable(table_id: str) -> None:
+    """Added to existing tables, as `agent_revision` was; BigQuery adds only
+    nullable columns, and old rows read them as null."""
+    added = set(_ATIF_COLUMNS[table_id])
+    columns = _columns(table_id)
+
+    assert {name for name in added if columns[name][1] == "NULLABLE"} == added
+
+
+@pytest.mark.parametrize("table_id", _TABLE_IDS)
+def test_the_atif_columns_come_last(table_id: str) -> None:
+    """`bq update --schema` appends a new column whatever its place in the
+    file, so declaring them last keeps a migrated table's column order equal
+    to a fresh one's."""
+    added = _ATIF_COLUMNS[table_id]
+
+    assert list(_columns(table_id))[-len(added) :] == added
+
+
+def test_the_deploy_guide_updates_both_payload_tables() -> None:
+    """Load jobs never add a column, so an existing deployment needs a `bq
+    update` for each table that gained one."""
+    guide = (_REPO_ROOT / "extension" / "README.md").read_text(encoding="utf-8")
+
+    updates = [
+        line
+        for line in guide.splitlines()
+        if line.startswith("bq update --schema")
+    ]
+    for table_id in _TABLE_IDS:
+        assert any(
+            line.endswith(f'"$PROJECT:$DATASET.{table_id}"') for line in updates
+        ), f"the guide never updates {table_id}"
+
+
+@pytest.mark.parametrize(
+    ("table_id", "column"),
+    [("trajectory_payloads", "header"), ("trajectory_payload_turns", "turn")],
+)
+def test_a_document_column_says_how_its_numbers_are_stored(
+    table_id: str, column: str
+) -> None:
+    """A JSON load turns integers beyond 64 bits into floats without an error,
+    so the columns holding document content say so."""
+    described = {
+        entry["name"]: entry["description"]
+        for entry in _declaration(table_id)["schema"]
+    }[column]
+
+    assert "FLOAT64" in described
 
 
 def test_the_deploy_guide_expires_trajectory_files_a_day_after_the_payloads() -> (

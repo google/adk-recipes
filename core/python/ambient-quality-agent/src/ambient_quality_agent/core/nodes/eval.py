@@ -42,11 +42,14 @@ from ambient_quality_agent.tools.evaluation.results import (
     count_outcomes,
     count_rubrics,
 )
+from ambient_quality_agent.tools.ingestion import selector
 from google.adk.agents.context import Context
 from google.adk.events.event import Event
 from google.adk.workflow import node
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from ambient_quality_agent.core.state import ADKStateLike
     from ambient_quality_agent.tools.ingestion.models import Page
 
@@ -56,9 +59,22 @@ logger = logging.getLogger(__name__)
 class VertexEvaluation:
     """Scores each page with the eval service, for one metric scope."""
 
+    pending_count = 0
+
     def __init__(
-        self, evaluator: Any, eval_metrics: Any, metric_type: MetricType
+        self,
+        evaluator: Any | Callable[[], Any],
+        eval_metrics: Any,
+        metric_type: MetricType,
     ) -> None:
+        """Sets up evaluation for one metric scope.
+
+        Args:
+            evaluator: Eval-service client, or a zero-argument factory invoked
+                on the first page that carries evaluation cases.
+            eval_metrics: Resolved metrics passed to the eval service.
+            metric_type: Metric scope (`MULTI_TURN` or `SINGLE_TURN`).
+        """
         self.name = f"{metric_type.value.lower()}_eval"
         self._evaluator = evaluator
         self._eval_metrics = eval_metrics
@@ -70,10 +86,37 @@ class VertexEvaluation:
         self._pages = 0
         self.outcomes: dict[str, str] = {}
 
+    def _resolve_evaluator(self) -> Any:
+        """Instantiates the eval-service client on first use when given a factory.
+
+        Returns:
+            The evaluator client.
+        """
+        if callable(self._evaluator) and not hasattr(
+            self._evaluator, "evaluate"
+        ):
+            self._evaluator = self._evaluator()
+        return self._evaluator
+
     def evaluate(self, state: ADKStateLike, page: Page) -> None:
+        """Scores one page's evaluation cases and appends findings to `state`.
+
+        Skips pages with no evaluation cases (such as ATIF pages) without
+        initializing the eval-service client.
+
+        Args:
+            state: Workflow state receiving serialized `FindingSet` entries.
+            page: Ingested telemetry page to evaluate.
+        """
+        # A page of ATIF documents has no cases, and the eval service scores
+        # cases only.
+        if not page.dataset.eval_cases:
+            return
         page_index = self._pages
         self._pages += 1
-        result = self._evaluator.evaluate(page.dataset, self._eval_metrics)
+        result = self._resolve_evaluator().evaluate(
+            page.dataset, self._eval_metrics
+        )
         logger.info("%s page %d evaluated", self.name, page_index)
         # Retain only failure findings to allow early garbage collection of the raw dataset.
         finding_set = findings_adapter.eval_results_to_finding_set(
@@ -163,8 +206,24 @@ def _build_eval_node(metric_type: MetricType):
                 node_name,
             )
 
+        if (
+            metric_type is MetricType.SINGLE_TURN
+            and state.get("telemetry_ingestion_source")
+            == selector.ATIF_FILES_SOURCE
+        ):
+            logger.info(
+                "%s: single-turn evaluation is not run on ATIF trajectories.",
+                node_name,
+            )
+            return WorkflowState.record_progress_event(
+                state,
+                f"**{metric_type.value} evaluation:** "
+                "_Skipped (single-turn evaluation is not run on ATIF trajectories)._\n",
+                node_name,
+            )
+
         evaluation = VertexEvaluation(
-            _common.evaluator_factory(ctx),
+            lambda: _common.evaluator_factory(ctx),
             resolve_metrics(metrics, metric_type),
             metric_type,
         )

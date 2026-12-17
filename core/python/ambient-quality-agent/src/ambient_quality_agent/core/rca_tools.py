@@ -101,13 +101,18 @@ async def get_full_trajectories(
         * ``trajectories``: List of trajectory objects, each containing:
           - ``trajectory_id``: Unique conversation identifier.
           - ``status``: Storage status (``ingested``, ``partial``,
-            ``truncated``, or ``not_archived``).
+            ``truncated``, or ``not_archived``; ``stored`` or ``truncated`` for
+            an ATIF trajectory).
           - ``steps``: Ordered list of turn event objects, one per step.
           - ``step_count``: Total number of recorded steps.
           - ``steps_returned``: Number of returned steps (fewer than
             ``step_count`` indicates expired steps).
           - ``agents``: Agent configuration captured when the bundle was stored.
           - ``recorded_at``: ISO timestamp the bundle was stored, or None if none is.
+          - ``format`` and ``atif``: Present only for an ATIF trajectory
+            (``format`` is ``"atif"``), whose ``steps`` is empty and whose
+            ``atif`` is the document. A path in an ``extra.aqua.missing``
+            list names data absent from the record.
           - ``occurrence_id`` and ``agent_revision``: Present only under
             ``insight`` scope to identify the sighting and build for this
             specific conversation. Pass this revision when inspecting source.
@@ -355,10 +360,10 @@ def _format_trajectory_entry(
 ) -> dict[str, Any]:
     """Formats a TrajectoryBundle into a structured dictionary.
 
-    The body is `bundles.format_bundle`, which the dashboard's trajectory route returns
-    too, so the agent and the dashboard cannot come to describe the same
-    conversation differently. What is added here is the sighting it came from,
-    which only a question about an insight has to hand.
+    Uses `bundles.format_model_bundle` so the root-cause agent sees the same
+    structure as the dashboard, with ATIF documents converted to the session
+    reviewer's form (stripping marker reasons and details). Adds sighting
+    metadata when reading from an insight.
 
     Args:
         trajectory_id: Unique trajectory identifier.
@@ -370,7 +375,7 @@ def _format_trajectory_entry(
     Returns:
         Dictionary representing the trajectory and its storage status.
     """
-    entry = bundles.format_bundle(trajectory_id, bundle)
+    entry = bundles.format_model_bundle(trajectory_id, bundle)
     if source is None:
         return entry
     # Attribution goes ahead of the bundle fields because it answers "whose

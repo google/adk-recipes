@@ -199,3 +199,4 @@ def test_record_writes_every_declared_column_even_when_unset() -> None:
     assert row["source_session_id"] is None
     assert row["source_trace_ids"] == []
     assert row["ingest_status"] == "ingested"
+    assert row["ingest_reason"] is None

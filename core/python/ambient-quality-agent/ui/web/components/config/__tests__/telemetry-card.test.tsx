@@ -162,6 +162,44 @@ describe("TelemetryCard", () => {
     ).toBeInTheDocument();
   });
 
+  it("shows the prefix of an atif_files agent, with nothing to check or edit", async () => {
+    stubFetch({
+      config: {
+        ...CONFIG,
+        telemetry_ingestion_source: "atif_files",
+        telemetry_dataset: "",
+        telemetry_table: "",
+        atif_uri: "gs://acme-runs/billing/",
+        atif_glob: "*/trajectory.atif.json",
+      },
+    });
+    renderCard();
+
+    expect(
+      await screen.findByText("gs://acme-runs/billing/"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("*/trajectory.atif.json")).toBeInTheDocument();
+    expect(screen.getByText("atif_files")).toBeInTheDocument();
+    expect(screen.getByText(/aqua attach --atif-uri/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Change table" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Check access" })).toBeNull();
+  });
+
+  it("names the default root rule when an atif_files agent has no glob", async () => {
+    stubFetch({
+      config: {
+        ...CONFIG,
+        telemetry_ingestion_source: "atif_files",
+        atif_uri: "/home/dev/runs",
+        atif_glob: "",
+      },
+    });
+    renderCard();
+
+    expect(await screen.findByText("/home/dev/runs")).toBeInTheDocument();
+    expect(screen.getByText("Default rule")).toBeInTheDocument();
+  });
+
   it("says why there is no table to edit", async () => {
     stubFetch({ config: { ...CONFIG, agent_key: "" } });
     renderCard();

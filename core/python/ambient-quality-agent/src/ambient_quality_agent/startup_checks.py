@@ -16,8 +16,10 @@
 
 The schema tests hold the models to the Terraform declarations; these check
 whether a deployment's tables caught up with them, which otherwise surfaces as
-a load job failing per write. Kept out of `fast_api_app` so a test can drive a
-check without building the ADK app.
+a load job failing per write. The investigation and insight checks only log;
+the trajectory check stops startup because Terraform must add missing columns
+on the trajectory tables before the engine runs. Kept out of `fast_api_app` so
+a test can drive a check without building the ADK app.
 """
 
 from __future__ import annotations
@@ -30,6 +32,9 @@ if TYPE_CHECKING:
     from ambient_quality_agent.config import Config
     from ambient_quality_agent.tools.insights.bigquery_store import (
         BigQueryInsightStore,
+    )
+    from ambient_quality_agent.tools.trajectories.bigquery_store import (
+        BigQueryTrajectoryStore,
     )
 
 logger = logging.getLogger(__package__)
@@ -93,6 +98,75 @@ async def check_insights_schema() -> None:
                 columns,
                 table,
             )
+
+
+async def check_trajectory_payloads_schema() -> None:
+    """Stops startup when any trajectory table lacks a declared column.
+
+    Checks ``trajectories`` (including nested ``sampling_signals`` fields),
+    ``trajectory_payloads``, and ``trajectory_payload_turns``. Load jobs never
+    add columns, so writes that populate a missing column fail. An unreachable
+    table or a store setup failure is logged and does not block startup.
+
+    Raises:
+        RuntimeError: If a reachable table lacks a declared column, naming each
+            table and its missing columns.
+    """
+    try:
+        from ambient_quality_agent import config as config_module
+
+        cfg = config_module.config or config_module.load()
+        store = _build_trajectory_store(cfg)
+        missing = await asyncio.to_thread(store.list_missing_columns)
+    except Exception:
+        logger.exception("could not check the trajectory tables' schema")
+        return
+    drifted = {}
+    for table, columns in missing.items():
+        if columns is None:
+            logger.info(
+                "%s table not reachable yet; skipping the schema check", table
+            )
+        elif columns:
+            drifted[table] = columns
+    if not drifted:
+        return
+    message = "; ".join(
+        f"{table} is missing column(s) {', '.join(columns)}"
+        for table, columns in drifted.items()
+    ) + (
+        ". Apply the Terraform module, or run the `bq update --schema` lines "
+        "in extension/README.md, before deploying this engine "
+        "(terraform/modules/aqa/schemas/)."
+    )
+    logger.error(message)
+    raise RuntimeError(message)
+
+
+def _build_trajectory_store(cfg: Config) -> BigQueryTrajectoryStore:
+    """Builds a `BigQueryTrajectoryStore` over the configured dataset.
+
+    Its agent scope goes unused: a schema read runs no query.
+
+    Args:
+        cfg: Configuration specifying dataset coordinates.
+
+    Returns:
+        BigQueryTrajectoryStore instance for schema inspection.
+    """
+    from ambient_quality_agent import clients
+    from ambient_quality_agent.tools.trajectories.bigquery_store import (
+        BigQueryTrajectoryStore,
+    )
+
+    return BigQueryTrajectoryStore(
+        client=clients.create_bigquery_client(
+            cfg.project_id, cfg.aqa_dataset_location
+        ),
+        project_id=cfg.project_id,
+        dataset=cfg.aqa_dataset,
+        observed_agent_key=cfg.resolve_agent_key(),
+    )
 
 
 def _build_insight_store(cfg: Config) -> BigQueryInsightStore:

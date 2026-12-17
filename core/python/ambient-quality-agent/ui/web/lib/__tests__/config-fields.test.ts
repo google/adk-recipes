@@ -33,6 +33,18 @@ describe("groupConfig", () => {
     expect(groups.map((g) => g.title)).toEqual(["Observed agent", "Models"]);
   });
 
+  it("lists the attachment model in Models, after the review model", () => {
+    const groups = groupConfig({
+      attachment_model: { model: "gemini", location: "global" },
+      review_model: { model: "gemini", location: "global" },
+    });
+    expect(groups.map((g) => g.title)).toEqual(["Models"]);
+    expect(groups[0].entries.map(([key]) => key)).toEqual([
+      "review_model",
+      "attachment_model",
+    ]);
+  });
+
   it("emits no heading for a group with nothing in it", () => {
     const groups = groupConfig({ observed_agent_name: "a" });
     expect(groups).toHaveLength(1);

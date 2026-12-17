@@ -27,19 +27,20 @@ Two distinct grains are stored:
    bundles because other investigations' insights may reference them.
 
 When a trajectory is stored more than once, `compute_manifest_rank` defines
-which copy wins (preferring `TrajectoryStatus.INGESTED`, then earliest
-`created_at`). BigQuery appends every copy and applies this rank on read;
-`InMemoryTrajectoryStore` applies it on write.
+which copy wins (preferring the latest `source_updated_at`, then
+`TrajectoryStatus.INGESTED`, then earliest `created_at`). BigQuery appends every
+copy and applies this rank on read; `InMemoryTrajectoryStore` applies it on
+write.
 """
 
 from __future__ import annotations
 
+import datetime as dt
 from typing import TYPE_CHECKING, Protocol
 
 from ambient_quality_agent.tools.trajectories.models import TrajectoryStatus
 
 if TYPE_CHECKING:
-    import datetime as dt
     from collections.abc import Sequence
 
     from ambient_quality_agent.tools.trajectories.bundles import (
@@ -51,21 +52,40 @@ if TYPE_CHECKING:
     )
 
 
+_EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
+
+
 def compute_manifest_rank(
     manifest: TrajectoryManifest,
-) -> tuple[bool, dt.datetime]:
+) -> tuple[bool, int, bool, dt.datetime]:
     """Computes a sort rank for choosing between stored copies of a trajectory.
 
-    Prefers fully ingested copies over partial or truncated ones, breaking ties by
-    earliest creation timestamp.
+    The same rule as `bigquery_reader.PAYLOAD_PREFERENCE`:
+    1. The latest `source_updated_at`: an ATIF file can gain steps after a
+       sweep stored it, and the latest version of the file wins. A copy
+       without one sorts after every copy with one.
+    2. A fully ingested copy over a partial or truncated one.
+    3. The earliest creation timestamp.
+
+    Copies from sources other than ATIF files have no `source_updated_at`, so
+    for them the rank is the second and third rules alone.
 
     Args:
         manifest: Trajectory manifest to rank.
 
     Returns:
-        A tuple of (is_incomplete, created_at) suitable for min() comparison.
+        A tuple of (has no source time, negated source time in microseconds,
+        is_incomplete, created_at) suitable for min() comparison.
     """
+    updated_at = manifest.source_updated_at
+    newest_first = 0
+    if updated_at is not None:
+        if updated_at.tzinfo is None:
+            updated_at = updated_at.replace(tzinfo=dt.UTC)
+        newest_first = -((updated_at - _EPOCH) // dt.timedelta(microseconds=1))
     return (
+        updated_at is None,
+        newest_first,
         manifest.status is not TrajectoryStatus.INGESTED,
         manifest.created_at,
     )
@@ -101,8 +121,9 @@ class TrajectoryStore(Protocol):
         """Stores trajectory bundles: each manifest and its steps.
 
         When a trajectory is stored more than once, the copy that
-        `compute_manifest_rank` prefers (intact copies, then earliest creation
-        time) is the one kept at write time or chosen at read time.
+        `compute_manifest_rank` prefers (the latest version of the file, then
+        intact copies, then earliest creation time) is the one kept at write
+        time or chosen at read time.
 
         Args:
             bundles: Trajectory bundles to store.

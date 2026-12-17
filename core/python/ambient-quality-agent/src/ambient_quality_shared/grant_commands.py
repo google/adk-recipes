@@ -23,8 +23,10 @@ that grants the missing access:
 | `table`, `rows`  | `bq query` running `GRANT roles/bigquery.dataViewer    |
 |                  | ON SCHEMA`: the dataset access entry Terraform's       |
 |                  | `telemetry_reader` makes                               |
-| `payload`        | `gcloud storage buckets add-iam-policy-binding` with   |
-|                  | `roles/storage.objectViewer`                           |
+| `payload`,       | `gcloud storage buckets add-iam-policy-binding` with   |
+| `prefix`,        | `roles/storage.objectViewer` on the bucket. For the    |
+| `document`       | ATIF prefix checks, that is every object in the        |
+|                  | bucket, not only those under the prefix                |
 | `log_view`       | `gcloud projects add-iam-policy-binding` with          |
 |                  | `roles/logging.viewAccessor`                           |
 
@@ -62,8 +64,13 @@ DENIED = "denied"
 """The access check status that calls for a grant."""
 
 _DATASET_ROLE = "roles/bigquery.dataViewer"
-_BUCKET_ROLE = "roles/storage.objectViewer"
+BUCKET_ROLE = "roles/storage.objectViewer"
+"""The role a bucket grant binds."""
 _LOG_VIEW_ROLE = "roles/logging.viewAccessor"
+
+_BUCKET_CHECKS = frozenset({"payload", "prefix", "document"})
+"""Checks whose denied read needs `roles/storage.objectViewer` on a bucket: the
+payload bucket, and the prefix (and a document under it) of ``atif_files``."""
 
 _QUIET = "--format=none"
 """Otherwise gcloud prints the resource's whole updated policy."""
@@ -125,6 +132,10 @@ class Grant(_BindingCommand):
     checks: tuple[str, ...]
     """The denied checks this command addresses."""
 
+    scope_note: str = ""
+    """What the grant covers beyond what was denied, for the plan; empty when
+    it covers only that."""
+
     @property
     def key(self) -> tuple[str, str]:
         """What the command grants: the resource and the role."""
@@ -148,8 +159,8 @@ def build_grants(access: Mapping[str, Any]) -> tuple[list[Grant], list[str]]:
     Returns:
         Tuple of (grants in check order, targets of the denied checks that got
         no command). A target is left without a command when the deployment
-        named no service account, or the target is not one this module knows
-        how to grant.
+        runs standalone or named no service account, or the target is not one
+        this module knows how to grant.
     """
     denied = [
         check
@@ -157,13 +168,25 @@ def build_grants(access: Mapping[str, Any]) -> tuple[list[Grant], list[str]]:
         if check.get("status") == DENIED
     ]
     account = str(access.get("service_account") or "")
-    if not _EMAIL_RE.fullmatch(account):
+    # A standalone run reads as the user's own credentials, which no grant
+    # command should name, whatever account they turn out to be.
+    if access.get("standalone") or not _EMAIL_RE.fullmatch(account):
         return [], [_format_check(check) for check in denied]
+    # The note on a bucket grant compares the bucket with the attached prefix,
+    # which only the `prefix` check names.
+    prefix = next(
+        (
+            str(check.get("target", ""))
+            for check in access.get("checks") or []
+            if check.get("name") == "prefix"
+        ),
+        "",
+    )
 
     grants: dict[tuple[str, str], Grant] = {}
     ungranted = []
     for check in denied:
-        grant = _build_grant(check, account)
+        grant = _build_grant(check, account, prefix=prefix)
         if grant is None:
             ungranted.append(_format_check(check))
             continue
@@ -171,17 +194,22 @@ def build_grants(access: Mapping[str, Any]) -> tuple[list[Grant], list[str]]:
             grant = dataclasses.replace(
                 grants[grant.key],
                 checks=(*grants[grant.key].checks, *grant.checks),
+                scope_note=grants[grant.key].scope_note or grant.scope_note,
             )
         grants[grant.key] = grant
     return list(grants.values()), ungranted
 
 
-def _build_grant(check: Mapping[str, Any], account: str) -> Grant | None:
+def _build_grant(
+    check: Mapping[str, Any], account: str, *, prefix: str = ""
+) -> Grant | None:
     """Builds the command that addresses one denied check.
 
     Args:
         check: One access check result.
         account: AQuA's service account email.
+        prefix: The attached ``atif_files`` prefix, from the `prefix` check;
+            empty for other sources.
 
     Returns:
         The grant, or None for a check this module has no command for.
@@ -218,15 +246,27 @@ def _build_grant(check: Mapping[str, Any], account: str) -> Grant | None:
                 statement,
             ),
         )
-    if name == "payload":
+    if name in _BUCKET_CHECKS:
         parsed = urlparse(target)
         if parsed.scheme != "gs" or not _BUCKET_RE.fullmatch(parsed.netloc):
             return None
         bucket = f"gs://{parsed.netloc}"
+        # IAM on a bucket cannot be narrowed to a prefix without a condition,
+        # which `remove-iam-policy-binding` would then have to match.
+        attached = urlparse(prefix)
+        scope_note = (
+            f"This grants read on every object in {bucket}, not only on "
+            "those under the attached prefix."
+            if name != "payload"
+            and attached.netloc == parsed.netloc
+            and attached.path.strip("/")
+            else ""
+        )
         return Grant(
             checks=(name,),
+            scope_note=scope_note,
             resource=bucket,
-            role=_BUCKET_ROLE,
+            role=BUCKET_ROLE,
             member=member,
             argv=(
                 "gcloud",
@@ -235,7 +275,7 @@ def _build_grant(check: Mapping[str, Any], account: str) -> Grant | None:
                 "add-iam-policy-binding",
                 bucket,
                 f"--member={member}",
-                f"--role={_BUCKET_ROLE}",
+                f"--role={BUCKET_ROLE}",
                 _QUIET,
             ),
         )
@@ -342,7 +382,7 @@ def _build_revocation(record: Mapping[str, Any]) -> Revocation | None:
                 statement,
             ),
         )
-    if role == _BUCKET_ROLE:
+    if role == BUCKET_ROLE:
         bucket = resource.removeprefix("gs://")
         if not resource.startswith("gs://") or not _BUCKET_RE.fullmatch(bucket):
             return None

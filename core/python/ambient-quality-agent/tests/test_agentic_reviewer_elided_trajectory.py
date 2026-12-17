@@ -28,12 +28,13 @@ from ambient_quality_agent.tools.agent_revision import (
     ToolDefinition,
 )
 from ambient_quality_agent.tools.review.agentic_reviewer import (
+    agentdata,
     elided_trajectory,
     prompts,
-    trajectory_json,
+    review_document,
 )
 
-from tests.test_agentic_reviewer_trajectory_json import (
+from tests.test_agentic_reviewer_agentdata_trajectory import (
     LONG_INSTRUCTION,
     REQUEST,
     REQUEST_TEXT,
@@ -60,8 +61,8 @@ def _render_elided(
     Returns:
         Tuple of ``(rendered_text, parsed_elided_session)``.
     """
-    rendered = elided_trajectory.render_elided_trajectory(
-        trajectory_json.build_trajectory_json(case, revisions)
+    rendered = agentdata.render_elided_agent_data(
+        agentdata.build_trajectory_json(case, revisions)
     )
     return rendered, json.loads(rendered)
 
@@ -147,7 +148,7 @@ def test_without_schemas_tools_and_active_tools_are_names_only() -> None:
             ToolDefinition(name="refund"),
         ],
     )
-    trajectory = trajectory_json.build_trajectory_json(case, [revision])
+    trajectory = agentdata.build_trajectory_json(case, [revision])
     _, session = _render_elided(case, [revision])
 
     assert session["agents"][0]["tools"] == ["lookup", "refund"]
@@ -155,7 +156,7 @@ def test_without_schemas_tools_and_active_tools_are_names_only() -> None:
         "lookup",
         "escalate",
     ]
-    assert not trajectory_json.has_recorded_schemas(trajectory)
+    assert not agentdata.has_recorded_schemas(trajectory)
 
 
 def test_with_schemas_tools_show_their_declarations_up_to_the_limit() -> None:
@@ -174,7 +175,7 @@ def test_with_schemas_tools_show_their_declarations_up_to_the_limit() -> None:
         ],
     )
     case = _build_case([_build_event("user", {"text": "hi"})])
-    trajectory = trajectory_json.build_trajectory_json(case, [revision])
+    trajectory = agentdata.build_trajectory_json(case, [revision])
     _, session = _render_elided(case, [revision])
 
     bulk = {"name": "bulk", "description": "d" * 2_100, "parameters": ["ids"]}
@@ -188,7 +189,7 @@ def test_with_schemas_tools_show_their_declarations_up_to_the_limit() -> None:
         {"name": "bulk", "$elided": f"object, {bulk_size} chars"},
         "refund",
     ]
-    assert trajectory_json.has_recorded_schemas(trajectory)
+    assert agentdata.has_recorded_schemas(trajectory)
 
 
 def test_a_schema_in_active_tools_counts_as_recorded() -> None:
@@ -213,11 +214,9 @@ def test_a_schema_in_active_tools_counts_as_recorded() -> None:
             )
         ]
     )
-    trajectory = trajectory_json.build_trajectory_json(
-        case, [_build_revision()]
-    )
+    trajectory = agentdata.build_trajectory_json(case, [_build_revision()])
 
-    assert trajectory_json.has_recorded_schemas(trajectory)
+    assert agentdata.has_recorded_schemas(trajectory)
 
 
 def _extract_elided_part(
@@ -448,10 +447,15 @@ def test_a_changed_instruction_is_a_stub_with_the_shared_prefix() -> None:
 
 def test_the_additional_information_comes_first_and_needs_a_text() -> None:
     with_text = prompts.build_review_prompt(
-        _build_sample_case(), [_build_revision()], goal="Refunds matter."
+        review_document.build_review_document(
+            _build_sample_case(), [_build_revision()]
+        ),
+        goal="Refunds matter.",
     ).initial_message
     without_text = prompts.build_review_prompt(
-        _build_sample_case(), [_build_revision()]
+        review_document.build_review_document(
+            _build_sample_case(), [_build_revision()]
+        )
     ).initial_message
 
     assert with_text.startswith(
@@ -469,7 +473,10 @@ def test_the_additional_information_comes_first_and_needs_a_text() -> None:
 def test_the_additional_text_is_encoded_as_production_encodes_goals() -> None:
     goal = 'Line one\nline "two"\x85 next\u2028 sep\u2029 end \u00fc'
     message = prompts.build_review_prompt(
-        _build_sample_case(), [_build_revision()], goal=goal
+        review_document.build_review_document(
+            _build_sample_case(), [_build_revision()]
+        ),
+        goal=goal,
     ).initial_message
 
     encoded = message.split("\n")[2]
@@ -481,13 +488,217 @@ def test_the_additional_text_is_encoded_as_production_encodes_goals() -> None:
 
 def test_without_a_goal_the_first_message_is_the_session_section() -> None:
     prompt = prompts.build_review_prompt(
-        _build_sample_case(), [_build_revision()]
+        review_document.build_review_document(
+            _build_sample_case(), [_build_revision()]
+        )
     )
 
     assert prompt.initial_message == (
         "## Session\n"
-        + elided_trajectory.render_elided_trajectory(
+        + agentdata.render_elided_agent_data(
             prompt.trajectory_json, count_string_lines=True
         )
         + "\n"
     )
+
+
+def _build_long_link(index: int) -> str:
+    """Build a file link longer than the inline limit.
+
+    Args:
+        index: Distinguishes the links.
+
+    Returns:
+        A ``gs://`` link over `INLINE_OTHER_CHARS` characters.
+    """
+    return f"gs://jobs/aqa-trajectory-files/acme/{index}/" + "x" * 2_500
+
+
+def _build_file_data_part(file_uri: str) -> dict[str, Any]:
+    """Build a ``file_data`` part.
+
+    Args:
+        file_uri: The file link.
+
+    Returns:
+        The serialized part.
+    """
+    return {"file_data": {"file_uri": file_uri, "mime_type": "image/png"}}
+
+
+def _build_file_data_session(
+    top_uri: str, nested_uri: str, *nested_extra: dict[str, Any]
+) -> Any:
+    """Build a session with a top-level file and a file in a tool result.
+
+    Args:
+        top_uri: The link of the user's file.
+        nested_uri: The link of the file in the tool result.
+        *nested_extra: Further ``function_response.parts`` entries.
+
+    Returns:
+        The evaluation case.
+    """
+    return _build_case(
+        [
+            _build_event(
+                "user", {"text": "see"}, _build_file_data_part(top_uri)
+            ),
+            _build_event(
+                WORKER,
+                {
+                    "function_response": {
+                        "name": "render_chart",
+                        "response": {"output": "done"},
+                        "parts": [
+                            *nested_extra,
+                            _build_file_data_part(nested_uri),
+                        ],
+                    }
+                },
+            ),
+        ]
+    )
+
+
+def test_a_long_readable_link_is_kept_in_full_at_top_level_and_nested() -> None:
+    top_link = _build_long_link(0)
+    nested_link = _build_long_link(1)
+    case = _build_file_data_session(
+        top_link, nested_link, {"inline_data": {"data": "A" * 3_000}}
+    )
+
+    message = agentdata.render_elided_agent_data(
+        agentdata.build_trajectory_json(case, [_build_revision()]),
+        readable_links={top_link, nested_link},
+    )
+
+    assert top_link in message
+    assert nested_link in message
+    # Only the inline bytes are stubbed.
+    assert message.count("$elided") == 1
+
+
+def test_a_huge_data_uri_that_is_not_readable_is_stubbed() -> None:
+    data_uri = "data:image/png;base64," + "A" * 50_000
+    case = _build_file_data_session(
+        data_uri, data_uri + "B", _build_file_data_part(data_uri + "C")
+    )
+
+    message = agentdata.render_elided_agent_data(
+        agentdata.build_trajectory_json(case, [_build_revision()])
+    )
+
+    assert "A" * 100 not in message
+    assert len(message) < 5_000
+    # The top-level link and the whole parts list, which holds no readable link.
+    assert message.count("$elided") >= 2
+    assert '"parts": {"$elided": "array, ' in message
+
+
+def test_a_small_unreadable_link_stays_inline() -> None:
+    case = _build_file_data_session("https://example.com/a.png", "gs://x/b.png")
+
+    message = agentdata.render_elided_agent_data(
+        agentdata.build_trajectory_json(case, [_build_revision()])
+    )
+
+    assert "https://example.com/a.png" in message
+    assert "gs://x/b.png" in message
+    assert "$elided" not in message
+
+
+def test_a_parts_list_without_a_file_is_stubbed_as_one_value() -> None:
+    case = _build_case(
+        [
+            _build_event("user", {"text": "plot"}),
+            _build_event(
+                WORKER,
+                {
+                    "function_response": {
+                        "name": "render_chart",
+                        "response": {"output": "done"},
+                        "parts": [
+                            {"inline_data": {"data": "A" * 300}}
+                            for _ in range(12)
+                        ],
+                    }
+                },
+            ),
+        ]
+    )
+
+    message = agentdata.render_elided_agent_data(
+        agentdata.build_trajectory_json(case, [_build_revision()])
+    )
+
+    assert '"parts": {"$elided": "array, 12 items' in message
+
+
+def _build_case_with_file_parts(links: list[str]) -> EvalCase:
+    """Build a session whose tool result has one ``file_data`` part per link.
+
+    Args:
+        links: The ``file_uri`` of each part.
+
+    Returns:
+        The evaluation case.
+    """
+    return _build_case(
+        [
+            _build_event("user", {"text": "plot twelve charts"}),
+            _build_event(
+                WORKER,
+                {
+                    "function_response": {
+                        "name": "render_charts",
+                        "response": {"output": "done"},
+                        "parts": [
+                            {
+                                "file_data": {
+                                    "file_uri": link,
+                                    "mime_type": "image/png",
+                                }
+                            }
+                            for link in links
+                        ],
+                    }
+                },
+            ),
+        ]
+    )
+
+
+# Together over `INLINE_OTHER_CHARS`, so the list is elided unless a link is
+# readable.
+_NESTED_LINKS = [
+    f"gs://jobs/aqa-trajectory-files/acme/2026-11-10/{index:064x}/" + "x" * 150
+    for index in range(12)
+]
+
+
+def test_every_nested_readable_file_of_a_large_result_stays_in_the_message() -> (
+    None
+):
+    case = _build_case_with_file_parts(_NESTED_LINKS)
+
+    message = agentdata.render_elided_agent_data(
+        agentdata.build_trajectory_json(case, [_build_revision()]),
+        readable_links=set(_NESTED_LINKS),
+    )
+
+    assert all(link in message for link in _NESTED_LINKS)
+    assert "$elided" not in message
+
+
+def test_a_large_parts_list_without_readable_links_is_stubbed_as_one_value() -> (
+    None
+):
+    case = _build_case_with_file_parts(_NESTED_LINKS)
+
+    message = agentdata.render_elided_agent_data(
+        agentdata.build_trajectory_json(case, [_build_revision()])
+    )
+
+    assert '"parts": {"$elided": "array, 12 items' in message
+    assert not any(link in message for link in _NESTED_LINKS)

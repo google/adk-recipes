@@ -53,17 +53,21 @@ def build_starter_selector(
     and `selector.find_table_violation`.
 
     Args:
-        source: Telemetry source key (`big_query`, `cloud_ops` or `cloud_logging`).
+        source: Telemetry source key (`big_query`, `cloud_ops`,
+            `cloud_logging` or `atif_files`).
         project_id: Project that owns the telemetry dataset.
         dataset: Telemetry dataset.
         telemetry_table: Configured telemetry table.
 
     Returns:
-        The selector SQL, without leading indentation or a trailing newline.
+        The selector SQL, without leading indentation or a trailing newline;
+        empty for ``atif_files``, which reads files and takes no selector.
 
     Raises:
         KeyError: If `source` is not a telemetry source key.
     """
+    if source == selector.ATIF_FILES_SOURCE:
+        return ""
     table_ref = selector.build_selector_table_ref(
         source,
         project_id=project_id,

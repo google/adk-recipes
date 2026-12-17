@@ -28,16 +28,23 @@ than being ferried out through `Page` for one consumer to pick up.
 
 `NullTrajectoryRecorder` is the default, so a fetcher built outside a sweep --
 the offline quality harness, most tests -- needs no wiring and writes nothing.
+
+An ATIF source passes the stored document as `trajectory` with its
+`AtifProvenance` in place of `case`.
 """
 
 from __future__ import annotations
 
 import datetime as dt
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from ambient_quality_agent.tools.trajectories.bundles import build_bundle
+from ambient_quality_agent.tools.trajectories.bundles import (
+    build_atif_bundle,
+    build_bundle,
+)
 from ambient_quality_agent.tools.trajectories.models import (
+    AtifProvenance,
     IngestStatus,
     InvestigationTrajectory,
 )
@@ -46,6 +53,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from agentplatform._genai.types import EvalCase
+    from ambient_quality_agent.tools.ingestion.models import SamplingRecord
     from ambient_quality_agent.tools.trajectories.bundles import (
         TrajectoryBundle,
     )
@@ -71,8 +79,25 @@ class NullTrajectoryRecorder:
         status: IngestStatus,
         case: EvalCase | None = None,
         agent_revision: str = "",
+        trajectory: dict[str, Any] | None = None,
+        provenance: AtifProvenance | None = None,
+        reason: str | None = None,
+        sampling: SamplingRecord | None = None,
     ) -> None:
-        """No-op handler for adding an attempted trajectory row."""
+        """No-op handler for adding an attempted trajectory row.
+
+        Args:
+            trajectory_id: Identifier of the attempted trajectory.
+            session_id: Source session id, or None when absent.
+            trace_ids: Source trace ids for telemetry trajectories.
+            status: Ingestion outcome (`INGESTED`, `PARTIAL`, `NOT_INGESTED`).
+            case: Built `EvalCase` for telemetry trajectories, if any.
+            agent_revision: Active agent version string for the trajectory.
+            trajectory: Annotated ATIF root document, if any.
+            provenance: Source URI, timestamp, and copied attachments for ATIF.
+            reason: Rejection reason when `status` is `NOT_INGESTED`.
+            sampling: Sampling record from the source, if any.
+        """
 
     def flush(self) -> None:
         """No-op handler for flushing buffered rows."""
@@ -125,18 +150,52 @@ class TrajectoryRecorder(NullTrajectoryRecorder):
         status: IngestStatus,
         case: EvalCase | None = None,
         agent_revision: str = "",
+        trajectory: dict[str, Any] | None = None,
+        provenance: AtifProvenance | None = None,
+        reason: str | None = None,
+        sampling: SamplingRecord | None = None,
     ) -> None:
         """Buffers an attempted trajectory and its trajectory bundle for writing.
 
         Args:
             trajectory_id: Identifier for the conversation trajectory.
-            session_id: Optional parent session ID for single-turn trajectories.
+            session_id: Optional parent session ID for single-turn trajectories,
+                or an ATIF root's `session_id`.
             trace_ids: Sequence of Cloud Trace IDs for the trajectory.
             status: Ingestion status.
             case: Assembled EvalCase, or None if ingestion could not build a case.
-            agent_revision: Deployment revision associated with the case.
+            agent_revision: Deployment revision associated with the trajectory.
+            trajectory: Stored ATIF document, in place of `case`.
+            provenance: Original ATIF trajectory file metadata and copied
+                attachments for the ATIF document.
+            reason: Why the trajectory is not ingested, stored on its row.
+            sampling: How the ingestion query picked the trajectory, or None
+                when the source reported nothing.
         """
         recorded_at = dt.datetime.now(dt.UTC)
+        bundle: TrajectoryBundle | None = None
+        if trajectory is not None:
+            provenance = provenance or AtifProvenance()
+            bundle = build_atif_bundle(
+                trajectory,
+                observed_agent_key=self._observed_agent_key,
+                trajectory_id=trajectory_id,
+                created_at=recorded_at,
+                partial=status is IngestStatus.PARTIAL,
+                agent_revision=agent_revision,
+                source_uri=provenance.source_uri,
+                source_updated_at=provenance.source_updated_at,
+                attachments=provenance.attachments,
+            )
+        elif case is not None:
+            bundle = build_bundle(
+                case,
+                observed_agent_key=self._observed_agent_key,
+                trajectory_id=trajectory_id,
+                created_at=recorded_at,
+                partial=status is IngestStatus.PARTIAL,
+                agent_revision=agent_revision,
+            )
         self._pending.append(
             InvestigationTrajectory(
                 investigation_id=self._investigation_id,
@@ -147,20 +206,16 @@ class TrajectoryRecorder(NullTrajectoryRecorder):
                 source_session_id=session_id,
                 source_trace_ids=list(trace_ids),
                 ingest_status=status,
+                sampling_weight=sampling.weight if sampling else None,
+                inclusion_probability=(
+                    sampling.inclusion_probability if sampling else None
+                ),
+                sampling_signals=sampling.signals if sampling else None,
+                ingest_reason=reason,
             )
         )
-        if case is None:
-            return
-        self._pending_bundles.append(
-            build_bundle(
-                case,
-                observed_agent_key=self._observed_agent_key,
-                trajectory_id=trajectory_id,
-                created_at=recorded_at,
-                partial=status is IngestStatus.PARTIAL,
-                agent_revision=agent_revision,
-            )
-        )
+        if bundle is not None:
+            self._pending_bundles.append(bundle)
 
     def flush(self) -> None:
         """Flushes buffered investigation trajectories and trajectory bundles.

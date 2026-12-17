@@ -69,7 +69,10 @@ reached an analysis, so it cannot be in an insight, and reporting it as
 ``no_insight`` would file a broken sample under "evaluated and clean"."""
 
 
-PAYLOAD_PREFERENCE = "(status = 'ingested') DESC, created_at ASC"
+PAYLOAD_PREFERENCE = (
+    "source_updated_at DESC NULLS LAST, "
+    "(status = 'ingested') DESC, created_at ASC"
+)
 """How a reader picks between the stored copies of one trajectory.
 
 `BigQueryTrajectoryStore.record_trajectory_bundles` appends and compares
@@ -78,7 +81,13 @@ distinguished by ``created_at`` -- which a manifest shares with its own steps,
 so choosing a copy also chooses which steps belong to it.
 
 As the ``ORDER BY`` of a ``QUALIFY ROW_NUMBER() OVER (...) = 1`` it says
-**prefer a whole copy, then the earliest**:
+**prefer the latest version of the file, then a whole copy, then the
+earliest**.
+
+An ATIF file can gain steps after a sweep stored it, so the copy read from the
+file with the latest ``source_updated_at`` wins, whatever its status. Copies
+from every other source have a null ``source_updated_at``, so for them the
+order is the rest of the rule:
 
 * a `partial` copy from Monday and a whole one from Friday -> Friday's, so a
   later sweep repairs what an earlier one could not assemble;
@@ -148,7 +157,12 @@ class BigQueryTrajectoryReader:
 SELECT
   DATE(t.created_at) AS day,
   {_OUTCOME_SQL} AS outcome,
-  COUNT(*) AS trajectories
+  COUNT(*) AS trajectories,
+  IF(
+    COUNTIF(t.inclusion_probability IS NULL) > 0,
+    NULL,
+    SUM(1 / t.inclusion_probability)
+  ) AS estimated_trajectories
 FROM {self._build_investigation_trajectories_join()}
 WHERE {where}
 GROUP BY day, outcome
@@ -159,6 +173,7 @@ ORDER BY day, outcome
                 day=row["day"],
                 outcome=TrajectoryProcessingState(row["outcome"]),
                 trajectories=int(row["trajectories"] or 0),
+                estimated_trajectories=row.get("estimated_trajectories"),
             )
             for row in self._run(sql, params)
         ]
@@ -211,6 +226,8 @@ ORDER BY day, outcome
 SELECT
   t.run_id, t.agent_name, t.trajectory_id, t.created_at, t.source,
   t.source_session_id, t.source_trace_ids, t.ingest_status,
+  t.sampling_weight, t.inclusion_probability, t.sampling_signals,
+  t.ingest_reason,
   {_OUTCOME_SQL} AS outcome
 FROM {self._build_investigation_trajectories_join()}
 WHERE {where}
@@ -235,7 +252,9 @@ LIMIT @limit OFFSET @offset
         wanted = set(keys)
         sql = f"""
 SELECT t.run_id, t.agent_name, t.trajectory_id, t.created_at, t.source,
-       t.source_session_id, t.source_trace_ids, t.ingest_status
+       t.source_session_id, t.source_trace_ids, t.ingest_status,
+       t.sampling_weight, t.inclusion_probability, t.sampling_signals,
+       t.ingest_reason
 FROM `{self._build_table_ref(_INVESTIGATION_TRAJECTORIES_TABLE)}` AS t
 WHERE t.agent_name = @agent_name
   AND t.run_id IN UNNEST(@investigation_ids)
@@ -280,7 +299,8 @@ WHERE t.agent_name = @agent_name
         sql = f"""
 WITH chosen AS (
   SELECT agent_name, trajectory_id, created_at, status, turn_count, agents,
-         agent_revision
+         agent_revision, trajectory_format, header, source_uri,
+         source_updated_at, attachments
   FROM `{self._build_table_ref(_MANIFESTS_TABLE)}`
   WHERE agent_name = @agent_name
     AND trajectory_id IN UNNEST(@trajectory_ids)
@@ -290,21 +310,25 @@ WITH chosen AS (
   ) = 1
 ),
 picked_turns AS (
-  SELECT agent_name, trajectory_id, created_at, turn_index, turn
+  SELECT agent_name, trajectory_id, created_at, subagent_path,
+         TO_JSON_STRING(subagent_path) AS subagent_key, turn_index, turn
   FROM `{self._build_table_ref(_STEPS_TABLE)}`
   WHERE agent_name = @agent_name
     AND trajectory_id IN UNNEST(@trajectory_ids)
   QUALIFY ROW_NUMBER() OVER (
-    PARTITION BY agent_name, trajectory_id, created_at, turn_index
+    PARTITION BY agent_name, trajectory_id, created_at, turn_index,
+                 TO_JSON_STRING(subagent_path)
     ORDER BY turn_index
   ) = 1
 )
 SELECT c.agent_name, c.trajectory_id, c.created_at, c.status, c.turn_count,
-       c.agents, c.agent_revision, t.turn_index, t.turn
+       c.agents, c.agent_revision, c.trajectory_format, c.header, c.source_uri,
+       c.source_updated_at, c.attachments,
+       t.subagent_path, t.turn_index, t.turn
 FROM chosen AS c
 LEFT JOIN picked_turns AS t
   USING (agent_name, trajectory_id, created_at)
-ORDER BY c.trajectory_id, t.turn_index
+ORDER BY c.trajectory_id, t.subagent_key, t.turn_index
 """  # noqa: S608 - trusted identifiers and fixed SQL; values are parameterized
         params = [
             bigquery.ScalarQueryParameter(
@@ -327,7 +351,8 @@ ORDER BY c.trajectory_id, t.turn_index
                 steps[trajectory_id].append(_row_to_step(row))
         return {
             trajectory_id: TrajectoryBundle(
-                manifest=manifest, steps=tuple(steps[trajectory_id])
+                manifest=manifest,
+                steps=tuple(steps[trajectory_id]),
             )
             for trajectory_id, manifest in manifests.items()
         }
@@ -447,6 +472,10 @@ def _row_to_investigation_trajectory(row: Any) -> InvestigationTrajectory:
         # guard is for a row a caller built by hand.
         source_trace_ids=list(row["source_trace_ids"] or []),
         ingest_status=IngestStatus(row["ingest_status"]),
+        sampling_weight=row.get("sampling_weight"),
+        inclusion_probability=row.get("inclusion_probability"),
+        sampling_signals=row.get("sampling_signals"),
+        ingest_reason=row.get("ingest_reason"),
     )
 
 
@@ -483,6 +512,11 @@ def _row_to_manifest(row: Any) -> TrajectoryManifest:
         agents=row["agents"],
         # Absent on an unversioned source that reports no named revision.
         agent_revision=row.get("agent_revision"),
+        trajectory_format=row.get("trajectory_format"),
+        header=row.get("header"),
+        source_uri=row.get("source_uri"),
+        source_updated_at=row.get("source_updated_at"),
+        attachments=row.get("attachments"),
     )
 
 
@@ -498,6 +532,7 @@ def _row_to_step(row: Any) -> TrajectoryStep:
     return TrajectoryStep(
         observed_agent_key=row["agent_name"],
         trajectory_id=row["trajectory_id"],
+        subagent_path=row.get("subagent_path"),
         step_index=row["turn_index"],
         created_at=row["created_at"],
         step=row["turn"],

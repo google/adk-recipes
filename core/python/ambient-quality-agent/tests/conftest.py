@@ -266,7 +266,8 @@ class ScriptedReviewer:
         """Review one session with the scripted reply.
 
         Args:
-            eval_case: Evaluation case to review.
+            eval_case: Evaluation case to review, or an
+                `agentic_reviewer.AtifTrajectory`.
             revisions: Agent definitions active during the session.
             session_review_focus: Optional review scope.
             goal: The developer's goal; empty for none.
@@ -278,8 +279,7 @@ class ScriptedReviewer:
             UnparsableReplyError: If the reply holds no findings JSON.
         """
         prompt = agentic_reviewer.build_review_prompt(
-            eval_case,
-            revisions,
+            agentic_reviewer.build_review_document(eval_case, revisions),
             session_review_focus=session_review_focus,
             goal=goal,
         )
@@ -288,7 +288,7 @@ class ScriptedReviewer:
         )
         parsed = final_answer.parse_final_text(
             text,
-            str(getattr(eval_case, "eval_case_id", "") or ""),
+            agentic_reviewer.resolve_trajectory_id(eval_case),
             {revision.agent_id for revision in revisions},
         )
         if parsed is None:
@@ -395,6 +395,7 @@ class FakeTrajectoryRecorder:
         status: Any,
         case: Any = None,
         agent_revision: str = "",
+        sampling: Any = None,
     ) -> None:
         self._pending.append(
             SimpleNamespace(
@@ -404,6 +405,7 @@ class FakeTrajectoryRecorder:
                 ingest_status=status,
                 case=case,
                 agent_revision=agent_revision,
+                sampling=sampling,
             )
         )
 
@@ -1048,6 +1050,15 @@ class FakeGcsClient:
     lets `tools.gcs.claim_once` be exercised for real (including its 412 path)
     without network. Patch `gcs.client` to return an instance, or pass one
     through a `client_factory`.
+
+    For readers that need object metadata (such as the ATIF file source),
+    `updated` and `listed_sizes` override a blob's timestamp and reported size,
+    and `content_encodings` marks gzip-encoded keys so downloads without
+    `raw_download` decompress them like GCS. Fault injection and inspection
+    hooks: `errors` fails both `get_blob` and downloads for a key,
+    `download_errors` fails downloads only, `list_error` fails listing,
+    `listings` counts list calls, and `download_requests` records each
+    download's range and `raw_download` flag.
     """
 
     def __init__(
@@ -1059,6 +1070,23 @@ class FakeGcsClient:
         self.deletes: list[tuple[str, str]] = []
         self.downloads: list[tuple[str, str]] = []
         self.content_types: dict[tuple[str, str], str | None] = {}
+        self.updated: dict[tuple[str, str], Any] = {}
+        self.listed_sizes: dict[tuple[str, str], int] = {}
+        self.errors: dict[tuple[str, str], Exception] = {}
+        self.download_errors: dict[tuple[str, str], Exception] = {}
+        self.listings = 0
+        self.list_error: Exception | None = None
+        self.content_encodings: dict[tuple[str, str], str] = {}
+        self.download_requests: list[tuple[str, dict[str, Any]]] = []
+        self.generations: dict[tuple[str, str], int] = dict.fromkeys(
+            self.contents, 1
+        )
+        self.open_requests: list[tuple[str, dict[str, Any]]] = []
+        self.rewrites: list[
+            tuple[tuple[str, str], tuple[str, str], dict[str, Any]]
+        ] = []
+        self.rewrite_steps: dict[tuple[str, str], int] = {}
+        self.rewrite_errors: dict[tuple[str, str], Exception] = {}
 
     def bucket(self, name: str) -> _FakeGcsBucket:
         return _FakeGcsBucket(self, name)
@@ -1076,7 +1104,13 @@ class FakeGcsClient:
 
         Returns:
             An iterable of the blobs, whose `prefixes` is set once iterated.
+
+        Raises:
+            Exception: `list_error`, when set.
         """
+        self.listings += 1
+        if self.list_error is not None:
+            raise self.list_error
         blobs: list[_FakeGcsBlob] = []
         prefixes: set[str] = set()
         for key in sorted(self.contents):
@@ -1111,6 +1145,25 @@ class _FakeGcsBucket:
     def blob(self, name: str) -> _FakeGcsBlob:
         return _FakeGcsBlob(self._client, (self._name, name))
 
+    def get_blob(self, name: str) -> _FakeGcsBlob | None:
+        """Read an object's metadata, returning None when absent like GCS.
+
+        Args:
+            name: Object name within the bucket.
+
+        Returns:
+            The blob, or None.
+
+        Raises:
+            Exception: The error set in `errors` for the key.
+        """
+        key = (self._name, name)
+        if key in self._client.errors:
+            raise self._client.errors[key]
+        if key not in self._client.contents:
+            return None
+        return _FakeGcsBlob(self._client, key)
+
 
 class _FakeGcsBlob:
     def __init__(self, client: FakeGcsClient, key: tuple[str, str]) -> None:
@@ -1120,6 +1173,146 @@ class _FakeGcsBlob:
     @property
     def name(self) -> str:
         return self._key[1]
+
+    @property
+    def size(self) -> int:
+        return self._client.listed_sizes.get(
+            self._key, len(self._client.contents.get(self._key, b""))
+        )
+
+    @property
+    def updated(self) -> Any:
+        return self._client.updated.get(self._key)
+
+    @property
+    def generation(self) -> int | None:
+        return self._client.generations.get(self._key)
+
+    def exists(self) -> bool:
+        """Checks whether this object exists in the fake bucket.
+
+        Returns:
+            True when the key is present in `self._client.contents`.
+        """
+        return self._key in self._client.contents
+
+    def open(
+        self,
+        mode: str = "rb",
+        chunk_size: int | None = None,
+        raw_download: bool = False,
+        if_generation_match: int | None = None,
+    ) -> Any:
+        """Opens the blob for streaming binary reads.
+
+        Args:
+            mode: File mode; only `'rb'` is supported.
+            chunk_size: Requested read chunk size, recorded for assertions.
+            raw_download: Whether to skip gzip decompression.
+            if_generation_match: Expected source generation, if pinned.
+
+        Returns:
+            In-memory binary stream over the object's bytes.
+
+        Raises:
+            ValueError: If `mode` is not `'rb'`.
+            NotFound: If the object does not exist.
+            PreconditionFailed: If `if_generation_match` does not match.
+        """
+        import gzip
+        import io
+
+        from google.api_core import exceptions as api_exceptions
+
+        if mode != "rb":
+            raise ValueError(f"unsupported mode: {mode!r}")
+        self._client.open_requests.append(
+            (
+                self._key[1],
+                {
+                    "chunk_size": chunk_size,
+                    "raw": raw_download,
+                    "if_generation_match": if_generation_match,
+                },
+            )
+        )
+        for errors in (self._client.errors, self._client.download_errors):
+            if self._key in errors:
+                raise errors[self._key]
+        if self._key not in self._client.contents:
+            raise api_exceptions.NotFound("object missing")
+        if (
+            if_generation_match is not None
+            and self.generation != if_generation_match
+        ):
+            raise api_exceptions.PreconditionFailed("generation mismatch")
+        data = self._client.contents[self._key]
+        if (
+            not raw_download
+            and self._client.content_encodings.get(self._key) == "gzip"
+        ):
+            data = gzip.decompress(data)
+        return io.BytesIO(data)
+
+    def rewrite(
+        self,
+        source: _FakeGcsBlob,
+        token: str | None = None,
+        if_generation_match: int | None = None,
+        if_source_generation_match: int | None = None,
+    ) -> tuple[str | None, int, int]:
+        """Simulates GCS server-side rewrite from `source` to this blob.
+
+        Args:
+            source: Source `_FakeGcsBlob` to copy from.
+            token: Continuation token for multi-step rewrites, or None on step 1.
+            if_generation_match: Destination generation precondition (0 = absent).
+            if_source_generation_match: Source generation precondition.
+
+        Returns:
+            Tuple of `(next_token, bytes_rewritten, total_bytes)`.
+
+        Raises:
+            NotFound: If `source` does not exist.
+            PreconditionFailed: If a generation precondition fails.
+        """
+        from google.api_core import exceptions as api_exceptions
+
+        self._client.rewrites.append(
+            (
+                source._key,
+                self._key,
+                {
+                    "token": token,
+                    "if_generation_match": if_generation_match,
+                    "if_source_generation_match": if_source_generation_match,
+                },
+            )
+        )
+        if self._key in self._client.rewrite_errors:
+            raise self._client.rewrite_errors[self._key]
+        if source._key not in self._client.contents:
+            raise api_exceptions.NotFound("source object missing")
+        if (
+            if_source_generation_match is not None
+            and source.generation != if_source_generation_match
+        ):
+            raise api_exceptions.PreconditionFailed(
+                "source generation mismatch"
+            )
+        if if_generation_match == 0 and self._key in self._client.objects:
+            raise api_exceptions.PreconditionFailed("object exists")
+        data = self._client.contents[source._key]
+        total_steps = max(1, self._client.rewrite_steps.get(source._key, 1))
+        step = 1 if token is None else int(token) + 1
+        if step < total_steps:
+            return str(step), len(data) // total_steps * step, len(data)
+        self._client.objects.add(self._key)
+        self._client.contents[self._key] = data
+        self._client.generations[self._key] = (
+            self._client.generations.get(self._key, 0) + 1
+        )
+        return None, len(data), len(data)
 
     def upload_from_string(
         self,
@@ -1137,25 +1330,59 @@ class _FakeGcsBlob:
         self._client.contents[self._key] = (
             data.encode("utf-8") if isinstance(data, str) else data
         )
+        self._client.generations[self._key] = (
+            self._client.generations.get(self._key, 0) + 1
+        )
 
     def download_as_text(self) -> str:
         return self.download_as_bytes().decode("utf-8")
 
-    def download_as_bytes(self) -> bytes:
+    def download_as_bytes(
+        self,
+        start: int | None = None,
+        end: int | None = None,
+        raw_download: bool = False,
+    ) -> bytes:
         """Read, raising `NotFound` on an absent object (like GCS).
 
+        Args:
+            start: First byte of the range.
+            end: Last byte of the range, inclusive.
+            raw_download: Whether to skip decompressing a gzip-encoded object.
+
         Returns:
-            The stored blob contents as bytes.
+            The stored blob contents as bytes, or the requested range.
 
         Raises:
             NotFound: If the object does not exist.
         """
+        import gzip
+
         from google.api_core import exceptions as api_exceptions
 
         self._client.downloads.append(self._key)
+        self._client.download_requests.append(
+            (self._key[1], {"start": start, "end": end, "raw": raw_download})
+        )
+        for errors in (self._client.errors, self._client.download_errors):
+            if self._key in errors:
+                raise errors[self._key]
         if self._key not in self._client.contents:
             raise api_exceptions.NotFound("object missing")
-        return self._client.contents[self._key]
+        data = self._client.contents[self._key]
+        if (
+            not raw_download
+            and self._client.content_encodings.get(self._key) == "gzip"
+        ):
+            data = gzip.decompress(data)
+        first = start or 0
+        if (start is not None or end is not None) and (
+            not data or first >= len(data)
+        ):
+            raise api_exceptions.RequestRangeNotSatisfiable(
+                "range not satisfiable"
+            )
+        return data[first : None if end is None else end + 1]
 
     def delete(self) -> None:
         """Delete the marker, raising `NotFound` on an absent object (like GCS).

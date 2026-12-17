@@ -156,6 +156,9 @@ def _tee_reviewer_prompts(directory: pathlib.Path) -> Callable[[], int]:
 
     def create_recording_reviewer(ctx):
         reviewer = original(ctx)
+        # Resolve the store the same way the reviewer does, so the recorded
+        # prompt carries the tool note of the real review.
+        file_store = _common._resolve_reviewer_file_store(ctx)
 
         def review(eval_case, revisions, *, session_review_focus, goal):
             nonlocal captured
@@ -163,8 +166,9 @@ def _tee_reviewer_prompts(directory: pathlib.Path) -> Callable[[], int]:
                 index = captured
                 captured += 1
             prompt = agentic_reviewer.build_review_prompt(
-                eval_case,
-                revisions,
+                agentic_reviewer.build_review_document(
+                    eval_case, revisions, trajectory_file_store=file_store
+                ),
                 session_review_focus=session_review_focus,
                 goal=goal,
             )

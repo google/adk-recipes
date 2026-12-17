@@ -915,3 +915,54 @@ def test_the_too_large_comment_names_the_limit_it_actually_hit():
         "no branch of the message can state the line limit, so a line-limit "
         "skip is reported with a file count that is not why it was skipped"
     )
+
+
+@pytest.mark.parametrize("path", AGENT_WORKFLOWS, ids=lambda p: p.name)
+def test_agent_workflows_use_public_model_ids_only(path):
+    """Public workflows must use public Gemini model IDs, never internal
+    serving slugs."""
+    doc = _load(path)
+    triggers = doc.get("on") or doc.get(True) or {}
+    inputs = triggers["workflow_call"]["inputs"]
+    assert "model" in inputs and "fallback_model" in inputs, (
+        f"{path.name}: expected model and fallback_model workflow_call inputs"
+    )
+    for key in ("model", "fallback_model"):
+        val = str(inputs[key].get("default") or "")
+        assert re.fullmatch(r"gemini-[0-9]+(?:\.[0-9]+)?-[a-z0-9-]+", val), (
+            f"{path.name}: inputs.{key}.default={val!r} is not a public "
+            "gemini-* model ID"
+        )
+        assert not val.endswith("-tf"), (
+            f"{path.name}: inputs.{key}.default={val!r} looks like an "
+            "internal serving slug"
+        )
+
+
+@pytest.mark.parametrize(
+    ("path", "job"),
+    [
+        (PR_REVIEW, "review"),
+        (ISSUE_RESPONSE, "respond"),
+        (ISSUE_TRIAGE, "triage"),
+        (PROPOSAL_TRIAGE, "triage"),
+    ],
+    ids=lambda item: getattr(item, "name", str(item)),
+)
+def test_credential_scan_runs_before_any_envelope_output(path, job):
+    """Even the `{status, error}` envelope must not be printed before
+    `agy_result.json` has been scanned against `NEEDLES`."""
+    script = _code(
+        next(
+            s["run"]
+            for s in _steps(path, job)
+            if isinstance(s.get("run"), str) and "grep -qFf" in s["run"]
+        )
+    )
+    assert "trap 'rm -f \"${NEEDLES}\"' EXIT" in script, (
+        f"{path.name}: NEEDLES must be cleaned up on EXIT so failure paths "
+        "do not leave credentials on disk"
+    )
+    assert script.index("grep -qFf") < script.index("jq -r '{status, error}"), (
+        f"{path.name}: envelope printed before credential scan"
+    )

@@ -37,6 +37,7 @@ AQA_OWNED_FIELDS = frozenset(
         "insights_model",
         "verification_model",
         "review_model",
+        "attachment_model",
         "review_prune_watermark_tokens",
         "insights_match_model",
         "selector_ai_model",

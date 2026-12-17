@@ -2464,6 +2464,30 @@ def test_attach_leaves_another_telemetry_source_to_its_flags(
     assert calls == [], "no reason to ask `infra show`"
 
 
+@pytest.mark.parametrize(
+    "given",
+    [
+        ["--atif-uri", "gs://acme-runs/billing"],
+        ["--atif-glob", "*/trajectory.atif.json"],
+        ["--telemetry-source=atif_files"],
+    ],
+)
+def test_attach_gives_no_table_hints_for_atif_files(
+    tmp_path, monkeypatch, given
+):
+    """ATIF files are read under --atif-uri / --atif-glob; the sink is not."""
+    calls = _serve_infra_outputs(
+        monkeypatch, {"telemetry_dataset_id": "agent_telemetry"}
+    )
+
+    argv, _ = _fill(given, tmp_path)
+
+    assert not any(
+        field.startswith("telemetry_") for field in _extract_hints(argv)
+    )
+    assert calls == []
+
+
 def test_attach_says_what_provisions_a_missing_dataset(tmp_path, monkeypatch):
     """Without an engine, nothing else would say why telemetry is not filled."""
     _serve_infra_outputs(monkeypatch, {})
@@ -2543,7 +2567,7 @@ def test_discovered_options_go_before_a_double_dash():
 
 
 def _capture_cli(monkeypatch) -> list[list[str]]:
-    """Replaces running AQuA's CLI with recording the argv it would get.
+    """Replace running AQuA's CLI with recording the argv it would get.
 
     Args:
         monkeypatch: Pytest monkeypatch fixture.
@@ -2552,10 +2576,21 @@ def _capture_cli(monkeypatch) -> list[list[str]]:
         A list of the argv vectors handed to the CLI.
     """
     handed: list[list[str]] = []
-    monkeypatch.setattr(
-        acli_aqua.runpy, "run_path", lambda *a, **k: handed.append(sys.argv[1:])
-    )
-    monkeypatch.setattr(sys, "argv", list(sys.argv))
+
+    def record_cli(entrypoint: Path, argv: list[str]) -> int:
+        """Append ``argv`` without running the CLI.
+
+        Args:
+            entrypoint: Path to AQuA's CLI script.
+            argv: Arguments passed to the CLI.
+
+        Returns:
+            Success exit code (`0`).
+        """
+        handed.append(list(argv))
+        return 0
+
+    monkeypatch.setattr(acli_aqua, "run_cli", record_cli)
     return handed
 
 
@@ -2625,7 +2660,7 @@ _AQUA_ELSEWHERE = "projects/p/locations/us-central1/reasoningEngines/77"
 
 
 def _exit_cli(monkeypatch, code: int) -> list[str | None]:
-    """Replaces running AQuA's CLI with exiting the way Click does.
+    """Replace running AQuA's CLI with returning ``code``.
 
     Args:
         monkeypatch: Pytest monkeypatch fixture.
@@ -2636,12 +2671,20 @@ def _exit_cli(monkeypatch, code: int) -> list[str | None]:
     """
     targets: list[str | None] = []
 
-    def run_path(*args: Any, **kwargs: Any) -> None:
-        targets.append(os.environ.get("AGENT_ENGINE_RESOURCE_ID"))
-        raise SystemExit(code)
+    def record_exit_code(entrypoint: Path, argv: list[str]) -> int:
+        """Record the active target environment variable and return ``code``.
 
-    monkeypatch.setattr(acli_aqua.runpy, "run_path", run_path)
-    monkeypatch.setattr(sys, "argv", list(sys.argv))
+        Args:
+            entrypoint: Path to AQuA's CLI script.
+            argv: Arguments passed to the CLI.
+
+        Returns:
+            Configured exit code.
+        """
+        targets.append(os.environ.get("AGENT_ENGINE_RESOURCE_ID"))
+        return code
+
+    monkeypatch.setattr(acli_aqua, "run_cli", record_exit_code)
     return targets
 
 
@@ -2663,9 +2706,7 @@ def _attach_from_the_observed_project(monkeypatch, tmp_path, *argv: str) -> int:
         "load_project_info",
         lambda: dict(_ATTACH_INFO, project_root=str(tmp_path)),
     )
-    with pytest.raises(SystemExit) as exit_:
-        acli_aqua.main(["attach", *argv])
-    return int(exit_.value.code or 0)
+    return acli_aqua.main(["attach", *argv])
 
 
 def test_attach_records_the_aqua_it_reached_for_later_commands(
@@ -2690,8 +2731,7 @@ def test_attach_records_the_aqua_it_reached_for_later_commands(
         capsys.readouterr().err
     )
 
-    with pytest.raises(SystemExit):
-        acli_aqua.main(["list-agents"])
+    assert acli_aqua.main(["list-agents"]) == 0
     assert targets[-1] == _AQUA_ELSEWHERE
     assert acli_aqua.read_recorded_engine_id() == _AQUA_ELSEWHERE
 
@@ -2836,3 +2876,148 @@ def test_info_reports_the_agent_key_recorded_for_the_aqua_it_reaches(
     assert report.get("attached_agent_key") == (
         "acme-prod__bot" if reported else None
     )
+
+
+def test_aqua_help_lists_both_cli_and_wrapper_subcommands(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(acli_aqua, "resolve_extension_root", lambda: REPO_ROOT)
+
+    assert acli_aqua.main(["--help"]) == 0
+
+    out = capsys.readouterr().out
+    assert "Usage: agents-cli aqua [OPTIONS] COMMAND [ARGS]..." in out
+    for subcommand in ("attach", "info", "list-insights", "ui-proxy"):
+        assert f"\n  {subcommand} " in out
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected_token"),
+    [
+        (["attach", "--help"], "--dry-run"),
+        (["metrics", "publish", "--help"], "--dry-run"),
+        (["info", "--help"], "--ui-url"),
+        (["ui-proxy", "--help"], "gcloud run services proxy"),
+    ],
+)
+def test_subcommand_help_renders_agents_cli_aqua_usage_and_flags(
+    tmp_path, monkeypatch, capsys, argv, expected_token
+):
+    monkeypatch.delenv("AGENT_ENGINE_RESOURCE_ID", raising=False)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(acli_aqua, "resolve_extension_root", lambda: REPO_ROOT)
+
+    assert acli_aqua.main(argv) == 0
+
+    out = capsys.readouterr().out
+    subcommand = " ".join(argv[:-1])
+    assert f"Usage: agents-cli aqua {subcommand} " in out
+    assert expected_token in out
+
+
+@pytest.mark.parametrize("subcommand", ["info", "ui-proxy"])
+def test_wrapper_subcommand_help_works_when_cli_sources_are_absent(
+    tmp_path, monkeypatch, capsys, subcommand
+):
+    monkeypatch.delenv("AGENT_ENGINE_RESOURCE_ID", raising=False)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        acli_aqua,
+        "resolve_extension_root",
+        lambda: tmp_path / "no-such-extension",
+    )
+
+    assert acli_aqua.main([subcommand, "--help"]) == 0
+
+    assert f"Usage: agents-cli aqua {subcommand} " in capsys.readouterr().out
+
+
+def test_importing_override_wrappers_needs_no_click():
+    """`acli_deploy.py` imports `acli_aqua` under `uv run --no-project`."""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys; sys.modules['click'] = None; "
+                f"sys.path[:0] = [{str(REPO_ROOT / 'extension')!r}, {str(REPO_ROOT / 'src')!r}]; "
+                "import acli_aqua, acli_deploy, acli_infra"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_wrapper_commands_do_not_collide_with_cli_commands():
+    from ambient_quality_cli import aqua_cli
+
+    assert {"info", "ui-proxy"}.isdisjoint(aqua_cli.cli.commands)
+
+
+def test_info_via_group_does_not_report_recorded_engine_as_env_override(
+    tmp_path, monkeypatch, capsys
+):
+    _record_deployment(tmp_path)
+    monkeypatch.delenv("AGENT_ENGINE_RESOURCE_ID", raising=False)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(acli_aqua, "resolve_extension_root", lambda: REPO_ROOT)
+
+    assert acli_aqua.main(["--", "info"]) == 0
+
+    assert "AGENT_ENGINE_RESOURCE_ID is set" not in capsys.readouterr().err
+
+
+def test_ui_proxy_exits_130_when_stopped_by_sigint(
+    tmp_path, monkeypatch, capsys
+):
+    _record_deployment(
+        tmp_path, engine="projects/p/locations/us-east1/reasoningEngines/9"
+    )
+    _provision_ui(tmp_path)
+    monkeypatch.delenv("AGENT_ENGINE_RESOURCE_ID", raising=False)
+    monkeypatch.chdir(tmp_path)
+    _capture_proxy(monkeypatch, returncode=-2)
+
+    assert acli_aqua.main(["ui-proxy"]) == 130
+    assert "cloud-run-proxy" not in capsys.readouterr().err
+
+    def raise_keyboard_interrupt(argv, **kwargs):
+        """Simulate Ctrl-C interrupting the proxy subprocess.
+
+        Args:
+            argv: Command arguments.
+            **kwargs: Subprocess keyword arguments.
+
+        Raises:
+            KeyboardInterrupt: Always raised.
+        """
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(acli_aqua, "run", raise_keyboard_interrupt)
+    assert acli_aqua.main(["ui-proxy"]) == 130
+    captured = capsys.readouterr()
+    assert "Aborted!" not in captured.err
+    assert "cloud-run-proxy" not in captured.err
+
+
+def test_run_click_command_prints_non_integer_system_exit(capsys):
+    import click
+
+    @click.command()
+    def fail_with_message_cmd() -> None:
+        """Raise a string `SystemExit` to verify stderr forwarding.
+
+        Raises:
+            SystemExit: Always raised with a message string.
+        """
+        raise SystemExit("fatal detail")
+
+    assert (
+        acli_aqua.run_click_command(fail_with_message_cmd, [], prog_name="prog")
+        == 1
+    )
+    assert "fatal detail" in capsys.readouterr().err

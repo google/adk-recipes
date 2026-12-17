@@ -484,6 +484,14 @@ WHERE status = @status AND due_at < @deadline
         ad-hoc or custom sweeps use custom windows that would misalign the ambient
         telemetry watermark.
 
+        An ambient investigation samples up to its evaluation budget from the
+        window (`trajectories_scanned`), and one that hits the memory limit
+        after evaluating at least one trajectory still ends ``done`` with a
+        smaller sample (`trajectories_unread` > 0); both advance the watermark
+        so subsequent sweeps do not re-evaluate the same window. An
+        investigation that hits the memory limit before evaluating any
+        trajectory ends ``failed`` and leaves the watermark in place.
+
         Args:
             observed_agent_key: The agent's key, which investigations record in
                 `observed_agent_key`.
@@ -491,9 +499,6 @@ WHERE status = @status AND due_at < @deadline
         Returns:
             ISO 8601 timestamp of the latest completed window end, or None if no
             completed ambient investigation exists.
-
-        TODO: an investigation stopped by its evaluation budget still ends ``done``, so the
-        point advances past unevaluated telemetry.
         """
         params = [
             bigquery.ScalarQueryParameter(

@@ -27,6 +27,7 @@ from typing import Any
 import pytest
 from ambient_quality_agent.tools.review import agentic_reviewer
 from ambient_quality_agent.tools.review.agentic_reviewer import (
+    agentdata,
     prompts,
     toolsets,
 )
@@ -43,7 +44,7 @@ from tests.test_agentic_reviewer import (
     _build_case,
     _build_revisions,
 )
-from tests.test_agentic_reviewer_trajectory_json import (
+from tests.test_agentic_reviewer_agentdata_trajectory import (
     LONG_INSTRUCTION,
     _build_revision,
     _build_sample_case,
@@ -74,8 +75,9 @@ def _build_sample_prompt() -> agentic_reviewer.ReviewPrompt:
         developer goal and a review focus.
     """
     return agentic_reviewer.build_review_prompt(
-        _build_sample_case(),
-        [_build_revision(LONG_INSTRUCTION)],
+        agentic_reviewer.build_review_document(
+            _build_sample_case(), [_build_revision(LONG_INSTRUCTION)]
+        ),
         session_review_focus="refunds",
         goal=_GOAL,
     )
@@ -110,7 +112,7 @@ def test_the_jq_toolset_declares_only_the_query_tool(
     monkeypatch.setattr(prompts, "REVIEW_TOOLSET", toolsets.JQ)
     client = FakeClient([_answer([FINDING])])
 
-    agentic_reviewer.review_session(
+    agentic_reviewer.review_trajectory(
         _build_case(), _build_revisions(), client=client
     )
 
@@ -130,7 +132,7 @@ def test_the_grep_read_toolset_declares_grep_and_read(
     ]
     client = FakeClient([_answer([FINDING])])
 
-    outcome = agentic_reviewer.review_session(
+    outcome = agentic_reviewer.review_trajectory(
         _build_case(), _build_revisions(), client=client
     )
 
@@ -225,14 +227,18 @@ def test_an_unknown_toolset_is_an_error(
     with pytest.raises(ValueError, match="unknown review toolset 'sed'"):
         _build_sample_prompt()
     with pytest.raises(ValueError, match="unknown review toolset 'sed'"):
-        toolsets.build_review_tools("sed", {})
+        toolsets.build_review_tools(
+            "sed",
+            agentdata.AgentDataDocument(trajectory_id="", data={}),
+        )
 
 
 def test_each_toolset_builds_fresh_tools_bound_to_the_session() -> None:
     session: dict[str, Any] = {"agents": [], "turns": []}
+    document = agentdata.AgentDataDocument(trajectory_id="", data=session)
 
-    first = toolsets.build_review_tools(toolsets.GREP_READ, session)
-    second = toolsets.build_review_tools(toolsets.GREP_READ, session)
+    first = toolsets.build_review_tools(toolsets.GREP_READ, document)
+    second = toolsets.build_review_tools(toolsets.GREP_READ, document)
 
     assert [type(tool) for tool in first] == [
         grep_read.GrepTool,
@@ -241,7 +247,7 @@ def test_each_toolset_builds_fresh_tools_bound_to_the_session() -> None:
     assert [tool.name for tool in first] == ["grep", "read"]
     assert all(a is not b for a, b in zip(first, second, strict=True))
     assert [
-        tool.name for tool in toolsets.build_review_tools("jq", session)
+        tool.name for tool in toolsets.build_review_tools("jq", document)
     ] == [jq.QUERY_TOOL]
     assert toolsets.build_tool_declarations(toolsets.GREP_READ) == [
         grep_read.build_grep_declaration(),

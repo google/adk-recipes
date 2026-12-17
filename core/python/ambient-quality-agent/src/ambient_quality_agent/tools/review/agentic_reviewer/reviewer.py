@@ -12,10 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Reviews a single session using an ADK agent loop.
+"""Reviews a single trajectory using an ADK agent loop.
 
-`review_session`:
-1. Builds the review prompt and the tools of `prompts.REVIEW_TOOLSET`.
+A trajectory is an evaluation case or an `atif.AtifTrajectory`.
+`review_document.build_review_document` wraps either in a `ReviewDocument` for
+prompt building, tool binding, and the review loop.
+
+`review_trajectory`:
+1. Wraps the trajectory in a `ReviewDocument` and builds its prompt and tools
+   (`prompts.REVIEW_TOOLSET`). With a trajectory file store and an attachment
+   client, the review also declares the `ask_about_file` tool if the trajectory
+   links a file that the store can read and that has a type the attachment
+   model accepts, and the system instruction names the stored-file links.
 2. Runs the agent until its first reply without a function call.
 3. Re-asks once if that reply contains no findings JSON.
 4. Parses and validates the findings.
@@ -36,7 +44,15 @@ from ambient_quality_agent.tools.review.agentic_reviewer import (
     agent,
     final_answer,
     prompts,
+    review_document,
     toolsets,
+)
+from ambient_quality_agent.tools.review.agentic_reviewer.review_document import (
+    resolve_trajectory_id,
+)
+from ambient_quality_agent.tools.review.agentic_reviewer.tools.attachment import (
+    ATTACHMENT_TOOL,
+    AttachmentTool,
 )
 from google.adk.agents.context_cache_config import ContextCacheConfig
 from google.adk.agents.run_config import RunConfig
@@ -51,6 +67,9 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from ambient_quality_agent.tools.agent_revision import AgentRevision
+    from ambient_quality_agent.tools.ingestion.trajectory_files import (
+        TrajectoryFileStore,
+    )
     from ambient_quality_agent.tools.insights.findings import Finding
     from google.adk.agents import LlmAgent
     from google.adk.events.event import Event
@@ -142,15 +161,17 @@ def extract_findings(
     goal: str = "",
     client: Client | None = None,
     plugins: Sequence[BasePlugin] = (),
+    trajectory_file_store: TrajectoryFileStore | None = None,
+    attachment_client: Client | None = None,
 ) -> list[Finding]:
     """Review a session on the ADK agent loop and return its findings.
 
-    Use it where only the findings matter; `review_session` also returns the
+    Use it where only the findings matter; `review_trajectory` also returns the
     reply metadata.
 
     Args:
         eval_case: Evaluation case containing the conversation turns and
-            session ID.
+            session ID, or an `atif.AtifTrajectory`.
         revisions: Agent definitions active during the session.
         session_review_focus: Optional scope to filter reported findings. An
             empty string reviews for all defects.
@@ -159,6 +180,13 @@ def extract_findings(
         client: Gemini client; None creates one with `agent.create_client`.
             Claude review models ignore it.
         plugins: ADK plugins that observe the run.
+        trajectory_file_store: The reviewed agent's trajectory file store. With
+            `attachment_client`, it enables the `ask_about_file` tool for the
+            session's stored files; None reviews without it.
+        attachment_client: Gemini client for the attachment model, built with
+            `agent.create_client` at `config.attachment_model.location`. With
+            `trajectory_file_store`, it enables the `ask_about_file` tool; None
+            reviews without it.
 
     Returns:
         Up to `findings.MAX_FINDINGS_PER_TRAJECTORY` findings.
@@ -171,17 +199,19 @@ def extract_findings(
         Exception: Propagates model and HTTP failures so the caller can
             record the case as errored.
     """
-    return review_session(
+    return review_trajectory(
         eval_case,
         revisions,
         session_review_focus=session_review_focus,
         goal=goal,
         client=client,
         plugins=plugins,
+        trajectory_file_store=trajectory_file_store,
+        attachment_client=attachment_client,
     ).findings
 
 
-def review_session(
+def review_trajectory(
     eval_case: Any,
     revisions: Sequence[AgentRevision],
     *,
@@ -189,15 +219,19 @@ def review_session(
     goal: str = "",
     client: Client | None = None,
     plugins: Sequence[BasePlugin] = (),
+    trajectory_file_store: TrajectoryFileStore | None = None,
+    attachment_client: Client | None = None,
 ) -> ReviewOutcome:
-    """Review a session on the ADK agent loop.
+    """Review a trajectory on the ADK agent loop.
 
     Runs synchronously on a dedicated event loop so callers can dispatch
     session reviews from a thread pool.
 
     Args:
         eval_case: Evaluation case containing the conversation turns and
-            session ID.
+            session ID, or an `atif.AtifTrajectory`, adapted into a
+            `review_document.ReviewDocument` by
+            `review_document.build_review_document`.
         revisions: Agent definitions active during the session.
         session_review_focus: Optional scope to filter reported findings. An
             empty string reviews for all defects.
@@ -206,6 +240,13 @@ def review_session(
         client: Gemini client; None creates one with `agent.create_client`.
             Claude review models ignore it.
         plugins: ADK plugins that observe the run.
+        trajectory_file_store: The reviewed agent's trajectory file store. With
+            `attachment_client`, it enables the `ask_about_file` tool for the
+            session's stored files; None reviews without it.
+        attachment_client: Gemini client for the attachment model, built with
+            `agent.create_client` at `config.attachment_model.location`. With
+            `trajectory_file_store`, it enables the `ask_about_file` tool; None
+            reviews without it.
 
     Returns:
         The extracted findings and final reply metadata.
@@ -218,23 +259,43 @@ def review_session(
     """
     from ambient_quality_agent.config import config
 
-    trajectory_id = str(getattr(eval_case, "eval_case_id", "") or "")
+    trajectory_id = resolve_trajectory_id(eval_case)
     started = time.monotonic()
     controller: agent.ReviewLoopController | None = None
     try:
+        # Answering a question about a file needs both the store and the
+        # client, so a review with only one declares no tool.
+        file_store = (
+            trajectory_file_store if attachment_client is not None else None
+        )
+        document = review_document.build_review_document(
+            eval_case, revisions, trajectory_file_store=file_store
+        )
         prompt = prompts.build_review_prompt(
-            eval_case,
-            revisions,
+            document,
             session_review_focus=session_review_focus,
             goal=goal,
         )
-        review_tools = toolsets.build_review_tools(
-            prompt.toolset, prompt.trajectory_json
-        )
+        review_tools = toolsets.build_review_tools(prompt.toolset, document)
+        if (
+            prompt.readable_files
+            and file_store is not None
+            and attachment_client is not None
+        ):
+            review_tools.append(
+                AttachmentTool(
+                    prompt.readable_files,
+                    file_store=file_store,
+                    client=attachment_client,
+                    model=config.attachment_model.model,
+                    trajectory_id=trajectory_id,
+                )
+            )
         controller = agent.ReviewLoopController(
             prompt.system_instruction,
             [tool.name for tool in review_tools],
             prune_watermark_tokens=config.review_prune_watermark_tokens,
+            unprunable_tool_names=[ATTACHMENT_TOOL],
         )
         reviewer_agent = agent.build_reviewer_agent(
             model=config.review_model.model,
@@ -248,7 +309,10 @@ def review_session(
                 controller,
                 prompt,
                 trajectory_id=trajectory_id,
-                known_agent_ids={revision.agent_id for revision in revisions},
+                known_agent_ids={
+                    *(revision.agent_id for revision in revisions),
+                    *prompt.agent_names,
+                },
                 plugins=plugins,
             )
         )
