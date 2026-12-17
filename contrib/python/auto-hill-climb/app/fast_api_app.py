@@ -16,6 +16,7 @@ import contextlib
 import os
 from collections.abc import AsyncIterator
 
+import google.auth
 from a2a.server.tasks import InMemoryTaskStore
 from fastapi import FastAPI
 from google.adk.cli.fast_api import get_fast_api_app
@@ -26,7 +27,16 @@ from app.app_utils.a2a import attach_a2a_routes
 
 _origins = os.getenv("ALLOW_ORIGINS")
 allow_origins = _origins.split(",") if _origins else None
-otel_to_cloud = True
+
+# Cloud telemetry needs Application Default Credentials. Resolve them here
+# rather than letting get_fast_api_app raise DefaultCredentialsError at
+# import time: a container built from this template has no ADC in CI, and an
+# unguarded otel_to_cloud=True makes the image unstartable there.
+try:
+    _, _project_id = google.auth.default()
+except Exception:
+    _project_id = None
+otel_to_cloud = _project_id is not None
 
 AGENT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
