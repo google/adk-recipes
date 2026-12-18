@@ -12,7 +12,7 @@ dependencies = [
     "google-cloud-vectorsearch",
     "opentelemetry-instrumentation-google-genai>=0.1.0,<1.0.0",
     "google-cloud-logging>=3.12.0,<4.0.0",
-    "google-cloud-aiplatform[evaluation]>=1.130.0",
+    "google-cloud-aiplatform[evaluation]>=1.133.0",
     "fastapi>=0.115.8,<1.0.0",
     "uvicorn~=0.34.0",
     "google-cloud-storage>=2.0.0",
@@ -31,7 +31,7 @@ dependencies = [
     "kfp>=2.16.0",
     "google-cloud-run>=0.16.0",
 ]
-requires-python = ">=3.11,<3.14"
+requires-python = ">=3.11.5,<3.14"
 
 
 [dependency-groups]
@@ -88,6 +88,9 @@ skip = "./locust_env/*,uv.lock,.venv,./frontend,**/*.ipynb,**/package-lock.json"
 [[tool.uv.index]]
 url = "https://pypi.org/simple/"
 default = true
+
+[tool.uv]
+override-dependencies = ["litellm>=1.95.0"]
 
 [build-system]
 requires = ["hatchling"]

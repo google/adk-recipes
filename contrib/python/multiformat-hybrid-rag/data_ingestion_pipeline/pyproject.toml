@@ -6,7 +6,7 @@ readme = "README.md"
 requires-python = ">=3.11, <=3.13"
 dependencies = [
     "backoff>=2.2.0",
-    "google-cloud-aiplatform>=1.80.0",
+    "google-cloud-aiplatform>=1.133.0",
     "google-cloud-bigquery>=3.0.0",
     "google-cloud-bigquery-connection>=1.0.0",
     "google-cloud-pipeline-components>=2.19.0",
