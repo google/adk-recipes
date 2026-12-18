@@ -3,12 +3,12 @@ name = "cross-session-memory"
 version = "0.1.0"
 
 dependencies = [
-    "google-adk>=1.15.0,<2.0.0",
+    "google-adk>=1.28.1,<2.0.0",
     "opentelemetry-instrumentation-google-genai>=0.1.0,<1.0.0",
     "gcsfs>=2024.11.0",
     "google-cloud-logging>=3.12.0,<4.0.0",
-    "google-cloud-aiplatform[evaluation,agent-engines]>=1.130.0",
-    "protobuf>=6.31.1,<7.0.0",
+    "google-cloud-aiplatform[evaluation,agent-engines]>=1.133.0",
+    "protobuf>=6.33.5,<7.0.0",
     "python-dotenv>=1.0.0,<2.0.0",
     "fastapi>=0.115.8,<1.0.0",
     "uvicorn~=0.34.0",
@@ -18,7 +18,7 @@ requires-python = ">=3.11,<3.14"
 
 [dependency-groups]
 dev = [
-    "google-adk[eval]>=1.15.0,<2.0.0",
+    "google-adk[eval]>=1.28.1,<2.0.0",
     "agent-starter-pack>=0.14.1",
     "pytest>=8.3.2",
     "pytest-asyncio>=0.23.7",
@@ -76,3 +76,6 @@ agent_directory = "app"
 [[tool.uv.index]]
 url = "https://pypi.org/simple/"
 default = true
+
+[tool.uv]
+override-dependencies = ["filelock>=4.2.1", "litellm>=1.95.0"]
