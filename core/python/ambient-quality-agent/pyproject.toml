@@ -33,7 +33,7 @@ dependencies = [
     # concurrent review threads, which requires genai's aiohttp transport (one
     # session per event loop). Declared directly so we do not rely on a
     # transitive dependency.
-    "aiohttp>=3.14.3",
+    "aiohttp>=3.14.4",
     # The engine decides on each scheduler tick whether an agent's cron fell
     # due.
     "croniter>=6.2,<7",
@@ -46,7 +46,7 @@ dependencies = [
     # pg8000 is the pure-Python driver the Cloud SQL Connector expects.
     # Alembic runs versioned schema migrations at startup.
     "sqlalchemy>=2.0",
-    "pg8000>=1.31",
+    "pg8000>=1.31.5",
     "cloud-sql-python-connector>=1.15",
     "alembic>=1.14",
     "google-cloud-logging>=3.16.2",

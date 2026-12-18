@@ -1,7 +1,7 @@
 # Generated from pyproject.toml [project.dependencies]. Do not edit by hand;
 # edit pyproject.toml and re-run `make lint`.
 a2a-sdk[http-server]>=1.0,<2
-aiohttp>=3.14.3
+aiohttp>=3.14.4
 alembic>=1.14
 anthropic[vertex]>=2.3,<3
 cloud-sql-python-connector>=1.15
@@ -16,7 +16,7 @@ jq>=1.8
 numpy>=2.4
 opentelemetry-api>=1.42.1
 opentelemetry-sdk>=1.42.1
-pg8000>=1.31
+pg8000>=1.31.5
 pydantic==2.14.1
 python-dotenv>=1.2.0
 pyyaml>=6.0.3
