@@ -792,7 +792,7 @@ def _schedule_investigation(data: Dataset) -> dict[str, Any]:
     window_start = now - dt.timedelta(
         seconds=int(data.config.get("ambient_cadence_seconds") or 21600)
     )
-    run = {
+    run: dict[str, Any] = {
         **template,
         "investigation_id": uuid.uuid4().hex,
         "status": "pending",
