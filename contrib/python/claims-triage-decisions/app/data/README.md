@@ -19,8 +19,13 @@ fictional insurer.
   [`scripts/generate_claims.py`](../../scripts/generate_claims.py) (the
   `photo_prompt` of each claim plus the shared `PHOTO_STYLE`, which asks for
   an unbranded car, no people, no readable plate and no text). Each photo was
-  checked by eye for people, plates and logos; one was regenerated because a
-  hand appeared in it.
+  reviewed by eye for people, plates, logos and whether the damage is
+  visible on the part named in the FNOL. Some were regenerated: `CLM-018`
+  because a hand appeared, and `CLM-004` and `CLM-008` with tighter framing
+  (rear door, rear wheel in frame, front of the car out of frame) because the
+  first damage was hard to see or on the wrong door. The tighter framing
+  also hides the overall body shape, so no single real car model can be
+  recognised.
 - **Policy PDFs:** rendered from the templates in the same script with
   [ReportLab](https://www.reportlab.com/) (BSD licence), a data-generation
   dependency only (`uv run --group data ...`). The app does not need it.

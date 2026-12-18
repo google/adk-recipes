@@ -267,9 +267,20 @@ CLAIMS = [
         "A loose shopping trolley blew into the side of my parked car in"
         " strong wind and left a small dent in the rear passenger door.",
         560,
-        "Side view of a white hatchback in a retail park car park with one"
-        " small round dent in the rear passenger door at trolley height,"
-        " paint intact. A shopping trolley is nearby.",
+        "Straight-on side view, taken from about one and a half metres away,"
+        " of the rear passenger door of a white hatchback in a retail park"
+        " car park. The whole rear door fills the middle of the frame, from"
+        " the door gap behind the front door on the left to the rear wheel"
+        " arch and rear wheel on the right; the front door handle edge is"
+        " just visible at the left edge. In the lower half of the rear door,"
+        " at trolley height, one small, shallow round dent about 5 cm across,"
+        " clearly visible from a dark crescent shadow along its upper edge and a"
+        " light highlight below, paint intact. An empty shopping trolley stands"
+        " beside the rear wheel. The front of the car, the door mirror and"
+        " the bonnet are out of frame, so the car's overall body shape and"
+        " model cannot be identified; no badge in frame. No other cars, shop"
+        " signs or text in the background. No reflections of people in the"
+        " paint.",
     ),
     _claim(
         "CLM-005",
@@ -336,9 +347,17 @@ CLAIMS = [
         "A cyclist clipped my parked car with a handlebar and scratched the"
         " rear door. The cyclist left their details but has no insurance.",
         380,
-        "Rear door of a black hatchback parked in a town centre street, one"
-        " thin scratch about 20 cm long through the clear coat at handlebar"
-        " height. No dents.",
+        "Close-up, taken from about one metre away and standing towards the"
+        " back of a black hatchback parked on a town centre street, of its"
+        " rear door: the frame shows the rear door, the rear wheel and rear"
+        " wheel arch on the right of the frame and the edge of the tail light"
+        " in the top right corner; the front of the car and the door mirror"
+        " are out of frame. One clearly visible bright silver-white"
+        " horizontal scratch about 20 cm long through the clear coat at"
+        " handlebar height on the rear door. No dents. The frame shows only"
+        " part of the car, so its overall body shape and model cannot be"
+        " identified; no badge in frame. No shop signs or other text in the"
+        " background. No reflections of people in the paint.",
     ),
     _claim(
         "CLM-009",

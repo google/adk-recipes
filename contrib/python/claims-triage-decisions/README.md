@@ -206,39 +206,47 @@ record with `"decided_by": "adjuster"`.
 
 Measured on 2026-12-18 with `gemini-decision-2` on the 20 bundled claims,
 one Decisions API call per claim, then the gate replayed at each setting
-(`uv run python tests/eval/run_eval.py`). A second live run returned
-identical probabilities.
+(`uv run python tests/eval/run_eval.py`). Repeated live runs on the same
+photos returned identical probabilities.
 
 | Setting | Straight-through rate | Clean claims auto-paid | Routing accuracy | Escalation rate | Fraud cases sent to SIU | Wrongly auto-paid |
 | --- | --- | --- | --- | --- | --- | --- |
 | `strict` | 5% | 12% | 60% | 95% | 2/2 | none |
-| `balanced` | 35% | 88% | 90% | 65% | 2/2 | none |
-| `lenient` | 40% | 100% | 100% | 60% | 2/2 | none |
+| `balanced` | 30% | 75% | 85% | 70% | 2/2 | none |
+| `lenient` | 35% | 88% | 95% | 65% | 2/2 | none |
 
 Sweeping only the evidence threshold (the six coverage and evidence
 questions), with the other `balanced` limits fixed:
 
 | Evidence threshold | 0.5 | 0.7 | 0.8 | 0.9 | 0.95 | 0.99 |
 | --- | --- | --- | --- | --- | --- | --- |
-| Straight-through rate | 40% | 40% | 35% | 25% | 10% | 0% |
-| Routing accuracy | 95% | 95% | 90% | 80% | 65% | 55% |
+| Straight-through rate | 35% | 35% | 30% | 20% | 15% | 0% |
+| Routing accuracy | 90% | 90% | 85% | 75% | 70% | 55% |
 | Wrongly auto-paid | none | none | none | none | none | none |
 
 Eight of the 20 claims are clean, so 40% is the most a correct gate can
-send straight through. At `balanced`, the two routing misses are on the
-safe side: `CLM-002` (a windscreen chip) went to an adjuster because
-`damage_consistent` was 0.71, and `CLM-015` (front damage photographed for a
-described rear impact) went to SIU rather than a desk adjuster, because the
-model also found fraud indicators (0.94) and a fraud-risk score of 2.28.
+send straight through. At `balanced`, the three routing misses are all on
+the safe side:
+
+- `CLM-002` (a windscreen chip) went to an adjuster because
+  `damage_consistent` was 0.71.
+- `CLM-004` (a small dent from a wind-blown trolley) went to an adjuster.
+  The decision model judged the small, sharp dent in the photo unlikely to
+  match the story (`damage_consistent` 0.14, fraud-risk score 1.38), and no
+  setting sends it straight through. Arguably that is what a cautious
+  adjuster would say too.
+- `CLM-015` (front damage photographed for a described rear impact) went to
+  SIU rather than a desk adjuster, because the model also found fraud
+  indicators (0.94) and a fraud-risk score of 2.28.
 
 The yes/no answers against the labels:
 
 | Question | Labelled claims | Accuracy | Mean confidence | Brier score |
 | --- | --- | --- | --- | --- |
-| `covered` | 19 | 89% | 0.93 | 0.076 |
+| `covered` | 19 | 89% | 0.92 | 0.078 |
 | `within_reporting_window` | 20 | 100% | 1.00 | 0.000 |
-| `damage_consistent` | 19 | 95% | 0.92 | 0.048 |
-| `fraud_indicators` | 20 | 95% | 0.95 | 0.052 |
+| `damage_consistent` | 19 | 89% | 0.92 | 0.086 |
+| `fraud_indicators` | 20 | 95% | 0.93 | 0.058 |
 
 > **Caveat.** 20 synthetic claims are a demonstration, not a benchmark. The
 > thresholds were chosen by looking at these same claims, so the numbers are
