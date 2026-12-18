@@ -8,7 +8,7 @@ dependencies = [
     "google-adk>=2.2.0",
     "google-genai>=1.0",
     "google-cloud-storage>=2.0",
-    "pillow>=9.0",
+    "pillow>=13.0.0",
     "python-dotenv>=1.0",
     "pyyaml>=6.0",
 ]
@@ -20,12 +20,12 @@ dependencies = [
 # itself only gets those transitively via google-adk.
 [project.optional-dependencies]
 serving = [
-    "fastapi>=0.100.0",
+    "fastapi>=0.109.1",
     "uvicorn>=0.20.0",
-    "python-multipart>=0.0.6",
+    "python-multipart>=0.0.30",
     "google-genai>=1.0.0",
     "google-cloud-storage>=2.0.0",
-    "pillow>=9.0.0",
+    "pillow>=13.0.0",
     "pyyaml>=6.0",
     "httpx>=0.23.0",
     "python-dotenv>=1.0.0",
