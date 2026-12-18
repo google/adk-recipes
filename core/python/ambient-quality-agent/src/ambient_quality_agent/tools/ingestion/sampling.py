@@ -31,7 +31,7 @@ same chance, ``p = min(1, budget / candidates)``.
 
 Wiring::
 
-    BigQueryFetcher, CloudOpsFetcher, CloudLoggingFetcher
+    BigQueryFetcher, CloudOpsFetcher, CloudLoggingFetcher, CloudOpsAtifFetcher
         │ candidates SQL, measures SQL (per source)
         ▼
     build_weighted_target_ctes():
@@ -42,8 +42,16 @@ Wiring::
         Candidates ─► targets
         │
         ▼ "sampling" column on every ingestion row
-    BigQueryJobFetcher
-        └─ _map_page() ── parse_sampling_record() ──► Page.sampling
+    BigQueryEvalCaseFetcher._map_page(), BigQueryAtifFetcher._map_page_result()
+        └─ parse_sampling_record() ──► Page.sampling
+
+    AtifFileSource
+        │ (key, TrajectoryMeasures)
+        ▼
+    select_weighted_candidates() ──► compute_weights(), compute_priority_key()
+        │
+        ▼ SampledKey.sampling
+    AtifFetcher ──► Page.sampling
 
 **1. The weight.** Every candidate starts at a weight of 1, and each risk
 signal adds to it::
@@ -201,8 +209,11 @@ instead of a tenth, taking that budget from trajectories with no signal.
 
 from __future__ import annotations
 
+import bisect
+import dataclasses
 import enum
-from collections.abc import Mapping
+import hashlib
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from ambient_quality_agent.tools.ingestion.models import SamplingRecord
@@ -534,3 +545,189 @@ def parse_sampling_record(value: Any) -> SamplingRecord | None:
         if isinstance(signals, Mapping)
         else None,
     )
+
+
+@dataclasses.dataclass(frozen=True)
+class TrajectoryMeasures:
+    """One candidate's risk measures, mirroring `MEASURE_COLUMNS` in Python.
+
+    Attributes:
+        has_error: Whether the trajectory recorded a run, agent, model, or
+            step error.
+        has_abnormal_finish: Whether a model call stopped for a reason outside
+            `NORMAL_FINISH_REASONS`.
+        has_tool_reported_error: Whether a tool result reported a failure.
+        busy_turn_calls: Most calls to one tool in a single turn, or None when
+            no tool calls were recorded.
+        total_tokens: Total tokens across model calls, or None when unrecorded.
+        slowest_turn_ms: Duration of the slowest turn in milliseconds, or None
+            when unrecorded.
+    """
+
+    has_error: bool = False
+    has_abnormal_finish: bool = False
+    has_tool_reported_error: bool = False
+    busy_turn_calls: int | None = None
+    total_tokens: int | None = None
+    slowest_turn_ms: int | None = None
+
+
+def compute_percentiles(values: Sequence[float | None]) -> list[float | None]:
+    """Computes each recorded value's ``PERCENT_RANK()`` percentile.
+
+    Missing (`None`) values are excluded from the rank partition so they never
+    shift recorded values into the tail, matching `_build_percentile_sql`.
+
+    Args:
+        values: One measure per candidate, None where unrecorded.
+
+    Returns:
+        One percentile in ``[0, 1]`` per value, in order, and None where the
+        input value is None.
+    """
+    present = sorted(value for value in values if value is not None)
+    # PERCENT_RANK() of a single row is 0.
+    denominator = max(1, len(present) - 1)
+    return [
+        None
+        if value is None
+        else bisect.bisect_left(present, value) / denominator
+        for value in values
+    ]
+
+
+def compute_tail_score(percentile: float | None) -> float:
+    """Computes the tail score of a percentile above `TAIL_CUTOFF`.
+
+    Args:
+        percentile: A percentile from `compute_percentiles`, or None.
+
+    Returns:
+        A score in ``[0, 1]``, and ``0.0`` for None or values at or below
+        `TAIL_CUTOFF`.
+    """
+    if percentile is None:
+        return 0.0
+    return max(0.0, (percentile - TAIL_CUTOFF) / (1 - TAIL_CUTOFF))
+
+
+def compute_weights(
+    measures: Sequence[TrajectoryMeasures],
+) -> list[tuple[float, SamplingSignals]]:
+    """Computes each candidate's weight and `SamplingSignals` in Python.
+
+    Applies the same formula, coefficients, tail cutoff, and average added
+    weight cap as `build_weighted_target_ctes`.
+
+    Args:
+        measures: One `TrajectoryMeasures` per candidate.
+
+    Returns:
+        One ``(weight, signals)`` pair per candidate, in order.
+    """
+    busy = compute_percentiles([m.busy_turn_calls for m in measures])
+    cost = compute_percentiles([m.total_tokens for m in measures])
+    latency = compute_percentiles([m.slowest_turn_ms for m in measures])
+    signals = [
+        SamplingSignals(
+            has_error=m.has_error,
+            has_abnormal_finish=m.has_abnormal_finish,
+            has_tool_reported_error=m.has_tool_reported_error,
+            busy_turn_calls=m.busy_turn_calls,
+            total_tokens=m.total_tokens,
+            slowest_turn_ms=m.slowest_turn_ms,
+            busy_turn_percentile=busy[index],
+            cost_percentile=cost[index],
+            latency_percentile=latency[index],
+            busy_turn_tail=compute_tail_score(busy[index]),
+            cost_tail=compute_tail_score(cost[index]),
+            latency_tail=compute_tail_score(latency[index]),
+        )
+        for index, m in enumerate(measures)
+    ]
+    added = [
+        ERROR_COEFFICIENT * s.has_error
+        + ABNORMAL_FINISH_COEFFICIENT * s.has_abnormal_finish
+        + TOOL_REPORTED_ERROR_COEFFICIENT * s.has_tool_reported_error
+        + BUSY_TURN_COEFFICIENT * s.busy_turn_tail
+        + COST_COEFFICIENT * s.cost_tail
+        + LATENCY_COEFFICIENT * s.latency_tail
+        for s in signals
+    ]
+    average = sum(added) / len(added) if added else 0.0
+    scale = max(ADDED_WEIGHT_AVERAGE_LIMIT, average)
+    return [
+        (1 + value / scale, signal)
+        for value, signal in zip(added, signals, strict=True)
+    ]
+
+
+def compute_priority_key(seed: str, candidate_id: str) -> float:
+    """Computes a deterministic 53-bit uniform key in ``(0, 1]`` for priority sampling.
+
+    Args:
+        seed: Sampling seed shared across the window.
+        candidate_id: Stable candidate identifier.
+
+    Returns:
+        A float in ``(0, 1]`` with 53 bits of precision, deterministic for
+        ``(seed, candidate_id)``.
+    """
+    digest = hashlib.sha256(f"{seed}:{candidate_id}".encode()).digest()
+    bits = int.from_bytes(digest[:8], "big") % (1 << 53)
+    return (bits + 1) / (1 << 53)
+
+
+def select_weighted_candidates(
+    candidates: Sequence[tuple[str, TrajectoryMeasures]],
+    limit: int,
+    *,
+    seed: str,
+) -> list[tuple[str, SamplingRecord]]:
+    """Draws a deterministic weighted priority sample from candidate measures.
+
+    Matches `build_weighted_target_ctes`: ranks candidates by
+    ``weight / u`` descending (breaking ties by candidate id ascending), sets
+    ``inclusion_probability = 1.0`` when all candidates fit, and sets
+    ``min(1.0, weight / threshold)`` using the ``(limit + 1)``-th priority
+    otherwise.
+
+    Args:
+        candidates: ``(candidate_id, measures)`` pairs for the window.
+        limit: Maximum number of candidates to pick.
+        seed: Seed for deterministic priority keys.
+
+    Returns:
+        At most `limit` ``(candidate_id, SamplingRecord)`` pairs, highest
+        priority first.
+    """
+    if limit <= 0 or not candidates:
+        return []
+    weighted = compute_weights([measures for _, measures in candidates])
+    prioritized: list[tuple[float, str, float, SamplingSignals]] = [
+        (
+            weight / compute_priority_key(seed, candidate_id),
+            candidate_id,
+            weight,
+            signals,
+        )
+        for (candidate_id, _), (weight, signals) in zip(
+            candidates, weighted, strict=True
+        )
+    ]
+    prioritized.sort(key=lambda item: (-item[0], item[1]))
+    kept = prioritized[:limit]
+    threshold = prioritized[limit][0] if len(prioritized) > limit else None
+    return [
+        (
+            candidate_id,
+            SamplingRecord(
+                inclusion_probability=1.0
+                if threshold is None
+                else min(1.0, weight / threshold),
+                weight=weight,
+                signals=signals,
+            ),
+        )
+        for _, candidate_id, weight, signals in kept
+    ]

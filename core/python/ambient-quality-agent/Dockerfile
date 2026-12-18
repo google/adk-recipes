@@ -67,10 +67,12 @@ COPY --chown=agent:agent ./pyproject.toml ./README.md ./uv.lock ./
 # standalone chat UI -- that has its own deployment and no place in this image.
 # `ambient_quality_shared` is here for `protocol`, which defines the command
 # route paths this container serves and its front-ends call. `aqua_atif` holds
-# the ATIF trajectory models and the rules for reading ATIF files.
+# the ATIF trajectory models and the rules for reading ATIF files, and
+# `adk_otel_aqua` converts ADK OpenTelemetry spans and logs to ATIF.
 COPY --chown=agent:agent ./src/ambient_quality_agent ./src/ambient_quality_agent
 COPY --chown=agent:agent ./src/ambient_quality_shared ./src/ambient_quality_shared
 COPY --chown=agent:agent ./src/aqua_atif ./src/aqua_atif
+COPY --chown=agent:agent ./plugins/adk-otel-aqua/src/adk_otel_aqua ./plugins/adk-otel-aqua/src/adk_otel_aqua
 
 # Dependencies only. Installing the project itself would make hatch build the
 # wheel described by [tool.hatch.build.targets.wheel], which is unnecessary
@@ -78,9 +80,9 @@ COPY --chown=agent:agent ./src/aqua_atif ./src/aqua_atif
 # through the dev group, and nothing under src/ imports them.
 RUN uv sync --locked --no-install-project --no-dev
 
-# `ambient_quality_agent.…` absolute imports (~130 of them) resolve against the
-# package's *parent*, so src/ is what goes on the path, not the package.
-ENV PYTHONPATH=/code/src
+# `ambient_quality_agent.…` and `adk_otel_aqua.…` absolute imports resolve
+# against each package's parent directory.
+ENV PYTHONPATH=/code/src:/code/plugins/adk-otel-aqua/src
 
 # Keep the `uv run` in CMD from re-resolving or mutating the venv that was
 # already built above. Set after that sync so they cannot influence it.

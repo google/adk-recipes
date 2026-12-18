@@ -69,6 +69,7 @@ from ambient_quality_shared.protocol import (
     SOURCE_COMMIT_ROUTE,
     SOURCE_ROUTE,
     SOURCE_UPLOAD_ROUTE,
+    TRAJECTORY_ATTACHMENT_ROUTE,
     TRAJECTORY_BUNDLE_ROUTE,
 )
 from fastapi import APIRouter, HTTPException, Request
@@ -276,6 +277,29 @@ async def get_trajectory_bundle(request: Request) -> dict[str, Any]:
         await _build_route_context(args),
         trajectory_id=_extract_required_field(args, "trajectory_id"),
         investigation_id=str(args.get("investigation_id", "")),
+    )
+
+
+@router.post(f"/{TRAJECTORY_ATTACHMENT_ROUTE}")
+async def get_trajectory_attachment(request: Request) -> dict[str, Any]:
+    """Retrieves one attachment an ATIF trajectory's manifest lists.
+
+    Args:
+        request: FastAPI HTTP request containing trajectory_id and sha256,
+            and optionally investigation_id, location and include_bytes.
+
+    Returns:
+        The manifest entry under "attachment", with its bytes in base64 when
+        include_bytes is true, or {"error": ...}.
+    """
+    args = await _read_json_body(request)
+    return await trajectory_tools.get_trajectory_attachment(
+        await _build_route_context(args),
+        trajectory_id=_extract_required_field(args, "trajectory_id"),
+        sha256=str(args.get("sha256", "")),
+        investigation_id=str(args.get("investigation_id", "")),
+        location=str(args.get("location", "")),
+        include_bytes=args.get("include_bytes") is True,
     )
 
 

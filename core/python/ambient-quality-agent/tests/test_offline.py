@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from ambient_quality_agent import backends, offline
+from ambient_quality_agent import config as config_module
 from ambient_quality_agent.core import state as core_state
 from ambient_quality_agent.core.nodes import (
     _common,
@@ -100,6 +101,12 @@ def _run(**overrides: Any) -> offline.OfflineRun:
         "session_reviewer": ScriptedReviewer(FakeReviewCall(_ONE_FINDING)),
     }
     arguments.update(overrides)
+    # `_build_fake_calls` scripts the batch stages, so a run correlates in
+    # batch unless the test asks otherwise.
+    arguments["state_overrides"] = {
+        "insights_correlation_mode": "batch",
+        **(arguments.get("state_overrides") or {}),
+    }
     return offline.run_investigation(**arguments)
 
 
@@ -123,6 +130,7 @@ def _build_arguments_for(name: str, reply: FakeReviewCall) -> dict[str, Any]:
         "budget": 10,
         "model_calls": _build_fake_calls(),
         "session_reviewer": ScriptedReviewer(reply),
+        "state_overrides": {"insights_correlation_mode": "batch"},
     }
 
 
@@ -366,6 +374,75 @@ def test_state_overrides_reach_the_workflow_state() -> None:
 
     assert run.state["session_review_focus"] == "refund handling"
     assert run.state["insights_auto_resolve_days"] == 0
+
+
+def test_an_offline_run_correlates_with_the_loop_by_default() -> None:
+    """As in a deployment; `ModelCalls` answers the loop's model and
+    embedding calls."""
+    prompts: list[str] = []
+    embedded: list[str] = []
+
+    def correlate(prompt: str) -> str:
+        prompts.append(prompt)
+        return json.dumps(
+            {
+                "reason": "one finding",
+                "finding_ids": [0],
+                "new_label": "made no call",
+            }
+        )
+
+    def embed(batch: Any) -> list[list[float]]:
+        embedded.extend(batch)
+        return [[1.0] for _ in batch]
+
+    run = offline.run_investigation(
+        agent_name="root_agent",
+        investigation_id="offline-1",
+        fetcher=lambda: FakeFetcher(pages=[make_page([make_agent_case("s1")])]),
+        analysis_mode="session_review",
+        budget=10,
+        model_calls=offline.ModelCalls(correlation=correlate, embed=embed),
+        session_reviewer=ScriptedReviewer(FakeReviewCall(_ONE_FINDING)),
+    )
+
+    assert config_module.is_loop_correlation(
+        run.state["insights_correlation_mode"]
+    )
+    assert len(prompts) == 1
+    # The finding is embedded up front and the new label as it is created.
+    assert len(embedded) == 2
+    assert embedded[1] == "made no call"
+    [insight] = run.store.insights.values()
+    assert insight.label == "made no call"
+
+
+def test_a_batch_fallback_with_no_batch_calls_bound_is_refused() -> None:
+    """A loop sweep correlates in batch when embedding fails. A caller that
+    bound only the loop's calls would otherwise reach the production
+    factories, and an offline run must call no live model."""
+
+    def fail(batch: Any) -> list[list[float]]:
+        raise RuntimeError("quota exceeded")
+
+    def correlate(prompt: str) -> str:
+        raise AssertionError("embedding failed, so no loop call runs")
+
+    with pytest.raises(
+        RuntimeError,
+        match="reached cluster_call, which no ModelCalls field bound",
+    ):
+        offline.run_investigation(
+            agent_name="root_agent",
+            investigation_id="offline-1",
+            fetcher=lambda: FakeFetcher(
+                pages=[make_page([make_agent_case("s1")])]
+            ),
+            analysis_mode="session_review",
+            budget=10,
+            model_calls=offline.ModelCalls(correlation=correlate, embed=fail),
+            session_reviewer=ScriptedReviewer(FakeReviewCall(_ONE_FINDING)),
+        )
 
 
 def test_a_run_stores_no_trajectory_files() -> None:

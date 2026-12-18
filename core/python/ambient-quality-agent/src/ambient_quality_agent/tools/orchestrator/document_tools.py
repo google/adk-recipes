@@ -34,6 +34,10 @@ from ambient_quality_agent.core.session_state import LaunchContext
 from ambient_quality_agent.tools.documents import agent_scope
 from ambient_quality_agent.tools.documents import goal as goal_doc
 from ambient_quality_agent.tools.documents import memories as memories_doc
+from ambient_quality_shared.protocol import (
+    ERROR_MEMORY_ID_REQUIRED,
+    ERROR_NO_MEMORY_PREFIX,
+)
 
 if TYPE_CHECKING:
     from ambient_quality_agent.tools.objects.store import ObjectStore
@@ -215,7 +219,7 @@ async def delete_memory(
         if the ID is missing, not found, or storage deletion failed.
     """
     if not memory_id:
-        return {"error": "memory_id is required"}
+        return {"error": ERROR_MEMORY_ID_REQUIRED}
     try:
         store = await asyncio.to_thread(
             resolve_selected_document_store, tool_context
@@ -227,5 +231,5 @@ async def delete_memory(
         logger.warning("documents: deleting a memory failed: %s", exc)
         return {"error": f"{type(exc).__name__}: {exc}"}
     if not deleted:
-        return {"error": f"No memory with id {memory_id!r}."}
+        return {"error": f"{ERROR_NO_MEMORY_PREFIX} {memory_id!r}."}
     return {"deleted": True}

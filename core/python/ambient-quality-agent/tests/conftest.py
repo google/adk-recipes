@@ -319,13 +319,19 @@ class FakeInsightStore:
     map, absent keys meaning no match) and `candidate_labels` records which
     clusters were put to it, which is how a test tells a cluster withheld from
     matching from one that matched nothing; `candidates` keeps those clusters
-    whole. `calls` records method names in
+    whole. `open_insights` seeds `list_open_insights`, which the
+    correlation loop ranks. `calls` records method names in
     order so a test can assert `delete_failed_insights` ran first. The `save_*`,
     `touch_*` and `resolve_*` arguments are captured verbatim for assertions.
     """
 
-    def __init__(self, matches: dict[int, str] | None = None) -> None:
+    def __init__(
+        self,
+        matches: dict[int, str] | None = None,
+        open_insights: list[Any] | None = None,
+    ) -> None:
         self.matches = matches or {}
+        self.open_insights = open_insights or []
         self.calls: list[str] = []
         self.cleanup_run_ids: list[str] = []
         self.candidate_labels: list[str] = []
@@ -348,6 +354,10 @@ class FakeInsightStore:
             for i in range(len(candidates))
             if i in self.matches
         }
+
+    def list_open_insights(self) -> list[Any]:
+        self.calls.append("list_open")
+        return list(self.open_insights)
 
     def save_investigation_result(
         self,
@@ -395,6 +405,9 @@ class FakeTrajectoryRecorder:
         status: Any,
         case: Any = None,
         agent_revision: str = "",
+        trajectory: Any = None,
+        provenance: Any = None,
+        reason: str | None = None,
         sampling: Any = None,
     ) -> None:
         self._pending.append(
@@ -405,6 +418,9 @@ class FakeTrajectoryRecorder:
                 ingest_status=status,
                 case=case,
                 agent_revision=agent_revision,
+                trajectory=trajectory,
+                provenance=provenance,
+                reason=reason,
                 sampling=sampling,
             )
         )

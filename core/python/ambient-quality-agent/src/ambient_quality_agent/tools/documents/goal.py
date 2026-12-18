@@ -41,7 +41,12 @@ import datetime as dt
 import hashlib
 import json
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
+
+from ambient_quality_shared.protocol import (
+    ERROR_GOAL_TOO_LONG,
+    GOAL_MAX_BYTES,
+)
 
 if TYPE_CHECKING:
     from ambient_quality_agent.tools.objects.store import ObjectStore
@@ -53,9 +58,6 @@ GOAL_OBJECT = "goal.md"
 
 VERSIONS_PREFIX = "goals/"
 ACTIVATIONS_PREFIX = "goals/activations/"
-
-GOAL_MAX_BYTES = 8 * 1024
-"""UTF-8 bytes a goal may hold; a longer one is refused on save, not cut."""
 
 MAX_LISTED_VERSIONS = 50
 """Versions `list_versions` returns, most recently active first; each one is a
@@ -116,9 +118,7 @@ def save_goal(store: ObjectStore, text: str) -> str:
     """
     cleaned = (text or "").strip()
     if len(cleaned.encode("utf-8")) > GOAL_MAX_BYTES:
-        raise ValueError(
-            f"The goal is longer than {GOAL_MAX_BYTES // 1024} KiB; shorten it."
-        )
+        raise ValueError(ERROR_GOAL_TOO_LONG)
     now = dt.datetime.now(dt.UTC)
     version = _save_goal_version(store, cleaned, now) if cleaned else None
     store.write_text(
@@ -304,3 +304,66 @@ def load_investigation_goal(store: ObjectStore) -> InvestigationGoal:
 
 def build_goal_uri(store: ObjectStore) -> str:
     return store.uri(GOAL_OBJECT)
+
+
+@runtime_checkable
+class GoalStore(Protocol):
+    """Storage interface for agent investigation goals and version history."""
+
+    def read_goal(self) -> str | None:
+        """Read the active goal text.
+
+        Returns:
+            Stripped goal text, or ``None`` if no goal is stored or it is
+            empty.
+        """
+        ...
+
+    def save_goal(self, text: str) -> str:
+        """Persist text as the active goal and record its version history.
+
+        Args:
+            text: Goal content to save; empty to remove the active goal.
+
+        Returns:
+            Cleaned goal text that was stored; empty when the goal was removed.
+
+        Raises:
+            ValueError: If ``text`` exceeds `GOAL_MAX_BYTES`.
+        """
+        ...
+
+    def list_versions(self) -> list[GoalVersion]:
+        """List saved goal versions, most recently active first.
+
+        Returns:
+            At most `MAX_LISTED_VERSIONS` versions.
+        """
+        ...
+
+    def load_investigation_goal(self) -> InvestigationGoal:
+        """Load the goal for an investigation run; never raises.
+
+        Returns:
+            The goal and its source (`saved`, `unset`, or `unreadable`).
+        """
+        ...
+
+
+class ObjectGoalStore:
+    """ObjectStore-backed implementation of GoalStore."""
+
+    def __init__(self, store: ObjectStore) -> None:
+        self._store = store
+
+    def read_goal(self) -> str | None:
+        return read_goal(self._store)
+
+    def save_goal(self, text: str) -> str:
+        return save_goal(self._store, text)
+
+    def list_versions(self) -> list[GoalVersion]:
+        return list_versions(self._store)
+
+    def load_investigation_goal(self) -> InvestigationGoal:
+        return load_investigation_goal(self._store)

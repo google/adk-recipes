@@ -50,6 +50,7 @@ from ambient_quality_agent.tools.orchestrator.paging import (
     decode_page_token,
     encode_page_token,
 )
+from ambient_quality_shared.protocol import ERROR_NO_INSIGHT_FOUND_PREFIX
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -408,7 +409,9 @@ async def get_insight(
         logger.warning("insights: get_insight failed: %s", exc)
         return {"error": f"failed to get insight: {exc}"}
     if detail is None:
-        return {"error": f"No insight found with id {insight_id!r}."}
+        return {
+            "error": f"{ERROR_NO_INSIGHT_FOUND_PREFIX} with id {insight_id!r}."
+        }
     view, occurrences, total = detail
     resolve = (
         include_traces if include_trajectories is None else include_trajectories
@@ -474,7 +477,9 @@ async def dismiss_insight(
         logger.warning("insights: dismiss_insight failed: %s", exc)
         return {"error": f"failed to dismiss insight: {exc}"}
     if not found:
-        return {"error": f"No insight found with id {insight_id!r}."}
+        return {
+            "error": f"{ERROR_NO_INSIGHT_FOUND_PREFIX} with id {insight_id!r}."
+        }
     return {"dismissed": True}
 
 

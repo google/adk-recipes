@@ -54,6 +54,7 @@ from ambient_quality_agent.core.session_state import ADKStateLike
 from ambient_quality_agent.tools.objects import store as objects
 from ambient_quality_agent.tools.observed_agent_config import store
 from ambient_quality_shared import engine_agent
+from ambient_quality_shared.protocol import ERROR_NO_AGENT_ATTACHED_PREFIX
 
 logger = logging.getLogger(__name__)
 
@@ -265,8 +266,9 @@ def _layer_agent_record(
     """
     if record is None:
         raise UnknownAgentError(
-            f"No agent is attached as {agent_key!r}, or its attachment cannot "
-            "be read. `agents-cli aqua list-agents` lists the attached agents."
+            f"{ERROR_NO_AGENT_ATTACHED_PREFIX} as {agent_key!r}, or its "
+            "attachment cannot be read. `agents-cli aqua list-agents` lists "
+            "the attached agents."
         )
     try:
         return config.copy_with_agent(record.config)

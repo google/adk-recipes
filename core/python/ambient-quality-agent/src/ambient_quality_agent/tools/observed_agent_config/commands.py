@@ -106,6 +106,11 @@ from ambient_quality_agent.tools.observed_agent_config import (
 from ambient_quality_shared.access_checks import is_refusing_check
 from ambient_quality_shared.agent_key import is_storage_key
 from ambient_quality_shared.atif_uri import parse_atif_uri
+from ambient_quality_shared.protocol import (
+    ERROR_INVALID_SCHEDULE_FRAGMENT,
+    ERROR_NO_AGENT_ATTACHED_PREFIX,
+    ERROR_REFUSING_TO_ATTACH_PREFIX,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -266,7 +271,7 @@ async def attach_agent(
             "error": f"Could not read the stored attachment for {key}: {exc}"
         }
     if agent_key and stored is None:
-        return {"error": f"No agent is attached as {agent_key!r}."}
+        return {"error": f"{ERROR_NO_AGENT_ATTACHED_PREFIX} as {agent_key!r}."}
     # A key given names an existing attachment, possibly one under a bare name.
     if not agent_key and (refusal := _validate_agent_key(key)):
         return {"error": refusal}
@@ -281,7 +286,7 @@ async def attach_agent(
     try:
         after = _merge_fields(before, fields)
     except (TypeError, ValueError) as exc:
-        return {"error": f"Refusing to attach {key}: {exc}"}
+        return {"error": f"{ERROR_REFUSING_TO_ATTACH_PREFIX} {key}: {exc}"}
     if (
         after.config.telemetry_ingestion_source == selector.ATIF_FILES_SOURCE
         and before.config.telemetry_ingestion_source
@@ -393,7 +398,7 @@ async def attach_agent(
                 }
             if precheck.rejection is not None:
                 return {
-                    "error": f"Refusing to attach {key}: "
+                    "error": f"{ERROR_REFUSING_TO_ATTACH_PREFIX} {key}: "
                     + _render_selector_refusal(precheck.rejection)
                 }
     # A first attach is written even when it changes nothing: storing it is what
@@ -820,7 +825,7 @@ def _validate_command(name: str, fields: dict[str, Any]) -> str:
         # Stored, it would fail every tick, and the agent would never be
         # investigated on a schedule.
         wrong.append(
-            "investigation_schedule must be a five-field cron expression in "
+            f"{ERROR_INVALID_SCHEDULE_FRAGMENT} in "
             f"UTC that names a real date, got {cron!r}; the default is "
             f"{store.DEFAULT_INVESTIGATION_SCHEDULE!r}"
         )
@@ -920,7 +925,7 @@ def _validate_selector_mode(after: store.AgentRecord) -> str:
     if not after.config.investigation_selector_sql or mode == _SELECTOR_MODE:
         return ""
     return (
-        f"Refusing to attach {after.agent_key}: investigation_selector_sql "
+        f"{ERROR_REFUSING_TO_ATTACH_PREFIX} {after.agent_key}: investigation_selector_sql "
         f"needs quality_analysis_mode {_SELECTOR_MODE!r}, which reviews the "
         f"sessions a selector picks, and this attachment runs {mode!r}. Set "
         f"quality_analysis_mode to {_SELECTOR_MODE!r}, or clear the selector."
@@ -944,7 +949,7 @@ def _validate_selector_source(after: store.AgentRecord) -> str:
     if rejection is None:
         return ""
     return (
-        f"Refusing to attach {after.agent_key}: "
+        f"{ERROR_REFUSING_TO_ATTACH_PREFIX} {after.agent_key}: "
         + _render_selector_refusal(rejection)
         + " Clear the selector to use this source."
     )
@@ -984,7 +989,7 @@ def _validate_selector_table(
     ):
         return ""
     return (
-        f"Refusing to attach {after.agent_key}: the stored "
+        f"{ERROR_REFUSING_TO_ATTACH_PREFIX} {after.agent_key}: the stored "
         f"investigation_selector_sql reads {old}, not {new}. With the CLI, "
         f"change both in one attach: give a selector for {new} with "
         "--selector-file, or clear it with --selector-file /dev/null. On the "

@@ -84,6 +84,7 @@ from _acli import (
     run,
 )
 from ambient_quality_shared import attached_aqua as attached_aqua_lib
+from ambient_quality_shared.telemetry import TelemetrySource
 
 CLI_ENTRYPOINT = Path("src") / "ambient_quality_cli" / "aqua_cli.py"
 
@@ -146,10 +147,6 @@ _ATTACH_SWITCHES = frozenset(
 # The hint for `attach`'s positional AGENT_NAME, which a given one outranks.
 HINTED_AGENT_NAME = "observed_agent_name"
 
-# The only telemetry source agents-cli provisions: `infra single-project`
-# creates a Cloud Logging sink into a BigQuery dataset.
-_AGENTS_CLI_TELEMETRY_SOURCE = "cloud_logging"
-
 # The `infra show` output naming that sink's dataset.
 _TELEMETRY_DATASET_OUTPUT = "telemetry_dataset_id"
 
@@ -166,25 +163,33 @@ class DiscoveredOption(NamedTuple):
     source: str
 
 
-def build_metadata_path() -> Path:
+def build_metadata_path(project_root: Path | None = None) -> Path:
     """Return the filesystem path where deployment metadata is stored.
 
+    Args:
+        project_root: Observed agent project root (defaults to cwd).
+
     Returns:
-        Path to `.aqua/deployment_metadata.json` in the current working directory.
+        Path to `.aqua/deployment_metadata.json` under ``project_root``.
     """
-    return Path.cwd() / STATE_DIR_NAME / METADATA_FILE
+    return (project_root or Path.cwd()) / STATE_DIR_NAME / METADATA_FILE
 
 
-def load_recorded_deployment() -> dict[str, Any]:
-    """Load deployment record written by `agents-cli deploy` for this project.
+def load_recorded_deployment(
+    project_root: Path | None = None,
+) -> dict[str, Any]:
+    """Load deployment record written by `agents-cli deploy` for a project.
 
     Returns an empty dict if the file is missing or unreadable. A missing target
     is reported by the CLI rather than raising an error here.
 
+    Args:
+        project_root: Observed agent project root (defaults to cwd).
+
     Returns:
         Parsed deployment metadata dictionary, or empty dict if unreadable.
     """
-    return load_deployment_metadata(build_metadata_path())
+    return load_deployment_metadata(build_metadata_path(project_root))
 
 
 def load_deployment_metadata(metadata: Path) -> dict[str, Any]:
@@ -208,20 +213,22 @@ def load_deployment_metadata(metadata: Path) -> dict[str, Any]:
     return record if isinstance(record, dict) else {}
 
 
-def read_recorded_engine_id() -> str | None:
-    """Read the AQuA engine recorded for this project.
+def read_recorded_engine_id(project_root: Path | None = None) -> str | None:
+    """Read the AQuA engine recorded for a project.
 
     The AQuA this project deploys wins over one `attach --aqua-resource`
     recorded, since a later deploy is the newer statement of which AQuA the
     project uses.
 
+    Args:
+        project_root: Observed agent project root (defaults to cwd).
+
     Returns:
         Remote Agent Runtime resource ID string, or None if unrecorded.
     """
-    return (
-        load_recorded_deployment().get("remote_agent_runtime_id")
-        or read_attached_aqua_resource()
-    )
+    return load_recorded_deployment(project_root).get(
+        "remote_agent_runtime_id"
+    ) or read_attached_aqua_resource(project_root)
 
 
 def build_attached_aqua_path() -> Path:
@@ -235,14 +242,19 @@ def build_attached_aqua_path() -> Path:
     )
 
 
-def read_attached_aqua_resource() -> str | None:
+def read_attached_aqua_resource(
+    project_root: Path | None = None,
+) -> str | None:
     """Read the AQuA engine a successful `attach --aqua-resource` recorded.
+
+    Args:
+        project_root: Observed agent project root (defaults to cwd).
 
     Returns:
         The engine resource name, or None if missing or unreadable.
     """
     resource = attached_aqua_lib.load_attached_aqua(
-        Path.cwd() / STATE_DIR_NAME
+        (project_root or Path.cwd()) / STATE_DIR_NAME
     ).get("aqua_resource")
     return str(resource) if resource else None
 
@@ -700,7 +712,7 @@ def resolve_discovered_options(
     # `--atif-uri` and `--atif-glob` serve atif_files, given or stored, which
     # reads files rather than the sink.
     if (
-        source not in (None, _AGENTS_CLI_TELEMETRY_SOURCE)
+        source not in (None, TelemetrySource.CLOUD_LOGGING)
         or is_option_given(argv, "--atif-uri")
         or is_option_given(argv, "--atif-glob")
     ):
@@ -721,7 +733,7 @@ def resolve_discovered_options(
         return discovered_options, notes
     add(
         "telemetry_ingestion_source",
-        _AGENTS_CLI_TELEMETRY_SOURCE,
+        TelemetrySource.CLOUD_LOGGING,
         "the only sink agents-cli creates",
         "--telemetry-source",
     )

@@ -15,10 +15,23 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { AlertCircle, ExternalLink } from "lucide-react";
-import { trajectoryBundleQuery, type TrajectoryBundle } from "@/lib/aqua-api";
+import { useMemo, useState } from "react";
+import {
+  buildTrajectoryAttachmentUrl,
+  trajectoryBundleQuery,
+  type AgentKey,
+  type TrajectoryBundle,
+} from "@/lib/aqua-api";
 import { TrajectoryBackLink } from "@/components/investigations/trajectory-back-link";
+import {
+  atifToTrajectoryDoc,
+  readAttachments,
+  readDisabledChecks,
+} from "@/lib/trajectory/atifToTrajectoryDoc";
 import { conversationToTrajectoryDoc } from "@/lib/trajectory/conversationToTrajectoryDoc";
 import { PickedFor } from "@/components/trajectory/picked-for";
+import { AtifStepView } from "@/components/trajectory/atif/step-view";
+import { FilterTabs } from "@/components/ui/filter-tabs";
 import { Trajectory } from "@/components/trajectory/trajectory";
 import { ConversationView } from "@/components/conversation/conversation-view";
 import { PageShell } from "@/components/nav/page-shell";
@@ -30,43 +43,49 @@ import { useAgentKey } from "@/lib/agent-selection";
 
 /** Why a trajectory bundle is incomplete, or null when all steps are present.
  *
- * Distinguishes three states that an empty or partial timeline cannot show on
- * its own: no bundle was stored (`not_archived`), the step rows expired while
- * the manifest remained (`step_count > steps_returned`), or the bundle was
- * built from incomplete or oversized telemetry (`partial` / `truncated`). */
+ * Distinguishes four states that an empty or partial timeline cannot show on
+ * its own: no bundle was stored (`not_archived`), an ATIF header exceeded the
+ * write cap (`format === "atif" && !atif`), the step rows expired while the
+ * manifest remained (`step_count > steps_returned`), or the bundle was built
+ * from incomplete or oversized telemetry (`partial` / `truncated`).
+ * An ATIF bundle counts steps; an `AgentData` one counts turns. */
 export function archiveNote(archived: TrajectoryBundle): string | null {
+  const atif = archived.format === "atif";
+  const [one, many] = atif ? ["step", "steps"] : ["turn", "turns"];
   if (archived.status === "not_archived") {
     return (
       "This trajectory was never archived. It was sampled before the " +
       "trajectory store existed, or its investigation could not assemble it."
     );
   }
-  if (archived.format === "atif" && !archived.atif) {
+  if (atif && !archived.atif) {
     return "The ATIF header exceeded the archive's size cap and was left out.";
   }
   if (archived.step_count > archived.steps_returned) {
     if (archived.steps_returned === 0) {
       return (
-        `The archived copy has expired: ${archived.step_count} ${archived.step_count === 1 ? "turn was" : "turns were"} ` +
+        `The archived copy has expired: ${archived.step_count} ${archived.step_count === 1 ? `${one} was` : `${many} were`} ` +
         "recorded and none are still stored. The trajectory is gone; this " +
         "page is what is left of it."
       );
     }
     return (
       `Partial archive: ${archived.steps_returned} of ${archived.step_count} recorded ` +
-      `${archived.step_count === 1 ? "turn is" : "turns are"} still stored.`
+      `${archived.step_count === 1 ? `${one} is` : `${many} are`} still stored.`
     );
   }
   if (archived.status === "partial") {
-    return "Assembled from incomplete telemetry, so some of it is missing.";
+    return atif
+      ? "Some data the document refers to was not read or not stored; the badges below say where."
+      : "Assembled from incomplete telemetry, so some of it is missing.";
   }
   if (archived.status === "truncated") {
-    return "A turn exceeded the archive's size cap and was left out.";
+    return `A ${one} exceeded the archive's size cap and was left out.`;
   }
   return null;
 }
 
-/** Maximum number of characters of an ATIF document the raw JSON view renders. */
+/** Most characters of an ATIF document the raw JSON view renders. */
 export const ATIF_JSON_RENDER_LIMIT = 1_000_000;
 
 /** The ATIF document as indented JSON, cut to `limit` characters, with the
@@ -88,7 +107,7 @@ function AtifJson({ atif }: { atif: Record<string, unknown> }) {
   return (
     <>
       {truncatedBytes !== null && (
-        <p className={cn(textStyle.meta, "text-amber-500")}>
+        <p className={cn(textStyle.meta, "text-amber-700 dark:text-amber-300")}>
           Truncated: showing the first {text.length.toLocaleString()} characters
           of {truncatedBytes.toLocaleString()} bytes.
         </p>
@@ -105,18 +124,110 @@ function AtifJson({ atif }: { atif: Record<string, unknown> }) {
   );
 }
 
+type AtifView = "steps" | "raw";
+
+const ATIF_VIEWS: readonly AtifView[] = ["steps", "raw"];
+
+function AtifContent({
+  bundle,
+  atif,
+  investigationId,
+  agentKey,
+}: {
+  bundle: TrajectoryBundle;
+  atif: Record<string, unknown>;
+  investigationId?: string;
+  agentKey?: AgentKey;
+}) {
+  const [view, setView] = useState<AtifView>("steps");
+  const doc = useMemo(() => atifToTrajectoryDoc(atif), [atif]);
+  // AQuA writes these, but an old or damaged manifest row can hold anything,
+  // and a throw here would take the raw JSON view down with the page.
+  const disabledChecks = useMemo(
+    () => readDisabledChecks(bundle.disabled_checks),
+    [bundle.disabled_checks],
+  );
+  const attachments = useMemo(
+    () => readAttachments(bundle.attachments),
+    [bundle.attachments],
+  );
+  const buildUrl = useMemo(
+    () =>
+      investigationId === undefined
+        ? null
+        : (sha256: string, location: string) =>
+            buildTrajectoryAttachmentUrl(
+              agentKey,
+              investigationId,
+              bundle.trajectory_id,
+              sha256,
+              location,
+            ),
+    [agentKey, investigationId, bundle.trajectory_id],
+  );
+  return (
+    <>
+      <FilterTabs
+        label="Document view"
+        options={ATIF_VIEWS}
+        value={view}
+        onSelect={setView}
+        labelOf={(option) => (option === "steps" ? "Steps" : "Raw JSON")}
+      />
+      {view === "steps" && doc ? (
+        <AtifStepView
+          doc={doc}
+          disabledChecks={disabledChecks}
+          attachments={attachments}
+          buildAttachmentUrl={buildUrl}
+        />
+      ) : (
+        <>
+          {view === "steps" && (
+            <p
+              className={cn(
+                textStyle.meta,
+                "text-amber-700 dark:text-amber-300",
+              )}
+            >
+              The stored document is not an object, so it cannot be shown as
+              steps; this is its raw JSON.
+            </p>
+          )}
+          <AtifJson atif={atif} />
+        </>
+      )}
+    </>
+  );
+}
+
 /** The body of a trajectory page, by the bundle's `format`.
  *
- * An ATIF document is shown as raw JSON: its steps are inside the document,
- * not in `steps`, so the timeline and the step ledger would show it as
- * empty. */
-export function TrajectoryContent({ bundle }: { bundle: TrajectoryBundle }) {
+ * An ATIF document opens on its step view, with the raw JSON one click away:
+ * its steps are inside the document, not in `steps`, so the timeline and the
+ * step ledger would show it as empty. `investigationId` and `agentKey` name
+ * the attachment route's copies; without an investigation, stored attachments
+ * are not linked. */
+export function TrajectoryContent({
+  bundle,
+  investigationId,
+  agentKey,
+}: {
+  bundle: TrajectoryBundle;
+  investigationId?: string;
+  agentKey?: AgentKey;
+}) {
   if (bundle.format === "atif") {
     return (
       <section className="flex flex-col gap-2">
         <h2 className={textStyle.sectionTitle}>ATIF document</h2>
         {bundle.atif ? (
-          <AtifJson atif={bundle.atif} />
+          <AtifContent
+            bundle={bundle}
+            atif={bundle.atif}
+            investigationId={investigationId}
+            agentKey={agentKey}
+          />
         ) : (
           <p className={cn(textStyle.meta, "p-4")}>
             The stored document could not be rebuilt.
@@ -203,7 +314,12 @@ export const Route = createFileRoute(
             </p>
           )}
           {data?.trajectory_bundle && (
-            <TrajectoryContent bundle={data.trajectory_bundle} />
+            <TrajectoryContent
+              key={`${agentKey ?? ""}:${investigationId}:${trajectoryId}`}
+              bundle={data.trajectory_bundle}
+              investigationId={investigationId}
+              agentKey={agentKey}
+            />
           )}
         </div>
       </PageShell>

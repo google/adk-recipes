@@ -301,6 +301,51 @@ ORDER BY updated_at DESC, insight_id
             for index, hit in hits.items()
         }
 
+    def list_open_insights(self) -> list[Insight]:
+        """List this agent's open insights, newest first.
+
+        Selects what `find_existing_insights` offers its judge: resolved and
+        merged insights are skipped, dismissed ones kept.
+
+        Returns:
+            Open insights ordered by ``updated_at`` descending, then
+            ``insight_id``.
+        """
+        sql = f"""
+SELECT insight_id, agent_name, agent_id, label, status, created_at,
+  updated_at, resolved_at, dismissed_at, merged_into_insight_id, merged_at
+FROM `{self._build_table_ref(_INSIGHTS_TABLE)}`
+WHERE agent_name = @agent_name
+  AND status != '{InsightStatus.RESOLVED.value}'
+  AND merged_into_insight_id IS NULL
+ORDER BY updated_at DESC, insight_id
+"""  # noqa: S608 - trusted identifiers and fixed SQL; values are parameterized
+        rows = self._run(
+            sql,
+            [
+                bigquery.ScalarQueryParameter(
+                    "agent_name", "STRING", self._observed_agent_key
+                )
+            ],
+        )
+        return [
+            Insight(
+                insight_id=row["insight_id"],
+                observed_agent_key=row["agent_name"],
+                # Unattributed rows store NULL; the model uses "".
+                agent_id=row.get("agent_id") or "",
+                label=row["label"],
+                status=InsightStatus(row["status"]),
+                created_at=row["created_at"],
+                updated_at=row["updated_at"],
+                resolved_at=row.get("resolved_at"),
+                dismissed_at=row.get("dismissed_at"),
+                merged_into_insight_id=row.get("merged_into_insight_id"),
+                merged_at=row.get("merged_at"),
+            )
+            for row in rows
+        ]
+
     def save_investigation_result(
         self,
         new_insights: Sequence[Insight],

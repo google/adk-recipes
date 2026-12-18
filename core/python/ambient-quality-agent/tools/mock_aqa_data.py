@@ -120,6 +120,12 @@ from ambient_quality_agent.tools.observed_agent_config.effective_config import (
 DATASET_VERSION = 3
 """Bumped when the file layout changes, so the server can refuse an old one."""
 
+ATIF_TRAJECTORY_ID = "run-42"
+"""The trajectory `tools/mock_aqa_server.py` answers with an ATIF bundle. A
+hand-copy of its `ATIF_TRAJECTORY_ID`, pinned by `tools/test_mock_aqa.py`; the
+newest sweep's first sighting lists it, so the demo reaches the step view from
+an insight."""
+
 
 # --------------------------------------------------------------------------- #
 # The observed agent's defects                                                 #
@@ -979,6 +985,7 @@ def build_dataset(scenario: Scenario, config: Config) -> dict[str, Any]:
                 is_newest_sweep=index == newest_sweep_index,
             )
             created = 0
+            lists_atif = index == newest_sweep_index
             for defect, item_count, trajectory_count in clusters:
                 is_new = defect.key not in insights
                 insight_id = f"ins-{_compute_stable_id(defect.key)}"
@@ -1017,6 +1024,7 @@ def build_dataset(scenario: Scenario, config: Config) -> dict[str, Any]:
                     item_count=item_count,
                     trajectory_count=trajectory_count,
                     verified_rate=scenario.verified_rate,
+                    lists_atif=lists_atif,
                 )
                 # Each failing trajectory stands for as many conversations of
                 # all traffic as the sweep's failures do on average.
@@ -1032,6 +1040,7 @@ def build_dataset(scenario: Scenario, config: Config) -> dict[str, Any]:
                     if failed
                     else occurrence
                 )
+                lists_atif = False
             record = record.model_copy(
                 update={
                     "counters": record.counters.model_copy(
@@ -1435,6 +1444,7 @@ def _build_occurrence(
     item_count: int,
     trajectory_count: int,
     verified_rate: float,
+    lists_atif: bool = False,
 ) -> InsightOccurrence:
     """Builds an occurrence sighting with representative rubric examples.
 
@@ -1448,6 +1458,7 @@ def _build_occurrence(
         item_count: Total number of failed rubrics in this cluster.
         trajectory_count: Total number of distinct traces exhibiting this defect.
         verified_rate: Probability of generating cluster-verification analysis.
+        lists_atif: Whether the first trajectory is the ATIF sample run.
 
     Returns:
         Populated `InsightOccurrence` instance.
@@ -1455,6 +1466,8 @@ def _build_occurrence(
     trajectory_ids = [
         f"case-{rng.randrange(16**6):06x}" for _ in range(trajectory_count)
     ]
+    if lists_atif and trajectory_ids:
+        trajectory_ids[0] = ATIF_TRAJECTORY_ID
     traces: dict[str, list[dict]] = {}
     examples = []
     for _ordinal in range(min(3, item_count)):

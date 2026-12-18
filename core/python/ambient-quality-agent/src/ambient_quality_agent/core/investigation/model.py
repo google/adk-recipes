@@ -61,6 +61,7 @@ from ambient_quality_agent.tools.investigations.models import (
     list_snapshot_fields,
 )
 from ambient_quality_agent.tools.investigations.store import InvestigationStore
+from ambient_quality_shared.protocol import ERROR_NO_INVESTIGATION_FOUND_PREFIX
 from pydantic import ValidationError
 
 logger = logging.getLogger(__name__)
@@ -709,7 +710,10 @@ async def get_investigation(
         }
     if record is None:
         return {
-            "error": f"No investigation found with id {investigation_id!r}."
+            "error": (
+                f"{ERROR_NO_INVESTIGATION_FOUND_PREFIX} "
+                f"with id {investigation_id!r}."
+            )
         }
     return format_investigation(record)
 
@@ -740,7 +744,10 @@ async def cancel_investigation(
         }
     if record is None:
         return {
-            "error": f"No investigation found with id {investigation_id!r}."
+            "error": (
+                f"{ERROR_NO_INVESTIGATION_FOUND_PREFIX} "
+                f"with id {investigation_id!r}."
+            )
         }
     if record.status in TERMINAL_STATUSES:
         return {

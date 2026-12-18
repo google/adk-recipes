@@ -38,6 +38,7 @@ from ambient_quality_agent.tools.trajectories.models import (
     IngestStatus,
     InvestigationTrajectory,
     InvestigationTrajectoryView,
+    TrajectoryAttachment,
     TrajectoryManifest,
     TrajectoryProcessingState,
     TrajectoryStatus,
@@ -71,6 +72,8 @@ reached an analysis, so it cannot be in an insight, and reporting it as
 
 PAYLOAD_PREFERENCE = (
     "source_updated_at DESC NULLS LAST, "
+    "CASE WHEN JSON_QUERY_ARRAY(attachments) IS NULL THEN 0 "
+    "ELSE ARRAY_LENGTH(JSON_QUERY_ARRAY(attachments)) END DESC, "
     "(status = 'ingested') DESC, created_at ASC"
 )
 """How a reader picks between the stored copies of one trajectory.
@@ -81,14 +84,17 @@ distinguished by ``created_at`` -- which a manifest shares with its own steps,
 so choosing a copy also chooses which steps belong to it.
 
 As the ``ORDER BY`` of a ``QUALIFY ROW_NUMBER() OVER (...) = 1`` it says
-**prefer the latest version of the file, then a whole copy, then the
-earliest**.
+**prefer the latest version of the file, then more copied attachments, then a
+whole copy, then the earliest**.
 
 An ATIF file can gain steps after a sweep stored it, so the copy read from the
 file with the latest ``source_updated_at`` wins, whatever its status. Copies
 from every other source have a null ``source_updated_at``, so for them the
 order is the rest of the rule:
 
+* a sweep copy that stored copied attachments over an earlier preview copy
+  that omitted attachments (`store_trajectory_files=False`), even when the
+  sweep copy is `partial` for another reason;
 * a `partial` copy from Monday and a whole one from Friday -> Friday's, so a
   later sweep repairs what an earlier one could not assemble;
 * a whole copy from Monday and a `partial` one from Friday -> Monday's, which
@@ -355,6 +361,48 @@ ORDER BY c.trajectory_id, t.subagent_key, t.turn_index
                 steps=tuple(steps[trajectory_id]),
             )
             for trajectory_id, manifest in manifests.items()
+        }
+
+    def get_trajectory_attachments(
+        self, trajectory_ids: Sequence[str]
+    ) -> dict[str, list[TrajectoryAttachment]]:
+        """Queries the manifest `attachments` of trajectory IDs.
+
+        Picks the copy `get_trajectory_bundles` picks, by the same
+        `PAYLOAD_PREFERENCE`, and reads no step row.
+
+        Args:
+            trajectory_ids: Sequence of trajectory IDs to query.
+
+        Returns:
+            Mapping of trajectory ID to the attachments of its preferred copy.
+        """
+        if not trajectory_ids:
+            return {}
+        sql = f"""
+SELECT trajectory_id, attachments
+FROM `{self._build_table_ref(_MANIFESTS_TABLE)}`
+WHERE agent_name = @agent_name
+  AND trajectory_id IN UNNEST(@trajectory_ids)
+QUALIFY ROW_NUMBER() OVER (
+  PARTITION BY agent_name, trajectory_id
+  ORDER BY {PAYLOAD_PREFERENCE}
+) = 1
+"""  # noqa: S608 - trusted identifiers and fixed SQL; values are parameterized
+        params = [
+            bigquery.ScalarQueryParameter(
+                "agent_name", "STRING", self._observed_agent_key
+            ),
+            bigquery.ArrayQueryParameter(
+                "trajectory_ids", "STRING", sorted(set(trajectory_ids))
+            ),
+        ]
+        return {
+            row["trajectory_id"]: [
+                TrajectoryAttachment.model_validate(attachment)
+                for attachment in row.get("attachments") or []
+            ]
+            for row in self._run(sql, params)
         }
 
     def _build_investigation_trajectories_join(self) -> str:

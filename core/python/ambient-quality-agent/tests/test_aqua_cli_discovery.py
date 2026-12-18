@@ -882,11 +882,38 @@ def test_a_sink_into_another_project_is_not_considered():
 
 @pytest.mark.parametrize(
     "resource",
-    ["", "projects/p/locations/l", "reasoningEngines/1", "projects/p/x/l/y/1"],
+    [
+        "",
+        "projects/p/locations/l",
+        "reasoningEngines/1",
+        "projects/p/x/l/y/1",
+        "projects/../locations/us-central1@evil.com/reasoningEngines/1?x=2",
+        "projects/p/locations/US-CENTRAL1/reasoningEngines/1",
+        "projects/p/locations/us-central1@evil.com/reasoningEngines/1",
+        "projects/p/locations/-us/reasoningEngines/1",
+    ],
 )
 def test_a_malformed_resource_is_refused(resource):
     with pytest.raises(discovery_lib.DiscoveryError):
         discovery_lib.parse_engine_resource(resource)
+
+
+@pytest.mark.parametrize(
+    "resource",
+    [
+        "projects/p/locations/us-central1@evil.com/reasoningEngines/1",
+        "projects/p/locations/US-CENTRAL1/reasoningEngines/1",
+        "projects/../locations/us-central1/reasoningEngines/1",
+        "projects/p/locations/us-central1/reasoningEngines/1?x=2",
+    ],
+)
+def test_discover_observed_agent_rejects_invalid_engine_resource(resource):
+    api = _FakeApi({})
+    with pytest.raises(discovery_lib.DiscoveryError):
+        discovery_lib.discover_observed_agent(
+            resource, api=api, given={}, window_days=7
+        )
+    assert api.calls == []
 
 
 # --- Cloud Trace spans, with no sink ----------------------------------------------- #

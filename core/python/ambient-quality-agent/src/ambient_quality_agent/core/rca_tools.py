@@ -40,6 +40,7 @@ from ambient_quality_agent.tools.orchestrator.paging import (
     encode_page_token,
 )
 from ambient_quality_agent.tools.trajectories import bundles
+from ambient_quality_shared.protocol import ERROR_NO_INSIGHT_FOUND_PREFIX
 from google.api_core import exceptions as api_exceptions
 from google.auth import exceptions as auth_exceptions
 
@@ -175,7 +176,9 @@ async def get_full_trajectories(
         )
         return {"error": f"failed to read insight {wanted_insight!r}: {exc}"}
     if read is None:
-        return {"error": f"No insight found with id {wanted_insight!r}."}
+        return {
+            "error": f"{ERROR_NO_INSIGHT_FOUND_PREFIX} with id {wanted_insight!r}."
+        }
     occurrences, total_occurrences = read
     if wanted_occurrence and not occurrences:
         return {

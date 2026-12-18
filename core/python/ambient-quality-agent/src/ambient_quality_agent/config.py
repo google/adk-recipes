@@ -42,19 +42,18 @@ from ambient_quality_agent.tools.evaluation.models import (
 )
 from ambient_quality_agent.tools.ingestion.selector import ATIF_FILES_SOURCE
 from ambient_quality_shared.atif_uri import LocalPath, parse_atif_uri
+from ambient_quality_shared.telemetry import (
+    ALLOWED_TELEMETRY_INGESTION_SOURCES,
+)
 
 logger = logging.getLogger(__name__)
 
 # Allowed values / limits. These are deploy-time constraints: config is
 # loaded once at process startup (see `config` at the bottom of this
 # module) and stays fixed until the agent is redeployed.
-ALLOWED_TELEMETRY_INGESTION_SOURCES = frozenset(
-    {"big_query", "cloud_ops", "cloud_logging", "atif_files"}
-)
-"""Supported telemetry sources: the ADK BigQuery analytics plugin
-(``big_query``), the Cloud Trace linked dataset (``cloud_ops``), the
-Cloud Logging GenAI export sink table (``cloud_logging``), and ATIF trajectory
-files under a GCS prefix or a local directory (``atif_files``)."""
+ALLOWED_STORAGE_BACKENDS = frozenset({"bigquery", "cloudsql"})
+"""Supported storage backends: BigQuery (the default) or Cloud SQL for
+PostgreSQL (``cloudsql``)."""
 
 ALLOWED_QUALITY_ANALYSIS_MODES = frozenset({"session_review", "eval_service"})
 """Supported quality analysis modes: LLM review of each session
@@ -153,6 +152,24 @@ DEFAULT_SELECTOR_AI_MODEL = "gemini-3.5-flash-lite"
 """Default model for the `AI.IF` predicate in conversation selectors. Uses a
 lightweight model to optimize cost and latency across row scans."""
 
+DEFAULT_INSIGHTS_CORRELATION_MODEL = "gemini-3.8-flash"
+"""Default model for each call of the correlation loop. A call makes
+one small decision, so a flash model keeps a sweep of many calls fast."""
+
+CORRELATION_MODE_BATCH = "batch"
+"""`Config.insights_correlation_mode` value for batch clustering, merging and
+matching."""
+
+CORRELATION_MODE_LOOP = "loop"
+"""`Config.insights_correlation_mode` value for the correlation loop. The default."""
+
+ALLOWED_CORRELATION_MODES = frozenset(
+    {CORRELATION_MODE_LOOP, CORRELATION_MODE_BATCH}
+)
+"""Supported `Config.insights_correlation_mode` values. Anything else is
+refused rather than mapped to one, since the two differ several times over in
+cost."""
+
 
 @dataclass(frozen=True)
 class Model:
@@ -202,6 +219,13 @@ class Config:
     )
     """Cluster verification model. Set via `AQA_VERIFICATION_MODEL` /
     `AQA_VERIFICATION_LOCATION`."""
+
+    insights_correlation_model: Model = field(
+        default_factory=lambda: Model(model=DEFAULT_INSIGHTS_CORRELATION_MODEL)
+    )
+    """Model for each call of the correlation loop
+    (`insights_correlation_mode`). Set via `AQA_INSIGHTS_CORRELATION_MODEL` /
+    `AQA_INSIGHTS_CORRELATION_LOCATION`."""
 
     review_model: Model = field(
         default_factory=lambda: Model(model=DEFAULT_REVIEW_MODEL)
@@ -263,6 +287,16 @@ class Config:
     recorded against it. Applies only when `insights_verification_enabled` is
     true. ``None``, the default, means off, and is preserved as-is on the same
     terms as `insights_verification_enabled`. Set by `aqua attach`."""
+
+    insights_correlation_mode: str = CORRELATION_MODE_LOOP
+    """How `insight_correlation` turns findings into insights:
+    `CORRELATION_MODE_LOOP` runs `correlation_loop`, which builds one
+    cluster per model call and matches it to a stored insight in the same
+    call, from embeddings (`embeddings.DEFAULT_EMBEDDING_MODEL`) of the
+    findings and the stored labels; `CORRELATION_MODE_BATCH` clusters, merges
+    and matches in batch calls. Any other value fails at load. Both run
+    `insights_verification_enabled`'s verifier when it is on. Set via
+    `AQA_INSIGHTS_CORRELATION_MODE`."""
 
     aqa_engine_id: str = ""
     """AQA's *own* reasoning-engine id, used to submit the durable self-query.
@@ -380,6 +414,32 @@ class Config:
     sync_investigation: bool = False
     """Whether to run the investigation synchronously inline (for local dev).
     Set via `AQA_SYNC_INVESTIGATION`, and implied by `standalone`."""
+
+    storage_backend: str = "bigquery"
+    """Where AQuA keeps its application state (investigations, insights,
+    trajectories). ``bigquery`` (the default) or ``cloudsql``. Set via
+    ``AQA_STORAGE_BACKEND``."""
+
+    cloudsql_instance: str = ""
+    """Cloud SQL instance connection name (``project:region:instance``),
+    read by the Cloud SQL Connector. Set via ``AQA_CLOUDSQL_INSTANCE``.
+    Required when ``storage_backend`` is ``cloudsql`` unless ``database_url``
+    is set; ignored otherwise."""
+
+    cloudsql_database: str = ""
+    """Cloud SQL database name. Set via ``AQA_CLOUDSQL_DATABASE``.
+    Used when ``storage_backend`` is ``cloudsql``; ignored otherwise."""
+
+    cloudsql_user: str = ""
+    """Cloud SQL IAM database username (``<sa>@<project>.iam``). Set via
+    ``AQA_CLOUDSQL_USER``. Optional: when empty, the connector resolves the
+    running service account email from Application Default Credentials and
+    strips the ``.gserviceaccount.com`` suffix."""
+
+    database_url: str = ""
+    """Direct PostgreSQL SQLAlchemy URL (``postgresql+pg8000://...``) for
+    local development and CI, bypassing the Cloud SQL Connector. Set via
+    ``AQA_DATABASE_URL``."""
 
     standalone: bool = False
     """Whether AQA runs on its own: no dataset, no engine, no scheduler. Set via
@@ -528,6 +588,7 @@ class Config:
             "base_model",
             "insights_model",
             "verification_model",
+            "insights_correlation_model",
             "review_model",
             "attachment_model",
         ):
@@ -564,11 +625,43 @@ class Config:
                 f"{{{allowed}}}, got {self.quality_analysis_mode!r}."
             )
 
+        if self.storage_backend not in ALLOWED_STORAGE_BACKENDS:
+            allowed = ", ".join(sorted(ALLOWED_STORAGE_BACKENDS))
+            raise ValueError(
+                "storage_backend (AQA_STORAGE_BACKEND) must be one of "
+                f"{{{allowed}}}, got {self.storage_backend!r}."
+            )
+
+        if (
+            self.storage_backend == "cloudsql"
+            and not self.cloudsql_instance
+            and not self.database_url
+        ):
+            raise ValueError(
+                "storage_backend is 'cloudsql' but neither "
+                "AQA_CLOUDSQL_INSTANCE nor AQA_DATABASE_URL is set. Set "
+                "AQA_CLOUDSQL_INSTANCE (project:region:instance) for deployed "
+                "mode or AQA_DATABASE_URL for local development and CI."
+            )
+
         if self.data_sampling not in ALLOWED_DATA_SAMPLING:
             allowed = ", ".join(sorted(ALLOWED_DATA_SAMPLING))
             raise ValueError(
                 f"data_sampling must be one of {{{allowed}}}, got "
                 f"{self.data_sampling!r}."
+            )
+
+        object.__setattr__(
+            self,
+            "insights_correlation_mode",
+            self.insights_correlation_mode.strip().lower(),
+        )
+        if self.insights_correlation_mode not in ALLOWED_CORRELATION_MODES:
+            allowed = ", ".join(sorted(ALLOWED_CORRELATION_MODES))
+            raise ValueError(
+                "insights_correlation_mode (AQA_INSIGHTS_CORRELATION_MODE) "
+                f"must be one of {{{allowed}}}, got "
+                f"{self.insights_correlation_mode!r}."
             )
 
         object.__setattr__(
@@ -875,6 +968,32 @@ def is_verification_enforced(setting: bool | None) -> bool:
     return bool(setting)
 
 
+def is_loop_correlation(setting: str | None) -> bool:
+    """Determines whether `insight_correlation` runs the correlation loop.
+
+    Unset means the default, the correlation loop. `Config` refuses an unknown
+    value at load; this refuses one that reaches workflow state another way.
+
+    Args:
+        setting: The ``insights_correlation_mode`` value.
+
+    Returns:
+        True for the correlation loop, False for the batch path.
+
+    Raises:
+        ValueError: If `setting` is neither empty nor one of
+            `ALLOWED_CORRELATION_MODES`.
+    """
+    mode = (setting or CORRELATION_MODE_LOOP).strip().lower()
+    if mode not in ALLOWED_CORRELATION_MODES:
+        allowed = ", ".join(sorted(ALLOWED_CORRELATION_MODES))
+        raise ValueError(
+            f"insights_correlation_mode must be one of {{{allowed}}}, "
+            f"got {setting!r}."
+        )
+    return mode == CORRELATION_MODE_LOOP
+
+
 def _clamp(field_name: str, value: int, maximum: int) -> int:
     """Clamps `value` into the inclusive range [1, maximum].
 
@@ -1158,6 +1277,9 @@ def load() -> Config:
         verification_model=_resolve_model(
             "AQA_VERIFICATION", DEFAULT_VERIFICATION_MODEL
         ),
+        insights_correlation_model=_resolve_model(
+            "AQA_INSIGHTS_CORRELATION", DEFAULT_INSIGHTS_CORRELATION_MODEL
+        ),
         review_model=_resolve_model("AQA_REVIEW", DEFAULT_REVIEW_MODEL),
         attachment_model=_resolve_model(
             "AQA_ATTACHMENT", DEFAULT_ATTACHMENT_MODEL
@@ -1168,6 +1290,9 @@ def load() -> Config:
         ),
         insights_match_model=os.environ.get(
             "AQA_INSIGHTS_MATCH_MODEL", DEFAULT_INSIGHTS_MATCH_MODEL
+        ),
+        insights_correlation_mode=os.environ.get(
+            "AQA_INSIGHTS_CORRELATION_MODE", CORRELATION_MODE_LOOP
         ),
         selector_ai_model=os.environ.get(
             "AQA_SELECTOR_AI_MODEL", DEFAULT_SELECTOR_AI_MODEL
@@ -1185,6 +1310,11 @@ def load() -> Config:
         aqa_dataset_location=_resolve_bigquery_location("AQA_DATASET_LOCATION"),
         sync_investigation=os.environ.get("AQA_SYNC_INVESTIGATION", "").lower()
         in ("true", "1"),
+        storage_backend=os.environ.get("AQA_STORAGE_BACKEND", "bigquery"),
+        cloudsql_instance=os.environ.get("AQA_CLOUDSQL_INSTANCE", ""),
+        cloudsql_database=os.environ.get("AQA_CLOUDSQL_DATABASE", "aqa"),
+        cloudsql_user=os.environ.get("AQA_CLOUDSQL_USER", ""),
+        database_url=os.environ.get("AQA_DATABASE_URL", ""),
         standalone=os.environ.get("AQA_STANDALONE", "").lower()
         in ("true", "1"),
         pending_investigation_lease_minutes=_parse_int(

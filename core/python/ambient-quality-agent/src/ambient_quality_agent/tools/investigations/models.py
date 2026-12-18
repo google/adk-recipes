@@ -34,12 +34,16 @@ Terraform schemas.
 from __future__ import annotations
 
 import datetime as dt
-import enum
 import json
 import logging
 import uuid
 from typing import Any, Literal
 
+from ambient_quality_shared.models import (
+    IN_FLIGHT_STATUSES,  # noqa: F401 - re-exported for callers
+    TERMINAL_STATUSES,  # noqa: F401 - re-exported for callers
+    InvestigationStatus,
+)
 from pydantic import (
     AliasChoices,
     BaseModel,
@@ -96,31 +100,6 @@ def _to_json_obj(value: Any) -> Any:
     return value if not isinstance(value, str) else None
 
 
-class InvestigationStatus(enum.StrEnum):
-    """Lifecycle states of an investigation.
-
-    Subclasses ``StrEnum`` to serialize as the plain string stored in the
-    ``status`` column.
-    """
-
-    SCHEDULED = "scheduled"
-    """Waiting for a delayed trigger at ``due_at`` after an observed-agent
-    update. Kept separate from ``PENDING`` because the trigger delay can exceed
-    the pending lease, and no job is queued or running while waiting."""
-    PENDING = "pending"
-    """Durable job submitted to run in a separate long-running invocation."""
-    RUNNING = "running"
-    DONE = "done"
-    FAILED = "failed"
-    SKIPPED = "skipped"
-    """Exited before running the workflow because its idempotency marker was
-    already claimed (`job_execution.execute_investigation`), or because its
-    delayed trigger fired while another investigation was already running."""
-    CANCELLED = "cancelled"
-    """A user asked to stop it. A running investigation stops at its next
-    write; what it already stored stays."""
-
-
 class InvestigationCancelledError(Exception):
     """Raised when a write is made for an investigation a user has cancelled.
 
@@ -129,22 +108,6 @@ class InvestigationCancelledError(Exception):
     learns it was cancelled and stops.
     """
 
-
-TERMINAL_STATUSES = frozenset(
-    {
-        InvestigationStatus.DONE,
-        InvestigationStatus.FAILED,
-        InvestigationStatus.SKIPPED,
-        InvestigationStatus.CANCELLED,
-    }
-)
-"""Statuses that end an investigation and stamp ``finished_at``."""
-
-IN_FLIGHT_STATUSES = frozenset(
-    {InvestigationStatus.PENDING, InvestigationStatus.RUNNING}
-)
-"""Statuses of an investigation with active or queued work. Excludes
-``SCHEDULED`` because nothing runs until its delayed trigger fires."""
 
 STALE_IN_FLIGHT_MINUTES = 30
 """Minutes an in-flight investigation may go without stage progress before

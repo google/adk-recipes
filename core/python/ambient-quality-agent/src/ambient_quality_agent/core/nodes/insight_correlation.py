@@ -22,18 +22,25 @@ Wiring::
         │ _stage.StageReporter                              InMemoryInsightStore
         │   write() as clustering and verification start,
         │   keep_alive() from clustering through matching
-        ▼
-    clustering.cluster_and_label() ◄── model_call_factory()
-        │ validate_clusters(), attach_examples()
-        ▼
-    merge.merge_clusters() ◄── merge_call_factory()
         │
+        ├── batch: _cluster_batch()
+        │     clustering.cluster_and_label() ◄── model_call_factory()
+        │       validate_clusters(), attach_examples()
+        │     merge.merge_clusters() ◄── merge_call_factory()
+        │
+        └── loop: _correlate_loop()
+              InsightWriter.list_open_insights()
+              correlation_loop.correlate_findings()
+                ◄── correlation_call_factory(), embedding_call_factory()
+              attach_examples()
+              on embeddings.EmbeddingError: the batch branch above
         ▼
     _verify() ──► verification.verify_clusters() ◄── verification_call_factory()
-        │ _build_cluster_without_turns(), _Verdicts.to_match,
-        │ _build_match_candidate()
+        │ _build_cluster_without_turns(), _Verdicts.to_match
         ▼
-    InsightWriter.find_existing_insights()
+    batch: InsightWriter.find_existing_insights(), via _build_match_candidate()
+    loop: the loop's own matches, for the clusters verification kept
+          ──► CandidateRecorder.record_candidates(), where the writer has it
         │
         ▼
     _build_records_to_save() ──► InsightWriter.save_investigation_result()
@@ -68,6 +75,16 @@ rather than silence.
 
 When verification is disabled, no candidate is judged or withheld, and every
 candidate takes one of the first two branches.
+
+``insights_correlation_mode`` picks how candidates are built, checked and
+matched. The batch path clusters in large calls, merges across chunks,
+verifies whole conversations, and matches on the label verification refined.
+The correlation loop builds one cluster per model call and matches it to a
+stored insight in the same call. Verification runs in both modes when
+``insights_verification_enabled`` is set: the loop's matches are only applied
+after it, so an enforced rejection withholds a loop cluster from its insight as
+it does a batch one. When embedding fails, the sweep falls back to the batch
+path, with a warning.
 """
 
 from __future__ import annotations
@@ -89,13 +106,20 @@ from ambient_quality_agent.tools.agent_revision import (
     AgentRevision,
     resolve_latest_revision,
 )
-from ambient_quality_agent.tools.insights import clustering, merge, verification
+from ambient_quality_agent.tools.insights import (
+    clustering,
+    correlation_loop,
+    embeddings,
+    merge,
+    verification,
+)
 from ambient_quality_agent.tools.insights.clustering import (
     Cluster,
     ClusteringInfo,
 )
 from ambient_quality_agent.tools.insights.findings import (
     Finding,
+    FindingSet,
     merge_finding_sets,
 )
 from ambient_quality_agent.tools.insights.models import (
@@ -105,6 +129,10 @@ from ambient_quality_agent.tools.insights.models import (
     InsightStatus,
     OccurrenceState,
     mint_id,
+)
+from ambient_quality_agent.tools.insights.store import (
+    CandidateRecorder,
+    InsightWriter,
 )
 from ambient_quality_agent.tools.insights.verification import VerifyInfo
 from ambient_quality_agent.tools.investigations.models import (
@@ -224,35 +252,34 @@ def insight_correlation_node(ctx: Context) -> Event:
     )
     if findings:
         reporter = _stage.StageReporter(state)
+        use_loop = config_module.is_loop_correlation(
+            state.get("insights_correlation_mode")
+        )
         # Clustering, merging, verifying and matching are each one long model
         # call that reports nothing until it returns.
         with reporter.keep_alive():
             reporter.write(
                 StageProgress(stage="Clustering", findings=len(findings))
             )
-            clusters, findings_skipped_to_errors = clustering.cluster_and_label(
-                findings,
-                root_agent_id=state["observed_agent_name"],
-                model_call=_common.model_call_factory(ctx),
-            )
-            clusters = clustering.validate_clusters(clusters, len(findings))
-            clustered = len({fid for c in clusters for fid in c.finding_ids})
-            clustering_info = ClusteringInfo(
-                errored_findings=findings_skipped_to_errors,
-                unclustered_findings=len(findings)
-                - findings_skipped_to_errors
-                - clustered,
-            )
-            clusters = clustering.attach_examples(
-                clusters, findings, finding_set.turns_by_trajectory
-            )
-            # After the evidence, so a folded candidate keeps a real trace, and
-            # before the store, which matches candidates against saved insights but
-            # never against each other -- two chunks' wordings of one defect would
-            # otherwise mint an insight each.
-            clusters = merge.merge_clusters(
-                clusters, model_call=_common.merge_call_factory(ctx)
-            )
+            loop_matches: list[str | None] | None = None
+            if use_loop:
+                try:
+                    clusters, clustering_info, loop_matches = _correlate_loop(
+                        finding_set, store, ctx
+                    )
+                except embeddings.EmbeddingError:
+                    # Without embeddings a prompt has no candidates, so
+                    # the batch path, tested and complete, correlates this
+                    # sweep instead; the next sweep tries the loop again.
+                    logger.warning(
+                        "insight_correlation: investigation_id=%s embedding "
+                        "failed; correlating this sweep in batch.",
+                        investigation_id,
+                        exc_info=True,
+                    )
+                    use_loop = False
+            if not use_loop:
+                clusters, clustering_info = _cluster_batch(finding_set, ctx)
             if verification_enabled and clusters:
                 reporter.write(
                     StageProgress(stage="Verification", clusters=len(clusters))
@@ -269,23 +296,45 @@ def insight_correlation_node(ctx: Context) -> Event:
             # under the example's trajectory id and expires it after its
             # retention period; a copy on the occurrence would never expire.
             clusters = [_build_cluster_without_turns(c) for c in clusters]
-            # `find_existing_insights` keys its answer by position in the list it was
-            # given, so the candidate's own index has to be read back out of
-            # `to_match` -- a sighting filed under the wrong cluster would attach to
-            # someone else's insight.
             to_match = verdicts.to_match
-            matches = store.find_existing_insights(
-                [
-                    _build_match_candidate(
-                        clusters[index], verdicts.per_cluster[index]
+            if loop_matches is not None:
+                matched_by_cluster = {
+                    index: loop_matches[index] for index in to_match
+                }
+                # No `find_existing_insights` call shows these candidates to
+                # the writer, so a writer that measures the grouping is told
+                # here what the loop built, in the form and order the batch
+                # path would have put them to matching.
+                if isinstance(store, CandidateRecorder):
+                    store.record_candidates(
+                        [
+                            _build_match_candidate(
+                                clusters[index], verdicts.per_cluster[index]
+                            )
+                            for index in to_match
+                        ],
+                        {
+                            position: matched_by_cluster[index]
+                            for position, index in enumerate(to_match)
+                        },
                     )
-                    for index in to_match
-                ]
-            )
-        matched_by_cluster = {
-            to_match[position]: insight_id
-            for position, insight_id in matches.items()
-        }
+            else:
+                # `find_existing_insights` keys its answer by position in the
+                # list it was given, so the candidate's own index has to be read
+                # back out of `to_match` -- a sighting filed under the wrong
+                # cluster would attach to someone else's insight.
+                matches = store.find_existing_insights(
+                    [
+                        _build_match_candidate(
+                            clusters[index], verdicts.per_cluster[index]
+                        )
+                        for index in to_match
+                    ]
+                )
+                matched_by_cluster = {
+                    to_match[position]: insight_id
+                    for position, insight_id in matches.items()
+                }
         candidates: list[_Candidate] = [
             (
                 cluster,
@@ -385,6 +434,78 @@ def insight_correlation_node(ctx: Context) -> Event:
     return WorkflowState.record_progress_event(
         state, text, "insight_correlation"
     )
+
+
+def _cluster_batch(
+    finding_set: FindingSet, ctx: Context
+) -> tuple[list[Cluster], ClusteringInfo]:
+    """Cluster, ground, evidence and merge findings with batch model calls.
+
+    Args:
+        finding_set: The sweep's merged findings and their trajectories.
+        ctx: Workflow context.
+
+    Returns:
+        The merged candidate clusters, and the findings left out by cause.
+    """
+    findings = finding_set.findings
+    clusters, findings_skipped_to_errors = clustering.cluster_and_label(
+        findings,
+        root_agent_id=ctx.state["observed_agent_name"],
+        model_call=_common.model_call_factory(ctx),
+    )
+    clusters = clustering.validate_clusters(clusters, len(findings))
+    clustered = len({fid for c in clusters for fid in c.finding_ids})
+    clustering_info = ClusteringInfo(
+        errored_findings=findings_skipped_to_errors,
+        unclustered_findings=len(findings)
+        - findings_skipped_to_errors
+        - clustered,
+    )
+    clusters = clustering.attach_examples(
+        clusters, findings, finding_set.turns_by_trajectory
+    )
+    # After the evidence, so a folded candidate keeps a real trace, and
+    # before the store, which matches candidates against saved insights but
+    # never against each other -- two chunks' wordings of one defect would
+    # otherwise mint an insight each.
+    clusters = merge.merge_clusters(
+        clusters, model_call=_common.merge_call_factory(ctx)
+    )
+    return clusters, clustering_info
+
+
+def _correlate_loop(
+    finding_set: FindingSet, store: InsightWriter, ctx: Context
+) -> tuple[list[Cluster], ClusteringInfo, list[str | None]]:
+    """Group findings and match them to insights with the correlation loop.
+
+    Each turn builds one cluster and decides, in the same model call,
+    whether it is one of `InsightWriter.list_open_insights` or a new issue. No
+    `merge` pass or `find_existing_insights` call follows; `_verify` still runs
+    when verification is enabled.
+
+    Args:
+        finding_set: The sweep's merged findings and their trajectories.
+        store: The insight store, read for the open insights.
+        ctx: Workflow context.
+
+    Returns:
+        The candidate clusters with evidence attached, the findings left out
+        by cause, and the stored insight each cluster attaches to (``None``
+        for a new issue), parallel to the clusters.
+    """
+    result = correlation_loop.correlate_findings(
+        finding_set.findings,
+        root_agent_id=ctx.state["observed_agent_name"],
+        open_insights=store.list_open_insights(),
+        model_call=_common.correlation_call_factory(ctx),
+        embed_call=_common.embedding_call_factory(ctx),
+    )
+    clusters = clustering.attach_examples(
+        result.clusters, finding_set.findings, finding_set.turns_by_trajectory
+    )
+    return clusters, result.info, result.matched_insight_ids
 
 
 def _verify(

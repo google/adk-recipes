@@ -170,10 +170,16 @@ def _manifest() -> dict[str, Any]:
     return yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))
 
 
-def test_manifest_declares_the_three_commands():
+def test_manifest_declares_its_commands():
     commands = _manifest()["commands"]
     assert set(commands["override"]) == {"deploy", "infra.single-project"}
-    assert set(commands["add"]) == {"aqua"}
+    assert set(commands["add"]) == {
+        "aqua",
+        "hub.aqua",
+        "hub.aqua.actions",
+        "hub.aqua.bindings",
+        "hub.aqua.panels",
+    }
 
 
 def test_manifest_declares_the_bundled_skill():
@@ -3021,3 +3027,32 @@ def test_run_click_command_prints_non_integer_system_exit(capsys):
         == 1
     )
     assert "fatal detail" in capsys.readouterr().err
+
+
+def test_find_project_root_supports_v2_and_v1_manifests(tmp_path, monkeypatch):
+    v2_root = tmp_path / "v2-agent"
+    (v2_root / _acli.V2_CONFIG_DIR).mkdir(parents=True)
+    (v2_root / _acli.V2_MANIFEST_FILE).write_text(
+        "name: v2\n", encoding="utf-8"
+    )
+    nested = v2_root / "app" / "sub"
+    nested.mkdir(parents=True)
+
+    assert _acli.find_project_root(nested) == v2_root
+    monkeypatch.chdir(nested)
+    assert _acli.find_project_root() == v2_root
+    assert _acli.find_project_root(Path(".")) == v2_root
+    assert _acli.find_project_root(Path("..")) == v2_root
+
+    monkeypatch.setattr(_acli, "resolve_extension_root", v2_root.resolve)
+    assert _acli.is_aqua_own_checkout(Path(".")) is True
+
+    v1_root = tmp_path / "v1-agent"
+    v1_root.mkdir()
+    (v1_root / _acli.MANIFEST_FILE).write_text("name: v1\n", encoding="utf-8")
+    assert _acli.find_project_root(v1_root) == v1_root
+
+    monkeypatch.setattr(_acli, "resolve_extension_root", v1_root.resolve)
+    assert _acli.is_aqua_own_checkout(v1_root) is True
+    assert _acli.is_aqua_own_checkout(nested) is False
+    assert _acli.is_aqua_own_checkout(Path(".")) is False

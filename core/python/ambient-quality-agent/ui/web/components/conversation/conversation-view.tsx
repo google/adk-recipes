@@ -22,7 +22,7 @@ import { cn } from "@/lib/utils";
 /** A tool's arguments or its reply, for a <pre>. Empty when there is nothing:
  * a call whose response never arrived, and a reply whose call was truncated
  * away, both render with one side blank rather than as "null". */
-function prettyJson(value: unknown): string {
+export function prettyJson(value: unknown): string {
   if (value === undefined || value === null) return "";
   return typeof value === "string" ? value : JSON.stringify(value, null, 2);
 }

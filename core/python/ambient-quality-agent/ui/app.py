@@ -30,6 +30,9 @@ Wiring::
       │     _resolve_a2a_upstream() ──► resolve_a2a_base_url()
       │     get_adc_token(), _forward(), _stream_a2a()
       │
+      ├─ /api/investigations/{id}/attachments ──► post_command() (manifest check), then
+      │     attachment_reader ──► GCS, or the bytes from the command
+      │
       ├─ /lha/contexts ──► task_reader ──► GCS, or _proxy_local_contexts() ──► fast_api_app
       │     list_contexts(), list_context_tasks(), delete_context(),
       │     save_context_title()
@@ -76,7 +79,11 @@ POST /api/selector/check        -> {refusal, changes} -- check an investigation 
 PUT  /api/selector              -> the agent's reply -- store or clear the selector
 GET  /api/source                -> {available, reason} -- can findings cite code
 GET  /api/investigations/{id}/trajectories/{trajectory}
-                                -> {trajectory_bundle: {...}} -- one trajectory
+                                -> {trajectory_bundle: {...}} -- one trajectory;
+                                   `trajectory` may contain `/`
+GET  /api/investigations/{id}/attachments/{sha256}?trajectory_id=[&location=]
+                                -> the bytes of one attachment the trajectory's
+                                   manifest lists
 GET  /healthz                   -> liveness probe
 
 Every ``/api/*`` route but ``/api/agents`` reads the agent the dashboard has
@@ -95,15 +102,20 @@ A host process that shows finished investigations read-only serves
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import contextvars
 import functools
 import json
 import logging
 import os
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from typing import Any, TypeVar
 
+import attachment_reader
+import google.auth.transport.requests
+import google.oauth2.id_token
 import httpx
 import task_reader
 from ambient_quality_shared import grant_commands
@@ -120,6 +132,8 @@ from ambient_quality_shared.protocol import (
     AGENTS_APPLIED_ROUTE,
     AGENTS_ATTACH_ROUTE,
     AGENTS_LIST_ROUTE,
+    ATTACHMENT_NOT_FOUND,
+    ATTACHMENT_TOO_LARGE,
     CHAT_A2A_APP,
     CONFIG_ROUTE,
     GOAL_GET_ROUTE,
@@ -139,6 +153,7 @@ from ambient_quality_shared.protocol import (
     MEMORIES_DELETE_ROUTE,
     MEMORIES_LIST_ROUTE,
     SOURCE_ROUTE,
+    TRAJECTORY_ATTACHMENT_ROUTE,
     TRAJECTORY_BUNDLE_ROUTE,
     AgentKeyArgs,
     AttachAgentArgs,
@@ -148,6 +163,7 @@ from ambient_quality_shared.protocol import (
     GetInsightArgs,
     GetInvestigationArgs,
     GetSourceSnapshotArgs,
+    GetTrajectoryAttachmentArgs,
     GetTrajectoryBundleArgs,
     ListInsightsArgs,
     MergeInsightArgs,
@@ -197,6 +213,85 @@ if not BUNDLE_AVAILABLE:
     logging.getLogger(__name__).warning(_NO_BUNDLE.format(dir=STATIC_V2_DIR))
 
 app = FastAPI(title="AQA FastAPI dashboard")
+
+logger = logging.getLogger(__name__)
+
+# --------------------------------------------------------------------------- #
+# IAP JWT verification (defense-in-depth).
+#
+# Cloud Run IAP already blocks unauthenticated requests.  This middleware
+# verifies the signed JWT header so a request that bypasses the platform
+# (e.g. direct network access) is still rejected.
+#
+# Terraform sets AQA_IAP_VERIFY_JWT and AQA_IAP_EXPECTED_AUDIENCE when
+# ui_iap_enabled is true.
+# --------------------------------------------------------------------------- #
+
+_IAP_VERIFY_JWT = os.getenv("AQA_IAP_VERIFY_JWT", "").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+)
+_IAP_EXPECTED_AUDIENCE = os.getenv("AQA_IAP_EXPECTED_AUDIENCE", "").strip()
+_IAP_SKIP_PATHS = frozenset({"/healthz"})
+_iap_request: google.auth.transport.requests.Request | None = None
+
+
+def _get_iap_request() -> google.auth.transport.requests.Request:
+    """Returns a cached transport for fetching Google's IAP public keys."""
+    global _iap_request
+    if _iap_request is None:
+        _iap_request = google.auth.transport.requests.Request()
+    return _iap_request
+
+
+def verify_iap_jwt(token: str) -> Mapping[str, Any]:
+    """Verifies an IAP JWT signature, audience, issuer, and email claim.
+
+    Args:
+        token: The raw JWT from the ``X-Goog-IAP-JWT-Assertion`` header.
+
+    Returns:
+        The decoded JWT claims.
+
+    Raises:
+        ValueError: If the token is invalid, expired, or claims are wrong.
+    """
+    if not _IAP_EXPECTED_AUDIENCE:
+        raise ValueError("IAP audience is not configured")
+    claims = google.oauth2.id_token.verify_token(
+        token,
+        _get_iap_request(),
+        audience=_IAP_EXPECTED_AUDIENCE,
+        certs_url="https://www.gstatic.com/iap/verify/public_key",
+    )
+    if claims.get("iss") != "https://cloud.google.com/iap":
+        raise ValueError(f"unexpected issuer: {claims.get('iss')!r}")
+    if not claims.get("email"):
+        raise ValueError("IAP JWT has no email claim")
+    return claims
+
+
+@app.middleware("http")
+async def check_iap_jwt(request: Request, call_next: Any) -> Response:
+    """Rejects requests without a valid IAP JWT when verification is on.
+
+    Skips health-check paths and runs verification in a thread to avoid
+    blocking the event loop.
+    """
+    if not _IAP_VERIFY_JWT or request.url.path in _IAP_SKIP_PATHS:
+        return await call_next(request)
+    jwt_token = request.headers.get("x-goog-iap-jwt-assertion")
+    if not jwt_token:
+        return JSONResponse(
+            {"error": "Missing IAP JWT header"}, status_code=401
+        )
+    try:
+        await asyncio.to_thread(verify_iap_jwt, jwt_token)
+    except (ValueError, Exception) as exc:
+        logger.warning("IAP JWT verification failed: %s", exc)
+        return JSONResponse({"error": "Invalid IAP JWT"}, status_code=401)
+    return await call_next(request)
 
 
 # Set only while `build_read_only_dashboard_app`'s app handles a request, so
@@ -386,6 +481,8 @@ def _serve_shell() -> Response:
 # ``{available, reason}``), which mutation routes pair with a 400/404/502 status,
 # so the UI degrades gracefully instead of surfacing a raw 5xx. Route ordering is irrelevant: FastAPI path
 # params don't span ``/``, so ``/{investigation_id}`` and its siblings never collide.
+# The exception is ``{trajectory_id:path}``, which does span ``/``: it must
+# stay the only route under ``/api/investigations/{id}/trajectories/``.
 # --------------------------------------------------------------------------- #
 
 _NOT_DEPLOYED = (
@@ -1123,7 +1220,12 @@ def _build_source_args(request: Request) -> GetSourceSnapshotArgs:
     return args
 
 
-@app.get("/api/investigations/{investigation_id}/trajectories/{trajectory_id}")
+# `:path`, because an ATIF trajectory id can be a path such as
+# `trial-1/agent/trajectory.json`: the server decodes the client's `%2F`
+# before routing, so the id arrives as several segments.
+@app.get(
+    "/api/investigations/{investigation_id}/trajectories/{trajectory_id:path}"
+)
 async def get_trajectory_bundle(
     investigation_id: str, trajectory_id: str, request: Request
 ) -> dict:
@@ -1159,6 +1261,177 @@ async def get_trajectory_bundle(
     if result.get("error"):
         return {"error": result["error"]}
     return result
+
+
+_INLINE_EXTENSIONS: dict[str, str] = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/gif": "gif",
+    "image/webp": "webp",
+}
+"""The attachments the dashboard may render inline, mapped to their filename
+extension. Every other media type is sent as a download of
+`application/octet-stream` with `.bin`, so an HTML, SVG or script attachment
+cannot run in the dashboard's origin, whatever type the input declared."""
+
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
+
+
+def _build_attachment_headers(attachment: dict[str, Any]) -> dict[str, str]:
+    """Builds the response headers of one served attachment.
+
+    Args:
+        attachment: The manifest entry the engine returned, with `sha256` and
+            `media_type`.
+
+    Returns:
+        Response headers setting inline vs download disposition, `nosniff`, a
+        sandboxing CSP and private caching.
+    """
+    media_type = (
+        str(attachment.get("media_type") or "").split(";", 1)[0].strip().lower()
+    )
+    ext = _INLINE_EXTENSIONS.get(media_type)
+    inline = ext is not None
+    filename = f"{attachment['sha256']}.{ext or 'bin'}"
+    disposition = "inline" if inline else "attachment"
+    return {
+        "content-type": media_type if inline else "application/octet-stream",
+        "content-disposition": f'{disposition}; filename="{filename}"',
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; sandbox",
+        "cache-control": "private, max-age=3600",
+    }
+
+
+_ATTACHMENT_ERROR_HEADERS = {
+    "x-content-type-options": "nosniff",
+    "content-security-policy": "default-src 'none'; sandbox",
+    "cache-control": "no-store",
+}
+
+
+def _build_attachment_error(status_code: int, message: str) -> Response:
+    """Builds an error answer of the attachment route.
+
+    Carries the success path's `nosniff` and CSP, and a fixed message: the
+    route never relays an exception, which can name the bucket, the object
+    or the principal; it logs it instead.
+
+    Args:
+        status_code: HTTP status.
+        message: One of the route's fixed messages.
+
+    Returns:
+        A JSON response with `{"error": message}`.
+    """
+    return JSONResponse(
+        {"error": message},
+        status_code=status_code,
+        headers=_ATTACHMENT_ERROR_HEADERS,
+    )
+
+
+@app.get("/api/investigations/{investigation_id}/attachments/{sha256}")
+async def get_trajectory_attachment(
+    investigation_id: str, sha256: str, request: Request
+) -> Response:
+    """Serves one attachment of one trajectory, by its digest.
+
+    1. Asks the engine for the manifest entry, which it returns only when
+       `sha256` is in the `attachments` of the trajectory the dashboard would
+       show for the selected agent, and only under the name
+       `TrajectoryFileStore` gives those bytes for that agent; so the browser
+       cannot name an arbitrary object or another agent's copy.
+    2. With a jobs bucket, streams the object from it, which the dashboard's
+       service account can read. Without one (a standalone run, or a local
+       dashboard not given `AQA_JOBS_GCS_BUCKET`) or in a viewer, whose
+       backend is the host's, the engine returns the bytes with the entry,
+       up to its cap.
+
+    Args:
+        investigation_id: Investigation the page is opened from, passed on so
+            a viewer's host can refuse investigations it does not show.
+        sha256: Lowercase hexadecimal digest of the attachment.
+        request: Incoming HTTP request, with `trajectory_id`, and the
+            optional `location` and `agent_key`, in its query.
+
+    Returns:
+        The bytes, as a download unless they are a PNG, JPEG, GIF or WebP
+        image (`_build_attachment_headers`); or a JSON error
+        (`_build_attachment_error`) with 400 for no `trajectory_id`, 404 for
+        an attachment not listed or whose copy is gone, 413 for bytes over
+        the engine's cap, and 502 when the engine or the bucket fails.
+    """
+    trajectory_id = request.query_params.get("trajectory_id") or ""
+    if not trajectory_id:
+        return _build_attachment_error(400, "trajectory_id is required.")
+    if not _SHA256_RE.fullmatch(sha256):
+        return _build_attachment_error(404, "No such attachment.")
+    bucket = "" if _viewer_backend.get() is not None else _read_jobs_bucket()
+    args = GetTrajectoryAttachmentArgs(
+        trajectory_id=trajectory_id,
+        sha256=sha256,
+        investigation_id=investigation_id,
+    )
+    if location := request.query_params.get("location"):
+        args["location"] = location
+    if not bucket:
+        args["include_bytes"] = True
+    try:
+        result = await _get_backend_client().post_command(
+            TRAJECTORY_ATTACHMENT_ROUTE, _add_selected_agent(args, request)
+        )
+    except Exception as exc:
+        logger.warning("attachment command failed: %s", _format_error(exc))
+        return _build_attachment_error(502, "The agent could not be asked.")
+    result = result or {}
+    attachment = result.get("attachment")
+    if not isinstance(attachment, dict):
+        if result.get(ATTACHMENT_NOT_FOUND):
+            return _build_attachment_error(404, "No such attachment.")
+        if result.get(ATTACHMENT_TOO_LARGE):
+            return _build_attachment_error(
+                413,
+                "The attachment is too large to serve without the jobs bucket.",
+            )
+        logger.warning("attachment command answered: %s", result.get("error"))
+        return _build_attachment_error(
+            502, "The agent could not read the attachment."
+        )
+    if attachment.get("sha256") != sha256:
+        return _build_attachment_error(
+            502, "The agent returned another attachment."
+        )
+    headers = _build_attachment_headers(attachment)
+    if bucket:
+        uri = str(attachment.get("uri") or "")
+        if not attachment_reader.is_copy_name(uri, sha256):
+            return _build_attachment_error(404, "No such attachment.")
+        try:
+            chunks = await attachment_reader.stream_attachment(bucket, uri)
+        except attachment_reader.AttachmentMissingError:
+            return _build_attachment_error(
+                404, "The attachment's copy is gone."
+            )
+        except Exception as exc:
+            logger.warning(
+                "streaming an attachment failed: %s", _format_error(exc)
+            )
+            return _build_attachment_error(
+                502, "The attachment could not be read."
+            )
+        return StreamingResponse(chunks, headers=headers)
+    encoded = attachment.get("data_base64")
+    try:
+        if not isinstance(encoded, str):
+            raise ValueError("no bytes")
+        data = base64.b64decode(encoded, validate=True)
+    except ValueError:
+        return _build_attachment_error(
+            502, "The agent returned no readable bytes."
+        )
+    return Response(content=data, headers=headers)
 
 
 @app.get("/api/investigations")

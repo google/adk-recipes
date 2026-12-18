@@ -161,7 +161,12 @@ def review_node(ctx: Context) -> Event:
     )
     evaluations: list[_sweep.Evaluation] = [review_evaluation]
     library, warning = _common.metric_library_factory(ctx)
-    atif = state.get("telemetry_ingestion_source") == selector.ATIF_FILES_SOURCE
+    state["custom_metrics_published"] = bool(
+        library or library.remote or library.judged
+    )
+    atif = state.get(
+        "telemetry_ingestion_source"
+    ) == selector.ATIF_FILES_SOURCE or _common.should_use_cloud_ops_atif(state)
     if atif:
         # Custom metrics score evaluation cases, which ATIF sources do not
         # build; running them would report missing verdicts.
@@ -223,6 +228,9 @@ def _record_metrics_not_run(state: ADKStateLike, library: MetricLibrary) -> str:
     """Record every metric of the library as not run, for an ATIF source.
 
     Metrics the library declined or could not load keep their own reason.
+    When the library holds only declined or failed metrics (no runnable
+    metrics were skipped for ATIF), their reasons are still recorded in
+    `metrics_detail` and an empty string is returned.
 
     Args:
         state: Workflow execution state, whose `metrics_detail` gains a row
@@ -230,9 +238,10 @@ def _record_metrics_not_run(state: ADKStateLike, library: MetricLibrary) -> str:
         library: The agent's metric library.
 
     Returns:
-        The sentence the summary adds, or an empty string when the library
-        has no metric.
+        The ATIF skip sentence when at least one runnable metric was skipped,
+        or an empty string otherwise.
     """
+    runnable = bool(library or library.remote or library.judged)
     rows: dict[str, dict[str, object]] = {
         **{
             metric.name: {"kind": "local", "not_run": ATIF_METRICS_NOT_RUN}
@@ -258,6 +267,8 @@ def _record_metrics_not_run(state: ADKStateLike, library: MetricLibrary) -> str:
     if not rows:
         return ""
     runner.merge_metrics_detail(state, rows)
+    if not runnable:
+        return ""
     logger.info(
         "%s: %d custom metric(s) not run on ATIF trajectories.",
         NODE_NAME,
@@ -786,7 +797,9 @@ def _build_review_subject(
             None,
         )
     subject = agentic_reviewer.build_atif_trajectory(
-        session.trajectory_id, session.document
+        session.trajectory_id,
+        session.document,
+        attachments=session.attachments,
     )
     return (
         subject,

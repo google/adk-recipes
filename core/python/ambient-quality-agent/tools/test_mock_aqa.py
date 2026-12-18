@@ -27,10 +27,12 @@ production, so the two halves are pinned separately:
 from __future__ import annotations
 
 import asyncio
+import base64
 import collections
 import copy
 import dataclasses
 import datetime as dt
+import hashlib
 import importlib.util
 import json
 import os
@@ -2615,6 +2617,215 @@ def test_a_mock_trajectory_carries_every_sampling_signal() -> None:
 
 def test_the_trajectory_bundle_route_needs_an_id() -> None:
     assert "error" in mock_server._get_trajectory_bundle(None, {})
+
+
+# --------------------------------------------------------------------------- #
+# The ATIF trajectory                                                          #
+# --------------------------------------------------------------------------- #
+# One trajectory id answers with an ATIF bundle, so the demo shows the step
+# view. The bundle is a file built from the sample run's producer files by the
+# real ingestion path, and the dashboard's unit tests import the same file, so
+# neither can show a bundle the agent would not send.
+
+mock_atif_fixture = _load("mock_atif_fixture")
+
+
+def _build_mock_atif_bundle() -> dict[str, Any]:
+    return mock_server._build_atif_bundle()
+
+
+def test_the_atif_fixture_is_what_real_ingestion_produces() -> None:
+    """Rewrite it with `uv run python tools/mock_atif_fixture.py`."""
+    built = mock_atif_fixture.format_fixture(mock_atif_fixture.build_fixture())
+
+    assert mock_server.ATIF_FIXTURE_PATH == mock_atif_fixture.FIXTURE_PATH
+    assert mock_atif_fixture.FIXTURE_PATH.read_text(encoding="utf-8") == built
+
+
+def test_the_atif_id_is_the_generators() -> None:
+    assert mock_data.ATIF_TRAJECTORY_ID == mock_server.ATIF_TRAJECTORY_ID
+    assert mock_atif_fixture.TRAJECTORY_ID == mock_server.ATIF_TRAJECTORY_ID
+
+
+def test_the_newest_sighting_lists_the_atif_trajectory(served) -> None:
+    """So the demo reaches the step view from an insight's trajectory chips."""
+    listing = [
+        o
+        for o in served.occurrences
+        if mock_server.ATIF_TRAJECTORY_ID in (o.get("trajectory_ids") or [])
+    ]
+
+    assert len(listing) == 1
+    assert len(listing[0]["trajectory_ids"]) == listing[0]["trajectory_count"]
+
+
+def test_the_atif_bundle_route_answers_format_and_atif(served) -> None:
+    occurrence = next(
+        o
+        for o in served.occurrences
+        if mock_server.ATIF_TRAJECTORY_ID in (o.get("trajectory_ids") or [])
+    )
+
+    body = mock_server._get_trajectory_bundle(
+        served,
+        {
+            "trajectory_id": mock_server.ATIF_TRAJECTORY_ID,
+            "investigation_id": occurrence["investigation_id"],
+        },
+    )["trajectory_bundle"]
+
+    assert body["format"] == "atif"
+    assert body["atif"]["trajectory_id"] == mock_server.ATIF_TRAJECTORY_ID
+    assert body["steps"] == []
+    assert body["trajectory"]["ingestion_source"] == "atif_files"
+    assert body["trajectory"]["console_url"] == ""
+
+
+def test_the_atif_bundle_demos_every_row_of_the_step_view() -> None:
+    from aqua_atif import get_aqua, list_holders
+
+    bundle = _build_mock_atif_bundle()
+    document = bundle["atif"]
+    marked = [
+        (holder.kind.value, marker)
+        for holder in list_holders(document)
+        for marker in (get_aqua(holder.value) or {}).get("missing", [])
+    ]
+    errors = [
+        holder.kind.value
+        for holder in list_holders(document)
+        if (get_aqua(holder.value) or {}).get("error")
+    ]
+    root = document["steps"]
+    results = root[2]["observation"]["results"]
+    subagent = document["subagent_trajectories"][0]
+
+    assert {kind for kind, _ in marked} >= {
+        "trajectory",
+        "step",
+        "tool_call",
+        "result",
+        "subagent_ref",
+    }
+    assert any(marker["reason"] == "unsupported_type" for _, marker in marked)
+    assert {"result", "step"} <= set(errors)
+    # The two tool-error conventions: `error`, and `is_error` without and
+    # with `error_type`.
+    assert results[3]["extra"]["aqua"]["error"]
+    assert results[4]["extra"]["aqua"]["error"]
+    assert root[3]["observation"]["results"][0]["extra"]["aqua"]["error"]
+    assert [r.get("source_call_id") for r in results].count("call_1") == 2
+    assert any(r.get("source_call_id") is None for r in results)
+    assert (
+        subagent["trajectory_id"]
+        == (results[2]["subagent_trajectory_ref"][0]["trajectory_id"])
+    )
+    assert any(s.get("is_copied_context") for s in root)
+    assert any(
+        s.get("extra", {}).get("context_management", {}).get("boundary")
+        == "replace"
+        for s in root
+    )
+    paths = [
+        part["source"]["path"]
+        for part in root[1]["message"]
+        if part.get("type") == "image"
+    ]
+    assert any(p.startswith("https://") for p in paths)
+    assert any(
+        e["location"] == "steps[1].message[1]" for e in bundle["attachments"]
+    )
+    root_checks = [
+        c["check_id"] for c in bundle["disabled_checks"] if "" in c["holders"]
+    ]
+    assert root_checks == ["dropped_content", "unlisted_tool"]
+
+
+def _call_attachment_route(app: Any, body: dict[str, Any]) -> dict[str, Any]:
+    async def call() -> httpx.Response:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://mock"
+        ) as c:
+            return await c.post("/trajectories/attachment", json=body)
+
+    return asyncio.run(call()).json()
+
+
+def test_the_attachment_route_serves_a_listed_copy(app) -> None:
+    from ambient_quality_shared.protocol import TRAJECTORY_ATTACHMENT_ROUTE
+
+    assert str(TRAJECTORY_ATTACHMENT_ROUTE) == "trajectories/attachment"
+    entries = _build_mock_atif_bundle()["attachments"]
+    image = next(e for e in entries if e["media_type"] == "image/png")
+
+    answer = _call_attachment_route(
+        app,
+        {
+            "trajectory_id": mock_server.ATIF_TRAJECTORY_ID,
+            "sha256": image["sha256"],
+            "location": image["location"],
+            "include_bytes": True,
+        },
+    )
+
+    attachment = answer["attachment"]
+    data = base64.b64decode(attachment["data_base64"])
+    assert data.startswith(b"\x89PNG\r\n\x1a\n")
+    assert hashlib.sha256(data).hexdigest() == image["sha256"]
+    assert attachment["media_type"] == "image/png"
+    assert attachment["size_bytes"] == len(data)
+    assert attachment["uri"] == image["uri"]
+
+
+def test_the_attachment_route_sends_bytes_only_when_asked(app) -> None:
+    entries = _build_mock_atif_bundle()["attachments"]
+
+    answer = _call_attachment_route(
+        app,
+        {
+            "trajectory_id": mock_server.ATIF_TRAJECTORY_ID,
+            "sha256": entries[-1]["sha256"],
+        },
+    )
+
+    assert "data_base64" not in answer["attachment"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"trajectory_id": "run-42", "sha256": "0" * 64},
+        {"trajectory_id": "case-abc123", "sha256": "0" * 64},
+        {"trajectory_id": "run-42", "sha256": "../../tasks/x"},
+    ],
+)
+def test_the_attachment_route_refuses_an_unlisted_digest(app, body) -> None:
+    answer = _call_attachment_route(app, body)
+
+    assert answer["not_found"] is True
+    assert "attachment" not in answer
+
+
+def test_the_attachment_route_matches_the_location_when_given(app) -> None:
+    entries = _build_mock_atif_bundle()["attachments"]
+
+    answer = _call_attachment_route(
+        app,
+        {
+            "trajectory_id": mock_server.ATIF_TRAJECTORY_ID,
+            "sha256": entries[0]["sha256"],
+            "location": "steps[9].message[0]",
+        },
+    )
+
+    assert answer["not_found"] is True
+
+
+def test_the_attachment_route_needs_a_trajectory_id(app) -> None:
+    answer = _call_attachment_route(app, {"sha256": "0" * 64})
+
+    assert answer == {"error": "trajectory_id is required"}
 
 
 # --------------------------------------------------------------------------- #
