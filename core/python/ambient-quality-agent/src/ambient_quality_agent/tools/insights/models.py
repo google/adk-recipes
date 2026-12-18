@@ -30,22 +30,8 @@ import enum
 import uuid
 
 from ambient_quality_agent.tools.insights.findings import Finding
+from ambient_quality_shared.models import InsightStatus
 from pydantic import AliasChoices, BaseModel, Field
-
-
-class InsightStatus(enum.StrEnum):
-    """Lifecycle states of a durable insight.
-
-    Subclasses ``StrEnum`` to serialize as the plain string stored in the
-    ``status`` column.
-    """
-
-    NEW = "NEW"
-    RECURRING = "RECURRING"
-
-    RESOLVED = "RESOLVED"
-    """Terminal state. Matching queries skip resolved insights, so a later
-    recurrence creates a new insight rather than reopening a resolved one."""
 
 
 class OccurrenceState(enum.StrEnum):

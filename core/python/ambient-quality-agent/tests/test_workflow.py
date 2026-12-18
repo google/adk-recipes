@@ -1323,7 +1323,12 @@ def test_review_mode_workflow_runs_the_review_branch_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify session_review workflow executes only the review branch before correlation."""
-    cfg = _patch_config(monkeypatch, quality_analysis_mode="session_review")
+    cfg = _patch_config(
+        monkeypatch,
+        quality_analysis_mode="session_review",
+        # `patched_factories` scripts the batch correlation calls.
+        insights_correlation_mode="batch",
+    )
     patched_factories["fetcher"] = FakeFetcher(
         pages=[
             Page(
@@ -1370,6 +1375,79 @@ def test_review_mode_workflow_runs_the_review_branch_only(
     assert "Insights" in progress_log[2]
     assert not any("evaluation:" in text for text in progress_log)
     assert len(final_state["finding_sets"]) == 1
+
+
+def test_the_whole_graph_correlates_with_the_loop_in_the_default_mode(
+    patched_factories: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The other graph runs here pin batch, because their fakes script the
+    batch calls; a deployment correlates with the loop, so one run covers the
+    chain from review to a saved insight in that mode."""
+    cfg = _patch_config(monkeypatch, quality_analysis_mode="session_review")
+    patched_factories["fetcher"] = FakeFetcher(
+        pages=[
+            Page(
+                dataset=EvaluationDataset(eval_cases=[_session("a")]),
+                next_page_token=None,
+            )
+        ]
+    )
+    patched_factories["reviewer"] = FakeReviewCall(
+        _finding_response("call a tool")
+    )
+    store = patched_factories["insight_store"]
+    answer = json.dumps(
+        {
+            "reason": "one finding",
+            "finding_ids": [0],
+            "new_label": "made no call",
+        }
+    )
+    monkeypatch.setattr(
+        _common, "correlation_call_factory", lambda ctx: lambda prompt: answer
+    )
+    monkeypatch.setattr(
+        _common,
+        "embedding_call_factory",
+        lambda ctx: lambda batch: [[1.0] for _ in batch],
+    )
+
+    runner = Runner(
+        app_name="aqa-test",
+        agent=investigation_workflow,
+        session_service=InMemorySessionService(),
+    )
+    seed = WorkflowState.from_config(cfg).model_dump(mode="json")
+    # An investigation the scheduler would have seeded: the sweep parses the
+    # window, and review skips itself on a zero budget. `FakeFetcher` serves
+    # its pages whatever the dates say.
+    seed["window_start"] = "2026-01-01T00:00:00+00:00"
+    seed["window_end"] = "2026-01-08T00:00:00+00:00"
+    seed["budget_per_metric"] = 50
+
+    async def _drive() -> dict[str, Any]:
+        session = await runner.session_service.create_session(
+            app_name="aqa-test", user_id="u", state=seed
+        )
+        async for _ in runner.run_async(
+            user_id="u",
+            session_id=session.id,
+            new_message=gt.Content(role="user", parts=[gt.Part(text="go")]),
+        ):
+            pass
+        final = await runner.session_service.get_session(
+            app_name="aqa-test", user_id="u", session_id=session.id
+        )
+        return dict(final.state) if final is not None else {}
+
+    final_state = asyncio.run(_drive())
+
+    assert patched_factories["model_call"].prompts == []
+    new_insights, _, occurrences = store.saved[0]
+    assert [insight.label for insight in new_insights] == ["made no call"]
+    assert [occurrence.finding_count for occurrence in occurrences] == [1]
+    assert final_state["counters"]["insights_created"] == 1
 
 
 # --------------------------------------------------------------------------- #

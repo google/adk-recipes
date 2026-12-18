@@ -29,21 +29,23 @@ Wiring::
     BigQueryJobFetcher ─┬─► BigQuery: query jobs, dry runs, result pages
         ▲ subclass      ├─► selector: wrap(), find_table_violation(),
         │               │             build_selector_table_ref()
-        │               ├─► trajectory_files: store_trajectory_files()
-        │               │     └─► TrajectoryFileStore ──► ObjectStore (jobs)
         │               ├─► sampling: build_weighted_target_ctes(),
         │               │             build_uniform_target_cte(),
         │               │             parse_sampling_record()
-        │               ├─► TrajectoryRecorder: add(), flush()
+        │               ├─► TrajectoryRecorder.flush()
         │               └─► MemoryGuard: should_stop()
         │
-    BigQueryFetcher    CloudOpsFetcher, CloudLoggingFetcher
-                           │
-                           ▼
-                       TraceAgentDataConverter
-                           │ reads gs:// refs
-                           ▼
-                       CachingGcsReader ──► GcsClientReader ──► GCS
+        ├── BigQueryEvalCaseFetcher ─┬─► TrajectoryRecorder.add()
+        │       ▲ subclass           └─► trajectory_files: store_trajectory_files()
+        │       │                              └─► TrajectoryFileStore ──► ObjectStore
+        │       ├── BigQueryFetcher
+        │       └── CloudOpsFetcher, CloudLoggingFetcher
+        │               └──► TraceAgentDataConverter ──► CachingGcsReader ──► GCS
+        │
+        └── bigquery_atif_fetcher.BigQueryAtifFetcher
+                ▲ subclass   └──► atif_ingest.AtifDocumentIngestor
+                │                     └──► TrajectoryRecorder.add()
+                └── cloud_ops_atif_fetcher.CloudOpsAtifFetcher
 """
 
 from __future__ import annotations
@@ -54,8 +56,8 @@ import datetime as dt
 import logging
 import re
 import uuid
-from collections.abc import Callable
-from typing import Any, ClassVar
+from collections.abc import Callable, Sequence
+from typing import Any, ClassVar, Protocol, runtime_checkable
 from urllib.parse import urlparse
 
 from agentplatform._genai.types import EvalCase, EvaluationDataset
@@ -65,6 +67,7 @@ from ambient_quality_agent.core.labels import build_request_labels
 from ambient_quality_agent.tools.evaluation.models import MetricType
 from ambient_quality_agent.tools.ingestion import sampling, selector
 from ambient_quality_agent.tools.ingestion.models import (
+    IngestedTrajectory,
     IngestionCounts,
     MappedRow,
     Page,
@@ -149,18 +152,58 @@ _CACHEABLE_REF_SUFFIXES = (
 )
 
 
+@runtime_checkable
+class GcsBytesReader(Protocol):
+    """Protocol for GCS readers that return raw payload bytes without decoding."""
+
+    def read_bytes(self, gcs_uri: str) -> bytes:
+        """Reads raw bytes from a ``gs://`` URI.
+
+        Args:
+            gcs_uri: Cloud Storage object URI.
+
+        Returns:
+            Raw object bytes.
+        """
+        ...
+
+
 class GcsClientReader:
     """Reads ``gs://`` URIs through one reused, injected `storage.Client`."""
 
     def __init__(self, client: storage.Client | None = None) -> None:
         self._client = client or clients.create_storage_client()
 
-    def __call__(self, gcs_uri: str) -> str:
+    def _resolve_blob(self, gcs_uri: str) -> storage.Blob:
+        """Resolves a ``gs://`` URI to a `storage.Blob` handle.
+
+        Args:
+            gcs_uri: Cloud Storage object URI.
+
+        Returns:
+            Blob handle for `gcs_uri`.
+
+        Raises:
+            ValueError: If `gcs_uri` is not a valid ``gs://bucket/path`` URI.
+        """
         parsed = urlparse(gcs_uri)
         if parsed.scheme != "gs" or not parsed.netloc:
             raise ValueError(f"Expected a gs:// URI, got {gcs_uri!r}.")
-        blob = self._client.bucket(parsed.netloc).blob(parsed.path.lstrip("/"))
-        return blob.download_as_text()
+        return self._client.bucket(parsed.netloc).blob(parsed.path.lstrip("/"))
+
+    def read_bytes(self, gcs_uri: str) -> bytes:
+        """Downloads raw bytes from `gcs_uri` without decoding UTF-8.
+
+        Args:
+            gcs_uri: Cloud Storage object URI.
+
+        Returns:
+            Raw object bytes.
+        """
+        return self._resolve_blob(gcs_uri).download_as_bytes()
+
+    def __call__(self, gcs_uri: str) -> str:
+        return self._resolve_blob(gcs_uri).download_as_text()
 
 
 class CachingGcsReader:
@@ -169,6 +212,37 @@ class CachingGcsReader:
     def __init__(self, reader: GcsReader | None = None) -> None:
         self._reader = reader if reader is not None else GcsClientReader()
         self._cache: dict[str, str] = {}
+        self._bytes_cache: dict[str, bytes] = {}
+
+    def _read_raw_bytes(self, gcs_uri: str) -> bytes:
+        """Reads raw bytes from the underlying reader without round-tripping text.
+
+        Args:
+            gcs_uri: Cloud Storage object URI.
+
+        Returns:
+            Raw object bytes.
+        """
+        if isinstance(self._reader, GcsBytesReader):
+            return self._reader.read_bytes(gcs_uri)
+        return self._reader(gcs_uri).encode("utf-8")
+
+    def read_bytes(self, gcs_uri: str) -> bytes:
+        """Reads raw bytes from `gcs_uri`, caching content-addressed suffixes.
+
+        Args:
+            gcs_uri: Cloud Storage object URI.
+
+        Returns:
+            Raw object bytes.
+        """
+        if not gcs_uri.endswith(_CACHEABLE_REF_SUFFIXES):
+            return self._read_raw_bytes(gcs_uri)
+        cached = self._bytes_cache.get(gcs_uri)
+        if cached is None:
+            cached = self._read_raw_bytes(gcs_uri)
+            self._bytes_cache[gcs_uri] = cached
+        return cached
 
     def __call__(self, gcs_uri: str) -> str:
         if not gcs_uri.endswith(_CACHEABLE_REF_SUFFIXES):
@@ -178,6 +252,18 @@ class CachingGcsReader:
             cached = self._reader(gcs_uri)
             self._cache[gcs_uri] = cached
         return cached
+
+
+@dataclasses.dataclass(frozen=True)
+class MappedPage:
+    """One mapped BigQuery result page: either eval cases or ATIF trajectories."""
+
+    cases: list[EvalCase] = dataclasses.field(default_factory=list)
+    trajectories: tuple[IngestedTrajectory, ...] = ()
+    revisions: dict[str, str] = dataclasses.field(default_factory=dict)
+    samplings: dict[str, SamplingRecord] = dataclasses.field(
+        default_factory=dict
+    )
 
 
 class BaseFetcher(abc.ABC):
@@ -351,7 +437,7 @@ class BigQueryJobFetcher(BaseFetcher):
     (`STARTER_SELECTOR`), the SQL (the candidates of `_resolve_candidates`,
     `_build_ingestion_sql`, `_build_count_by_agent_sql` and the risk
     measures of `_build_measures_sql`), the required table schema
-    (`SCHEMA_FILE`), and the row-to-case mapping (`_map_row`).
+    (`SCHEMA_FILE`), and the page mapping (`_map_page_result`).
     `_build_target_ctes` turns a subclass's candidates into the sample the
     configured `sampling.SamplingMethod` calls for, and `_build_count_sql`
     counts them.
@@ -376,6 +462,10 @@ class BigQueryJobFetcher(BaseFetcher):
     FOLLOWS_PAYLOAD_REFS: ClassVar[bool] = False
     """Whether ingestion reads message content from ``gs://`` objects the
     telemetry points at, and so needs read access to the payload bucket."""
+
+    PAGE_SIZE: ClassVar[int | None] = None
+    """Maximum rows requested per `list_rows` page, or None for BigQuery's
+    default page sizing."""
 
     def __init__(
         self,
@@ -404,7 +494,8 @@ class BigQueryJobFetcher(BaseFetcher):
             observed_project_id: GCP project of the observed agent, which
                 owns `dataset`, when it is not `project_id`.
             memory_guard: Returns ``True`` when the process is near its
-                memory limit; mapping then stops early (see `_map_page`).
+                memory limit; mapping then stops early (see
+                `_map_page_result`).
                 Inject an investigation-shared guard so both scopes measure growth from
                 the same baseline; a fresh `MemoryGuard` is used when omitted.
             recorder: Where to report the trajectories this fetcher samples,
@@ -664,34 +755,38 @@ class BigQueryJobFetcher(BaseFetcher):
         raise NotImplementedError
 
     @abc.abstractmethod
-    def _map_row(
-        self, row: dict[str, Any], metric_type: MetricType
-    ) -> MappedRow:
-        """Map one raw row to a `MappedRow`: a case, no case, or a partial one.
+    def _map_page_result(
+        self, rows: list[dict[str, Any]], metric_type: MetricType
+    ) -> MappedPage:
+        """Map one page of raw query rows into cases or ATIF trajectories.
 
         Args:
-            row: Raw query result row dictionary.
+            rows: Raw result rows for the page.
             metric_type: Ingestion scope (single-turn or multi-turn).
 
         Returns:
-            Mapped row carrying the case and ingestion metadata.
+            A `MappedPage` carrying the page's mapped trajectories or cases,
+            revisions, and sampling records.
         """
         raise NotImplementedError
 
     def _build_job_config(
-        self, parameters: list[bigquery.ScalarQueryParameter]
+        self,
+        parameters: Sequence[
+            bigquery.ScalarQueryParameter | bigquery.ArrayQueryParameter
+        ],
     ) -> bigquery.QueryJobConfig:
         """Builds the configuration every query job of this fetcher runs with.
 
         Args:
-            parameters: Scalar query parameters referenced by the query.
+            parameters: Query parameters referenced by the query.
 
         Returns:
             A configuration binding `parameters`, labeled for billing, and
             bounded by the job timeout and `MAX_BYTES_BILLED`.
         """
         return bigquery.QueryJobConfig(
-            query_parameters=parameters,
+            query_parameters=list(parameters),
             # Billing attributes BigQuery bytes to the job, not to the caller,
             # so AQuA's label goes on the job.
             labels=build_request_labels(),
@@ -832,119 +927,6 @@ class BigQueryJobFetcher(BaseFetcher):
             _wait_for_job(self._client.query(sql, job_config=job_config))
         )
         return str(rows[0]["ref"]) if rows and rows[0]["ref"] else None
-
-    def _map_page(
-        self, rows: list[dict[str, Any]], metric_type: MetricType
-    ) -> tuple[list[EvalCase], dict[str, str], dict[str, SamplingRecord]]:
-        """Map a page of rows to cases, tallying outcomes and guarding memory.
-
-        Results accumulate across pages, and a row's content (inline or
-        GCS-resolved) can be large; on a memory-capped job this risks an
-        OOM-kill with no traceback. Before each row the memory guard checks
-        whether little headroom remains: when so, stop mapping and set
-        `_memory_truncated` so `fetch_page` stops paging. The cases mapped
-        so far are still evaluated.
-
-        Every row in `rows` lands in exactly one bucket of `counts` --
-        attempted rows in `ingested`, `partial` or `failed`, and rows a memory
-        stop left unmapped in `unread`. Each attempted row is reported to the
-        recorder with the matching `IngestStatus`, so a row's counter and its
-        stored status are the same decision rather than two that can disagree.
-
-        Every attempted row is also reported to the recorder, dropped ones
-        included: a row that produced no case is still a trajectory the
-        investigation sampled and failed to use, and it is what explains a
-        sample smaller than the budget. Rows a memory stop left unread are
-        counted in `counts.unread` and reported to nobody, as they were never
-        ingested.
-
-        The case goes with the ids, so the recorder can store the trajectory
-        bundle as well as name it. A dropped row passes ``None``, and is the
-        one case that gets an investigation trajectory and no trajectory bundle
-        -- there is nothing to store.
-
-        Before classifying and recording a case, `store_trajectory_files`
-        replaces inline file bytes with object store links or text
-        placeholders, so neither the recorder nor the returned cases retain
-        top-level file bytes. A failed file write marks the row as partial,
-        just like an unreadable payload reference.
-
-        Args:
-            rows: Raw result rows for the page.
-            metric_type: Ingestion scope (single-turn or multi-turn).
-
-        Returns:
-            The page's cases, the deployment revision of each, and how each
-            was picked, both keyed by ``eval_case_id``. A source that reports
-            no revision yields an empty revision map, which reads as its
-            single unnamed revision.
-        """
-        total = len(rows)
-        cases: list[EvalCase] = []
-        revisions: dict[str, str] = {}
-        files = TrajectoryFilesReport()
-        samplings: dict[str, SamplingRecord] = {}
-        for index, row in enumerate(rows, start=1):
-            if self._memory_guard():
-                logger.warning(
-                    "Near memory limit before row %d/%d; stopping page early.",
-                    index,
-                    total,
-                )
-                self.counts.unread += total - index + 1
-                self._memory_truncated = True
-                break
-            # Every 100th row, plus the last, so small pages still report once.
-            if index % 100 == 0 or index == total:
-                logger.info("Mapping row %d/%d.", index, total)
-            mapped = self._map_row(row, metric_type)
-            if mapped.case is not None:
-                stored = store_trajectory_files(
-                    mapped.case, self._trajectory_file_store
-                )
-                files.add(stored)
-                if stored.failed and not mapped.partial:
-                    mapped = dataclasses.replace(mapped, partial=True)
-            # One classification, used twice: it picks the counter to bump and
-            # it is the status the trajectory store keeps. A fetcher says what
-            # it found; this says what became of it.
-            status = _resolve_ingest_status(mapped)
-            record = sampling.parse_sampling_record(
-                row.get(sampling.SAMPLING_COLUMN)
-            )
-            # The case goes with the ids: this is the one moment that holds
-            # both, and archiving it here is what keeps the payload store off
-            # every other phase's plumbing.
-            self._recorder.add(
-                trajectory_id=mapped.trajectory_id,
-                session_id=mapped.session_id,
-                trace_ids=mapped.trace_ids,
-                status=status,
-                case=mapped.case,
-                agent_revision=mapped.agent_revision,
-                sampling=record,
-            )
-            if mapped.case is None:
-                self.counts.failed += 1
-                continue
-            if status is IngestStatus.PARTIAL:
-                self.counts.partial += 1
-            else:
-                self.counts.ingested += 1
-            cases.append(mapped.case)
-            if mapped.agent_revision and mapped.case.eval_case_id:
-                revisions[mapped.case.eval_case_id] = mapped.agent_revision
-            if record is not None and mapped.case.eval_case_id:
-                samplings[mapped.case.eval_case_id] = record
-        if files.total:
-            logger.info(
-                "Trajectory files on this page: %d stored, %d not stored, "
-                "%d failed.",
-                files.stored,
-                files.not_stored,
-                files.failed,
-            )
-        return cases, revisions, samplings
 
     def precheck_selector(
         self,
@@ -1240,7 +1222,7 @@ class BigQueryJobFetcher(BaseFetcher):
         metric_type: MetricType,
         page_token: str | None = None,
     ) -> Page:
-        """Fetch one page of a completed query's results as eval cases.
+        """Fetch one page of a completed query's results.
 
         Args:
             execution_id: A BigQuery job id returned by `submit_query`.
@@ -1251,13 +1233,15 @@ class BigQueryJobFetcher(BaseFetcher):
                 first page.
 
         Returns:
-            A `Page` wrapping an `EvaluationDataset` and the token for the
-            next page (``page.is_exhausted`` is ``True`` once none remain).
+            A `Page` carrying the mapped `EvaluationDataset` (eval-case
+            fetchers) or ATIF `trajectories` (ATIF fetchers), together with the
+            token for the next page (``page.is_exhausted`` is ``True`` once
+            none remain).
         """
         rows, next_page_token, total_rows = self._fetch_page_rows(
             execution_id, page_token
         )
-        cases, revisions, samplings = self._map_page(rows, metric_type)
+        mapped = self._map_page_result(rows, metric_type)
         # One write per page: the unit ingestion produces, and what the store
         # is sized for.
         self._recorder.flush()
@@ -1273,18 +1257,21 @@ class BigQueryJobFetcher(BaseFetcher):
                 )
             next_page_token = None
         logger.debug(
-            "Fetched page from job %s: %d case(s), exhausted=%s, truncated=%s.",
+            "Fetched page from job %s: %d case(s), %d trajectory(s), "
+            "exhausted=%s, truncated=%s.",
             execution_id,
-            len(cases),
+            len(mapped.cases),
+            len(mapped.trajectories),
             next_page_token is None,
             self._memory_truncated,
         )
         return Page(
-            dataset=EvaluationDataset(eval_cases=cases),
+            dataset=EvaluationDataset(eval_cases=mapped.cases),
             next_page_token=next_page_token,
             memory_truncated=self._memory_truncated,
-            revisions=revisions,
-            sampling=samplings,
+            revisions=mapped.revisions,
+            trajectories=mapped.trajectories,
+            sampling=mapped.samplings,
         )
 
     def _fetch_page_rows(
@@ -1312,9 +1299,14 @@ class BigQueryJobFetcher(BaseFetcher):
                 f"Job {execution_id} has no destination table to page over."
             )
 
-        row_iterator = self._client.list_rows(
-            destination, page_token=page_token
-        )
+        if self.PAGE_SIZE is not None:
+            row_iterator = self._client.list_rows(
+                destination, page_token=page_token, page_size=self.PAGE_SIZE
+            )
+        else:
+            row_iterator = self._client.list_rows(
+                destination, page_token=page_token
+            )
         page = next(row_iterator.pages)
         rows = [dict(row.items()) for row in page]
         total_rows = (
@@ -1323,6 +1315,156 @@ class BigQueryJobFetcher(BaseFetcher):
             else None
         )
         return rows, (row_iterator.next_page_token or None), total_rows
+
+
+class BigQueryEvalCaseFetcher(BigQueryJobFetcher):
+    """`BigQueryJobFetcher` that maps each query row to an `EvalCase`.
+
+    Handles row-level memory guarding, inline file storage via
+    `store_trajectory_files`, outcome counting, and recording for `AgentData`
+    fetchers.
+    """
+
+    @abc.abstractmethod
+    def _map_row(
+        self, row: dict[str, Any], metric_type: MetricType
+    ) -> MappedRow:
+        """Map one raw row to a `MappedRow`: a case, no case, or a partial one.
+
+        Args:
+            row: Raw query result row dictionary.
+            metric_type: Ingestion scope (single-turn or multi-turn).
+
+        Returns:
+            Mapped row carrying the case and ingestion metadata.
+        """
+        raise NotImplementedError
+
+    def _map_page_result(
+        self, rows: list[dict[str, Any]], metric_type: MetricType
+    ) -> MappedPage:
+        """Wraps `_map_page` into a `MappedPage` for `BigQueryJobFetcher`.
+
+        Args:
+            rows: Raw result rows for the page.
+            metric_type: Ingestion scope (single-turn or multi-turn).
+
+        Returns:
+            A `MappedPage` carrying cases, revisions, and sampling records.
+        """
+        cases, revisions, samplings = self._map_page(rows, metric_type)
+        return MappedPage(cases=cases, revisions=revisions, samplings=samplings)
+
+    def _map_page(
+        self, rows: list[dict[str, Any]], metric_type: MetricType
+    ) -> tuple[list[EvalCase], dict[str, str], dict[str, SamplingRecord]]:
+        """Map a page of rows to cases, tallying outcomes and guarding memory.
+
+        Results accumulate across pages, and a row's content (inline or
+        GCS-resolved) can be large; on a memory-capped job this risks an
+        OOM-kill with no traceback. Before each row the memory guard checks
+        whether little headroom remains: when so, stop mapping and set
+        `_memory_truncated` so `fetch_page` stops paging. The cases mapped
+        so far are still evaluated.
+
+        Every row in `rows` lands in exactly one bucket of `counts` --
+        attempted rows in `ingested`, `partial` or `failed`, and rows a memory
+        stop left unmapped in `unread`. Each attempted row is reported to the
+        recorder with the matching `IngestStatus`, so a row's counter and its
+        stored status are the same decision rather than two that can disagree.
+
+        Every attempted row is also reported to the recorder, dropped ones
+        included: a row that produced no case is still a trajectory the
+        investigation sampled and failed to use, and it is what explains a
+        sample smaller than the budget. Rows a memory stop left unread are
+        counted in `counts.unread` and reported to nobody, as they were never
+        ingested.
+
+        The case goes with the ids, so the recorder can store the trajectory
+        bundle as well as name it. A dropped row passes ``None``, and is the
+        one case that gets an investigation trajectory and no trajectory bundle
+        -- there is nothing to store.
+
+        Before classifying and recording a case, `store_trajectory_files`
+        replaces inline file bytes with object store links or text
+        placeholders, so neither the recorder nor the returned cases retain
+        top-level file bytes. A failed file write marks the row as partial,
+        just like an unreadable payload reference.
+
+        Args:
+            rows: Raw result rows for the page.
+            metric_type: Ingestion scope (single-turn or multi-turn).
+
+        Returns:
+            Tuple of `(cases, revisions, samplings)`, where `revisions` and
+            `samplings` are keyed by ``eval_case_id``.
+        """
+        total = len(rows)
+        cases: list[EvalCase] = []
+        revisions: dict[str, str] = {}
+        files = TrajectoryFilesReport()
+        samplings: dict[str, SamplingRecord] = {}
+        for index, row in enumerate(rows, start=1):
+            if self._memory_guard():
+                logger.warning(
+                    "Near memory limit before row %d/%d; stopping page early.",
+                    index,
+                    total,
+                )
+                self.counts.unread += total - index + 1
+                self._memory_truncated = True
+                break
+            # Every 100th row, plus the last, so small pages still report once.
+            if index % 100 == 0 or index == total:
+                logger.info("Mapping row %d/%d.", index, total)
+            mapped = self._map_row(row, metric_type)
+            if mapped.case is not None:
+                stored = store_trajectory_files(
+                    mapped.case, self._trajectory_file_store
+                )
+                files.add(stored)
+                if stored.failed and not mapped.partial:
+                    mapped = dataclasses.replace(mapped, partial=True)
+            # One classification, used twice: it picks the counter to bump and
+            # it is the status the trajectory store keeps. A fetcher says what
+            # it found; this says what became of it.
+            status = _resolve_ingest_status(mapped)
+            record = sampling.parse_sampling_record(
+                row.get(sampling.SAMPLING_COLUMN)
+            )
+            # The case goes with the ids: this is the one moment that holds
+            # both, and archiving it here is what keeps the payload store off
+            # every other phase's plumbing.
+            self._recorder.add(
+                trajectory_id=mapped.trajectory_id,
+                session_id=mapped.session_id,
+                trace_ids=mapped.trace_ids,
+                status=status,
+                case=mapped.case,
+                agent_revision=mapped.agent_revision,
+                sampling=record,
+            )
+            if mapped.case is None:
+                self.counts.failed += 1
+                continue
+            if status is IngestStatus.PARTIAL:
+                self.counts.partial += 1
+            else:
+                self.counts.ingested += 1
+            cases.append(mapped.case)
+            if mapped.agent_revision and mapped.case.eval_case_id:
+                revisions[mapped.case.eval_case_id] = mapped.agent_revision
+            if record is not None and mapped.case.eval_case_id:
+                samplings[mapped.case.eval_case_id] = record
+        if files.total:
+            logger.info(
+                "Trajectory files on this page: %d stored, %d not stored, "
+                "%d failed.",
+                files.stored,
+                files.not_stored,
+                files.failed,
+            )
+        return cases, revisions, samplings
 
 
 def _build_scoping_parameters(

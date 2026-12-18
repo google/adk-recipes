@@ -59,6 +59,7 @@ if TYPE_CHECKING:
     )
     from ambient_quality_agent.tools.trajectories.models import (
         InvestigationTrajectory,
+        TrajectoryAttachment,
         TrajectoryManifest,
     )
 
@@ -250,6 +251,25 @@ class InMemoryTrajectoryReader:
             if bundle is not None:
                 found[trajectory_id] = bundle
         return found
+
+    def get_trajectory_attachments(
+        self, trajectory_ids: Sequence[str]
+    ) -> dict[str, list[TrajectoryAttachment]]:
+        """Retrieves the manifest `attachments` by trajectory ID.
+
+        Args:
+            trajectory_ids: Sequence of trajectory IDs to fetch.
+
+        Returns:
+            Dictionary mapping trajectory IDs to the attachments of their
+            stored copy.
+        """
+        return {
+            trajectory_id: list(bundle.manifest.attachments or [])
+            for trajectory_id, bundle in self.get_trajectory_bundles(
+                trajectory_ids
+            ).items()
+        }
 
     def _list_matching_investigation_trajectories(
         self,

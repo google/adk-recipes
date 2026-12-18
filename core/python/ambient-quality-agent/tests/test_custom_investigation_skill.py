@@ -40,6 +40,7 @@ from ambient_quality_agent.core import custom_investigation_skill, skill_toolset
 from ambient_quality_agent.tools.ingestion import (
     bigquery_fetcher,
     cloud_ops_fetcher,
+    cloud_ops_sql,
     selector,
     trace_converter,
 )
@@ -51,9 +52,11 @@ _PLACEHOLDER = "SELECTOR_TABLE"
 
 _FIXTURES = Path(__file__).parent / "fixtures" / "telemetry_schemas"
 
-_SPAN_ATTRIBUTE_READERS = Path(trace_converter.__file__).read_text(
-    encoding="utf-8"
-) + Path(cloud_ops_fetcher.__file__).read_text(encoding="utf-8")
+_SPAN_ATTRIBUTE_READERS = (
+    Path(trace_converter.__file__).read_text(encoding="utf-8")
+    + Path(cloud_ops_fetcher.__file__).read_text(encoding="utf-8")
+    + Path(cloud_ops_sql.__file__).read_text(encoding="utf-8")
+)
 """Telemetry reader code used to verify that recipe span attribute keys are valid."""
 
 _ADK_PLUGIN_PATH = (

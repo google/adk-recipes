@@ -14,8 +14,8 @@
 
 """Read tools over the trajectory store, for the dashboard and the harness.
 
-Three tools driven either by the LLM or over the ``investigation_trajectories/*``
-and ``trajectories/bundle`` routes in `core.command_routes` for the UI or CLI:
+Four tools driven either by the LLM or over the ``investigation_trajectories/*``
+and ``trajectories/*`` routes in `core.command_routes` for the UI or CLI:
 
 * ``count_investigation_trajectory_outcomes`` -- per-day counts of what became
   of what a sweep sampled. The chart behind "how much of the window did we
@@ -25,8 +25,11 @@ and ``trajectories/bundle`` routes in `core.command_routes` for the UI or CLI:
   the conversation.
 * ``get_trajectory_bundle`` -- one stored trajectory in full, for the
   dashboard's trajectory view.
+* ``get_trajectory_attachment`` -- one copy an ATIF trajectory's manifest
+  lists, for the dashboard's attachment route: the manifest entry, and in a
+  standalone run the bytes, since the dashboard cannot read `.aqua/` itself.
 
-Both build an agent-scoped `TrajectoryReader` from the effective config, so the
+All four build an agent-scoped `TrajectoryReader` from the effective config, so the
 observed-agent name, dataset and region come from deploy config and the caller
 never names them. The console URL is attached here rather than in the reader,
 because it needs the project id and because deriving links at serialization
@@ -36,10 +39,17 @@ time is what keeps the stored rows free of URLs.
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
+import re
 from typing import TYPE_CHECKING, Any
 
 from ambient_quality_agent import providers
+from ambient_quality_agent.tools.ingestion.trajectory_files import (
+    extract_trajectory_file_name,
+    read_trajectory_file,
+)
+from ambient_quality_agent.tools.objects import store as objects_store
 from ambient_quality_agent.tools.observed_agent_config import effective_config
 from ambient_quality_agent.tools.orchestrator.paging import (
     decode_page_token,
@@ -47,10 +57,15 @@ from ambient_quality_agent.tools.orchestrator.paging import (
 )
 from ambient_quality_agent.tools.trajectories import bundles
 from ambient_quality_agent.tools.trajectories.models import (
+    TrajectoryAttachment,
     TrajectoryProcessingState,
 )
 from ambient_quality_agent.tools.trajectories.reader import (
     build_trace_console_url,
+)
+from ambient_quality_shared.protocol import (
+    ATTACHMENT_NOT_FOUND,
+    ATTACHMENT_TOO_LARGE,
 )
 
 if TYPE_CHECKING:
@@ -74,6 +89,18 @@ Set to 100 to reduce round trips when plotting hundreds of daily trajectories.
 Investigation trajectories contain lightweight IDs rather than full evaluation
 rubrics, making larger pages efficient.
 """
+
+
+MAX_ENGINE_ATTACHMENT_BYTES = 16 * 1024 * 1024
+"""The largest attachment `get_trajectory_attachment` returns as bytes.
+
+The bytes travel base64-encoded in one JSON response, which a request holds
+several times over in the engine and the dashboard. Encoded, 16 MiB is about
+21 MiB, under the 32 MiB a non-streamed response may have on Cloud Run. A
+larger copy is read only by a dashboard that streams it from the jobs bucket.
+"""
+
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
 
 
 # Initialized by `backends.configure_providers`. Unbound providers raise to catch missing backend setup early.
@@ -329,3 +356,196 @@ async def _get_linked_trajectory(
     return format_linked_trajectory(
         row, effective_config.load(state).resolve_observed_project_id()
     )
+
+
+async def get_trajectory_attachment(
+    tool_context: LaunchContext,
+    *,
+    trajectory_id: str = "",
+    sha256: str = "",
+    investigation_id: str = "",
+    location: str = "",
+    include_bytes: bool = False,
+) -> dict[str, Any]:
+    """Retrieves one attachment an ATIF trajectory's manifest lists.
+
+    1. Picks the entries of the selected agent's stored copy of the
+       trajectory (the copy `get_trajectory_bundle` returns) whose digest is
+       `sha256`, and whose `location` is `location` when one is given. A
+       caller cannot name an arbitrary object, the copy of another
+       trajectory, or the producer's file, which the manifest does not list.
+    2. Trusts the entry's `uri` only when it is the name the trajectory file
+       store (`TrajectoryFileStore`) gives these bytes for this agent
+       (`_resolve_copy_name`), so a manifest row cannot point at another
+       agent's copy or at other objects.
+    3. Reads the bytes only when asked, and only up to
+       `MAX_ENGINE_ATTACHMENT_BYTES`.
+
+    Error messages are fixed: the exception, which can name the bucket, the
+    object, the table or the principal, is logged here instead.
+
+    Args:
+        tool_context: Launch context providing access to session state.
+        trajectory_id: Trajectory the attachment belongs to.
+        sha256: Lowercase hexadecimal digest of the attachment.
+        investigation_id: Investigation the dashboard page is opened from.
+            Not used for the lookup, as in `get_trajectory_bundle`; carried so
+            a read-only viewer's host backend can refuse attachments of
+            investigations it does not show.
+        location: The entry's `location`, to pick one entry when the same
+            bytes are listed for several parts with different media types;
+            empty for any entry with the digest.
+        include_bytes: Whether to read the copy and return its bytes, for a
+            dashboard that cannot read the jobs bucket itself: a standalone
+            run, a read-only viewer, or a local dashboard without
+            `AQA_JOBS_GCS_BUCKET`.
+
+    Returns:
+        ``{"attachment": {sha256, media_type, size_bytes, uri}}``, with
+        ``data_base64`` when `include_bytes` is set. When the selected entries
+        disagree on the media type, `media_type` is
+        ``application/octet-stream``, so the bytes are served as a download.
+        Otherwise ``{"error": ...}``, with `ATTACHMENT_NOT_FOUND` true when
+        nothing is listed or the copy is gone, and `ATTACHMENT_TOO_LARGE`
+        true when the bytes are over the cap.
+    """
+    del investigation_id
+    if not trajectory_id:
+        return {"error": "trajectory_id is required"}
+    if not _SHA256_RE.fullmatch(sha256):
+        return {
+            "error": "sha256 must be 64 lowercase hexadecimal digits",
+            ATTACHMENT_NOT_FOUND: True,
+        }
+    state = tool_context.state
+    try:
+        agent_key = effective_config.load(state).resolve_agent_key()
+        found = await asyncio.to_thread(
+            lambda: reader_factory(state).get_trajectory_attachments(
+                [trajectory_id]
+            )
+        )
+    except Exception as exc:
+        logger.warning(
+            "trajectories: reading an attachment's manifest failed: %s: %s",
+            type(exc).__name__,
+            exc,
+        )
+        return {"error": "could not read the trajectory's manifest"}
+    entries = [
+        a
+        for a in found.get(trajectory_id, [])
+        if a.sha256 == sha256 and (not location or a.location == location)
+    ]
+    if not entries:
+        return {
+            "error": "the trajectory lists no such attachment",
+            ATTACHMENT_NOT_FOUND: True,
+        }
+    attachment = entries[0]
+    jobs_store = objects_store.jobs_store_factory()
+    uri = _resolve_copy_name(attachment, agent_key, jobs_store)
+    if uri is None:
+        logger.warning(
+            "trajectories: a manifest entry names an object that is not this "
+            "agent's copy of its digest"
+        )
+        return {
+            "error": "the manifest names no attachment copy",
+            ATTACHMENT_NOT_FOUND: True,
+        }
+    media_types = {_extract_base_media_type(a.media_type) for a in entries}
+    entry: dict[str, Any] = {
+        "sha256": attachment.sha256,
+        "media_type": attachment.media_type
+        if len(media_types) == 1
+        else "application/octet-stream",
+        "size_bytes": attachment.size_bytes,
+        "uri": uri,
+    }
+    if not include_bytes:
+        return {"attachment": entry}
+    if attachment.size_bytes > MAX_ENGINE_ATTACHMENT_BYTES:
+        return _build_too_large_error(attachment.size_bytes)
+    try:
+        data = await asyncio.to_thread(
+            lambda: read_trajectory_file(jobs_store, uri)
+        )
+    except Exception as exc:
+        logger.warning(
+            "trajectories: reading an attachment failed: %s: %s",
+            type(exc).__name__,
+            exc,
+        )
+        return {"error": "could not read the attachment"}
+    if data is None:
+        return {
+            "error": "the attachment's copy is gone",
+            ATTACHMENT_NOT_FOUND: True,
+        }
+    # The manifest's size is checked before the read; this catches a copy
+    # that does not match it.
+    if len(data) > MAX_ENGINE_ATTACHMENT_BYTES:
+        return _build_too_large_error(len(data))
+    entry["data_base64"] = base64.b64encode(data).decode("ascii")
+    return {"attachment": entry}
+
+
+def _resolve_copy_name(
+    attachment: TrajectoryAttachment,
+    agent_key: str,
+    jobs_store: objects_store.ObjectStore,
+) -> str | None:
+    """Checks that an entry's `uri` is the selected agent's copy in the jobs store.
+
+    Extracts the 4-segment relative name
+    ``aqa-trajectory-files/<agent key>/<YYYY-MM-DD>/<sha256>`` and verifies
+    that `jobs_store.uri(name)` reproduces `attachment.uri`, so a manifest row
+    cannot point at another bucket, another directory, or another agent's copy.
+
+    Args:
+        attachment: The manifest entry.
+        agent_key: The agent the request selected.
+        jobs_store: The deployment's jobs object store.
+
+    Returns:
+        The relative object name under ``aqa-trajectory-files/`` when valid,
+        else None.
+    """
+    name = extract_trajectory_file_name(
+        attachment.uri, agent_key=agent_key, sha256=attachment.sha256
+    )
+    if name is None:
+        return None
+    return name if attachment.uri == jobs_store.uri(name) else None
+
+
+def _extract_base_media_type(media_type: str) -> str:
+    """Extracts a media type without parameters, lowercased.
+
+    Args:
+        media_type: A media type such as ``image/PNG; x=1``.
+
+    Returns:
+        The type and subtype, such as ``image/png``.
+    """
+    return media_type.split(";", 1)[0].strip().lower()
+
+
+def _build_too_large_error(size_bytes: int) -> dict[str, Any]:
+    """Builds the error for bytes over `MAX_ENGINE_ATTACHMENT_BYTES`.
+
+    Args:
+        size_bytes: Size of the attachment.
+
+    Returns:
+        The error, with `ATTACHMENT_TOO_LARGE` true.
+    """
+    return {
+        "error": (
+            f"the attachment is {size_bytes} bytes, too large to serve this "
+            f"way (the limit is {MAX_ENGINE_ATTACHMENT_BYTES} bytes); a "
+            "dashboard that can read the jobs bucket streams it"
+        ),
+        ATTACHMENT_TOO_LARGE: True,
+    }

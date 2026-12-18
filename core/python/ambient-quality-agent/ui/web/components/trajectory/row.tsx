@@ -31,7 +31,8 @@ function summaryOf(record: TrajectoryRecord): string {
   return record.isError ? record.errorMessage || "Error" : "";
 }
 
-const KIND_COLORS: Record<string, string> = {
+/** Badge colors of each speaker, shared with the ATIF step view. */
+export const KIND_COLORS: Record<string, string> = {
   user: "bg-sky-500/10 text-sky-500 border-sky-500/30",
   assistant: "bg-emerald-500/10 text-emerald-500 border-emerald-500/30",
   tool: "bg-amber-500/10 text-amber-500 border-amber-500/30",

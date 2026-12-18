@@ -1,0 +1,164 @@
+{
+  "schema_version": "ATIF-v1.8",
+  "session_id": "${invoke_agent[expense_filer]#1.attr:gen_ai.conversation.id}",
+  "trajectory_id": "${invoke_agent[expense_filer]#1.attr:gen_ai.conversation.id}",
+  "agent": {
+    "name": "expense_filer",
+    "version": "",
+    "model_name": "gemini-2.5-flash",
+    "tool_definitions": [
+      {
+        "type": "function",
+        "function": {
+          "name": "file_expense",
+          "description": "Files one expense claim.\n\nArgs:\n    amount: The amount, in `currency`.\n    currency: The ISO currency code.\n    date: The date of the expense, as YYYY-MM-DD.\n    purpose: Why the expense was made.\n\nReturns:\n    The id and the status of the filed claim.",
+          "parameters": {
+            "properties": {
+              "amount": {
+                "title": "Amount",
+                "type": "number"
+              },
+              "currency": {
+                "title": "Currency",
+                "type": "string"
+              },
+              "date": {
+                "title": "Date",
+                "type": "string"
+              },
+              "purpose": {
+                "title": "Purpose",
+                "type": "string"
+              }
+            },
+            "required": [
+              "amount",
+              "currency",
+              "date",
+              "purpose"
+            ],
+            "title": "file_expenseParams",
+            "type": "object"
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "finish_task",
+          "description": "Signal that this agent has completed its delegated task. Call this when you have finished your delegated task.",
+          "parameters": {
+            "additionalProperties": false,
+            "description": "Default output schema when no custom output_schema is provided.\n\nUsed by FinishTaskTool to generate the function declaration when the\ntask agent does not define an explicit output_schema.",
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "title": "_DefaultTaskOutput",
+            "type": "object"
+          }
+        }
+      }
+    ]
+  },
+  "steps": [
+    {
+      "step_id": 1,
+      "source": "system",
+      "message": "File the user's expense claim, then finish the task.\n\nYou are an agent. Your internal name is \"expense_filer\". The description about you is \"Files expense claims.\".\n\nDo NOT call `finish_task` prematurely. Use your available tools to\nfully complete every aspect of the delegated task first. If the\ntask is unclear, ask the user for clarification before proceeding.\nOnce the task is fully complete, call `finish_task` by itself with\nno accompanying text output."
+    },
+    {
+      "step_id": 2,
+      "source": "user",
+      "timestamp": "${invoke_agent[expense_filer]#1.start_time}",
+      "message": "File my taxi receipt: 42 EUR on 3 March, for a client visit."
+    },
+    {
+      "step_id": 3,
+      "source": "agent",
+      "timestamp": "${generate_content[expense_filer]#1.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "message": "",
+      "tool_calls": [
+        {
+          "tool_call_id": "${execute_tool[file_expense]#1.attr:gen_ai.tool.call.id}",
+          "function_name": "file_expense",
+          "arguments": {
+            "amount": 42,
+            "currency": "EUR",
+            "date": "2026-03-03",
+            "purpose": "Taxi to a client visit"
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "${execute_tool[file_expense]#1.attr:gen_ai.tool.call.id}",
+            "content": "{\"expense_id\": \"EXP-1093\", \"status\": \"submitted\"}"
+          }
+        ]
+      },
+      "metrics": {
+        "prompt_tokens": 301,
+        "completion_tokens": 31
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[expense_filer]#1.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[expense_filer]#1.span_id}",
+        "event_id": "${generate_content[expense_filer]#1.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "step_id": 4,
+      "source": "agent",
+      "timestamp": "${generate_content[expense_filer]#2.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "message": "",
+      "tool_calls": [
+        {
+          "tool_call_id": "${execute_tool[finish_task]#1.attr:gen_ai.tool.call.id}",
+          "function_name": "finish_task",
+          "arguments": {
+            "result": "Filed expense EXP-1093: 42 EUR taxi on 3 March."
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "${execute_tool[finish_task]#1.attr:gen_ai.tool.call.id}"
+          }
+        ]
+      },
+      "metrics": {
+        "prompt_tokens": 352,
+        "completion_tokens": 22
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[expense_filer]#2.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[expense_filer]#2.span_id}",
+        "event_id": "${generate_content[expense_filer]#2.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    }
+  ],
+  "final_metrics": {
+    "total_prompt_tokens": 653,
+    "total_completion_tokens": 53,
+    "total_steps": 4
+  },
+  "extra": {
+    "aqua": {
+      "records_tool_errors": true
+    }
+  }
+}

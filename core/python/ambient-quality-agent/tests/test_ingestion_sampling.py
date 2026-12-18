@@ -249,6 +249,31 @@ def test_picks_follow_the_weights_and_the_estimates_are_unbiased() -> None:
     assert statistics.fmean(light_estimates) == pytest.approx(950, rel=0.02)
 
 
+def test_select_weighted_candidates_is_deterministic_and_computes_threshold() -> (
+    None
+):
+    candidates = [
+        ("err", TrajectoryMeasures(has_error=True)),
+        *[(f"ok-{i:02}", TrajectoryMeasures()) for i in range(9)],
+    ]
+
+    first = sampling.select_weighted_candidates(candidates, 3, seed="s1")
+    second = sampling.select_weighted_candidates(candidates, 3, seed="s1")
+
+    assert first == second
+    assert len(first) == 3
+    assert all(0.0 < record.inclusion_probability <= 1.0 for _, record in first)
+    assert all(
+        record.weight is not None and record.signals is not None
+        for _, record in first
+    )
+    all_fit = sampling.select_weighted_candidates(candidates, 20, seed="s1")
+    assert len(all_fit) == len(candidates)
+    assert all(record.inclusion_probability == 1.0 for _, record in all_fit)
+    assert sampling.select_weighted_candidates(candidates, 0, seed="s1") == []
+    assert sampling.select_weighted_candidates([], 5, seed="s1") == []
+
+
 def test_a_sampling_column_reads_into_a_record() -> None:
     record = sampling.parse_sampling_record(
         {

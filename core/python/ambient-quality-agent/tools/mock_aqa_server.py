@@ -71,6 +71,7 @@ import asyncio
 import base64
 import copy
 import datetime as dt
+import functools
 import hashlib
 import json
 import pathlib
@@ -89,6 +90,11 @@ from fastapi.responses import JSONResponse, StreamingResponse
 # import instead of at the first click.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "src"))
 
+from ambient_quality_shared.access_checks import (
+    PASSED,
+    PAYLOAD_CHECK_NAME,
+    SKIPPED,
+)
 from ambient_quality_shared.protocol import (
     AGENTS_ATTACH_ROUTE,
     AGENTS_LIST_ROUTE,
@@ -110,8 +116,10 @@ from ambient_quality_shared.protocol import (
     MEMORIES_DELETE_ROUTE,
     MEMORIES_LIST_ROUTE,
     SOURCE_ROUTE,
+    TRAJECTORY_ATTACHMENT_ROUTE,
     TRAJECTORY_BUNDLE_ROUTE,
 )
+from ambient_quality_shared.telemetry import TelemetrySource
 
 DATASET_VERSION = 3
 """Layout this server understands; `mock_aqa_data.py` stamps it on the file."""
@@ -784,11 +792,11 @@ def _schedule_investigation(data: Dataset) -> dict[str, Any]:
     window_start = now - dt.timedelta(
         seconds=int(data.config.get("ambient_cadence_seconds") or 21600)
     )
-    run = {
+    run: dict[str, Any] = {
         **template,
         "investigation_id": uuid.uuid4().hex,
         "status": "pending",
-        "trigger_type": "adhoc",
+        "trigger_type": "manual",
         "created_at": now.isoformat(),
         "updated_at": now.isoformat(),
         "window_start": window_start.isoformat(),
@@ -852,7 +860,11 @@ def _get_trajectory_bundle(
     trajectory_id = str(args.get("trajectory_id") or "")
     if not trajectory_id:
         return {"error": "trajectory_id is required"}
-    bundle = _build_conversation(trajectory_id, data.anchor)
+    bundle = (
+        _build_atif_bundle()
+        if trajectory_id == ATIF_TRAJECTORY_ID
+        else _build_conversation(trajectory_id, data.anchor)
+    )
     investigation_id = str(args.get("investigation_id") or "")
     if investigation_id:
         bundle["trajectory"] = _build_mock_trajectory(
@@ -1102,7 +1114,8 @@ _STARTER_SELECTORS = {
         """SELECT JSON_VALUE(attributes, '$."gen_ai.conversation.id"') AS target_id\n"""
         "FROM `{table}`\n"
         "WHERE start_time BETWEEN @window_start AND @window_end\n"
-        """  AND JSON_VALUE(attributes, '$."gen_ai.agent.name"') = @agent_name\n"""
+        """  AND COALESCE(JSON_VALUE(attributes, '$."gen_ai.agent.name"'), """
+        """JSON_VALUE(attributes, '$."gen_ai.workflow.name"')) = @agent_name\n"""
         """  AND JSON_VALUE(attributes, '$."gen_ai.conversation.id"') IS NOT NULL\n"""
         "GROUP BY target_id"
     ),
@@ -1224,6 +1237,8 @@ def _attach_agent(data: Dataset, args: dict[str, Any]) -> dict[str, Any]:
         "changes": changes,
         "written": False,
     }
+    if prechecks:
+        result["access"] = _build_mock_access_check(data)
     if not changes or args.get("dry_run"):
         return result
     data.investigation_schedule = cron
@@ -1231,6 +1246,104 @@ def _attach_agent(data: Dataset, args: dict[str, Any]) -> dict[str, Any]:
     data.investigation_selector_sql = sql
     data.agent_updated_at = dt.datetime.now(tz=dt.UTC).isoformat()
     return {**result, "written": True, "updated_at": data.agent_updated_at}
+
+
+def _build_mock_access_check(data: Dataset) -> dict[str, Any]:
+    """Builds a passing access-check report matching the engine's shape.
+
+    Matches `access_check.check_access`: `atif_files` returns `prefix` and
+    `document`; table sources return `table`, `schema`, `rows`, `payload`
+    (skipped for `big_query`, passed for `cloud_logging`/`cloud_ops`), and
+    `log_view` for `cloud_ops`.
+
+    Args:
+        data: Active mock dataset, whose config names the telemetry source and
+            table.
+
+    Returns:
+        Dictionary with `service_account` and `checks`.
+    """
+    source = str(
+        data.config.get("telemetry_ingestion_source")
+        or TelemetrySource.BIG_QUERY
+    )
+    project = (
+        data.config.get("observed_project_id")
+        or data.config.get("project_id")
+        or "mock-aqa-project"
+    )
+    service_account = f"mock-aqa@{project}.iam.gserviceaccount.com"
+    if source == TelemetrySource.ATIF_FILES:
+        prefix = str(data.config.get("atif_uri") or f"gs://{project}-atif/")
+        return {
+            "service_account": service_account,
+            "checks": [
+                {
+                    "name": "prefix",
+                    "status": PASSED,
+                    "target": prefix,
+                    "detail": "ATIF root documents found in the window.",
+                },
+                {
+                    "name": "document",
+                    "status": PASSED,
+                    "target": prefix,
+                    "detail": "The document is an ATIF document AQuA reads.",
+                },
+            ],
+        }
+    table = f"{project}.{_name_selector_table(data.config)}"
+    checks: list[dict[str, Any]] = [
+        {
+            "name": "table",
+            "status": PASSED,
+            "target": table,
+            "detail": "Table metadata is readable.",
+        },
+        {
+            "name": "schema",
+            "status": PASSED,
+            "target": table,
+            "detail": "All required columns are present.",
+        },
+        {
+            "name": "rows",
+            "status": PASSED,
+            "target": table,
+            "detail": "Sessions found in the lookback window.",
+        },
+    ]
+    if source in (TelemetrySource.CLOUD_LOGGING, TelemetrySource.CLOUD_OPS):
+        checks.append(
+            {
+                "name": PAYLOAD_CHECK_NAME,
+                "status": PASSED,
+                "target": f"gs://{project}-payloads/sample.json",
+                "detail": "The payload object is readable.",
+            }
+        )
+    else:
+        checks.append(
+            {
+                "name": PAYLOAD_CHECK_NAME,
+                "status": SKIPPED,
+                "target": "",
+                "detail": (
+                    "Ingestion reads this source's content from the table "
+                    "itself, so no payload bucket needs to be readable."
+                ),
+            }
+        )
+    if source == TelemetrySource.CLOUD_OPS:
+        checks.append(
+            {
+                "name": "log_view",
+                "status": PASSED,
+                "target": f"projects/{project}",
+                "detail": "The log view is readable.",
+            }
+        )
+    return {"service_account": service_account, "checks": checks}
 
 
 def _find_selector_refusal(data: Dataset, sql: str) -> str:
@@ -1961,6 +2074,15 @@ def _build_mock_trajectory(
     Returns:
         Dictionary matching the linked trajectory schema.
     """
+    if case_id == ATIF_TRAJECTORY_ID:
+        return {
+            "investigation_id": investigation_id,
+            "trajectory_id": case_id,
+            "ingestion_source": "atif_files",
+            "source_trace_ids": [],
+            "ingest_status": "partial",
+            "console_url": "",
+        }
     linkable = index % 3 != 2
     trace_ids = [f"{abs(hash((case_id, index))):032x}"[:32]] if linkable else []
     # Three of every four trajectories were picked for a risk signal, the
@@ -2017,6 +2139,94 @@ _TOOLS = (
     ("get_employee", {"employee_id": "E-4471"}),
     ("file_expense", {"category": "Airfare", "amount_eur": 412.9}),
 )
+
+
+ATIF_TRAJECTORY_ID = "run-42"
+"""The one trajectory this server answers with an ATIF bundle: the design's
+sample run, `checkout-fixer`. `tools/mock_aqa_data.py` hand-copies it into the
+newest sweep's first sighting, so the demo reaches it from an insight."""
+
+ATIF_FIXTURE_PATH = (
+    pathlib.Path(__file__).resolve().parent.parent
+    / "ui/web/lib/__fixtures__/atif-checkout-fixer.json"
+)
+"""The sample run's bundle and the bytes of its copies, built from its
+producer files by the real ingestion path (`tools/mock_atif_fixture.py`) and
+checked against it by `tools/test_mock_aqa.py`. This server imports no agent
+code, so it reads the file."""
+
+
+@functools.cache
+def _load_atif_fixture() -> dict[str, Any]:
+    """Reads the ATIF fixture, once.
+
+    Returns:
+        `{"trajectory_bundle", "attachment_bytes"}`; callers copy what they
+        hand out.
+    """
+    return json.loads(ATIF_FIXTURE_PATH.read_text(encoding="utf-8"))
+
+
+def _build_atif_bundle() -> dict[str, Any]:
+    """Builds the ATIF bundle of the sample run, as `format_bundle` returns it.
+
+    Returns:
+        A copy of the fixture's bundle: `format`, the document under `atif`,
+        `disabled_checks`, `attachments`, the producer's file fields, and
+        `steps` empty, as the steps are inside the document.
+    """
+    return copy.deepcopy(_load_atif_fixture()["trajectory_bundle"])
+
+
+def _get_trajectory_attachment(
+    data: Dataset, args: dict[str, Any]
+) -> dict[str, Any]:
+    """Answers the attachment command as the engine's tool does.
+
+    Args:
+        data: The served dataset.
+        args: `trajectory_id`, `sha256`, and the optional `location` and
+            `include_bytes`.
+
+    Returns:
+        `{"attachment": {sha256, media_type, size_bytes, uri}}`, with
+        `data_base64` when `include_bytes` is set; `{"error", "not_found":
+        true}` for a digest the trajectory does not list.
+    """
+    del data
+    trajectory_id = str(args.get("trajectory_id") or "")
+    if not trajectory_id:
+        return {"error": "trajectory_id is required"}
+    sha256 = str(args.get("sha256") or "")
+    location = str(args.get("location") or "")
+    fixture = _load_atif_fixture()
+    listed = (
+        fixture["trajectory_bundle"]["attachments"]
+        if trajectory_id == ATIF_TRAJECTORY_ID
+        else []
+    )
+    matches = [
+        entry
+        for entry in listed
+        if entry["sha256"] == sha256
+        and (not location or entry["location"] == location)
+    ]
+    data_base64 = fixture["attachment_bytes"].get(sha256)
+    if not matches or data_base64 is None:
+        return {
+            "error": "the trajectory lists no such attachment",
+            "not_found": True,
+        }
+    entry = matches[0]
+    attachment = {
+        "sha256": entry["sha256"],
+        "media_type": entry["media_type"],
+        "size_bytes": entry["size_bytes"],
+        "uri": entry["uri"],
+    }
+    if args.get("include_bytes"):
+        attachment["data_base64"] = data_base64
+    return {"attachment": attachment}
 
 
 def _build_conversation(case_id: str, anchor: dt.datetime) -> dict[str, Any]:
@@ -2818,7 +3028,7 @@ class Chat:
                 "args": {
                     "originalFunctionCall": {
                         "name": "schedule_investigation",
-                        "args": {"trigger_type": "adhoc"},
+                        "args": {"trigger_type": "manual"},
                     },
                     "toolConfirmation": {
                         "hint": "Start an ad-hoc sweep over the current window?",
@@ -3092,6 +3302,10 @@ def build_app(data: Dataset, *, app_name: str, latency_ms: int) -> FastAPI:
     @app.post(f"/{TRAJECTORY_BUNDLE_ROUTE}")
     async def get_trajectory_bundle(request: Request) -> dict[str, Any]:
         return _get_trajectory_bundle(data, await _read_route_args(request))
+
+    @app.post(f"/{TRAJECTORY_ATTACHMENT_ROUTE}")
+    async def get_trajectory_attachment(request: Request) -> dict[str, Any]:
+        return _get_trajectory_attachment(data, await _read_route_args(request))
 
     @app.post(f"/{HEALTH_ROUTE}")
     async def get_ambient_health() -> dict[str, Any]:

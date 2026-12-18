@@ -58,11 +58,16 @@ on which backend they talk to.
 from __future__ import annotations
 
 import os
-import re
 import urllib.parse
 from typing import Any, TypeVar
 
 import httpx
+from ambient_quality_shared.engine_resource import (
+    build_container_base,
+    build_engine_origin,
+    extract_engine_resource_from_path,
+    parse_engine_resource,
+)
 from ambient_quality_shared.protocol import Route
 from ambient_quality_shared.usage_headers import build_usage_headers
 
@@ -90,14 +95,6 @@ def get_adc_token() -> str:
     if not getattr(_ADC_CREDS, "valid", False):
         _ADC_CREDS.refresh(Request())
     return _ADC_CREDS.token
-
-
-# Matches the resource name wherever it sits in the path, so it is found in
-# engine (`/v1/`, `/v1beta1/`, with or without a `:query` suffix) and container
-# passthrough (`/reasoningEngines/v1/.../api`) URLs alike.
-_RESOURCE_ID_PATTERN = re.compile(
-    r"projects/[^/]+/locations/(?P<location>[^/]+)/reasoningEngines/[^/:?]+"
-)
 
 
 # ========================================================================== #
@@ -133,17 +130,8 @@ class AgentRuntimeClient:
         if not resource_id and not url:
             raise ValueError("AgentRuntimeClient needs a resource_id or a url.")
         if resource_id:
-            match = _RESOURCE_ID_PATTERN.fullmatch(resource_id)
-            if match is None:
-                raise ValueError(
-                    "Expected an engine resource like "
-                    "projects/P/locations/L/reasoningEngines/ID, got "
-                    f"{resource_id!r}."
-                )
-            self.resource_id = resource_id
-            self._origin = (
-                f"https://{match['location']}-aiplatform.googleapis.com"
-            )
+            self.resource_id, location = parse_engine_resource(resource_id)
+            self._origin = build_engine_origin(location)
         if url:
             parsed = urllib.parse.urlsplit(url)
             if not (parsed.scheme and parsed.netloc):
@@ -152,14 +140,14 @@ class AgentRuntimeClient:
                 )
             self._origin = f"{parsed.scheme}://{parsed.netloc}"
             if not resource_id:
-                match = _RESOURCE_ID_PATTERN.search(parsed.path)
-                if match is None:
+                extracted = extract_engine_resource_from_path(parsed.path)
+                if extracted is None:
                     raise ValueError(
                         "Expected an engine URL containing "
                         "projects/P/locations/L/reasoningEngines/ID, got "
                         f"{url!r}."
                     )
-                self.resource_id = match.group(0)
+                self.resource_id = extracted
 
     @classmethod
     def from_env(cls) -> AgentRuntimeClient:
@@ -195,7 +183,7 @@ class AgentRuntimeClient:
         Container routes always sit under ``/reasoningEngines/v1/<resource>``,
         whatever API version or form the engine URL uses.
         """
-        return f"{self._origin}/reasoningEngines/v1/{self.resource_id}"
+        return build_container_base(self._origin, self.resource_id)
 
     def _build_headers(self) -> dict[str, str]:
         """Builds the headers for an authenticated JSON request.

@@ -69,6 +69,7 @@ from ambient_quality_agent.tools.investigations.models import (
     InvestigationCounters,
     InvestigationStatus,
 )
+from ambient_quality_shared.models import compute_counter_pass_rate
 
 WATCHING = "watching"
 OVERDUE = "overdue"
@@ -358,11 +359,15 @@ def _format_last_investigation(
     counters = InvestigationCounters.model_validate(
         investigation.get("counters") or {}
     )
+    counter_map = {
+        "trajectories_eval_passed": counters.trajectories_eval_passed,
+        "trajectories_eval_failed": counters.trajectories_eval_failed,
+        "estimated_trajectories_eval_passed": counters.estimated_trajectories_eval_passed,
+        "estimated_trajectories_eval_failed": counters.estimated_trajectories_eval_failed,
+    }
     evaluated = counters.trajectories_evaluated
     passed = counters.trajectories_eval_passed
     judged = passed + counters.trajectories_eval_failed
-    estimated_passed = counters.estimated_trajectories_eval_passed
-    estimated_failed = counters.estimated_trajectories_eval_failed
     return {
         "investigation_id": str(investigation.get("investigation_id") or ""),
         "finished_at": investigation.get("finished_at"),
@@ -374,11 +379,9 @@ def _format_last_investigation(
         "trajectories_errored": (
             counters.trajectories_eval_errored if evaluated else None
         ),
-        "pass_rate": (passed / judged) if judged else None,
-        "estimated_pass_rate": (
-            estimated_passed / (estimated_passed + estimated_failed)
-            if counters.has_estimates
-            else None
+        "pass_rate": compute_counter_pass_rate(counter_map),
+        "estimated_pass_rate": compute_counter_pass_rate(
+            counter_map, estimated=True
         ),
         "trajectories_scanned": (
             counters.trajectories_scanned if evaluated else None

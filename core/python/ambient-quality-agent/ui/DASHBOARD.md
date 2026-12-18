@@ -102,7 +102,8 @@ and a **Retry** on every list.
 | `POST /api/investigations` | `{"investigation": {...}}` if one comes back, else `{"ok": true}`, or `{"error": ...}` |
 | `GET /api/investigations/{investigation_id}` | `{"investigation": {...}}` for one investigation, events included |
 | `POST /api/investigations/{investigation_id}/cancel` | `{"investigation": {...}}` with status `cancelled`, or `{"error": ...}` (409 if refused, 502 if the agent is unreachable) |
-| `GET /api/investigations/{investigation_id}/trajectories/{trajectory_id}` | `{"trajectory_bundle": {...}}` — one trajectory |
+| `GET /api/investigations/{investigation_id}/trajectories/{trajectory_id}` | `{"trajectory_bundle": {...}}` — one trajectory; `trajectory_id` is one encoded segment and may contain `/` |
+| `GET /api/investigations/{investigation_id}/attachments/{sha256}?trajectory_id=` | the bytes of one attachment the trajectory's manifest lists, or 404; optional `location`; see below |
 | `GET /api/stats` | `{"stats": {...}, "window": {...}}` — investigations' counters, summed |
 | `GET /api/daily` | `{"days": [...]}` — per-day figures for the charts |
 | `GET /api/insights` | `{"insights": [...], "total", "next_page_token"}`; optional `status`, `investigationId`, `hasRootCause`, `pageToken`, and `q` (text the label contains or the id starts with, over every insight) |
@@ -125,7 +126,45 @@ it, and names it in the chat's A2A request metadata, where the chat agent's
 `before_agent` binds the conversation to it.
 
 Every route degrades to `{"error": ...}` rather than a raw 5xx, so a failed read
-renders as a named failure instead of an empty page.
+renders as a named failure instead of an empty page. The attachment route is
+the exception: it answers bytes, or a JSON error with 400, 404, 413 or 502.
+
+### ATIF attachments
+
+`GET /api/investigations/{investigation_id}/attachments/{sha256}?trajectory_id=`
+serves one copy an ATIF trajectory's manifest lists. It first asks the engine
+(`trajectories/attachment`) for the manifest entry. The engine returns it only
+when `sha256` is in the `attachments` of the trajectory's stored copy for the
+selected agent, and only when the entry names that agent's copy of those bytes
+(`aqa-trajectory-files/<agent key>/<YYYY-MM-DD>/<sha256>`). When the same bytes are
+listed for several parts with different media types, `location` picks the
+part's entry; without it they are served as a download. The investigation id is
+passed on so a read-only viewer's host can refuse investigations it does not
+show.
+
+With `AQA_JOBS_GCS_BUCKET` set, the dashboard then streams the object from the
+jobs bucket itself (`attachment_reader.py`). Without it (a standalone run, or a
+local dashboard against a deployed engine that was not given the bucket) and in
+a read-only viewer, the engine returns the bytes in its answer, up to 16 MiB;
+a larger copy is answered 413. `tools/local_ui.sh` passes on the caller's
+`AQA_JOBS_GCS_BUCKET` and never reads one from the agent's `.env`, since the
+bucket also moves the `/lha/contexts` routes from the local agent to Cloud
+Storage.
+
+PNG, JPEG, GIF and WebP images are sent inline with their type; anything else
+is sent as `application/octet-stream` with `Content-Disposition: attachment`.
+Every response carries `X-Content-Type-Options: nosniff` and a sandboxing
+`Content-Security-Policy`, so an HTML or SVG attachment cannot run in the
+dashboard. `http://` and `https://` image parts are links in the document and
+are never fetched by the dashboard or the engine.
+
+The trajectory page opens an ATIF document on its step view
+(`components/trajectory/atif/`), with the raw JSON one click away. Document
+content is rendered as text, never as HTML or markdown. A stored image loads
+lazily through this route and opens in the chat's image lightbox; other stored
+parts are downloads; `http(s)` parts are links that open on click. The banner
+names the checks switched off for the trajectory as a whole; checks switched
+off for one item or a subagent are named in one line and shown by their badges.
 
 ## Configuration (env vars)
 
@@ -190,7 +229,13 @@ does, so they are the states a visualization breaks in unnoticed.
 `tools/mock_aqa_data.py` writes the deployment to JSON and
 `tools/mock_aqa_server.py` serves it over the same command and A2A routes a
 locally served agent answers, so the UI runs its ordinary `AGENT_ADK_BASE_URL`
-path and nothing in it is mock-aware.
+path and nothing in it is mock-aware. The trajectory `run-42`, listed by the
+newest insight sighting, is an ATIF document: the step view with a stored
+image, an `https` image, each kind of marker, failures, a subagent and a
+context boundary, built from producer files by the real ingestion path
+(`tools/mock_atif_fixture.py`). The mock serves its attachments' bytes; with
+`AQA_JOBS_GCS_BUCKET` exported, the dashboard looks for them in that bucket
+instead, where they are not.
 
 Running `app.py` by hand works too, but **from `ui/`** — it imports
 `ambient_quality_shared` as a top-level package, so that directory has to be the

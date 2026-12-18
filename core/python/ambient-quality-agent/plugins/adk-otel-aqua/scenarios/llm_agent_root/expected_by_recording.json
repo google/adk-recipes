@@ -1,0 +1,887 @@
+{
+  "adk2.12-genai0.7/schema1_semconv-stable_content-capture_legacy-content": {
+    "not_recorded": [],
+    "overrides": {
+      "steps[41].extra.error": {
+        "type": "ClientError",
+        "message": "ClientError: 429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'Resource has been exhausted (e.g. check quota).', 'status': 'RESOURCE_EXHAUSTED'}}"
+      },
+      "steps[43].extra.error": {
+        "type": "ConnectError",
+        "message": "ConnectError: [Errno 111] Connection refused"
+      },
+      "steps[61].extra.error": {
+        "type": "ServerError",
+        "message": "ServerError: 503 UNAVAILABLE. {'error': {'code': 503, 'message': 'The model is overloaded. Please try again later.', 'status': 'UNAVAILABLE'}}"
+      }
+    }
+  },
+  "adk2.12-genai0.7/schema2_semconv-experimental_upload-hook": {
+    "not_recorded": [
+      "steps[*].reasoning_content",
+      "steps[*].metrics.extra.prompt_tokens_by_modality",
+      "steps[*].metrics.extra.completion_tokens_by_modality",
+      "steps[*].metrics.extra.cached_tokens_by_modality",
+      "subagent_trajectories[0].steps[0]",
+      "subagent_trajectories[1].steps[2].observation.results[0].content",
+      "subagent_trajectories[4].steps[1].observation.results[0].content",
+      "subagent_trajectories[5].subagent_trajectories[2].subagent_trajectories[1].steps[1].observation.results[0].content",
+      "steps[70].extra.video_metadata",
+      "subagent_trajectories[7].steps[1].tool_calls",
+      "subagent_trajectories[7].steps[1].observation",
+      "subagent_trajectories[8].steps[1].tool_calls",
+      "subagent_trajectories[8].steps[1].observation",
+      "steps[65].observation.results[0].content",
+      "steps[68].observation.results[0].content",
+      "subagent_trajectories[0].agent.tool_definitions[*].function.parameters",
+      "subagent_trajectories[9].agent.tool_definitions[*].function.parameters",
+      "subagent_trajectories[9].steps[0]",
+      "subagent_trajectories[9].subagent_trajectories[0].steps[0]",
+      "subagent_trajectories[9].subagent_trajectories[1].steps[0]"
+    ],
+    "overrides": {
+      "steps[*].model_name": "gemini-2.5-flash",
+      "subagent_trajectories[*].steps[*].model_name": "gemini-2.5-flash",
+      "subagent_trajectories[*].subagent_trajectories[*].steps[*].model_name": "gemini-2.5-flash",
+      "subagent_trajectories[*].subagent_trajectories[*].subagent_trajectories[*].steps[*].model_name": "gemini-2.5-flash",
+      "subagent_trajectories[0].steps[*].model_name": "research-model-1",
+      "steps[2].message": "Lisbon in May is mild with some rain; the city is hilly.\n\nPack light layers, a rain jacket and comfortable walking shoes.",
+      "steps[4].observation.results[0].content": "{\"city\": \"Lisbon\", \"forecast\": \"sunny, 19 °C\"}",
+      "subagent_trajectories[0].steps[0].step_id": 1,
+      "subagent_trajectories[0].steps[0].tool_calls[0]": {
+        "tool_call_id": "${execute_tool[search_travel_advisories]#1.attr:gen_ai.tool.call.id}",
+        "function_name": "search_travel_advisories",
+        "arguments": {},
+        "extra": {
+          "aqua": {
+            "missing": [
+              "arguments"
+            ]
+          }
+        }
+      },
+      "subagent_trajectories[0].steps[0].observation.results[0]": {
+        "source_call_id": "${execute_tool[search_travel_advisories]#1.attr:gen_ai.tool.call.id}",
+        "extra": {
+          "aqua": {
+            "missing": [
+              "content"
+            ]
+          }
+        }
+      },
+      "subagent_trajectories[0].steps[0].extra": {
+        "invocation_id": "${generate_content[researcher]#1.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[researcher]#1.span_id}",
+        "event_id": "${generate_content[researcher]#1.attr:gcp.vertex.agent.event_id}",
+        "aqua": {
+          "missing": [
+            "message"
+          ]
+        }
+      },
+      "subagent_trajectories[0].steps[1].step_id": 2,
+      "subagent_trajectories[0].steps[1].message": "",
+      "subagent_trajectories[0].steps[1].extra": {
+        "invocation_id": "${generate_content[researcher]#2.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[researcher]#2.span_id}",
+        "event_id": "${generate_content[researcher]#2.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop",
+        "aqua": {
+          "missing": [
+            "message"
+          ]
+        }
+      },
+      "subagent_trajectories[0].final_metrics.total_steps": 2,
+      "steps[41].extra.error": {
+        "type": "ClientError",
+        "message": "ClientError: 429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'Resource has been exhausted (e.g. check quota).', 'status': 'RESOURCE_EXHAUSTED'}}"
+      },
+      "steps[43].extra.error": {
+        "type": "ConnectError",
+        "message": "ConnectError: [Errno 111] Connection refused"
+      },
+      "steps[61].extra.error": {
+        "type": "ServerError",
+        "message": "ServerError: 503 UNAVAILABLE. {'error': {'code': 503, 'message': 'The model is overloaded. Please try again later.', 'status': 'UNAVAILABLE'}}"
+      },
+      "subagent_trajectories[9].steps[0].step_id": 1,
+      "subagent_trajectories[9].steps[0].tool_calls": [
+        {
+          "tool_call_id": "${execute_tool[visa_expert]#1.attr:gen_ai.tool.call.id}",
+          "function_name": "visa_expert",
+          "arguments": {},
+          "extra": {
+            "aqua": {
+              "missing": [
+                "arguments"
+              ]
+            }
+          }
+        },
+        {
+          "tool_call_id": "${execute_tool[rail_expert]#1.attr:gen_ai.tool.call.id}",
+          "function_name": "rail_expert",
+          "arguments": {},
+          "extra": {
+            "aqua": {
+              "missing": [
+                "arguments"
+              ]
+            }
+          }
+        }
+      ],
+      "subagent_trajectories[9].steps[0].observation.results": [
+        {
+          "source_call_id": "${execute_tool[visa_expert]#1.attr:gen_ai.tool.call.id}",
+          "subagent_trajectory_ref": [
+            {
+              "trajectory_id": "visa_expert:${invoke_agent[visa_expert]#1.span_id}"
+            }
+          ],
+          "extra": {
+            "aqua": {
+              "missing": [
+                "content"
+              ]
+            }
+          }
+        },
+        {
+          "source_call_id": "${execute_tool[rail_expert]#1.attr:gen_ai.tool.call.id}",
+          "subagent_trajectory_ref": [
+            {
+              "trajectory_id": "rail_expert:${invoke_agent[rail_expert]#1.span_id}"
+            }
+          ],
+          "extra": {
+            "aqua": {
+              "missing": [
+                "content"
+              ]
+            }
+          }
+        }
+      ],
+      "subagent_trajectories[9].steps[0].extra": {
+        "invocation_id": "${generate_content[researcher]#3.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[researcher]#3.span_id}",
+        "event_id": "${generate_content[researcher]#3.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop",
+        "aqua": {
+          "missing": [
+            "message"
+          ]
+        }
+      },
+      "subagent_trajectories[9].steps[1].step_id": 2,
+      "subagent_trajectories[9].steps[1].message": "",
+      "subagent_trajectories[9].steps[1].extra": {
+        "invocation_id": "${generate_content[researcher]#4.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[researcher]#4.span_id}",
+        "event_id": "${generate_content[researcher]#4.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "other",
+        "aqua": {
+          "missing": [
+            "message"
+          ]
+        }
+      },
+      "subagent_trajectories[9].final_metrics.total_steps": 2,
+      "subagent_trajectories[9].subagent_trajectories[0].steps[0].step_id": 1,
+      "subagent_trajectories[9].subagent_trajectories[0].steps[0].message": "",
+      "subagent_trajectories[9].subagent_trajectories[0].steps[0].extra": {
+        "invocation_id": "${generate_content[visa_expert]#1.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[visa_expert]#1.span_id}",
+        "event_id": "${generate_content[visa_expert]#1.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "max_tokens",
+        "aqua": {
+          "missing": [
+            "message"
+          ]
+        }
+      },
+      "subagent_trajectories[9].subagent_trajectories[0].final_metrics.total_steps": 1,
+      "subagent_trajectories[9].subagent_trajectories[1].steps[0].step_id": 1,
+      "subagent_trajectories[9].subagent_trajectories[1].steps[0].message": "",
+      "subagent_trajectories[9].subagent_trajectories[1].steps[0].extra": {
+        "invocation_id": "${generate_content[rail_expert]#1.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[rail_expert]#1.span_id}",
+        "event_id": "${generate_content[rail_expert]#1.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "safety",
+        "aqua": {
+          "missing": [
+            "message"
+          ]
+        }
+      },
+      "subagent_trajectories[9].subagent_trajectories[1].final_metrics.total_steps": 1,
+      "subagent_trajectories[9].subagent_trajectories[0].steps[*].model_name": "claude-sonnet-4-5",
+      "subagent_trajectories[9].subagent_trajectories[1].steps[*].model_name": "openai/gpt-4o-mini",
+      "subagent_trajectories[9].steps[*].model_name": "research-model-1"
+    }
+  },
+  "adk2.12-genai0.7/schema2_semconv-stable_no-content": {
+    "fails_with": "no content"
+  },
+  "adk2.13-genai0.7/schema2_semconv-experimental_upload-hook": {
+    "not_recorded": [
+      "steps[*].reasoning_content",
+      "steps[*].reasoning_effort",
+      "steps[*].metrics.cached_tokens",
+      "steps[*].metrics.extra",
+      "final_metrics.total_cached_tokens",
+      "subagent_trajectories[0].steps[0]",
+      "subagent_trajectories[1].steps[2].observation.results[0].content",
+      "subagent_trajectories[4].steps[1].observation.results[0].content",
+      "subagent_trajectories[5].subagent_trajectories[2].subagent_trajectories[1].steps[1].observation.results[0].content",
+      "steps[70].extra.video_metadata",
+      "subagent_trajectories[7].steps[1].tool_calls",
+      "subagent_trajectories[7].steps[1].observation",
+      "subagent_trajectories[8].steps[1].tool_calls",
+      "subagent_trajectories[8].steps[1].observation",
+      "steps[65].observation.results[0].content",
+      "steps[68].observation.results[0].content",
+      "subagent_trajectories[0].agent.tool_definitions[*].function.parameters",
+      "subagent_trajectories[9].agent.tool_definitions[*].function.parameters",
+      "subagent_trajectories[9].steps[0]",
+      "subagent_trajectories[9].subagent_trajectories[0].steps[0]",
+      "subagent_trajectories[9].subagent_trajectories[1].steps[0]"
+    ],
+    "overrides": {
+      "steps[*].model_name": "gemini-2.5-flash",
+      "subagent_trajectories[*].steps[*].model_name": "gemini-2.5-flash",
+      "subagent_trajectories[*].subagent_trajectories[*].steps[*].model_name": "gemini-2.5-flash",
+      "subagent_trajectories[*].subagent_trajectories[*].subagent_trajectories[*].steps[*].model_name": "gemini-2.5-flash",
+      "subagent_trajectories[0].steps[*].model_name": "research-model-1",
+      "steps[2].message": "Lisbon in May is mild with some rain; the city is hilly.\n\nPack light layers, a rain jacket and comfortable walking shoes.",
+      "steps[2].metrics.completion_tokens": 14,
+      "final_metrics.total_completion_tokens": 1905,
+      "steps[4].observation.results[0].content": "{\"city\": \"Lisbon\", \"forecast\": \"sunny, 19 °C\"}",
+      "subagent_trajectories[0].steps[0].step_id": 1,
+      "subagent_trajectories[0].steps[0].tool_calls[0]": {
+        "tool_call_id": "${execute_tool[search_travel_advisories]#1.attr:gen_ai.tool.call.id}",
+        "function_name": "search_travel_advisories",
+        "arguments": {},
+        "extra": {
+          "aqua": {
+            "missing": [
+              "arguments"
+            ]
+          }
+        }
+      },
+      "subagent_trajectories[0].steps[0].observation.results[0]": {
+        "source_call_id": "${execute_tool[search_travel_advisories]#1.attr:gen_ai.tool.call.id}",
+        "extra": {
+          "aqua": {
+            "missing": [
+              "content"
+            ]
+          }
+        }
+      },
+      "subagent_trajectories[0].steps[0].extra": {
+        "invocation_id": "${generate_content[researcher]#1.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[researcher]#1.span_id}",
+        "event_id": "${generate_content[researcher]#1.attr:gcp.vertex.agent.event_id}",
+        "aqua": {
+          "missing": [
+            "message"
+          ]
+        }
+      },
+      "subagent_trajectories[0].steps[1].step_id": 2,
+      "subagent_trajectories[0].steps[1].message": "",
+      "subagent_trajectories[0].steps[1].extra": {
+        "invocation_id": "${generate_content[researcher]#2.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[researcher]#2.span_id}",
+        "event_id": "${generate_content[researcher]#2.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop",
+        "aqua": {
+          "missing": [
+            "message"
+          ]
+        }
+      },
+      "subagent_trajectories[0].final_metrics.total_steps": 2,
+      "steps[41].extra.error": {
+        "type": "ClientError",
+        "message": "ClientError: 429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'Resource has been exhausted (e.g. check quota).', 'status': 'RESOURCE_EXHAUSTED'}}"
+      },
+      "steps[43].extra.error": {
+        "type": "ConnectError",
+        "message": "ConnectError: [Errno 111] Connection refused"
+      },
+      "steps[61].extra.error": {
+        "type": "ServerError",
+        "message": "ServerError: 503 UNAVAILABLE. {'error': {'code': 503, 'message': 'The model is overloaded. Please try again later.', 'status': 'UNAVAILABLE'}}"
+      },
+      "subagent_trajectories[9].steps[0].step_id": 1,
+      "subagent_trajectories[9].steps[0].tool_calls": [
+        {
+          "tool_call_id": "${execute_tool[visa_expert]#1.attr:gen_ai.tool.call.id}",
+          "function_name": "visa_expert",
+          "arguments": {},
+          "extra": {
+            "aqua": {
+              "missing": [
+                "arguments"
+              ]
+            }
+          }
+        },
+        {
+          "tool_call_id": "${execute_tool[rail_expert]#1.attr:gen_ai.tool.call.id}",
+          "function_name": "rail_expert",
+          "arguments": {},
+          "extra": {
+            "aqua": {
+              "missing": [
+                "arguments"
+              ]
+            }
+          }
+        }
+      ],
+      "subagent_trajectories[9].steps[0].observation.results": [
+        {
+          "source_call_id": "${execute_tool[visa_expert]#1.attr:gen_ai.tool.call.id}",
+          "subagent_trajectory_ref": [
+            {
+              "trajectory_id": "visa_expert:${invoke_agent[visa_expert]#1.span_id}"
+            }
+          ],
+          "extra": {
+            "aqua": {
+              "missing": [
+                "content"
+              ]
+            }
+          }
+        },
+        {
+          "source_call_id": "${execute_tool[rail_expert]#1.attr:gen_ai.tool.call.id}",
+          "subagent_trajectory_ref": [
+            {
+              "trajectory_id": "rail_expert:${invoke_agent[rail_expert]#1.span_id}"
+            }
+          ],
+          "extra": {
+            "aqua": {
+              "missing": [
+                "content"
+              ]
+            }
+          }
+        }
+      ],
+      "subagent_trajectories[9].steps[0].extra": {
+        "invocation_id": "${generate_content[researcher]#3.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[researcher]#3.span_id}",
+        "event_id": "${generate_content[researcher]#3.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop",
+        "aqua": {
+          "missing": [
+            "message"
+          ]
+        }
+      },
+      "subagent_trajectories[9].steps[1].step_id": 2,
+      "subagent_trajectories[9].steps[1].message": "",
+      "subagent_trajectories[9].steps[1].extra": {
+        "invocation_id": "${generate_content[researcher]#4.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[researcher]#4.span_id}",
+        "event_id": "${generate_content[researcher]#4.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "other",
+        "aqua": {
+          "missing": [
+            "message"
+          ]
+        }
+      },
+      "subagent_trajectories[9].final_metrics.total_steps": 2,
+      "subagent_trajectories[9].subagent_trajectories[0].steps[0].step_id": 1,
+      "subagent_trajectories[9].subagent_trajectories[0].steps[0].message": "",
+      "subagent_trajectories[9].subagent_trajectories[0].steps[0].extra": {
+        "invocation_id": "${generate_content[visa_expert]#1.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[visa_expert]#1.span_id}",
+        "event_id": "${generate_content[visa_expert]#1.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "max_tokens",
+        "aqua": {
+          "missing": [
+            "message"
+          ]
+        }
+      },
+      "subagent_trajectories[9].subagent_trajectories[0].final_metrics.total_steps": 1,
+      "subagent_trajectories[9].subagent_trajectories[1].steps[0].step_id": 1,
+      "subagent_trajectories[9].subagent_trajectories[1].steps[0].message": "",
+      "subagent_trajectories[9].subagent_trajectories[1].steps[0].extra": {
+        "invocation_id": "${generate_content[rail_expert]#1.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[rail_expert]#1.span_id}",
+        "event_id": "${generate_content[rail_expert]#1.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "safety",
+        "aqua": {
+          "missing": [
+            "message"
+          ]
+        }
+      },
+      "subagent_trajectories[9].subagent_trajectories[1].final_metrics.total_steps": 1,
+      "subagent_trajectories[9].subagent_trajectories[0].steps[*].model_name": "claude-sonnet-4-5",
+      "subagent_trajectories[9].subagent_trajectories[1].steps[*].model_name": "openai/gpt-4o-mini",
+      "subagent_trajectories[9].steps[*].model_name": "research-model-1"
+    }
+  },
+  "adk2.13-genai0.7/schema2_semconv-stable_upload-hook": {
+    "fails_with": "no content"
+  },
+  "adk2.13-genai1.3/schema1_event-only_legacy-content": {
+    "not_recorded": [
+      "steps[41].metrics",
+      "steps[43].metrics",
+      "steps[61].metrics",
+      "steps[47].metrics.completion_tokens",
+      "steps[47].extra.error"
+    ],
+    "overrides": {
+      "steps[41].extra.error": {
+        "type": "google.adk.models.google_llm._ResourceExhaustedError",
+        "message": "_ResourceExhaustedError: ${generate_content[concierge]#23.event:exception:exception.message}"
+      },
+      "steps[43].extra.error": {
+        "type": "httpx.ConnectError",
+        "message": "ConnectError: [Errno 111] Connection refused"
+      },
+      "steps[61].extra.error": {
+        "type": "google.genai.errors.ServerError",
+        "message": "ServerError: 503 UNAVAILABLE. {'error': {'code': 503, 'message': 'The model is overloaded. Please try again later.', 'status': 'UNAVAILABLE'}}"
+      }
+    }
+  },
+  "adk2.13-genai1.3/schema2_span-and-event": {
+    "not_recorded": [
+      "steps[*].reasoning_effort",
+      "steps[41].metrics",
+      "steps[43].metrics",
+      "steps[61].metrics",
+      "steps[47].metrics.completion_tokens",
+      "steps[47].extra.error",
+      "steps[70].extra.video_metadata"
+    ],
+    "overrides": {
+      "steps[4].observation.results[0].content": "{\"city\": \"Lisbon\", \"forecast\": \"sunny, 19 °C\"}",
+      "steps[71].metrics.extra.prompt_tokens_by_modality": {
+        "text": 3190,
+        "image": 258,
+        "audio": 32
+      },
+      "subagent_trajectories[9].subagent_trajectories[0].steps[*].model_name": "claude-sonnet-4-5",
+      "subagent_trajectories[9].subagent_trajectories[1].steps[*].model_name": "openai/gpt-4o-mini"
+    }
+  },
+  "adk2.13-genai1.3/schema2_upload-hook": {
+    "not_recorded": [
+      "steps[*].reasoning_effort",
+      "subagent_trajectories[0].steps[0]",
+      "subagent_trajectories[1].steps[2].observation.results[0].content",
+      "subagent_trajectories[4].steps[1].observation.results[0].content",
+      "subagent_trajectories[5].subagent_trajectories[2].subagent_trajectories[1].steps[1].observation.results[0].content",
+      "steps[41].metrics",
+      "steps[43].metrics",
+      "steps[61].metrics",
+      "steps[47].metrics.completion_tokens",
+      "steps[47].extra.error",
+      "steps[70].extra.video_metadata",
+      "steps[65].observation.results[0].content",
+      "steps[68].observation.results[0].content",
+      "subagent_trajectories[0].agent.tool_definitions[*].function.parameters",
+      "subagent_trajectories[9].agent.tool_definitions[*].function.parameters",
+      "subagent_trajectories[9].steps[0]",
+      "subagent_trajectories[9].subagent_trajectories[0].steps[0]",
+      "subagent_trajectories[9].subagent_trajectories[1].steps[0]"
+    ],
+    "overrides": {
+      "steps[4].observation.results[0].content": "{\"city\": \"Lisbon\", \"forecast\": \"sunny, 19 °C\"}",
+      "subagent_trajectories[0].steps[0].step_id": 1,
+      "subagent_trajectories[0].steps[0].tool_calls[0]": {
+        "tool_call_id": "${execute_tool[search_travel_advisories]#1.attr:gen_ai.tool.call.id}",
+        "function_name": "search_travel_advisories",
+        "arguments": {},
+        "extra": {
+          "aqua": {
+            "missing": [
+              "arguments"
+            ]
+          }
+        }
+      },
+      "subagent_trajectories[0].steps[0].observation.results[0]": {
+        "source_call_id": "${execute_tool[search_travel_advisories]#1.attr:gen_ai.tool.call.id}",
+        "extra": {
+          "aqua": {
+            "missing": [
+              "content"
+            ]
+          }
+        }
+      },
+      "subagent_trajectories[0].steps[0].extra": {
+        "invocation_id": "${generate_content[researcher]#1.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[researcher]#1.span_id}",
+        "event_id": "${generate_content[researcher]#1.attr:gcp.vertex.agent.event_id}",
+        "aqua": {
+          "missing": [
+            "message"
+          ]
+        }
+      },
+      "subagent_trajectories[0].steps[1].step_id": 2,
+      "subagent_trajectories[0].steps[1].message": "",
+      "subagent_trajectories[0].steps[1].extra": {
+        "invocation_id": "${generate_content[researcher]#2.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[researcher]#2.span_id}",
+        "event_id": "${generate_content[researcher]#2.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop",
+        "aqua": {
+          "missing": [
+            "message"
+          ]
+        }
+      },
+      "subagent_trajectories[0].final_metrics.total_steps": 2,
+      "steps[71].metrics.extra.prompt_tokens_by_modality": {
+        "text": 3190,
+        "image": 258,
+        "audio": 32
+      },
+      "subagent_trajectories[9].steps[0].step_id": 1,
+      "subagent_trajectories[9].steps[0].tool_calls": [
+        {
+          "tool_call_id": "${execute_tool[visa_expert]#1.attr:gen_ai.tool.call.id}",
+          "function_name": "visa_expert",
+          "arguments": {},
+          "extra": {
+            "aqua": {
+              "missing": [
+                "arguments"
+              ]
+            }
+          }
+        },
+        {
+          "tool_call_id": "${execute_tool[rail_expert]#1.attr:gen_ai.tool.call.id}",
+          "function_name": "rail_expert",
+          "arguments": {},
+          "extra": {
+            "aqua": {
+              "missing": [
+                "arguments"
+              ]
+            }
+          }
+        }
+      ],
+      "subagent_trajectories[9].steps[0].observation.results": [
+        {
+          "source_call_id": "${execute_tool[visa_expert]#1.attr:gen_ai.tool.call.id}",
+          "subagent_trajectory_ref": [
+            {
+              "trajectory_id": "visa_expert:${invoke_agent[visa_expert]#1.span_id}"
+            }
+          ],
+          "extra": {
+            "aqua": {
+              "missing": [
+                "content"
+              ]
+            }
+          }
+        },
+        {
+          "source_call_id": "${execute_tool[rail_expert]#1.attr:gen_ai.tool.call.id}",
+          "subagent_trajectory_ref": [
+            {
+              "trajectory_id": "rail_expert:${invoke_agent[rail_expert]#1.span_id}"
+            }
+          ],
+          "extra": {
+            "aqua": {
+              "missing": [
+                "content"
+              ]
+            }
+          }
+        }
+      ],
+      "subagent_trajectories[9].steps[0].extra": {
+        "invocation_id": "${generate_content[researcher]#3.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[researcher]#3.span_id}",
+        "event_id": "${generate_content[researcher]#3.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop",
+        "aqua": {
+          "missing": [
+            "message"
+          ]
+        }
+      },
+      "subagent_trajectories[9].steps[1].step_id": 2,
+      "subagent_trajectories[9].steps[1].message": "",
+      "subagent_trajectories[9].steps[1].extra": {
+        "invocation_id": "${generate_content[researcher]#4.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[researcher]#4.span_id}",
+        "event_id": "${generate_content[researcher]#4.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "other",
+        "aqua": {
+          "missing": [
+            "message"
+          ]
+        }
+      },
+      "subagent_trajectories[9].final_metrics.total_steps": 2,
+      "subagent_trajectories[9].subagent_trajectories[0].steps[0].step_id": 1,
+      "subagent_trajectories[9].subagent_trajectories[0].steps[0].message": "",
+      "subagent_trajectories[9].subagent_trajectories[0].steps[0].extra": {
+        "invocation_id": "${generate_content[visa_expert]#1.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[visa_expert]#1.span_id}",
+        "event_id": "${generate_content[visa_expert]#1.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "max_tokens",
+        "aqua": {
+          "missing": [
+            "message"
+          ]
+        }
+      },
+      "subagent_trajectories[9].subagent_trajectories[0].final_metrics.total_steps": 1,
+      "subagent_trajectories[9].subagent_trajectories[1].steps[0].step_id": 1,
+      "subagent_trajectories[9].subagent_trajectories[1].steps[0].message": "",
+      "subagent_trajectories[9].subagent_trajectories[1].steps[0].extra": {
+        "invocation_id": "${generate_content[rail_expert]#1.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[rail_expert]#1.span_id}",
+        "event_id": "${generate_content[rail_expert]#1.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "safety",
+        "aqua": {
+          "missing": [
+            "message"
+          ]
+        }
+      },
+      "subagent_trajectories[9].subagent_trajectories[1].final_metrics.total_steps": 1,
+      "subagent_trajectories[9].subagent_trajectories[0].steps[*].model_name": "claude-sonnet-4-5",
+      "subagent_trajectories[9].subagent_trajectories[1].steps[*].model_name": "openai/gpt-4o-mini"
+    }
+  },
+  "adk2.16-genai1.3/schema2_span-and-event": {
+    "not_recorded": [
+      "steps[*].reasoning_effort",
+      "steps[41].metrics",
+      "steps[43].metrics",
+      "steps[61].metrics",
+      "steps[47].metrics.completion_tokens",
+      "steps[47].extra.error",
+      "steps[70].extra.video_metadata"
+    ],
+    "overrides": {
+      "steps[4].observation.results[0].content": "{\"city\": \"Lisbon\", \"forecast\": \"sunny, 19 °C\"}",
+      "steps[71].metrics.extra.prompt_tokens_by_modality": {
+        "text": 3190,
+        "image": 258,
+        "audio": 32
+      },
+      "steps[28].observation.results[0].content": "{\"skill_name\": \"packing-list\", \"instructions\": \"Read references/climate.md, then run scripts/build_list.py with the city as its argument.\", \"frontmatter\": {\"name\": \"packing-list\", \"description\": \"Builds a packing list from the climate of a city.\", \"license\": null, \"compatibility\": null, \"allowed_tools\": null, \"metadata\": {\"adk_additional_tools\": [\"get_rain_forecast\"]}}, \"resources\": [\"references/climate.md\", \"scripts/build_list.py\"]}"
+    }
+  },
+  "adk2.16-genai1.3/schema2_upload-hook": {
+    "not_recorded": [
+      "steps[*].reasoning_effort",
+      "subagent_trajectories[0].steps[0]",
+      "subagent_trajectories[1].steps[2].observation.results[0].content",
+      "subagent_trajectories[4].steps[1].observation.results[0].content",
+      "subagent_trajectories[5].subagent_trajectories[2].subagent_trajectories[1].steps[1].observation.results[0].content",
+      "steps[41].metrics",
+      "steps[43].metrics",
+      "steps[61].metrics",
+      "steps[47].metrics.completion_tokens",
+      "steps[47].extra.error",
+      "steps[70].extra.video_metadata",
+      "steps[65].observation.results[0].content",
+      "steps[68].observation.results[0].content",
+      "subagent_trajectories[0].agent.tool_definitions[*].function.parameters",
+      "subagent_trajectories[9].agent.tool_definitions[*].function.parameters",
+      "subagent_trajectories[9].steps[0]",
+      "subagent_trajectories[9].subagent_trajectories[0].steps[0]",
+      "subagent_trajectories[9].subagent_trajectories[1].steps[0]"
+    ],
+    "overrides": {
+      "steps[4].observation.results[0].content": "{\"city\": \"Lisbon\", \"forecast\": \"sunny, 19 °C\"}",
+      "subagent_trajectories[0].steps[0].step_id": 1,
+      "subagent_trajectories[0].steps[0].tool_calls[0]": {
+        "tool_call_id": "${execute_tool[search_travel_advisories]#1.attr:gen_ai.tool.call.id}",
+        "function_name": "search_travel_advisories",
+        "arguments": {},
+        "extra": {
+          "aqua": {
+            "missing": [
+              "arguments"
+            ]
+          }
+        }
+      },
+      "subagent_trajectories[0].steps[0].observation.results[0]": {
+        "source_call_id": "${execute_tool[search_travel_advisories]#1.attr:gen_ai.tool.call.id}",
+        "extra": {
+          "aqua": {
+            "missing": [
+              "content"
+            ]
+          }
+        }
+      },
+      "subagent_trajectories[0].steps[0].extra": {
+        "invocation_id": "${generate_content[researcher]#1.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[researcher]#1.span_id}",
+        "event_id": "${generate_content[researcher]#1.attr:gcp.vertex.agent.event_id}",
+        "aqua": {
+          "missing": [
+            "message"
+          ]
+        }
+      },
+      "subagent_trajectories[0].steps[1].step_id": 2,
+      "subagent_trajectories[0].steps[1].message": "",
+      "subagent_trajectories[0].steps[1].extra": {
+        "invocation_id": "${generate_content[researcher]#2.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[researcher]#2.span_id}",
+        "event_id": "${generate_content[researcher]#2.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop",
+        "aqua": {
+          "missing": [
+            "message"
+          ]
+        }
+      },
+      "subagent_trajectories[0].final_metrics.total_steps": 2,
+      "steps[71].metrics.extra.prompt_tokens_by_modality": {
+        "text": 3190,
+        "image": 258,
+        "audio": 32
+      },
+      "subagent_trajectories[9].steps[0].step_id": 1,
+      "subagent_trajectories[9].steps[0].tool_calls": [
+        {
+          "tool_call_id": "${execute_tool[visa_expert]#1.attr:gen_ai.tool.call.id}",
+          "function_name": "visa_expert",
+          "arguments": {},
+          "extra": {
+            "aqua": {
+              "missing": [
+                "arguments"
+              ]
+            }
+          }
+        },
+        {
+          "tool_call_id": "${execute_tool[rail_expert]#1.attr:gen_ai.tool.call.id}",
+          "function_name": "rail_expert",
+          "arguments": {},
+          "extra": {
+            "aqua": {
+              "missing": [
+                "arguments"
+              ]
+            }
+          }
+        }
+      ],
+      "subagent_trajectories[9].steps[0].observation.results": [
+        {
+          "source_call_id": "${execute_tool[visa_expert]#1.attr:gen_ai.tool.call.id}",
+          "subagent_trajectory_ref": [
+            {
+              "trajectory_id": "visa_expert:${invoke_agent[visa_expert]#1.span_id}"
+            }
+          ],
+          "extra": {
+            "aqua": {
+              "missing": [
+                "content"
+              ]
+            }
+          }
+        },
+        {
+          "source_call_id": "${execute_tool[rail_expert]#1.attr:gen_ai.tool.call.id}",
+          "subagent_trajectory_ref": [
+            {
+              "trajectory_id": "rail_expert:${invoke_agent[rail_expert]#1.span_id}"
+            }
+          ],
+          "extra": {
+            "aqua": {
+              "missing": [
+                "content"
+              ]
+            }
+          }
+        }
+      ],
+      "subagent_trajectories[9].steps[0].extra": {
+        "invocation_id": "${generate_content[researcher]#3.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[researcher]#3.span_id}",
+        "event_id": "${generate_content[researcher]#3.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop",
+        "aqua": {
+          "missing": [
+            "message"
+          ]
+        }
+      },
+      "subagent_trajectories[9].steps[1].step_id": 2,
+      "subagent_trajectories[9].steps[1].message": "",
+      "subagent_trajectories[9].steps[1].extra": {
+        "invocation_id": "${generate_content[researcher]#4.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[researcher]#4.span_id}",
+        "event_id": "${generate_content[researcher]#4.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "other",
+        "aqua": {
+          "missing": [
+            "message"
+          ]
+        }
+      },
+      "subagent_trajectories[9].final_metrics.total_steps": 2,
+      "subagent_trajectories[9].subagent_trajectories[0].steps[0].step_id": 1,
+      "subagent_trajectories[9].subagent_trajectories[0].steps[0].message": "",
+      "subagent_trajectories[9].subagent_trajectories[0].steps[0].extra": {
+        "invocation_id": "${generate_content[visa_expert]#1.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[visa_expert]#1.span_id}",
+        "event_id": "${generate_content[visa_expert]#1.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "max_tokens",
+        "aqua": {
+          "missing": [
+            "message"
+          ]
+        }
+      },
+      "subagent_trajectories[9].subagent_trajectories[0].final_metrics.total_steps": 1,
+      "subagent_trajectories[9].subagent_trajectories[1].steps[0].step_id": 1,
+      "subagent_trajectories[9].subagent_trajectories[1].steps[0].message": "",
+      "subagent_trajectories[9].subagent_trajectories[1].steps[0].extra": {
+        "invocation_id": "${generate_content[rail_expert]#1.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[rail_expert]#1.span_id}",
+        "event_id": "${generate_content[rail_expert]#1.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "safety",
+        "aqua": {
+          "missing": [
+            "message"
+          ]
+        }
+      },
+      "subagent_trajectories[9].subagent_trajectories[1].final_metrics.total_steps": 1,
+      "steps[28].observation.results[0].content": "{\"skill_name\": \"packing-list\", \"instructions\": \"Read references/climate.md, then run scripts/build_list.py with the city as its argument.\", \"frontmatter\": {\"name\": \"packing-list\", \"description\": \"Builds a packing list from the climate of a city.\", \"license\": null, \"compatibility\": null, \"allowed_tools\": null, \"metadata\": {\"adk_additional_tools\": [\"get_rain_forecast\"]}}, \"resources\": [\"references/climate.md\", \"scripts/build_list.py\"]}"
+    }
+  }
+}

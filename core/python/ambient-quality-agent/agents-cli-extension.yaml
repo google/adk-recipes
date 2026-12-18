@@ -30,8 +30,9 @@ description: Deploy and operate the Ambient Quality Agent alongside an observed 
 requires:
   # 1.10 adds support for the `skills:` key (earlier releases reject it).
   # Wrappers also depend on `deploy --update-only`, `infra show`, and
-  # `create_params.root_agent_name` in the manifest.
-  agents_cli: ">=1.10,<2"
+  # `create_params.root_agent_name` in the manifest. The ceiling allows
+  # agents-cli 2.x (the Agent Command Center), which runs the hub.aqua hooks.
+  agents_cli: ">=1.10,<3"
   on_incompatible: warn
 
 # agents-cli manages `.agents/skills/agents-cli-aqua/` in the host project:
@@ -71,6 +72,11 @@ commands:
       # resolve for a CLI call. Named here so the command runs in an observed
       # project whose own environment has none of them.
       #
+      # Each `--with` is pinned to the version in this repository's uv.lock, so
+      # `agents-cli hub deploy --extension aqua` can install them into the team
+      # image's extension virtual environment. Keep the versions in step with
+      # `AQUA_CLI_COMMAND` in `extension/_acli.py`.
+      #
       # `pathspec` reads the project's `.gcloudignore`, so `publish-source`
       # snapshots the files `agents-cli deploy` packages. `acli_deploy.py` runs
       # `publish-source` with this same list.
@@ -80,7 +86,25 @@ commands:
       # raises ImportError without it. Every authenticated command needs it, so
       # omitting it fails them all in a project that does not happen to have it.
       run: ["uv", "run", "--no-project",
-            "--with", "click", "--with", "google-auth", "--with", "httpx",
-            "--with", "pathspec", "--with", "requests",
+            "--with", "click==8.4.2", "--with", "google-auth==2.56.3",
+            "--with", "httpx==0.28.1", "--with", "pathspec==1.1.1",
+            "--with", "requests==2.34.2",
             "python", "extension/acli_aqua.py"]
       description: Query AQuA investigations, insights and configuration.
+
+    # The Agent Command Center hooks. The hook script is standard library only,
+    # so it runs under `uv run --no-project python` with no `--with` package: a
+    # fast start that stays within ACC's 20 second hook deadline and needs no
+    # installed environment on the team image.
+    hub.aqua:
+      run: ["uv", "run", "--no-project", "python", "extension/hub_aqua.py"]
+      description: Runs every AQuA hook of the Agent Command Center.
+    hub.aqua.bindings:
+      run: ["uv", "run", "--no-project", "python", "extension/hub_aqua.py", "bindings"]
+      description: Lists the agents that AQuA investigates.
+    hub.aqua.panels:
+      run: ["uv", "run", "--no-project", "python", "extension/hub_aqua.py", "panels"]
+      description: Lists and renders the quality panels of an agent.
+    hub.aqua.actions:
+      run: ["uv", "run", "--no-project", "python", "extension/hub_aqua.py", "actions"]
+      description: Lists and runs quality actions for an agent.

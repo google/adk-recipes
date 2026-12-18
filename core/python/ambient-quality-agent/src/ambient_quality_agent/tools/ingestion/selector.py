@@ -97,6 +97,8 @@ import dataclasses
 import enum
 import re
 
+from ambient_quality_shared.telemetry import TelemetrySource
+
 TARGET_COLUMN = "target_id"
 """Expected column name projected by a selector and aliased by `wrap`."""
 
@@ -117,16 +119,16 @@ lexically prevents selectors from passing dry-run precheck and failing during
 count execution with an unbound parameter error.
 """
 
-BIG_QUERY_SOURCE = "big_query"
+BIG_QUERY_SOURCE: str = TelemetrySource.BIG_QUERY.value
 """Telemetry source key for the ADK BigQuery analytics plugin table."""
 
-CLOUD_OPS_SOURCE = "cloud_ops"
+CLOUD_OPS_SOURCE: str = TelemetrySource.CLOUD_OPS.value
 """Telemetry source key for the Cloud Trace linked dataset."""
 
-CLOUD_LOGGING_SOURCE = "cloud_logging"
+CLOUD_LOGGING_SOURCE: str = TelemetrySource.CLOUD_LOGGING.value
 """Telemetry source key whose selector table is `CLOUD_LOGGING_SELECTOR_VIEW`."""
 
-ATIF_FILES_SOURCE = "atif_files"
+ATIF_FILES_SOURCE: str = TelemetrySource.ATIF_FILES.value
 """Telemetry source key for ATIF trajectory files, which has no selector
 table."""
 

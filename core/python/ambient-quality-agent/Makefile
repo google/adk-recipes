@@ -1,15 +1,15 @@
-.PHONY: install lint lint-check test demo standalone build clean tf-fmt tf-check format-ui format-ui-check lint-ui
+.PHONY: install lint lint-check test test-postgres demo standalone build clean tf-fmt tf-check format-ui format-ui-check lint-ui
 
 install:
 	uv sync --dev --extra lint --locked
 
-TY_PATHS := ./src ./ui ./tests ./extension ./tools/test_*.py ./tools/ci
+TY_PATHS := ./src ./ui ./tests ./extension ./tools/test_*.py ./tools/ci ./plugins
 
 # The Python files published to adk-recipes, whose CI type-checks them with
 # mypy. `uvx` runs mypy outside the project environment, as that CI does, so
 # third-party imports resolve as missing and are ignored in both places.
 MYPY_PATHS := $(shell git ls-files --cached --others --exclude-standard -- \
-	'src/*.py' 'extension/*.py' 'tests/*.py' 'tools/*.py' 'ui/*.py' \
+	'src/*.py' 'plugins/*.py' 'extension/*.py' 'tests/*.py' 'tools/*.py' 'ui/*.py' \
 	'skills/ask-aqa-agent/*.py')
 MYPY := uvx mypy --ignore-missing-imports --follow-imports=silent \
 	--disable-error-code=annotation-unchecked
@@ -46,6 +46,27 @@ lint-ui:
 # Discovers tests using `testpaths` configured in pyproject.toml.
 test:
 	uv run --locked pytest
+
+# Runs Cloud SQL tests against a temporary Docker PostgreSQL container.
+# Starts the container, waits for it to accept connections, runs the
+# @pytest.mark.postgres tests, and stops the container when done.
+PG_CONTAINER := aqa-test-postgres
+PG_PORT := 15432
+test-postgres:
+	@docker rm -f $(PG_CONTAINER) 2>/dev/null || true
+	docker run -d --name $(PG_CONTAINER) \
+		-e POSTGRES_USER=aqa -e POSTGRES_PASSWORD=aqa -e POSTGRES_DB=aqa \
+		-p 127.0.0.1:$(PG_PORT):5432 postgres:17-alpine
+	@echo "Waiting for PostgreSQL to accept connections..."
+	@for i in $$(seq 1 30); do \
+		docker exec $(PG_CONTAINER) pg_isready -U aqa -q 2>/dev/null && break; \
+		sleep 1; \
+	done
+	AQA_DATABASE_URL="postgresql+pg8000://aqa:aqa@localhost:$(PG_PORT)/aqa" \
+		uv run --locked pytest -m postgres -v; \
+	status=$$?; \
+	docker rm -f $(PG_CONTAINER) >/dev/null; \
+	exit $$status
 
 # The whole dashboard against a generated month of data: no GCP project, no
 # deployment, no model. See tools/mock_ui.sh for the scenario knobs, including

@@ -33,13 +33,16 @@ resource "google_project_iam_member" "ui_aiplatform_user" {
 }
 
 # Grants the UI read, list, and delete access to chat transcripts in the jobs
-# bucket, and create access for saved chat names. `roles/storage.objectUser`
+# bucket, create access for saved chat names, and read access to the copies of
+# ATIF attachments, which the dashboard streams. `roles/storage.objectUser`
 # provides `storage.objects.create` and `storage.objects.delete` alongside get
 # and list without granting full `objectAdmin`.
 #
 # Because bucket IAM cannot be scoped to a prefix, `task_reader` restricts
 # deletes to `tasks/` and `chat-titles/`, and writes to `chat-titles/`, to
-# avoid touching investigation run state or `aqa-telemetry/`.
+# avoid touching investigation run state or `aqa-telemetry/`; and
+# `attachment_reader` reads only names under `aqa-trajectory-files/` that the
+# engine found in a trajectory's manifest.
 resource "google_storage_bucket_iam_member" "ui_jobs_object_user" {
   bucket = google_storage_bucket.jobs.name
   role   = "roles/storage.objectUser"
@@ -98,13 +101,30 @@ resource "google_cloud_run_v2_service" "ui" {
         value = google_vertex_ai_reasoning_engine.aqa.id
       }
 
-      # Where the agent keeps chat transcripts. Same bucket service.tf hands
-      # the engine, because the UI reads back exactly what the engine wrote;
-      # unset, the conversation list reports itself unavailable rather than
-      # drawing an empty sidebar.
+      # Where the agent keeps chat transcripts and the copies of ATIF
+      # attachments. Same bucket service.tf hands the engine, because the UI
+      # reads back exactly what the engine wrote; unset, the conversation list
+      # reports itself unavailable rather than drawing an empty sidebar, and
+      # the attachment route asks the engine for the bytes, up to its cap.
       env {
         name  = "AQA_JOBS_GCS_BUCKET"
         value = google_storage_bucket.jobs.name
+      }
+
+      # Defense-in-depth: verify the IAP JWT signature in the application.
+      dynamic "env" {
+        for_each = var.ui_iap_enabled ? [1] : []
+        content {
+          name  = "AQA_IAP_VERIFY_JWT"
+          value = "true"
+        }
+      }
+      dynamic "env" {
+        for_each = var.ui_iap_enabled ? [1] : []
+        content {
+          name  = "AQA_IAP_EXPECTED_AUDIENCE"
+          value = "/projects/${data.google_project.this.number}/locations/${var.region}/services/${local.prefix}-ui"
+        }
       }
     }
   }

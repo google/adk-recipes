@@ -174,6 +174,10 @@ from ambient_quality_shared.attached_aqua import (
     resolve_recorded_agent_key,
     save_attached_aqua_fields,
 )
+from ambient_quality_shared.models import (
+    INVESTIGATION_STATUSES,
+    TERMINAL_STATUSES,
+)
 from ambient_quality_shared.protocol import (
     AGENTS_APPLIED_ROUTE,
     AGENTS_ATTACH_ROUTE,
@@ -211,6 +215,7 @@ from ambient_quality_shared.protocol import (
     Route,
     WindowArgs,
 )
+from ambient_quality_shared.telemetry import TelemetrySource
 from ambient_quality_shared.terraform_state import STATE_DIR_NAME
 
 ArgsT = TypeVar("ArgsT")
@@ -223,17 +228,6 @@ EXIT_FAILED = 2  # Indicates investigation status is "failed".
 # Returned when the --wait deadline expires before reaching a terminal status.
 EXIT_TIMEOUT = 3
 EXIT_CANCELLED = 4  # Indicates investigation status is "cancelled".
-
-# Statuses indicating a completed investigation.
-_TERMINAL_STATUSES = frozenset({"done", "failed", "skipped", "cancelled"})
-
-# Complete set of investigation statuses, distinguishing investigation records
-# from statusless error envelopes.
-_INVESTIGATION_STATUSES = _TERMINAL_STATUSES | {
-    "scheduled",
-    "pending",
-    "running",
-}
 
 
 # --------------------------------------------------------------------------- #
@@ -324,7 +318,7 @@ def _extract_error(payload: Any) -> str | None:
     if not isinstance(payload, dict):
         return None
     error = payload.get("error")
-    if not error or _extract_status(payload) in _INVESTIGATION_STATUSES:
+    if not error or _extract_status(payload) in INVESTIGATION_STATUSES:
         return None
     return str(error)
 
@@ -497,7 +491,7 @@ def _emit_investigation_record(
     if _extract_error(payload):
         sys.exit(EXIT_ERROR)
     status = _extract_status(payload)
-    if timed_out and status not in _TERMINAL_STATUSES:
+    if timed_out and status not in TERMINAL_STATUSES:
         sys.exit(EXIT_TIMEOUT)
     if status == "failed":
         sys.exit(EXIT_FAILED)
@@ -542,7 +536,7 @@ async def _poll_until_terminal(
         if (
             payload is None
             or _extract_error(payload)
-            or _extract_status(payload) in _TERMINAL_STATUSES
+            or _extract_status(payload) in TERMINAL_STATUSES
         ):
             return payload, False
         if time.monotonic() >= deadline:
@@ -1887,10 +1881,6 @@ def _extract_requested_fields(flags: dict[str, Any]) -> dict[str, Any]:
     return fields
 
 
-_ATIF_FILES_SOURCE = "atif_files"
-"""The telemetry source `--atif-uri` points at."""
-
-
 def _probe_stored_attach_plan(
     agent_name: str,
     fields: dict[str, Any],
@@ -1994,12 +1984,12 @@ def _check_atif_source_given(
         )
         if plan.get("attached"):
             stored_source = str(plan.get("stored_source") or "")
-    if stored_source != _ATIF_FILES_SOURCE:
+    if stored_source != TelemetrySource.ATIF_FILES:
         raise click.UsageError(
             f"{' and '.join(given)} {'need' if len(given) > 1 else 'needs'} "
-            f"--telemetry-source {_ATIF_FILES_SOURCE}, unless the agent "
+            f"--telemetry-source {TelemetrySource.ATIF_FILES}, unless the agent "
             "already reads ATIF files. Pass --telemetry-source "
-            f"{_ATIF_FILES_SOURCE} to read its trajectory files."
+            f"{TelemetrySource.ATIF_FILES} to read its trajectory files."
         )
     return plan
 
@@ -3031,7 +3021,7 @@ def _resolve_discovered_fields(
     notes: list[str] = []
     if (
         plan.get("attached")
-        and plan.get("stored_source") == _ATIF_FILES_SOURCE
+        and plan.get("stored_source") == TelemetrySource.ATIF_FILES
         and "telemetry_ingestion_source" not in fields
     ):
         if not keep_stored:
@@ -3413,7 +3403,7 @@ def attach_agent_cmd(
             )
         if (
             probed_plan.get("attached")
-            and probed_plan.get("stored_source") == _ATIF_FILES_SOURCE
+            and probed_plan.get("stored_source") == TelemetrySource.ATIF_FILES
         ):
             raise click.UsageError(
                 f"{probed_plan.get('agent_key') or known_name} reads ATIF "
@@ -3470,7 +3460,7 @@ def attach_agent_cmd(
     )
     if (
         rediscover
-        and plan.get("stored_source") == _ATIF_FILES_SOURCE
+        and plan.get("stored_source") == TelemetrySource.ATIF_FILES
         and flags.get("telemetry_source") is None
     ):
         raise click.UsageError(

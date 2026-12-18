@@ -19,6 +19,8 @@ Wiring::
     fast_api_app._lifespan(), local_run.main()        tests
         │ configure_providers()                         │ override_providers()
         └───────────────┬───────────────────────────────┘
+        ├── cloudsql ──► tools.sql.engine.build_engine()
+        │                tools.sql.startup.run_startup_checks()
         ┌── deployed ───┴── standalone ───────────┐
         ▼                                         ▼
     build_deployed_bindings()                 standalone.bindings
@@ -53,7 +55,8 @@ Wiring::
     _common.fetcher_factory, _common.goal_loader,
     _common.session_reviewer_factory, _common.model_call_factory,
     _common.merge_call_factory, _common.verification_call_factory,
-    _common.match_call_factory
+    _common.match_call_factory, _common.correlation_call_factory,
+    _common.embedding_call_factory
 
 This is the composition root. Each store is reached through a provider: a
 module attribute holding its factory, which callers look up when they need one
@@ -172,6 +175,8 @@ _PIPELINE_TARGETS: dict[str, ProviderTarget] = {
     "merge_call": ProviderTarget(_common, "merge_call_factory"),
     "verification_call": ProviderTarget(_common, "verification_call_factory"),
     "match_call": ProviderTarget(_common, "match_call_factory"),
+    "correlation_call": ProviderTarget(_common, "correlation_call_factory"),
+    "embedding_call": ProviderTarget(_common, "embedding_call_factory"),
 }
 
 PROVIDERS: dict[str, ProviderTarget] = {
@@ -431,8 +436,14 @@ def configure_providers(
 
     Returns:
         The `InMemoryStore` instance in standalone mode, or None for deployments.
+
+    Raises:
+        NotImplementedError: When ``storage_backend`` is ``cloudsql`` in a
+            deployed (non-standalone) run, after initializing the engine and
+            schema, because the SQL store bindings are not implemented yet.
     """
-    if config_module.load().standalone:
+    cfg = config_module.load()
+    if cfg.standalone:
         store = store or standalone_bindings.create_store()
         jobs_dir = standalone_bindings.resolve_jobs_dir()
         bind_providers(
@@ -444,6 +455,16 @@ def configure_providers(
             jobs_dir,
         )
         return store
+    if cfg.storage_backend == "cloudsql":
+        from ambient_quality_agent.tools.sql.engine import build_engine
+        from ambient_quality_agent.tools.sql.startup import run_startup_checks
+
+        build_engine(cfg)
+        run_startup_checks()
+        raise NotImplementedError(
+            "storage_backend 'cloudsql' initialized the engine and schema, "
+            "but the Cloud SQL store classes are not implemented yet."
+        )
     bind_providers(build_deployed_bindings())
     return None
 

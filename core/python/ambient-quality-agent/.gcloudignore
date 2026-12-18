@@ -30,6 +30,7 @@ terraform/
 .terraform.d/
 
 # Not part of the orchestrator image.
+/assets/
 /ui/
 /src/ambient_quality_cli/
 /tests/
@@ -37,6 +38,12 @@ terraform/
 /scratch/
 /skills/
 /extension/
+# Keep plugins/adk-otel-aqua/src in the build context; exclude the plugin's
+# non-runtime recorder, tests, and recorded scenario fixtures.
+/plugins/adk-otel-aqua/README.md
+/plugins/adk-otel-aqua/recorder/
+/plugins/adk-otel-aqua/scenarios/
+/plugins/adk-otel-aqua/tests/
 
 # Written beside the sources by a previous deploy.
 deployment_metadata.json

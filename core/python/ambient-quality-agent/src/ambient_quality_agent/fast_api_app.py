@@ -30,7 +30,8 @@ Wiring::
         │      │                    services.get_artifact_service()
         │      └ task store: _build_task_store() ──► GcsTaskStore ──► GCS
         │                                            or LocalTaskStore
-        └──► telemetry.setup.shutdown_spans() on exit
+        ├──► telemetry.setup.shutdown_spans() on exit
+        └──► tools.sql.engine.dispose() on exit
 
     /lha/contexts* ──► LocalTaskStore (when running without a jobs bucket)
 
@@ -84,6 +85,7 @@ from ambient_quality_agent.startup_checks import (
     check_trajectory_payloads_schema,
 )
 from ambient_quality_agent.telemetry import setup as telemetry_setup
+from ambient_quality_agent.tools.sql import engine as sql_engine
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from google.adk.apps import App
@@ -201,7 +203,10 @@ async def _lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
     finally:
         # Best-effort shutdown: containers may terminate abruptly during scale-to-zero
         # without running ASGI lifespan cleanup.
-        telemetry_setup.shutdown_spans()
+        try:
+            sql_engine.dispose()
+        finally:
+            telemetry_setup.shutdown_spans()
 
 
 app: FastAPI = get_fast_api_app(

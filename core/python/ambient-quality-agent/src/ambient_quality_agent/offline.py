@@ -22,8 +22,8 @@ Wiring::
     telemetry_fetcher ──► the caller's fetcher factory
     goal_loader ──► the caller's goal
     session_reviewer ──► the caller's reviewer, or the provider's (agentic by default)
-    cluster_call, merge_call,
-    verification_call, match_call ──► ModelCalls
+    cluster_call, merge_call, verification_call,
+    match_call, correlation_call, embedding_call ──► ModelCalls
     insight_writer ──► the caller's writer, or InMemoryInsightStore
     trajectory_recorder ──► NullTrajectoryRecorder
     event_writer, metrics_store ──► nothing
@@ -77,6 +77,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from ambient_quality_agent.tools.ingestion.base import BaseFetcher
+    from ambient_quality_agent.tools.insights.embeddings import EmbedCall
     from ambient_quality_agent.tools.insights.store import InsightWriter
 
 ModelCall = Callable[[str], str]
@@ -101,6 +102,12 @@ class ModelCalls:
     A `None` field keeps that stage's current binding (the production call by
     default). Stages invoke these calls from thread pools, so each call must be
     thread-safe.
+
+    One exception keeps an offline run offline: a caller that binds the
+    correlation loop's calls and leaves a batch call unbound gets a stage that
+    raises rather than a live model client, because a loop sweep falls back to
+    batch when embedding fails and verifies in both modes
+    (`_build_batch_guards`).
     """
 
     cluster: ModelCall | None = None
@@ -116,6 +123,16 @@ class ModelCalls:
     """Matches candidates to existing insights (`matching.call_match_model`).
     Reached only through the default insight writer, or a given writer that
     asks `_common.match_call_factory` for its matcher."""
+
+    correlation: ModelCall | None = None
+    """One call of the correlation loop, which groups and matches findings
+    (`correlation_loop.create_model_call`). The default correlation path;
+    ``cluster``, ``merge`` and ``match`` serve the batch path, and ``verify``
+    serves both."""
+
+    embed: EmbedCall | None = None
+    """Embeds findings and stored insight labels for the correlation loop
+    (`embeddings.create_embed_call`)."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -195,7 +212,9 @@ async def run_investigation_async(
             `InMemoryInsightStore` over `OfflineRun.store`, matching recurrences
             with the ``match`` call.
         state_overrides: Further `WorkflowState` fields to start the run with,
-            such as ``multi_turn_metrics`` or ``insights_verification_enabled``.
+            such as ``multi_turn_metrics``, ``insights_verification_enabled``
+            or ``insights_correlation_mode`` (``batch`` for the batch path;
+            the correlation loop by default, as in a deployment).
             The fields the runner sets itself (the agent, the investigation
             id, the mode, the budget, the window, and the project and location
             from `config`) may not be among them.
@@ -253,6 +272,55 @@ async def run_investigation_async(
     finally:
         _RUN_LOCK.release()
     return OfflineRun(state=state, store=store)
+
+
+def _build_batch_guards(
+    model_calls: ModelCalls,
+) -> dict[str, Callable[..., Any]]:
+    """Builds a raising call for each batch stage a loop caller left unbound.
+
+    A loop sweep whose embedding fails correlates in batch instead
+    (`insight_correlation`). A caller that bound only the loop's calls has no
+    batch calls to fall back on, and an unbound stage reaches its production
+    factory, which builds a live model client -- the one thing an offline run
+    must not do. Each such stage raises instead, naming what to bind. The
+    verification guard does not fail the run: `insight_correlation` records a
+    failed verification pass as unjudged, so with verification enabled and
+    ``verify`` unbound, every candidate comes out unjudged.
+
+    Args:
+        model_calls: The calls the caller bound.
+
+    Returns:
+        A raising call per unbound batch stage, keyed by provider name; empty
+        when the caller bound neither loop call, so a batch-only caller is
+        unaffected.
+    """
+    if model_calls.correlation is None and model_calls.embed is None:
+        return {}
+    batch_calls = {
+        "cluster_call": model_calls.cluster,
+        "merge_call": model_calls.merge,
+        "verification_call": model_calls.verify,
+        "match_call": model_calls.match,
+    }
+
+    def build_guard(stage: str) -> Callable[..., Any]:
+        def refuse(*args: Any, **kwargs: Any) -> Any:
+            raise RuntimeError(
+                f"this offline run reached {stage}, which no ModelCalls field "
+                "bound. The correlation loop falls back to the batch stages "
+                "when embedding fails, and verification runs in both modes, "
+                "so bind those calls too."
+            )
+
+        return refuse
+
+    return {
+        stage: build_guard(stage)
+        for stage, call in batch_calls.items()
+        if call is None
+    }
 
 
 def _build_seed_state(
@@ -345,12 +413,15 @@ def _build_bindings(
             ),
         )
 
-    stage_calls = {
+    stage_calls: dict[str, Callable[..., Any] | None] = {
         "cluster_call": model_calls.cluster,
         "merge_call": model_calls.merge,
         "verification_call": model_calls.verify,
         "match_call": model_calls.match,
+        "correlation_call": model_calls.correlation,
+        "embedding_call": model_calls.embed,
     }
+    stage_calls.update(_build_batch_guards(model_calls))
     bindings: dict[str, Callable[..., Any]] = {
         "telemetry_fetcher": lambda ctx: fetcher(),
         "goal_loader": lambda ctx: goal,

@@ -57,7 +57,7 @@ import datetime as dt
 import json
 import logging
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from ambient_quality_agent.config import ObservedAgentConfig
 from ambient_quality_shared.agent_key import SEPARATOR, extract_agent_name
@@ -349,6 +349,90 @@ def list_agents(store: ObjectStore) -> list[str]:
         if name.endswith(".json") and "/" not in name:
             names.append(name[: -len(".json")])
     return sorted(names)
+
+
+@runtime_checkable
+class AgentConfigStore(Protocol):
+    """Storage interface for observed agent configurations."""
+
+    def get_agent_record(self, agent_key: str) -> AgentRecord | None:
+        """Fetch the configuration record for an attached agent.
+
+        Args:
+            agent_key: Key of the agent to look up.
+
+        Returns:
+            The parsed agent record, or ``None`` if the agent is not attached.
+        """
+        ...
+
+    def save_agent_record(self, record: AgentRecord) -> AgentRecord:
+        """Save an agent configuration record with a current UTC timestamp.
+
+        Args:
+            record: Agent configuration record to save.
+
+        Returns:
+            The saved agent record with its updated timestamp.
+
+        Raises:
+            ValueError: If the record has no agent key to be stored under.
+        """
+        ...
+
+    def delete_agent_record(self, agent_key: str) -> bool:
+        """Delete or detach an agent's configuration.
+
+        Args:
+            agent_key: Key of the observed agent.
+
+        Returns:
+            True if a configuration was deleted or detached, False if none
+            existed.
+        """
+        ...
+
+    def list_agents(self) -> list[str]:
+        """List all attached agent keys in alphabetical order.
+
+        Returns:
+            Sorted list of attached agent keys.
+        """
+        ...
+
+    def resolve_default(self, pending: AgentRecord | None = None) -> str | None:
+        """Resolve the default agent for requests that specify no agent.
+
+        Args:
+            pending: A record not yet saved, which takes the place of its
+                agent's stored record.
+
+        Returns:
+            The resolved agent key, or ``None`` if no agents are attached.
+        """
+        ...
+
+
+class ObjectAgentConfigStore:
+    """ObjectStore-backed implementation of AgentConfigStore."""
+
+    def __init__(self, store: ObjectStore) -> None:
+        self._store = store
+
+    def get_agent_record(self, agent_key: str) -> AgentRecord | None:
+        return get_agent_record(self._store, agent_key)
+
+    def save_agent_record(self, record: AgentRecord) -> AgentRecord:
+        return save_agent_record(self._store, record)
+
+    def delete_agent_record(self, agent_key: str) -> bool:
+        return delete_agent_record(self._store, agent_key)
+
+    def list_agents(self) -> list[str]:
+        return list_agents(self._store)
+
+    def resolve_default(self, pending: AgentRecord | None = None) -> str | None:
+        return resolve_default(self._store, pending=pending)
 
 
 def resolve_default(

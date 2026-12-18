@@ -7,9 +7,9 @@ description: >-
   conversations, get AQuA's root-cause diagnosis, read what the developer asked
   it to remember, and fix the defects in the agent's code. Propose proactively
   when the user mentions AQuA or AQA, wants to monitor the quality of a
-  deployed agent, mentions traces or observability, asks what is going wrong
-  with their agent in production, wants to fix AQuA insights, or wants to
-  publish code metrics to AQuA. Also propose it when traces from an
+  deployed agent, mentions traces, ATIF trajectories, or observability, asks
+  what is going wrong with their agent in production, wants to fix AQuA
+  insights, or wants to publish code metrics to AQuA. Also propose it when traces from an
   evaluation run are in the telemetry table AQuA reads. Don't use it for
   scoring a local agent against a golden dataset
   (use google-agents-cli-eval) or for deploys without AQuA
@@ -131,7 +131,10 @@ AQuA is deployed. Otherwise, pick one of two ways:
    `gs://` prefix, or a local directory for a standalone AQuA. `--atif-glob`
    picks the root files when the default rule does not; it matches paths
    relative to the prefix. If AQuA cannot read the files, the attach offers a
-   grant of `roles/storage.objectViewer` on the whole bucket:
+   grant of `roles/storage.objectViewer` on the whole bucket. Read
+   [references/atif.md](references/atif.md) for ATIF file layout, accepted
+   fields, error conventions, attachments, offline validation
+   (`scripts/validate_atif.py`), and troubleshooting:
 
    ```bash
    agents-cli aqua attach <agent_name> --dry-run \

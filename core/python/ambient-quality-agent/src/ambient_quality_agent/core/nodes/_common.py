@@ -19,7 +19,7 @@ from __future__ import annotations
 import datetime as dt
 import functools
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 from ambient_quality_agent import clients, providers
 from ambient_quality_agent import config as config_module
@@ -48,6 +48,10 @@ from ambient_quality_agent.tools.ingestion.bigquery_fetcher import (
 from ambient_quality_agent.tools.ingestion.cloud_logging_fetcher import (
     CloudLoggingFetcher,
 )
+from ambient_quality_agent.tools.ingestion.cloud_ops_atif_fetcher import (
+    CloudOpsAtifFetcher,
+    should_ingest_as_atif,
+)
 from ambient_quality_agent.tools.ingestion.cloud_ops_fetcher import (
     CloudOpsFetcher,
 )
@@ -57,6 +61,8 @@ from ambient_quality_agent.tools.ingestion.trajectory_files import (
 )
 from ambient_quality_agent.tools.insights import (
     clustering,
+    correlation_loop,
+    embeddings,
     matching,
     merge,
     verification,
@@ -67,12 +73,14 @@ from ambient_quality_agent.tools.metrics import publishing
 from ambient_quality_agent.tools.metrics.library import MetricLibrary
 from ambient_quality_agent.tools.objects import store as objects
 from ambient_quality_agent.tools.review import agentic_reviewer
+from ambient_quality_agent.tools.telemetry import schema as telemetry_schema
 from ambient_quality_agent.tools.trajectories.recorder import (
     NullTrajectoryRecorder,
     TrajectoryRecorder,
 )
 from ambient_quality_shared.atif_uri import LocalPath, parse_atif_uri
 from google.adk.agents.context import Context
+from google.cloud import bigquery
 
 logger = logging.getLogger(__name__)
 
@@ -130,6 +138,98 @@ def _create_default_trajectory_file_store(
     return TrajectoryFileStore(objects.jobs_store_factory(), agent_key)
 
 
+_SCHEMA_CHECK_TIMEOUT_SECONDS = 10.0
+
+
+def _has_cloud_ops_atif_schema(state: ADKStateLike) -> bool:
+    """Checks whether the configured `cloud_ops` table satisfies the ATIF schema.
+
+    Reads BigQuery table metadata once (no query, zero bytes billed). Returns
+    False when table coordinates are incomplete, when table metadata cannot be
+    read (falling back to `CloudOpsFetcher`, which still surfaces genuine
+    403/404 errors on its query while keeping narrow `_AllSpans` tables
+    resilient to transient metadata timeouts), or when the table does not match
+    `CloudOpsAtifFetcher.SCHEMA_FILE` (missing columns, wrong column types, or
+    wrong modes such as a table conforming only to `all_spans.schema.json`).
+
+    Args:
+        state: Investigation or preview state carrying table coordinates.
+
+    Returns:
+        True when the table matches `CloudOpsAtifFetcher.SCHEMA_FILE`; False
+        when table coordinates are incomplete, metadata could not be read, or
+        the table schema has missing columns or type/mode mismatches.
+    """
+    project_id = state.get("project_id") or ""
+    dataset = state.get("telemetry_dataset") or ""
+    table = state.get("telemetry_table") or ""
+    if not (project_id and dataset and table):
+        return False
+    observed_project_id = state.get("observed_project_id") or project_id
+    location = state.get("telemetry_location", "us-central1")
+    table_ref = f"{observed_project_id}.{dataset}.{table}"
+    client: bigquery.Client | None = None
+    try:
+        client = clients.create_bigquery_client(project_id, location)
+        bq_table = client.get_table(
+            table_ref,
+            retry=bigquery.DEFAULT_RETRY.with_timeout(
+                _SCHEMA_CHECK_TIMEOUT_SECONDS
+            ),
+            timeout=_SCHEMA_CHECK_TIMEOUT_SECONDS,
+        )
+    except Exception as exc:
+        logger.warning(
+            "Could not read schema for %s (%s); falling back to CloudOpsFetcher.",
+            table_ref,
+            type(exc).__name__,
+        )
+        return False
+    finally:
+        if client is not None:
+            client.close()
+    columns = getattr(bq_table, "schema", None)
+    if not isinstance(columns, Sequence) or not all(
+        isinstance(field, bigquery.SchemaField) for field in columns
+    ):
+        return True
+    mismatches = telemetry_schema.list_schema_mismatches(
+        columns,
+        telemetry_schema.load_required_schema(CloudOpsAtifFetcher.SCHEMA_FILE),
+    )
+    if mismatches:
+        logger.info(
+            "Table %s does not match ATIF span schema (%s); using CloudOpsFetcher.",
+            table_ref,
+            ", ".join(sorted(mismatches)),
+        )
+        return False
+    return True
+
+
+def should_use_cloud_ops_atif(state: ADKStateLike) -> bool:
+    """Resolves whether a `cloud_ops` run ingests directly as ATIF.
+
+    Combines the pure predicate `should_ingest_as_atif` with a one-time
+    BigQuery metadata check cached on `state` so a narrower `_AllSpans` table
+    (conforming only to `all_spans.schema.json`) falls back to
+    `CloudOpsFetcher` instead of failing sweeps.
+
+    Args:
+        state: Workflow or preview state mapping.
+
+    Returns:
+        True when `cloud_ops` ingestion should use `CloudOpsAtifFetcher`.
+    """
+    if not should_ingest_as_atif(state):
+        return False
+    cached = state.get("cloud_ops_atif_schema_supported")
+    if cached is None:
+        cached = _has_cloud_ops_atif_schema(state)
+        state["cloud_ops_atif_schema_supported"] = cached
+    return bool(cached)
+
+
 def _create_default_fetcher(ctx: Context) -> BaseFetcher:
     """Build the default telemetry fetcher for an investigation.
 
@@ -154,8 +254,7 @@ def build_fetcher(
     Supports ``big_query`` (ADK analytics), ``cloud_ops`` (Cloud Trace linked
     dataset), ``cloud_logging`` (Cloud Logging GenAI export table), and
     ``atif_files`` (ATIF trajectory files under `atif_uri`), which reads no
-    BigQuery table. The BigQuery fetchers sample as the state's
-    ``data_sampling`` says; ``atif_files`` samples uniformly.
+    BigQuery table. Every fetcher uses ``data_sampling`` from state.
 
     Args:
         ctx: Workflow context supplying configuration state.
@@ -188,11 +287,15 @@ def build_fetcher(
             "Expected 'big_query', 'cloud_ops', or 'cloud_logging' for a "
             "BigQuery table, or 'atif_files' for ATIF trajectory files."
         )
+    sampling_method = SamplingMethod(
+        state.get("data_sampling") or DEFAULT_DATA_SAMPLING
+    )
     if source == AtifFetcher.TELEMETRY_SOURCE:
         return _build_atif_fetcher(
             ctx,
             trajectory_recorder_factory(ctx) if recorder is None else recorder,
             store_trajectory_files=store_trajectory_files,
+            sampling_method=sampling_method,
         )
     dataset = state.get("telemetry_dataset", "")
     if not dataset:
@@ -208,16 +311,14 @@ def build_fetcher(
     # Fetchers default to random sampling across the time window when selector_sql is empty.
     selector_sql = state.get("selector_sql", "")
     selector_ai_model = state.get("selector_ai_model", "")
-    sampling_method = SamplingMethod(
-        state.get("data_sampling") or DEFAULT_DATA_SAMPLING
-    )
     reporting_to = (
         trajectory_recorder_factory(ctx) if recorder is None else recorder
     )
+    copy_attachments = store_trajectory_files and bool(
+        state.get("store_trajectory_files", True)
+    )
     trajectory_file_store = (
-        _create_default_trajectory_file_store(ctx)
-        if store_trajectory_files and state.get("store_trajectory_files", True)
-        else None
+        _create_default_trajectory_file_store(ctx) if copy_attachments else None
     )
     if source == "big_query":
         return BigQueryFetcher(
@@ -235,6 +336,23 @@ def build_fetcher(
             sampling_method=sampling_method,
         )
     if source == "cloud_ops":
+        if should_use_cloud_ops_atif(state):
+            return CloudOpsAtifFetcher(
+                project_id=state["project_id"],
+                dataset=dataset,
+                table=table,
+                location=location,
+                observed_project_id=observed_project_id,
+                gcs_reader=_build_gcs_reader(),
+                memory_guard=_build_memory_guard(ctx),
+                recorder=reporting_to,
+                trajectory_file_store=trajectory_file_store,
+                selector_sql=selector_sql,
+                selector_ai_model=selector_ai_model,
+                job_timeout_ms=job_timeout_ms,
+                sampling_method=sampling_method,
+                copy_attachments=copy_attachments,
+            )
         return CloudOpsFetcher(
             project_id=state["project_id"],
             dataset=dataset,
@@ -272,6 +390,7 @@ def _build_atif_fetcher(
     recorder: TrajectoryRecorder | NullTrajectoryRecorder,
     *,
     store_trajectory_files: bool,
+    sampling_method: SamplingMethod,
 ) -> AtifFetcher:
     """Builds an `AtifFetcher` for ATIF trajectory files under `atif_uri`.
 
@@ -280,6 +399,7 @@ def _build_atif_fetcher(
         recorder: Recorder that receives each attempted document.
         store_trajectory_files: Whether to copy attachments to the jobs store
             (also requires `state["store_trajectory_files"]` to be true).
+        sampling_method: How the source picks trajectories in the window.
 
     Returns:
         An `AtifFetcher` backed by an `AtifFileSource`.
@@ -303,11 +423,16 @@ def _build_atif_fetcher(
             "standalone AQuA on the machine holding it can read. Copy the "
             "files under a gs:// prefix, or run AQuA standalone."
         )
-    source = AtifFileSource(atif_uri, atif_glob=state.get("atif_glob") or None)
+    source = AtifFileSource(
+        atif_uri,
+        atif_glob=state.get("atif_glob") or None,
+        sampling_method=sampling_method,
+    )
+    copy_attachments = store_trajectory_files and bool(
+        state.get("store_trajectory_files", True)
+    )
     trajectory_file_store = (
-        _create_default_trajectory_file_store(ctx)
-        if store_trajectory_files and state.get("store_trajectory_files", True)
-        else None
+        _create_default_trajectory_file_store(ctx) if copy_attachments else None
     )
     return AtifFetcher(
         source,
@@ -316,6 +441,7 @@ def _build_atif_fetcher(
         memory_guard=_build_memory_guard(ctx),
         recorder=recorder,
         selector_sql=state.get("selector_sql", ""),
+        copy_attachments=copy_attachments,
     )
 
 
@@ -472,6 +598,35 @@ def _create_default_verification_call(ctx: Context) -> Callable[[str], str]:
     return verification.call_verification_model
 
 
+def _create_default_correlation_call(
+    ctx: Context,
+) -> correlation_loop.ModelCall:
+    """Build the model call the correlation loop runs each turn on.
+
+    A seam of its own because the call carries its own system instruction and
+    response schema, so a test scripts its answers without a network.
+
+    Args:
+        ctx: Workflow context.
+
+    Returns:
+        `correlation_loop.create_model_call`, bound to one client.
+    """
+    return correlation_loop.create_model_call()
+
+
+def _create_default_embedding_call(ctx: Context) -> embeddings.EmbedCall:
+    """Build the embedding request the loop embeds findings and labels with.
+
+    Args:
+        ctx: Workflow context.
+
+    Returns:
+        `embeddings.create_embed_call`, bound to one client.
+    """
+    return embeddings.create_embed_call()
+
+
 def add_ingestion_counts(state: ADKStateLike, fetcher: BaseFetcher) -> None:
     """Adds fetcher ingestion tallies into workflow investigation counters.
 
@@ -620,6 +775,12 @@ match_call_factory: Callable[[Context], Callable[[str], str]] = (
 )
 verification_call_factory: Callable[[Context], Callable[[str], str]] = (
     _create_default_verification_call
+)
+correlation_call_factory: Callable[[Context], correlation_loop.ModelCall] = (
+    _create_default_correlation_call
+)
+embedding_call_factory: Callable[[Context], embeddings.EmbedCall] = (
+    _create_default_embedding_call
 )
 insight_store_factory: Callable[[Context], InsightWriter] = (
     providers.build_unbound_provider("insight_store_factory")

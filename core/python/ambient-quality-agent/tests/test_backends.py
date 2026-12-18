@@ -307,6 +307,34 @@ def test_a_standalone_run_keeps_the_metric_library_beside_its_jobs(
     assert store.uri("current/") == f"{tmp_path / 'metrics'}/current/"
 
 
+def test_cloudsql_backend_runs_startup_checks_and_raises_not_implemented(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """cloudsql runs engine build and startup checks, then refuses fallback."""
+    from ambient_quality_agent import config as config_module
+    from ambient_quality_agent.tools.sql import engine as sql_engine
+    from ambient_quality_agent.tools.sql import startup as sql_startup
+
+    fake_cfg = types.SimpleNamespace(
+        standalone=False, storage_backend="cloudsql"
+    )
+    calls: list[str] = []
+    monkeypatch.setattr(config_module, "load", lambda: fake_cfg)
+    monkeypatch.setattr(
+        sql_engine, "build_engine", lambda _cfg: calls.append("build_engine")
+    )
+    monkeypatch.setattr(
+        sql_startup,
+        "run_startup_checks",
+        lambda: calls.append("run_startup_checks"),
+    )
+
+    with pytest.raises(NotImplementedError, match="cloudsql"):
+        backends.configure_providers()
+
+    assert calls == ["build_engine", "run_startup_checks"]
+
+
 def test_the_bigquery_client_runs_its_jobs_where_the_dataset_lives(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

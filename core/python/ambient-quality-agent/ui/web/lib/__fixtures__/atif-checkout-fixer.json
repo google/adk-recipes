@@ -1,0 +1,412 @@
+{
+  "attachment_bytes": {
+    "893bb7adf6320092bb5d0f1791743fe227eaf2ebcf99550b20369471c6590c97": "iVBORw0KGgoAAAANSUhEUgAAAKAAAABgCAIAAAAVRe7OAAAA+ElEQVR4nO3RAQkAIBDAwM9mNxsbwBQijIMLMNisfQib7wU8ZXCcwXEGxxkcZ3CcwXEGxxkcZ3CcwXEGxxkcZ3CcwXEGxxkcZ3CcwXEGxxkcZ3CcwXEGxxkcZ3CcwXEGxxkcZ3CcwXEGxxkcZ3CcwXEGxxkcZ3CcwXEGxxkcZ3CcwXEGxxkcZ3CcwXEGxxkcZ3CcwXEGxxkcZ3CcwXEGxxkcZ3CcwXEGxxkcZ3CcwXEGxxkcZ3CcwXEGxxkcZ3CcwXEGxxkcZ3CcwXEGxxkcZ3CcwXEGxxkcZ3CcwXEGxxkcZ3CcwXEGxxkcZ3CcwXEGxxkcZ3CcwXEXhhXaClSAoRgAAAAASUVORK5CYII="
+  },
+  "trajectory_bundle": {
+    "agents": null,
+    "atif": {
+      "agent": {
+        "model_name": "model-a",
+        "name": "checkout-fixer",
+        "version": "2.3"
+      },
+      "extra": {
+        "aqua": {
+          "missing": [
+            {
+              "path": "steps[].message",
+              "reason": "unsupported_type"
+            },
+            {
+              "path": "agent.tool_definitions",
+              "reason": "not_recorded"
+            }
+          ]
+        },
+        "losses": [
+          "unsupported content parts dropped"
+        ]
+      },
+      "final_metrics": {
+        "total_prompt_tokens": 4570,
+        "total_steps": 8
+      },
+      "schema_version": "ATIF-v1.8",
+      "session_id": "session-42",
+      "steps": [
+        {
+          "message": "You fix front-end bugs in the checkout service.",
+          "source": "system",
+          "step_id": 1,
+          "timestamp": "2026-11-01T09:00:00+00:00"
+        },
+        {
+          "extra": {
+            "aqua": {
+              "missing": [
+                {
+                  "detail": "404",
+                  "path": "message[2]",
+                  "reason": "read_error"
+                }
+              ]
+            }
+          },
+          "message": [
+            {
+              "text": "Fix the checkout page.",
+              "type": "text"
+            },
+            {
+              "source": {
+                "media_type": "image/png",
+                "path": "images/shot.png"
+              },
+              "type": "image"
+            },
+            {
+              "source": {
+                "media_type": "image/png",
+                "path": "images/receipt.png"
+              },
+              "type": "image"
+            },
+            {
+              "source": {
+                "media_type": "image/png",
+                "path": "https://example.com/checkout-mockup.png"
+              },
+              "type": "image"
+            }
+          ],
+          "source": "user",
+          "step_id": 2,
+          "timestamp": "2026-11-01T09:00:05+00:00"
+        },
+        {
+          "message": "Reading the files.",
+          "metrics": {
+            "completion_tokens": 96,
+            "prompt_tokens": 1840
+          },
+          "model_name": "model-a",
+          "observation": {
+            "results": [
+              {
+                "content": ".checkout button { color: #777; }",
+                "source_call_id": "call_1"
+              },
+              {
+                "content": "(a.css: 1 line, read from the cache)",
+                "source_call_id": "call_1"
+              },
+              {
+                "content": "Delegated to css-checker and lint.",
+                "source_call_id": "call_3",
+                "subagent_trajectory_ref": [
+                  {
+                    "trajectory_id": "children/css-checker.atif.json",
+                    "trajectory_path": "children/css-checker.atif.json"
+                  },
+                  {
+                    "extra": {
+                      "aqua": {
+                        "missing": [
+                          {
+                            "detail": "404",
+                            "path": "trajectory",
+                            "reason": "read_error"
+                          }
+                        ]
+                      }
+                    },
+                    "trajectory_path": "children/lint.atif.json"
+                  }
+                ]
+              },
+              {
+                "content": [
+                  {
+                    "text": "Recording saved.",
+                    "type": "text"
+                  },
+                  {
+                    "source": {
+                      "media_type": "audio/wav",
+                      "path": "../../../recordings/screen.wav"
+                    },
+                    "type": "audio"
+                  }
+                ],
+                "extra": {
+                  "aqua": {
+                    "error": {
+                      "message": "the recorder stopped early",
+                      "type": "tool_error"
+                    },
+                    "missing": [
+                      {
+                        "path": "content[1]",
+                        "reason": "path_traversal"
+                      }
+                    ]
+                  },
+                  "error": {
+                    "message": "the recorder stopped early",
+                    "type": "tool_error"
+                  }
+                },
+                "source_call_id": "call_4"
+              },
+              {
+                "content": "3 problems found.",
+                "extra": {
+                  "aqua": {
+                    "error": {
+                      "type": null
+                    }
+                  },
+                  "is_error": true
+                },
+                "source_call_id": "call_5"
+              },
+              {
+                "content": "Note: the workspace is read-only."
+              }
+            ]
+          },
+          "reasoning_content": "The button color comes from a.css; the build log may show which stylesheet wins.",
+          "source": "agent",
+          "step_id": 3,
+          "timestamp": "2026-11-01T09:00:09+00:00",
+          "tool_calls": [
+            {
+              "arguments": {
+                "path": "a.css"
+              },
+              "function_name": "read_file",
+              "tool_call_id": "call_1"
+            },
+            {
+              "arguments": {
+                "path": "build.log"
+              },
+              "extra": {
+                "aqua": {
+                  "missing": [
+                    {
+                      "path": "result",
+                      "reason": "not_recorded"
+                    }
+                  ]
+                }
+              },
+              "function_name": "read_file",
+              "tool_call_id": "call_2"
+            },
+            {
+              "arguments": {
+                "task": "Check the stylesheet."
+              },
+              "function_name": "delegate",
+              "tool_call_id": "call_3"
+            },
+            {
+              "arguments": {
+                "seconds": 5
+              },
+              "function_name": "record_screen",
+              "tool_call_id": "call_4"
+            },
+            {
+              "arguments": {
+                "path": "a.css"
+              },
+              "function_name": "lint_css",
+              "tool_call_id": "call_5"
+            }
+          ]
+        },
+        {
+          "message": "Running the tests.",
+          "model_name": "model-a",
+          "observation": {
+            "results": [
+              {
+                "content": "2 tests failed.",
+                "extra": {
+                  "aqua": {
+                    "error": {
+                      "type": "tests_failed"
+                    }
+                  },
+                  "error_type": "tests_failed",
+                  "is_error": true
+                },
+                "source_call_id": "call_6"
+              }
+            ]
+          },
+          "reasoning_content": "Confirm the failure before changing a.css.",
+          "source": "agent",
+          "step_id": 4,
+          "timestamp": "2026-11-01T09:00:30+00:00",
+          "tool_calls": [
+            {
+              "arguments": {
+                "suite": "checkout"
+              },
+              "function_name": "run_tests",
+              "tool_call_id": "call_6"
+            }
+          ]
+        },
+        {
+          "extra": {
+            "context_management": {
+              "boundary": "replace"
+            }
+          },
+          "message": "Context compacted. Summary: the user asked to fix the checkout page; a.css sets the button color to #777.",
+          "source": "system",
+          "step_id": 5,
+          "timestamp": "2026-11-01T09:00:40+00:00"
+        },
+        {
+          "is_copied_context": true,
+          "message": "Fix the checkout page.",
+          "source": "user",
+          "step_id": 6,
+          "timestamp": "2026-11-01T09:00:41+00:00"
+        },
+        {
+          "extra": {
+            "aqua": {
+              "error": {
+                "message": "HTTP 429",
+                "type": "rate_limited"
+              }
+            },
+            "error": {
+              "message": "HTTP 429",
+              "type": "rate_limited"
+            }
+          },
+          "message": "Asking the model for the fix.",
+          "model_name": "model-a",
+          "source": "agent",
+          "step_id": 7,
+          "timestamp": "2026-11-01T09:00:45+00:00"
+        },
+        {
+          "message": "The fix: set the checkout button's color in a.css to a value with enough contrast, and scope the selector to the checkout form.",
+          "metrics": {
+            "completion_tokens": 410,
+            "prompt_tokens": 2310
+          },
+          "model_name": "model-a",
+          "reasoning_content": "Contrast is the issue; scope the rule.",
+          "source": "agent",
+          "step_id": 8,
+          "timestamp": "2026-11-01T09:01:00+00:00"
+        }
+      ],
+      "subagent_trajectories": [
+        {
+          "agent": {
+            "model_name": "model-b",
+            "name": "css-checker",
+            "tool_definitions": [],
+            "version": "1.0"
+          },
+          "final_metrics": {
+            "total_prompt_tokens": 420
+          },
+          "schema_version": "ATIF-v1.8",
+          "steps": [
+            {
+              "message": "You review stylesheets.",
+              "source": "system",
+              "step_id": 1,
+              "timestamp": "2026-11-01T09:00:12+00:00"
+            },
+            {
+              "message": "The selector `.checkout button` is too broad, and #777 on white fails contrast.",
+              "metrics": {
+                "completion_tokens": 38,
+                "prompt_tokens": 420
+              },
+              "reasoning_content": "Check contrast first.",
+              "source": "agent",
+              "step_id": 2,
+              "timestamp": "2026-11-01T09:00:15+00:00"
+            }
+          ],
+          "trajectory_id": "children/css-checker.atif.json"
+        }
+      ],
+      "trajectory_id": "run-42"
+    },
+    "attachments": [
+      {
+        "location": "steps[1].message[1]",
+        "media_type": "image/png",
+        "sha256": "893bb7adf6320092bb5d0f1791743fe227eaf2ebcf99550b20369471c6590c97",
+        "size_bytes": 305,
+        "uri": "aqa-trajectory-files/checkout-fixer/2026-11-01/893bb7adf6320092bb5d0f1791743fe227eaf2ebcf99550b20369471c6590c97"
+      }
+    ],
+    "disabled_checks": [
+      {
+        "check_id": "dropped_content",
+        "holders": [
+          ""
+        ],
+        "name": "dropped-content check",
+        "summary": "content dropped by the converter"
+      },
+      {
+        "check_id": "unlisted_tool",
+        "holders": [
+          ""
+        ],
+        "name": "unlisted-tool check",
+        "summary": "tool definitions not recorded"
+      },
+      {
+        "check_id": "media",
+        "holders": [
+          "steps[1]",
+          "steps[2].observation.results[3]"
+        ],
+        "name": "media check",
+        "summary": "attachment not read"
+      },
+      {
+        "check_id": "failed_call",
+        "holders": [
+          "steps[2].tool_calls[1]"
+        ],
+        "name": "failed-call check",
+        "summary": "tool results not recorded"
+      },
+      {
+        "check_id": "subagent",
+        "holders": [
+          "steps[2].observation.results[2].subagent_trajectory_ref[1]"
+        ],
+        "name": "subagent check",
+        "summary": "subagent trajectory not read"
+      }
+    ],
+    "format": "atif",
+    "recorded_at": "2026-11-01T09:05:00+00:00",
+    "source_updated_at": "2026-11-01T09:02:00+00:00",
+    "source_uri": "<prefix>/checkout-fixer/run-42/trajectory.atif.json",
+    "status": "partial",
+    "step_count": 10,
+    "steps": [],
+    "steps_returned": 10,
+    "trajectory_id": "run-42"
+  }
+}

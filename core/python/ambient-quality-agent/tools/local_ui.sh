@@ -38,6 +38,11 @@
 #      `/a2a/...` routes the dashboard drives. `adk api_server` serves ADK's own
 #      app, which has none of the command routes.
 #
+#      Also set AQA_JOBS_GCS_BUCKET to the deployment's jobs bucket, so the
+#      dashboard streams ATIF attachments from it with your credentials, as the
+#      deployed dashboard does. Unset, it asks the engine for the bytes, which
+#      the engine refuses over 16 MiB.
+#
 # Note that mode 1 runs the *deployed* agent's code: an agent-side change (an
 # added command route, say) needs a redeploy before the dashboard can exercise it,
 # whereas every UI-side change is picked up from this checkout either way.
@@ -110,11 +115,15 @@ fi
 # --------------------------------------------------------------------------- #
 if [[ -n "$ENGINE_RESOURCE" || -n "$ENGINE_URL" ]]; then
   echo "Starting AQA dashboard on http://localhost:${UI_PORT}  ->  ${ENGINE_RESOURCE:-$ENGINE_URL}"
+  if [[ -z "${AQA_JOBS_GCS_BUCKET:-}" ]]; then
+    echo "AQA_JOBS_GCS_BUCKET is not set: ATIF attachments come through the engine, up to 16 MiB each."
+  fi
   echo "Ctrl-C to stop."
   cd "$UI_DIR"
   exec env \
     AGENT_ENGINE_RESOURCE_ID="$ENGINE_RESOURCE" \
     AGENT_ENGINE_URL="$ENGINE_URL" \
+    AQA_JOBS_GCS_BUCKET="${AQA_JOBS_GCS_BUCKET:-}" \
     AQA_BACKEND="${AQA_BACKEND:-auto}" \
     GOOGLE_API_USE_CLIENT_CERTIFICATE="${GOOGLE_API_USE_CLIENT_CERTIFICATE:-false}" \
     PORT="$UI_PORT" \
@@ -179,6 +188,10 @@ if [[ -n "$STANDALONE" ]]; then
   echo "Standalone: storage lives in the agent process and ends with it."
 fi
 echo "Ctrl-C to stop."
+# The dashboard gets no jobs bucket of its own here: it inherits whatever the
+# caller's environment holds, and never the agent's .env value, because the
+# bucket also switches the /lha/contexts routes from the local agent to Cloud
+# Storage. Without one, ATIF attachments come through the agent, up to 16 MiB.
 cd "$UI_DIR"
 # app.py imports the sibling `ambient_quality_shared` package, which running
 # from this directory does not put on the path. In the deployed image the

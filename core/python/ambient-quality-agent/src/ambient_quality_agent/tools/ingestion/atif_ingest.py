@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Ingests one document loaded by a `TrajectorySource` into AQuA's stored format.
+"""Ingests one ATIF document from a `TrajectorySource` or `BigQueryAtifFetcher`.
 
 `ingest_atif_document` runs six stages for every source, in order:
 
@@ -33,12 +33,15 @@ object time are stored on the manifest rather than in the document.
 
 Wiring::
 
-    atif_fetcher.AtifFetcher
-        │ ingest_atif_document()
+    atif_fetcher.AtifFetcher, bigquery_atif_fetcher.BigQueryAtifFetcher
+        │ load_and_ingest(), record()
+        ▼
+    AtifDocumentIngestor ──► TrajectoryRecorder.add(), IngestionCounts
+        │
         ▼
     ingest_atif_document ──► aqua_atif: validate_document(),
         │                    annotate_document()
-        ├─► TrajectorySource.read_attachment(), hash_attachment(),
+        ├─► AttachmentReader.read_attachment(), hash_attachment(),
         │                    decode_inline_attachment()
         └─► TrajectoryFileStore.store_file(), copy_gcs_file()
 """
@@ -49,8 +52,19 @@ import collections
 import dataclasses
 import hashlib
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
+from ambient_quality_agent.tools.ingestion.atif_references import (
+    EMPTY_PATH,
+    AtifLimits,
+    PathForm,
+    resolve_path_form,
+)
+from ambient_quality_agent.tools.ingestion.models import (
+    IngestedTrajectory,
+    IngestionCounts,
+    SamplingRecord,
+)
 from ambient_quality_agent.tools.ingestion.trajectory_source import (
     MAX_ATTACHMENT_BYTES,
     AttachmentUnreadableError,
@@ -59,8 +73,8 @@ from ambient_quality_agent.tools.ingestion.trajectory_source import (
     InlineAttachment,
     LoadedDocument,
     ResolvedAttachment,
-    TrajectorySource,
     bound_text,
+    check_data_url,
     decode_inline_attachment,
 )
 from ambient_quality_agent.tools.trajectories.models import (
@@ -91,16 +105,40 @@ from aqua_atif import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Iterator, Mapping, Sequence
 
     from ambient_quality_agent.tools.ingestion.trajectory_files import (
         TrajectoryFileStore,
     )
+    from ambient_quality_agent.tools.trajectories.recorder import (
+        NullTrajectoryRecorder,
+        TrajectoryRecorder,
+    )
+
+
+class AttachmentReader(Protocol):
+    """Reads bytes of an external attachment resolved during loading."""
+
+    def read_attachment(self, attachment: ExternalAttachment) -> bytes:
+        """Reads the bytes of `attachment`.
+
+        Args:
+            attachment: External attachment resolved from a document.
+
+        Returns:
+            Attachment bytes within the attachment cap.
+        """
+        ...
+
 
 logger = logging.getLogger(__name__)
 
 DUPLICATE_TRAJECTORY_ID = "duplicate trajectory_id"
 """Rejection reason when another root in the sweep already holds the id."""
+
+INGEST_ERROR = "could not ingest the document"
+"""Rejection reason when ingestion fails unexpectedly; the exception type is
+logged."""
 
 MAX_SESSION_ID_CHARS = 1024
 """Maximum characters in a root `session_id` stored on a row."""
@@ -151,6 +189,150 @@ class IngestedDocument:
     size_bytes: int = 0
 
 
+class AtifDocumentIngestor:
+    """Shared per-sweep ATIF ingestion, recording, and counting engine.
+
+    Used by both `AtifFetcher` (file/object-store transport) and
+    `BigQueryAtifFetcher` (BigQuery transport) so duplicate-id ledgers,
+    attachment copying, error isolation, outcome recording, and count tracking
+    share one code path.
+    """
+
+    def __init__(
+        self,
+        *,
+        recorder: TrajectoryRecorder | NullTrajectoryRecorder,
+        counts: IngestionCounts,
+        trajectory_file_store: TrajectoryFileStore | None,
+        source: AttachmentReader | None = None,
+        copy_attachments: bool = True,
+    ) -> None:
+        """Initializes the sweep-scoped ingestor.
+
+        Args:
+            recorder: Recorder receiving each attempted trajectory.
+            counts: Shared ingestion counters mutated as trajectories complete.
+            trajectory_file_store: Store for copied attachments, or None
+                (treated as a failing store when `copy_attachments` is True).
+            source: Reader for external attachments, or None when only inline
+                `data:` attachments may be copied.
+            copy_attachments: Whether attachment copying is enabled. When False
+                (such as selector previews or `AQA_STORE_TRAJECTORY_FILES=false`),
+                attachments are marked `out_of_scope` without warnings instead
+                of `read_error`.
+        """
+        self._recorder = recorder
+        self._counts = counts
+        self._trajectory_file_store = trajectory_file_store
+        self._source = source
+        self._copy_attachments = copy_attachments
+        self._ledger: dict[str, str] = {}
+
+    def load_and_ingest(
+        self,
+        key: str,
+        load: Callable[[], LoadedDocument | FailedDocument],
+        *,
+        propagate: tuple[type[BaseException], ...] = (),
+    ) -> IngestedDocument:
+        """Loads and ingests one document, isolating unexpected errors to `key`.
+
+        Args:
+            key: Document identifier used as fallback trajectory id on failure.
+            load: Zero-argument callable producing a `LoadedDocument` or
+                `FailedDocument`.
+            propagate: Exception types re-raised unchanged instead of turning
+                into `INGEST_ERROR` (for example `GoogleAPIError` on outages).
+
+        Returns:
+            The `IngestedDocument` outcome for `key`.
+        """
+        loaded: LoadedDocument | FailedDocument | None = None
+        try:
+            loaded = load()
+            return ingest_atif_document(
+                loaded,
+                source=self._source,
+                ledger=self._ledger,
+                trajectory_file_store=self._trajectory_file_store,
+                copy_attachments=self._copy_attachments,
+            )
+        except Exception as exc:
+            if propagate and isinstance(exc, propagate):
+                raise
+            logger.warning(
+                "Ingesting ATIF document %r failed: %s",
+                bound_text(key),
+                type(exc).__name__,
+            )
+            return reject_loaded_document(
+                FailedDocument(
+                    key=key,
+                    reason=INGEST_ERROR,
+                    source_uri=(
+                        loaded.source_uri if loaded is not None else None
+                    ),
+                    source_updated_at=(
+                        loaded.source_updated_at if loaded is not None else None
+                    ),
+                ),
+                INGEST_ERROR,
+                ledger=self._ledger,
+            )
+
+    def record(
+        self,
+        ingested: IngestedDocument,
+        *,
+        session_id: str | None = None,
+        trace_ids: Sequence[str] = (),
+        sampling: SamplingRecord | None = None,
+    ) -> IngestedTrajectory | None:
+        """Records `ingested`, updates `counts`, and builds `IngestedTrajectory`.
+
+        Args:
+            ingested: Ingestion outcome from `load_and_ingest`.
+            session_id: Caller-supplied session id taking precedence over
+                `ingested.session_id` when truthy and within
+                `MAX_SESSION_ID_CHARS` (preserves session ids on failed
+                BigQuery rows while dropping oversized values).
+            trace_ids: Cloud Trace ids belonging to the trajectory.
+            sampling: Sampling record for the trajectory, or None.
+
+        Returns:
+            An `IngestedTrajectory` ready for `Page.trajectories`, or None
+            when the document was not ingested.
+        """
+        status = ingested.status
+        resolved_session_id = (
+            _bound_session_id(session_id) or ingested.session_id
+        )
+        self._recorder.add(
+            trajectory_id=ingested.trajectory_id,
+            session_id=resolved_session_id,
+            trace_ids=trace_ids,
+            status=status,
+            agent_revision=ingested.agent_revision,
+            trajectory=ingested.document,
+            provenance=ingested.provenance,
+            reason=ingested.reason,
+            sampling=sampling,
+        )
+        if ingested.document is None or status is IngestStatus.NOT_INGESTED:
+            self._counts.failed += 1
+            return None
+        if status is IngestStatus.PARTIAL:
+            self._counts.partial += 1
+        else:
+            self._counts.ingested += 1
+        return IngestedTrajectory(
+            trajectory_id=ingested.trajectory_id,
+            document=ingested.document,
+            partial=status is IngestStatus.PARTIAL,
+            attachments=ingested.provenance.attachments,
+        )
+
+
 def resolve_trajectory_id(document: Mapping[str, Any], key: str) -> str:
     """Resolves the trajectory id of a root document.
 
@@ -180,9 +362,10 @@ def resolve_trajectory_id(document: Mapping[str, Any], key: str) -> str:
 def ingest_atif_document(
     loaded: LoadedDocument | FailedDocument,
     *,
-    source: TrajectorySource,
+    source: AttachmentReader | None = None,
     ledger: dict[str, str],
     trajectory_file_store: TrajectoryFileStore | None,
+    copy_attachments: bool = True,
 ) -> IngestedDocument:
     """Validates, copies attachments for, and annotates one loaded document.
 
@@ -191,12 +374,16 @@ def ingest_atif_document(
     document `partial`.
 
     Args:
-        loaded: Result returned by `source` for the document's key.
-        source: Source that loaded the document and reads its attachments.
+        loaded: Result returned for the document's key.
+        source: Reader for external attachments, or None when only inline
+            `data:` attachments may be copied.
         ledger: Mapping of trajectory ids claimed so far in this sweep to
             their origins (`source_uri`, or `key` when the source has no URIs).
         trajectory_file_store: Store for attachment copies, or None (treated as
-            a failing store).
+            a failing store when `copy_attachments` is True).
+        copy_attachments: Whether attachment copying is enabled. When False,
+            attachments are omitted with `Reason.OUT_OF_SCOPE` instead of
+            `Reason.READ_ERROR`.
 
     Returns:
         The ingestion result, including the annotated document when ingested.
@@ -231,6 +418,7 @@ def ingest_atif_document(
         trajectory_id=trajectory_id,
         source=source,
         store=trajectory_file_store,
+        copy_attachments=copy_attachments,
     )
     _strip_inline_data_urls(document, copied_inline_digests)
     # 4-6. Annotate errors, markers, and ingest status.
@@ -267,6 +455,24 @@ def resolve_origin(loaded: LoadedDocument | FailedDocument) -> str:
         `source_uri` when present, or `key` when the source has no URIs.
     """
     return loaded.source_uri or loaded.key
+
+
+def _bound_session_id(session_id: Any) -> str | None:
+    """Validates and length-bounds a session id for `source_session_id`.
+
+    Args:
+        session_id: Candidate session id value.
+
+    Returns:
+        Non-empty string up to `MAX_SESSION_ID_CHARS`, or None otherwise.
+    """
+    if (
+        isinstance(session_id, str)
+        and session_id
+        and len(session_id) <= MAX_SESSION_ID_CHARS
+    ):
+        return session_id
+    return None
 
 
 def extract_session_id(document: Any) -> str | None:
@@ -339,8 +545,9 @@ def _copy_attachments(
     locations: Mapping[JsonPath, ResolvedAttachment],
     *,
     trajectory_id: str,
-    source: TrajectorySource,
+    source: AttachmentReader | None,
     store: TrajectoryFileStore | None,
+    copy_attachments: bool = True,
 ) -> tuple[
     list[TrajectoryAttachment],
     list[PendingMissingMarker],
@@ -366,12 +573,16 @@ def _copy_attachments(
         trajectory_id: Trajectory id for logging.
         source: Source that reads or hashes external attachments.
         store: Trajectory file store for copies, or None.
+        copy_attachments: Whether attachment copying is enabled. When False,
+            attachments are omitted with `out_of_scope` markers without
+            emitting warnings.
 
     Returns:
         Tuple of manifest attachment entries, missing markers for parts that
-        could not be read (using the source's reason) or copied (`read_error`),
-        and a mapping of copied inline `data:` part paths to their SHA-256 hex
-        digests.
+        could not be read (using the source's reason), could not be copied
+        (`read_error`), or were skipped because `copy_attachments` is False
+        (`out_of_scope`), and a mapping of copied inline `data:` part paths to
+        their SHA-256 hex digests.
     """
     attachments: list[TrajectoryAttachment] = []
     markers: list[PendingMissingMarker] = []
@@ -406,6 +617,9 @@ def _copy_attachments(
             if isinstance(location, InlineAttachment):
                 copied_inline_digests[part_path] = earlier.sha256
             continue
+        if not copy_attachments:
+            markers.append(_build_part_marker(part_path, Reason.OUT_OF_SCOPE))
+            continue
         if store is None:
             markers.append(_build_part_marker(part_path, Reason.READ_ERROR))
             logger.warning(
@@ -431,13 +645,14 @@ def _copy_attachments(
             ):
                 sha256, size_bytes, generation = hash_attachment(location)
             else:
-                data = (
-                    source.read_attachment(location)
-                    if isinstance(location, ExternalAttachment)
-                    else decode_inline_attachment(
+                if isinstance(location, ExternalAttachment):
+                    if source is None:
+                        raise AttachmentUnreadableError(Reason.OUT_OF_SCOPE)
+                    data = source.read_attachment(location)
+                else:
+                    data = decode_inline_attachment(
                         location, MAX_ATTACHMENT_BYTES
                     )
-                )
                 sha256 = hashlib.sha256(data).hexdigest()
                 size_bytes = len(data)
         except AttachmentUnreadableError as err:
@@ -523,6 +738,72 @@ def _format_inline_data_placeholder(
     return f"data:{safe_media_type};omitted"
 
 
+def resolve_inline_attachments(
+    document: Mapping[str, Any],
+    *,
+    max_references: int = AtifLimits().references,
+) -> tuple[dict[JsonPath, InlineAttachment], tuple[PendingMissingMarker, ...]]:
+    """Resolves inline `data:` attachments and unread-part markers in `document`.
+
+    Walks `message`, `content`, `extra.aqua.message`, and `extra.aqua.content`
+    across the root and embedded subagents using the same path classification
+    rules as `AtifFileSource`:
+
+    - `http://` and `https://` links are kept untouched with no marker.
+    - `data:` URLs up to `max_references` (default `AtifLimits.references`,
+      1,000) are validated into `InlineAttachment` entries; malformed,
+      oversized, or excess `data:` URLs produce missing markers.
+    - Empty paths produce `invalid_content` (`empty_path`).
+    - All other paths (`gs://`, other schemes, local paths) are never read and
+      produce `out_of_scope` markers so the trajectory stays `ingested` while
+      the reviewer knows those parts were not fetched.
+
+    Args:
+        document: ATIF document to inspect.
+        max_references: Maximum inline `data:` references resolved per
+            document.
+
+    Returns:
+        Tuple of resolved `InlineAttachment` values keyed by content part path,
+        and missing markers for malformed, oversized, excess, or out-of-scope
+        media parts.
+    """
+    locations: dict[JsonPath, InlineAttachment] = {}
+    markers: list[PendingMissingMarker] = []
+    data_references = 0
+    for part_path, _part_source, path in _iter_media_part_sources(document):
+        if not path:
+            markers.append(
+                _build_part_marker(
+                    part_path, Reason.INVALID_CONTENT, EMPTY_PATH
+                )
+            )
+            continue
+        form = resolve_path_form(path)
+        if form is PathForm.LINK:
+            continue
+        if form is PathForm.DATA:
+            if data_references >= max_references:
+                markers.append(
+                    _build_part_marker(
+                        part_path, Reason.TOO_LARGE, str(max_references)
+                    )
+                )
+                continue
+            data_references += 1
+            try:
+                locations[part_path] = check_data_url(
+                    path, MAX_ATTACHMENT_BYTES
+                )
+            except AttachmentUnreadableError as err:
+                markers.append(
+                    _build_part_marker(part_path, err.reason, err.detail)
+                )
+            continue
+        markers.append(_build_part_marker(part_path, Reason.OUT_OF_SCOPE))
+    return locations, tuple(markers)
+
+
 def _strip_inline_data_urls(
     document: dict[str, Any], copied_inline_digests: Mapping[JsonPath, str]
 ) -> None:
@@ -550,6 +831,27 @@ def _strip_inline_data_urls(
         part_source["path"] = _format_inline_data_placeholder(
             _resolve_part_media_type(part_source), sha256=sha256
         )
+    for part_path, part_source, path in _iter_media_part_sources(document):
+        if part_path in copied_inline_digests:
+            continue
+        if path[:5].lower() == "data:":
+            part_source["path"] = _format_inline_data_placeholder(
+                _resolve_part_media_type(part_source), sha256=None
+            )
+
+
+def _iter_media_part_sources(
+    document: Mapping[str, Any],
+) -> Iterator[tuple[JsonPath, dict[str, Any], str]]:
+    """Yields `(part_path, source_dict, path)` for media parts in `document`.
+
+    Args:
+        document: ATIF document to walk across root and embedded subagents.
+
+    Yields:
+        Tuple of the content part's JSON path, its `source` dict, and its
+        string `source.path`.
+    """
     for holder in list_holders(document):
         if holder.kind is HolderKind.STEP:
             field = "message"
@@ -557,57 +859,48 @@ def _strip_inline_data_urls(
             field = "content"
         else:
             continue
-        _strip_part_list_data_urls(
-            holder.path,
-            holder.value.get(field),
-            (field,),
-            _MEDIA_PART_TYPES,
-            copied_inline_digests,
+        yield from _iter_part_list_sources(
+            holder.path, holder.value.get(field), (field,), _MEDIA_PART_TYPES
         )
         aqua = get_aqua(holder.value)
         if aqua is not None:
-            _strip_part_list_data_urls(
+            yield from _iter_part_list_sources(
                 holder.path,
                 aqua.get(field),
                 ("extra", AQUA_KEY, field),
                 _BRIDGE_MEDIA_PART_TYPES,
-                copied_inline_digests,
             )
 
 
-def _strip_part_list_data_urls(
+def _iter_part_list_sources(
     holder_path: JsonPath,
     parts: Any,
     field_prefix: JsonPath,
     media_types: tuple[str, ...],
-    copied_inline_digests: Mapping[JsonPath, str],
-) -> None:
-    """Replaces uncopied `data:` URLs in one content-part list with placeholders.
+) -> Iterator[tuple[JsonPath, dict[str, Any], str]]:
+    """Yields `(part_path, source_dict, path)` for media parts in one list.
 
     Args:
         holder_path: Path of the step or observation result from the root.
         parts: Candidate list of ATIF content part dicts.
         field_prefix: Relative path from `holder_path` to `parts`.
         media_types: Part `type` values whose `source.path` is inspected.
-        copied_inline_digests: Part paths already replaced with digest
-            placeholders.
+
+    Yields:
+        Tuple of the content part's JSON path, its `source` dict, and its
+        string `source.path`.
     """
     if not isinstance(parts, list):
         return
     for index, part in enumerate(parts):
         if not isinstance(part, dict) or part.get("type") not in media_types:
             continue
-        part_path = (*holder_path, *field_prefix, index)
-        if part_path in copied_inline_digests:
-            continue
         part_source = part.get("source")
         if not isinstance(part_source, dict):
             continue
         path = part_source.get("path")
-        if isinstance(path, str) and path[:5].lower() == "data:":
-            part_source["path"] = _format_inline_data_placeholder(
-                _resolve_part_media_type(part_source), sha256=None
-            )
+        if isinstance(path, str):
+            yield (*holder_path, *field_prefix, index), part_source, path
 
 
 def _build_part_marker(

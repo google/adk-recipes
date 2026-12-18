@@ -38,9 +38,11 @@ import pytest
 from ambient_quality_agent.tools.ingestion import (
     atif_files,
     atif_references,
+    sampling,
     trajectory_source,
 )
 from ambient_quality_agent.tools.ingestion.atif_files import (
+    ObjectInfo,
     ObjectReadError,
     create_atif_files,
 )
@@ -48,9 +50,14 @@ from ambient_quality_agent.tools.ingestion.atif_references import AtifLimits
 from ambient_quality_agent.tools.ingestion.atif_source import (
     AtifFileSource,
     build_glob_pattern,
+    extract_atif_measures,
     is_root_trajectory_key,
 )
 from ambient_quality_agent.tools.ingestion.models import SamplingRecord
+from ambient_quality_agent.tools.ingestion.sampling import (
+    SamplingMethod,
+    TrajectoryMeasures,
+)
 from ambient_quality_agent.tools.ingestion.trajectory_source import (
     MAX_ATTACHMENT_BYTES,
     AttachmentUnreadableError,
@@ -64,6 +71,7 @@ from ambient_quality_agent.tools.ingestion.trajectory_source import (
     check_data_url,
     decode_inline_attachment,
 )
+from ambient_quality_agent.tools.trajectories.models import SamplingSignals
 from aqua_atif import (
     DocumentRejectedError,
     IngestStatus,
@@ -2095,3 +2103,565 @@ def test_read_attachment_reports_why_a_file_cannot_be_read(tree: Tree):
         Reason.READ_ERROR,
         "404",
     )
+
+
+# --------------------------------------------------------------------------- #
+# Weighted sampling                                                            #
+# --------------------------------------------------------------------------- #
+
+
+def test_extract_atif_measures_reads_all_risk_signals() -> None:
+    document = build_document(
+        steps=[
+            {
+                "step_id": 1,
+                "source": "system",
+                "timestamp": "2026-10-15T11:00:00Z",
+                "message": "You are helpful.",
+            },
+            {
+                "step_id": 2,
+                "source": "user",
+                "timestamp": "2026-10-15T12:00:00Z",
+                "message": "Search twice",
+            },
+            {
+                "step_id": 3,
+                "source": "agent",
+                "timestamp": "2026-10-15T12:00:02.500Z",
+                "message": "",
+                "tool_calls": [
+                    {
+                        "tool_call_id": "c1",
+                        "function_name": "search",
+                        "arguments": {},
+                    },
+                    {
+                        "tool_call_id": "c2",
+                        "function_name": "transfer_to_agent",
+                        "arguments": {},
+                    },
+                    {
+                        "tool_call_id": "c3",
+                        "function_name": "transfer_to_agent",
+                        "arguments": {},
+                    },
+                    {
+                        "tool_call_id": "c4",
+                        "function_name": "transfer_to_agent",
+                        "arguments": {},
+                    },
+                ],
+                "observation": {
+                    "results": [
+                        {
+                            "source_call_id": "c1",
+                            "content": "err",
+                            "extra": {"is_error": True},
+                        }
+                    ]
+                },
+                "metrics": {
+                    "prompt_tokens": 100,
+                    "completion_tokens": 50,
+                    "cached_tokens": 40,
+                    "extra": {"finish_reasons": ["stop", "MAX_TOKENS"]},
+                },
+            },
+            {
+                "step_id": 4,
+                "source": "agent",
+                "timestamp": "2026-10-15T12:00:04Z",
+                "message": "retrying",
+                "tool_calls": [
+                    {
+                        "tool_call_id": "c5",
+                        "function_name": "search",
+                        "arguments": {},
+                    },
+                    {
+                        "tool_call_id": "c6",
+                        "function_name": "search",
+                        "arguments": {},
+                    },
+                ],
+                "metrics": {"prompt_tokens": 200, "completion_tokens": 25},
+                "extra": {"error": {"type": "DEADLINE_EXCEEDED"}},
+            },
+        ]
+    )
+
+    measures = extract_atif_measures(document)
+
+    assert measures == TrajectoryMeasures(
+        has_error=True,
+        has_abnormal_finish=True,
+        has_tool_reported_error=True,
+        busy_turn_calls=3,
+        total_tokens=375,
+        slowest_turn_ms=4000,
+    )
+
+
+def test_extract_atif_measures_handles_final_metrics_normal_finishes_and_subagents() -> (
+    None
+):
+    subagent = build_document(
+        steps=[
+            {
+                "step_id": 1,
+                "source": "user",
+                "timestamp": "2026-10-15T12:01:00Z",
+                "message": "sub",
+            },
+            {
+                "step_id": 2,
+                "source": "agent",
+                "timestamp": "2026-10-15T12:01:09.250Z",
+                "message": "done",
+                "tool_calls": [
+                    {
+                        "tool_call_id": f"s{i}",
+                        "function_name": "read_file",
+                        "arguments": {},
+                    }
+                    for i in range(4)
+                ],
+                "extra": {"aqua": {"error": {"type": "SUB_FAIL"}}},
+            },
+        ],
+        trajectory_id="sub-1",
+    )
+    document = build_document(
+        steps=[
+            {
+                "step_id": 1,
+                "source": "user",
+                "timestamp": "2026-10-15T12:00:00Z",
+                "message": "hi",
+            },
+            {
+                "step_id": 2,
+                "source": "agent",
+                # Missing timestamp means this turn has < 2 timestamps.
+                "message": "ok",
+                "metrics": {
+                    "prompt_tokens": 10,
+                    "completion_tokens": 5,
+                    "extra": {"finish_reason": "end_turn"},
+                },
+                "extra": {"finish_reasons": ["STOP", "tool_calls"]},
+            },
+        ],
+        final_metrics={
+            "total_prompt_tokens": 1000,
+            "total_completion_tokens": 250,
+            "total_cached_tokens": 400,
+        },
+        subagent_trajectories=[subagent],
+    )
+
+    measures = extract_atif_measures(document)
+
+    assert measures == TrajectoryMeasures(
+        has_error=True,
+        has_abnormal_finish=False,
+        has_tool_reported_error=False,
+        busy_turn_calls=4,
+        total_tokens=1250,
+        slowest_turn_ms=9250,
+    )
+
+
+def test_extract_atif_measures_sums_tokens_across_root_and_embedded_subagents() -> (
+    None
+):
+    grandchild = build_document(
+        steps=[
+            {
+                "step_id": 1,
+                "source": "agent",
+                "message": "gc",
+                "metrics": {"prompt_tokens": 1, "completion_tokens": 1},
+            }
+        ],
+        final_metrics={
+            "total_prompt_tokens": 300,
+            "total_completion_tokens": 20,
+        },
+        trajectory_id="grandchild-1",
+    )
+    sub_with_final = build_document(
+        steps=[
+            {
+                "step_id": 1,
+                "source": "agent",
+                "message": "s1",
+                "metrics": {"prompt_tokens": 99, "completion_tokens": 1},
+            }
+        ],
+        final_metrics={
+            "total_prompt_tokens": 500,
+            "total_completion_tokens": 100,
+        },
+        trajectory_id="sub-final",
+    )
+    sub_steps_only = build_document(
+        steps=[
+            {
+                "step_id": 1,
+                "source": "agent",
+                "message": "s2",
+                "metrics": {"prompt_tokens": 200, "completion_tokens": 50},
+            }
+        ],
+        subagent_trajectories=[grandchild],
+        trajectory_id="sub-steps",
+    )
+    root = build_document(
+        steps=[
+            {
+                "step_id": 1,
+                "source": "agent",
+                "message": "root",
+                "metrics": {"prompt_tokens": 10, "completion_tokens": 5},
+            }
+        ],
+        final_metrics={
+            "total_prompt_tokens": 1000,
+            "total_completion_tokens": 250,
+        },
+        subagent_trajectories=[sub_with_final, sub_steps_only],
+    )
+
+    measures = extract_atif_measures(root)
+
+    # Root (1250) + sub_with_final (600) + sub_steps_only (250) + grandchild (320).
+    assert measures.total_tokens == 2420
+
+
+def test_extract_atif_measures_ignores_missing_or_invalid_optional_fields() -> (
+    None
+):
+    document = build_document(
+        steps=[
+            {
+                "step_id": 1,
+                "source": "user",
+                "timestamp": "not-a-timestamp",
+                "message": "hi",
+            },
+            {
+                "step_id": 2,
+                "source": "agent",
+                "message": "ok",
+                "metrics": {"prompt_tokens": True, "completion_tokens": -5},
+                "observation": {
+                    "results": [{"content": "ok", "extra": {"is_error": False}}]
+                },
+            },
+        ]
+    )
+
+    assert extract_atif_measures(document) == TrajectoryMeasures()
+
+
+def test_weighted_sampling_matches_priority_rule_and_is_seeded(
+    tree: Tree,
+) -> None:
+    expected_measures: list[tuple[str, TrajectoryMeasures]] = []
+    for index in range(12):
+        key = f"t-{index:02}.atif.json"
+        if index < 3:
+            doc = build_document(extra={"error": "boom"})
+        else:
+            doc = build_document()
+        tree.write(key, doc)
+        expected_measures.append((key, extract_atif_measures(doc)))
+
+    source = tree.build_source(sampling_method=SamplingMethod.WEIGHTED)
+    first = source.list_trajectory_keys(START, END, 4, sampling_seed="seed-1")
+    second = tree.build_source(
+        sampling_method=SamplingMethod.WEIGHTED
+    ).list_trajectory_keys(START, END, 4, sampling_seed="seed-1")
+
+    expected = sorted(
+        sampling.select_weighted_candidates(
+            expected_measures, 4, seed="seed-1"
+        ),
+        key=lambda item: item[0],
+    )
+    assert first == second
+    assert first == [
+        SampledKey(key=key, sampling=record) for key, record in expected
+    ]
+    assert [item.key for item in first] == sorted(item.key for item in first)
+    assert all(
+        item.sampling is not None and item.sampling.weight is not None
+        for item in first
+    )
+
+
+def test_weighted_sampling_populates_signals_when_all_candidates_fit(
+    tree: Tree,
+) -> None:
+    tree.write("a.atif.json", build_document(extra={"error": "failed"}))
+    tree.write("b.atif.json", build_document())
+
+    sampled = tree.build_source(
+        sampling_method=SamplingMethod.WEIGHTED
+    ).list_trajectory_keys(START, END, 10, sampling_seed="seed-fit")
+
+    by_key = {item.key: item.sampling for item in sampled}
+    assert set(by_key) == {"a.atif.json", "b.atif.json"}
+    assert by_key["a.atif.json"] == SamplingRecord(
+        inclusion_probability=1.0,
+        weight=pytest.approx(1.0 + sampling.ERROR_COEFFICIENT / 2.0),
+        signals=SamplingSignals(has_error=True),
+    )
+    assert by_key["b.atif.json"] == SamplingRecord(
+        inclusion_probability=1.0,
+        weight=1.0,
+        signals=SamplingSignals(),
+    )
+
+
+def test_weighted_sampling_resolves_external_subagents_skips_media_and_tolerates_corrupt_roots(
+    gcs: Tree,
+) -> None:
+    gcs.write("images/shot.png", PNG)
+    # Fail if anything tries to stat or download the media attachment during scoring.
+    gcs.client.errors[(BUCKET, f"{PREFIX}/images/shot.png")] = AssertionError(
+        "media must not be read during weighted sampling"
+    )
+    gcs.write(
+        "sub/grandchild.json",
+        build_document(
+            trajectory_id="grandchild",
+            final_metrics={
+                "total_prompt_tokens": 300,
+                "total_completion_tokens": 50,
+            },
+        ),
+    )
+    gcs.write(
+        "sub/child.json",
+        build_document(
+            steps=[
+                {"step_id": 1, "source": "user", "message": "sub"},
+                build_delegating_step({"trajectory_path": "grandchild.json"}),
+            ],
+            trajectory_id="child",
+            extra={"error": "subagent failed"},
+            final_metrics={
+                "total_prompt_tokens": 4000,
+                "total_completion_tokens": 500,
+            },
+        ),
+    )
+    gcs.write(
+        "ok.atif.json",
+        build_document(
+            steps=[
+                build_image_step("images/shot.png"),
+                build_delegating_step(
+                    {"trajectory_path": "sub/child.json"},
+                    {"trajectory_path": "../outside.json"},
+                    {"trajectory_path": "sub/missing.json"},
+                ),
+            ],
+            final_metrics={
+                "total_prompt_tokens": 100,
+                "total_completion_tokens": 20,
+            },
+        ),
+    )
+    gcs.write("bad-json.atif.json", b"{not valid json")
+    gcs.write("too-big.atif.json", b"{" + b" " * 4096 + b"}")
+
+    sampled = gcs.build_source(
+        sampling_method=SamplingMethod.WEIGHTED,
+        limits=AtifLimits(document_bytes=2048),
+    ).list_trajectory_keys(START, END, 10, sampling_seed="ext-sub")
+
+    by_key = {item.key: item.sampling for item in sampled}
+    assert list(by_key) == [
+        "bad-json.atif.json",
+        "ok.atif.json",
+        "too-big.atif.json",
+    ]
+    ok_record = by_key["ok.atif.json"]
+    assert ok_record is not None
+    assert ok_record.signals is not None
+    assert ok_record.signals.has_error is True
+    assert ok_record.signals.total_tokens == 120 + 4500 + 350
+    assert ok_record.weight is not None and ok_record.weight > 1.0
+    assert by_key["bad-json.atif.json"] is not None
+    assert by_key["bad-json.atif.json"].weight == 1.0
+    assert by_key["too-big.atif.json"] is not None
+    assert by_key["too-big.atif.json"].weight == 1.0
+    downloaded_keys = [name for name, _ in gcs.client.download_requests]
+    assert f"{PREFIX}/sub/child.json" in downloaded_keys
+    assert f"{PREFIX}/sub/grandchild.json" in downloaded_keys
+    assert f"{PREFIX}/images/shot.png" not in downloaded_keys
+    assert f"{PREFIX}/too-big.atif.json" not in downloaded_keys
+
+
+def test_weighted_sampling_does_no_extra_reads_for_embedded_subagents(
+    gcs: Tree,
+) -> None:
+    embedded = build_document(
+        trajectory_id="sub-1",
+        final_metrics={
+            "total_prompt_tokens": 2000,
+            "total_completion_tokens": 400,
+        },
+        extra={"error": "embedded fail"},
+    )
+    gcs.write(
+        "t-0.atif.json",
+        build_parent(
+            {"trajectory_id": "sub-1", "trajectory_path": "sub/unused.json"},
+            final_metrics={
+                "total_prompt_tokens": 100,
+                "total_completion_tokens": 50,
+            },
+            subagent_trajectories=[embedded],
+        ),
+    )
+
+    sampled = gcs.build_source(
+        sampling_method=SamplingMethod.WEIGHTED
+    ).list_trajectory_keys(START, END, 10, sampling_seed="embedded")
+
+    assert len(sampled) == 1
+    assert sampled[0].sampling is not None
+    assert sampled[0].sampling.signals is not None
+    assert sampled[0].sampling.signals.has_error is True
+    assert sampled[0].sampling.signals.total_tokens == 2550
+    assert [name for name, _ in gcs.client.download_requests] == [
+        f"{PREFIX}/t-0.atif.json"
+    ]
+
+
+def test_weighted_sampling_falls_back_over_file_and_byte_limits_with_external_subagents(
+    gcs: Tree, caplog: pytest.LogCaptureFixture
+) -> None:
+    for index in range(2):
+        gcs.write(
+            f"sub/c-{index}-a.json",
+            build_document(trajectory_id=f"c-{index}-a"),
+        )
+        gcs.write(
+            f"sub/c-{index}-b.json",
+            build_document(trajectory_id=f"c-{index}-b"),
+        )
+        gcs.write(
+            f"t-{index}.atif.json",
+            build_parent(
+                {"trajectory_path": f"sub/c-{index}-a.json"},
+                {"trajectory_path": f"sub/c-{index}-b.json"},
+            ),
+        )
+
+    # 2 roots + 4 external subagents = 6 files > weighted_max_files=3.
+    with caplog.at_level(logging.WARNING):
+        over_files = gcs.build_source(
+            sampling_method=SamplingMethod.WEIGHTED,
+            weighted_max_files=3,
+        ).list_trajectory_keys(START, END, 1, sampling_seed="s")
+    assert len(over_files) == 1
+    assert over_files[0].sampling == SamplingRecord(inclusion_probability=0.5)
+    assert "weighted sampling file limit" in caplog.text
+
+    # Roots fit under weighted_max_bytes, but external subagent bytes trip it.
+    root_bytes = sum(
+        len(gcs.client.contents[(BUCKET, f"{PREFIX}/t-{index}.atif.json")])
+        for index in range(2)
+    )
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        over_bytes = gcs.build_source(
+            sampling_method=SamplingMethod.WEIGHTED,
+            weighted_max_bytes=root_bytes + 10,
+        ).list_trajectory_keys(START, END, 1, sampling_seed="s")
+    assert len(over_bytes) == 1
+    assert over_bytes[0].sampling == SamplingRecord(inclusion_probability=0.5)
+    assert "weighted sampling byte limit" in caplog.text
+
+
+def test_weighted_sampling_falls_back_to_uniform_over_candidate_or_byte_limits(
+    gcs: Tree, caplog: pytest.LogCaptureFixture
+) -> None:
+    for index in range(4):
+        gcs.write(f"t-{index}.atif.json", build_document())
+
+    with caplog.at_level(logging.WARNING):
+        over_count = gcs.build_source(
+            sampling_method=SamplingMethod.WEIGHTED,
+            weighted_candidate_limit=3,
+        ).list_trajectory_keys(START, END, 2, sampling_seed="s")
+    assert len(over_count) == 2
+    assert all(
+        item.sampling == SamplingRecord(inclusion_probability=0.5)
+        for item in over_count
+    )
+    assert gcs.client.download_requests == []
+    assert "weighted sampling limit" in caplog.text
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        over_bytes = gcs.build_source(
+            sampling_method=SamplingMethod.WEIGHTED,
+            weighted_max_bytes=10,
+        ).list_trajectory_keys(START, END, 2, sampling_seed="s")
+    assert len(over_bytes) == 2
+    assert all(
+        item.sampling == SamplingRecord(inclusion_probability=0.5)
+        for item in over_bytes
+    )
+    assert gcs.client.download_requests == []
+    assert "weighted sampling byte limit" in caplog.text
+
+    truncated = gcs.build_source(
+        sampling_method=SamplingMethod.WEIGHTED,
+        max_listed_objects=3,
+    ).list_trajectory_keys(START, END, 2, sampling_seed="s")
+    assert len(truncated) == 2
+    assert all(item.sampling is None for item in truncated)
+    assert gcs.client.download_requests == []
+
+
+def test_weighted_sampling_falls_back_when_unlisted_reads_exceed_byte_limit(
+    local: Tree,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    for index in range(3):
+        local.write(f"t-{index}.atif.json", build_document())
+    source = local.build_source(
+        sampling_method=SamplingMethod.WEIGHTED,
+        weighted_max_bytes=50,
+    )
+    real_list = source._files.list_objects
+
+    def list_without_sizes():
+        """Yields listed objects with `size=None` to exercise runtime byte cap.
+
+        Yields:
+            `ObjectInfo` entries without listed sizes.
+        """
+        for info in real_list():
+            yield ObjectInfo(key=info.key, size=None, updated=info.updated)
+
+    monkeypatch.setattr(source._files, "list_objects", list_without_sizes)
+
+    with caplog.at_level(logging.WARNING):
+        sampled = source.list_trajectory_keys(START, END, 2, sampling_seed="s")
+
+    assert len(sampled) == 2
+    assert all(
+        item.sampling == SamplingRecord(inclusion_probability=2 / 3)
+        for item in sampled
+    )
+    assert "weighted sampling byte limit" in caplog.text

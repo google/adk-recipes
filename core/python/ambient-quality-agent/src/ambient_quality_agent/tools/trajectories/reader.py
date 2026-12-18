@@ -43,6 +43,7 @@ if TYPE_CHECKING:
         DailyOutcome,
         InvestigationTrajectory,
         InvestigationTrajectoryView,
+        TrajectoryAttachment,
         TrajectoryProcessingState,
     )
 
@@ -132,4 +133,21 @@ class TrajectoryReader(Protocol):
 
         Returns:
             Mapping of trajectory ID to TrajectoryBundle objects.
+        """
+
+    def get_trajectory_attachments(
+        self, trajectory_ids: Sequence[str]
+    ) -> dict[str, list[TrajectoryAttachment]]:
+        """Fetches the manifest `attachments` of trajectory IDs.
+
+        Reads the copy `get_trajectory_bundles` returns, without its steps,
+        so the dashboard can check one requested attachment cheaply.
+
+        Args:
+            trajectory_ids: Sequence of trajectory IDs to query.
+
+        Returns:
+            Mapping of trajectory ID to the attachments its preferred copy
+            lists; empty for a copy that lists none. A trajectory with no
+            stored copy is absent.
         """

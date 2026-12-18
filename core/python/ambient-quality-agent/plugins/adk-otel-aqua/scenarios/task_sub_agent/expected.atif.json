@@ -1,0 +1,329 @@
+{
+  "schema_version": "ATIF-v1.8",
+  "session_id": "${invoke_agent[front_desk]#1.attr:gen_ai.conversation.id}",
+  "trajectory_id": "${invoke_agent[front_desk]#1.attr:gen_ai.conversation.id}",
+  "agent": {
+    "name": "front_desk",
+    "version": "",
+    "model_name": "gemini-2.5-flash",
+    "tool_definitions": [
+      {
+        "type": "function",
+        "function": {
+          "name": "check_in",
+          "description": "Checks a guest in.\nIMPORTANT: This tool delegates execution to a specialized agent. Do NOT call this tool in parallel with any other tools.",
+          "parameters": {
+            "properties": {
+              "request": {
+                "description": "Detailed instructions or context for the task sub-agent.",
+                "title": "Request",
+                "type": "string"
+              }
+            },
+            "required": [
+              "request"
+            ],
+            "title": "_DefaultTaskInput",
+            "type": "object"
+          }
+        }
+      }
+    ]
+  },
+  "steps": [
+    {
+      "step_id": 1,
+      "source": "system",
+      "message": "You are the front desk of Hotel Miramar. Answer briefly, and hand guest check-in to the check-in agent.\n\nYou are an agent. Your internal name is \"front_desk\". The description about you is \"The front desk of Hotel Miramar.\"."
+    },
+    {
+      "step_id": 2,
+      "source": "user",
+      "timestamp": "${invoke_agent[front_desk]#1.start_time}",
+      "message": "Hi, I'd like to check in, please."
+    },
+    {
+      "step_id": 3,
+      "source": "agent",
+      "timestamp": "${generate_content[front_desk]#1.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "message": "",
+      "tool_calls": [
+        {
+          "tool_call_id": "call-${invoke_agent[check_in]#1.span_id}",
+          "function_name": "check_in",
+          "arguments": {
+            "request": "Check in the guest at the desk."
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "call-${invoke_agent[check_in]#1.span_id}",
+            "content": "{\"result\": \"Checked in Maria Costa, booking HM-4471, room 304.\"}",
+            "subagent_trajectory_ref": [
+              {
+                "trajectory_id": "check_in:${invoke_agent[check_in]#1.span_id}"
+              }
+            ]
+          }
+        ]
+      },
+      "metrics": {
+        "prompt_tokens": 212,
+        "completion_tokens": 14
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[front_desk]#1.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[front_desk]#1.span_id}",
+        "event_id": "${generate_content[front_desk]#1.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "step_id": 4,
+      "source": "user",
+      "timestamp": "${invoke_agent[check_in]#2.start_time}",
+      "message": "Maria Costa, booking reference HM-4471."
+    },
+    {
+      "step_id": 5,
+      "source": "system",
+      "timestamp": "${invoke_agent[check_in]#2.start_time}",
+      "message": "",
+      "observation": {
+        "results": [
+          {
+            "subagent_trajectory_ref": [
+              {
+                "trajectory_id": "check_in:${invoke_agent[check_in]#2.span_id}"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "step_id": 6,
+      "source": "agent",
+      "timestamp": "${generate_content[front_desk]#2.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "message": "You are checked in, Ms Costa. Your room is 304; breakfast is from 7 to 10.",
+      "metrics": {
+        "prompt_tokens": 268,
+        "completion_tokens": 19
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[front_desk]#2.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[front_desk]#2.span_id}",
+        "event_id": "${generate_content[front_desk]#2.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    }
+  ],
+  "final_metrics": {
+    "total_prompt_tokens": 480,
+    "total_completion_tokens": 33,
+    "total_steps": 6
+  },
+  "extra": {
+    "aqua": {
+      "records_tool_errors": true
+    }
+  },
+  "subagent_trajectories": [
+    {
+      "schema_version": "ATIF-v1.8",
+      "session_id": "${invoke_agent[check_in]#1.attr:gen_ai.conversation.id}",
+      "trajectory_id": "check_in:${invoke_agent[check_in]#1.span_id}",
+      "agent": {
+        "name": "check_in",
+        "version": "",
+        "model_name": "gemini-2.5-flash",
+        "tool_definitions": [
+          {
+            "type": "function",
+            "function": {
+              "name": "transfer_to_agent",
+              "description": "Transfer the query to another agent.\n\nUse this tool to hand off control to another agent that is more suitable to\nanswer the user's query according to the agent's description.\n\nArgs:\n  agent_name: the agent name to transfer to.",
+              "parameters": {
+                "properties": {
+                  "agent_name": {
+                    "title": "Agent Name",
+                    "type": "string",
+                    "enum": [
+                      "front_desk"
+                    ]
+                  }
+                },
+                "required": [
+                  "agent_name"
+                ],
+                "title": "transfer_to_agentParams",
+                "type": "object"
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "finish_task",
+              "description": "Signal that this agent has completed its delegated task. Call this when you have finished your delegated task.",
+              "parameters": {
+                "additionalProperties": false,
+                "description": "Default output schema when no custom output_schema is provided.\n\nUsed by FinishTaskTool to generate the function declaration when the\ntask agent does not define an explicit output_schema.",
+                "properties": {
+                  "result": {
+                    "title": "Result",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "result"
+                ],
+                "title": "_DefaultTaskOutput",
+                "type": "object"
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "step_id": 1,
+          "source": "system",
+          "message": "Ask for the guest's name and booking reference, then finish the task.\n\nYou are an agent. Your internal name is \"check_in\". The description about you is \"Checks a guest in.\".\n\nDo NOT call `finish_task` prematurely. Use your available tools to\nfully complete every aspect of the delegated task first. If the\ntask is unclear, ask the user for clarification before proceeding.\nOnce the task is fully complete, call `finish_task` by itself with\nno accompanying text output."
+        },
+        {
+          "step_id": 2,
+          "source": "agent",
+          "timestamp": "${generate_content[check_in]#1.start_time}",
+          "model_name": "gemini-2.5-flash-001",
+          "message": "Welcome to Hotel Miramar. May I have your name and booking reference?",
+          "metrics": {
+            "prompt_tokens": 164,
+            "completion_tokens": 15
+          },
+          "llm_call_count": 1,
+          "extra": {
+            "invocation_id": "${generate_content[check_in]#1.attr:gcp.vertex.agent.invocation_id}",
+            "span_id": "${generate_content[check_in]#1.span_id}",
+            "event_id": "${generate_content[check_in]#1.attr:gcp.vertex.agent.event_id}",
+            "finish_reason": "stop"
+          }
+        }
+      ],
+      "final_metrics": {
+        "total_prompt_tokens": 164,
+        "total_completion_tokens": 15,
+        "total_steps": 2
+      }
+    },
+    {
+      "schema_version": "ATIF-v1.8",
+      "session_id": "${invoke_agent[check_in]#2.attr:gen_ai.conversation.id}",
+      "trajectory_id": "check_in:${invoke_agent[check_in]#2.span_id}",
+      "agent": {
+        "name": "check_in",
+        "version": "",
+        "model_name": "gemini-2.5-flash",
+        "tool_definitions": [
+          {
+            "type": "function",
+            "function": {
+              "name": "transfer_to_agent",
+              "description": "Transfer the query to another agent.\n\nUse this tool to hand off control to another agent that is more suitable to\nanswer the user's query according to the agent's description.\n\nArgs:\n  agent_name: the agent name to transfer to.",
+              "parameters": {
+                "properties": {
+                  "agent_name": {
+                    "title": "Agent Name",
+                    "type": "string",
+                    "enum": [
+                      "front_desk"
+                    ]
+                  }
+                },
+                "required": [
+                  "agent_name"
+                ],
+                "title": "transfer_to_agentParams",
+                "type": "object"
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "finish_task",
+              "description": "Signal that this agent has completed its delegated task. Call this when you have finished your delegated task.",
+              "parameters": {
+                "additionalProperties": false,
+                "description": "Default output schema when no custom output_schema is provided.\n\nUsed by FinishTaskTool to generate the function declaration when the\ntask agent does not define an explicit output_schema.",
+                "properties": {
+                  "result": {
+                    "title": "Result",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "result"
+                ],
+                "title": "_DefaultTaskOutput",
+                "type": "object"
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "step_id": 1,
+          "source": "system",
+          "message": "Ask for the guest's name and booking reference, then finish the task.\n\nYou are an agent. Your internal name is \"check_in\". The description about you is \"Checks a guest in.\".\n\nDo NOT call `finish_task` prematurely. Use your available tools to\nfully complete every aspect of the delegated task first. If the\ntask is unclear, ask the user for clarification before proceeding.\nOnce the task is fully complete, call `finish_task` by itself with\nno accompanying text output."
+        },
+        {
+          "step_id": 2,
+          "source": "agent",
+          "timestamp": "${generate_content[check_in]#2.start_time}",
+          "model_name": "gemini-2.5-flash-001",
+          "message": "",
+          "tool_calls": [
+            {
+              "tool_call_id": "${execute_tool[finish_task]#1.attr:gen_ai.tool.call.id}",
+              "function_name": "finish_task",
+              "arguments": {
+                "result": "Checked in Maria Costa, booking HM-4471, room 304."
+              }
+            }
+          ],
+          "observation": {
+            "results": [
+              {
+                "source_call_id": "${execute_tool[finish_task]#1.attr:gen_ai.tool.call.id}"
+              }
+            ]
+          },
+          "metrics": {
+            "prompt_tokens": 196,
+            "completion_tokens": 18
+          },
+          "llm_call_count": 1,
+          "extra": {
+            "invocation_id": "${generate_content[check_in]#2.attr:gcp.vertex.agent.invocation_id}",
+            "span_id": "${generate_content[check_in]#2.span_id}",
+            "event_id": "${generate_content[check_in]#2.attr:gcp.vertex.agent.event_id}",
+            "finish_reason": "stop"
+          }
+        }
+      ],
+      "final_metrics": {
+        "total_prompt_tokens": 196,
+        "total_completion_tokens": 18,
+        "total_steps": 2
+      }
+    }
+  ]
+}

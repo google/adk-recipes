@@ -38,7 +38,7 @@ import hashlib
 import json
 import logging
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
     from ambient_quality_agent.tools.objects.store import ObjectStore
@@ -230,3 +230,61 @@ def delete_memory(store: ObjectStore, memory_id: str) -> bool:
 
 def build_memories_uri(store: ObjectStore) -> str:
     return store.uri(MEMORIES_PREFIX)
+
+
+@runtime_checkable
+class MemoryStore(Protocol):
+    """Storage interface for agent memories."""
+
+    def load_memories(self) -> list[Memory]:
+        """Load every stored memory, newest first.
+
+        Returns:
+            Stored memories ordered newest first.
+        """
+        ...
+
+    def record_memory(self, text: str, *, source: str) -> tuple[Memory, bool]:
+        """Store a memory, unless the same text is already stored.
+
+        Args:
+            text: The memory's text.
+            source: The chat session recording it.
+
+        Returns:
+            Tuple of the stored `Memory` and whether this call created it.
+
+        Raises:
+            ValueError: If ``text`` is empty, longer than `MAX_MEMORY_CHARS`,
+                or `MAX_MEMORIES` other memories are already stored.
+            RuntimeError: If the memory was deleted concurrently while being
+                stored.
+        """
+        ...
+
+    def delete_memory(self, memory_id: str) -> bool:
+        """Delete a stored memory by id.
+
+        Args:
+            memory_id: Identifier of the memory to delete.
+
+        Returns:
+            True if the memory was deleted, False if none existed with that id.
+        """
+        ...
+
+
+class ObjectMemoryStore:
+    """ObjectStore-backed implementation of MemoryStore."""
+
+    def __init__(self, store: ObjectStore) -> None:
+        self._store = store
+
+    def load_memories(self) -> list[Memory]:
+        return load_memories(self._store)
+
+    def record_memory(self, text: str, *, source: str) -> tuple[Memory, bool]:
+        return record_memory(self._store, text, source=source)
+
+    def delete_memory(self, memory_id: str) -> bool:
+        return delete_memory(self._store, memory_id)
