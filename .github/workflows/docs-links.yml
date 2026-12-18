@@ -144,6 +144,8 @@ jobs:
     name: Check relative links in recipe READMEs
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    env:
+      REPORT_FILE: lychee-recipes-report.md
 
     steps:
       - name: Checkout repository
@@ -165,7 +167,7 @@ jobs:
             'core/**/README.md'
             'contrib/**/README.md'
             'plugins/**/README.md'
-          output: lychee-recipes-report.md
+          output: ${{ env.REPORT_FILE }}
           format: markdown
           fail: false
 
@@ -181,11 +183,11 @@ jobs:
           fi
 
           echo "::group::lychee recipe report"
-          cat lychee-recipes-report.md 2>/dev/null || echo "(no report file was produced)"
+          cat "$REPORT_FILE" 2>/dev/null || echo "(no report file was produced)"
           echo "::endgroup::"
 
-          if [ -f lychee-recipes-report.md ]; then
-            cat lychee-recipes-report.md >> "$GITHUB_STEP_SUMMARY"
+          if [ -f "$REPORT_FILE" ]; then
+            cat "$REPORT_FILE" >> "$GITHUB_STEP_SUMMARY"
           fi
 
           echo "::error::Broken relative link(s) found in recipe READMEs — see the lychee report in this job's log and summary."
