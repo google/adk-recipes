@@ -13,15 +13,16 @@
 # limitations under the License.
 """Runnability tests for the recipe."""
 
-import os
 from unittest.mock import MagicMock, patch
 
+import pytest
 
-def test_agent_runnability() -> None:
+
+def test_agent_runnability(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify agent.py imports and defines the expected globals."""
-    # provide a dummy GCP project and patch google.auth.default() so import-time
+    # Provide a dummy GCP project and patch google.auth.default() so import-time
     # credential lookups don't need ADC — the setup must happen before the import.
-    os.environ.setdefault("GOOGLE_CLOUD_PROJECT", "test-project")
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "test-project")
 
     with patch(
         "google.auth.default", return_value=(MagicMock(), "test-project")
@@ -32,10 +33,10 @@ def test_agent_runnability() -> None:
     assert app.agent.app is not None
 
 
-def test_fast_api_app_runnability() -> None:
+def test_fast_api_app_runnability(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify fast_api_app boots and exposes ADK, A2A, and Agent Engine routes."""
-    os.environ.setdefault("INTEGRATION_TEST", "1")
-    os.environ.setdefault("GOOGLE_CLOUD_PROJECT", "test-project")
+    monkeypatch.setenv("INTEGRATION_TEST", "1")
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "test-project")
 
     with patch(
         "google.auth.default", return_value=(MagicMock(), "test-project")

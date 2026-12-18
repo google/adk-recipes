@@ -40,7 +40,7 @@ def _remove_end_of_edit_mark(
 
 
 reviser_agent = Agent(
-    model=os.getenv("MODEL_NAME") or "gemini-3.5-flash",
+    model=os.getenv("MODEL_NAME"),
     name="reviser_agent",
     instruction=prompt.REVISER_PROMPT,
     after_model_callback=_remove_end_of_edit_mark,

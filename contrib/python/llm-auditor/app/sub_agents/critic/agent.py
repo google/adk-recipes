@@ -63,7 +63,7 @@ def _render_reference(
 
 
 critic_agent = Agent(
-    model=os.getenv("MODEL_NAME") or "gemini-3.5-flash",
+    model=os.getenv("MODEL_NAME"),
     name="critic_agent",
     instruction=prompt.CRITIC_PROMPT,
     tools=[google_search],
