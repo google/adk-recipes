@@ -41,23 +41,23 @@ dependencies = [
     # Web framework
     "fastapi>=0.115.8,<1.0.0",
     "uvicorn[standard]>=0.46.0",
-    "python-multipart>=0.0.20",
+    "python-multipart>=0.0.30",
     "python-dotenv>=1.2.2",
     # Google AI
     "google-genai>=2.30.1,<3.0.0",
     "google-auth>=2.47.0",
     # Image/Video processing (pillow, numpy: imported directly, so declared)
-    "pillow>=12.0",
+    "pillow>=13.0.0",
     "numpy>=2.0",
     "scikit-image>=0.25.2",
     "opencv-python-headless>=4.12.0.88",
     "google-cloud-vision>=3.9.0",
     "google-cloud-storage>=2.19.0",
     # MCP
-    "mcp[cli]>=1.27.0",
+    "mcp[cli]>=1.30.0",
     # Catalogue search (in-memory)
     "pyarrow",
-    "protobuf>=6.31.1,<7.0.0",
+    "protobuf>=6.33.5,<7.0.0",
     # HEIC decoding only: its wheels carry no x265 encoder (GPL)
     "pi-heif-decoder>=1.7.0.post4",
     # Imported directly (also pulled in by other packages)
