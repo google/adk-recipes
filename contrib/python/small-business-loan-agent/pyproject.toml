@@ -18,7 +18,7 @@ dependencies = [
     "google-cloud-firestore>=2.21.0",
     "google-cloud-storage>=2.18.0",
     "reportlab>=4.4.10",
-    "google-cloud-aiplatform[adk,agent-engines]>=1.93.0",
+    "google-cloud-aiplatform[adk,agent-engines]>=1.133.0",
     "python-dotenv>=1.0.0",
 ]
 
