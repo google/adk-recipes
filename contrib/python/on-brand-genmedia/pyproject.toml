@@ -8,14 +8,14 @@ authors = [
 ]
 license = "Apache-2.0"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.11.5"
 dependencies = [
     "google-adk>=1.31.0",
     "google-genai>=1.67.0",
     "google-cloud-logging>=3.12.0",
-    "google-cloud-aiplatform[adk,agent-engines]>=1.93.0",
+    "google-cloud-aiplatform[adk,agent-engines]>=1.133.0",
     "pandas>=2.1.1",
-    "pillow>=10.3.0",
+    "pillow>=13.0.0",
     "scikit-learn>=1.5.2",
     "tenacity>=9.1.2",
     "pydantic>=2.10.6",
