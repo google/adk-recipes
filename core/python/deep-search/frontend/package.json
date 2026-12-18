@@ -10,7 +10,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@langchain/core": "^0.3.55",
+    "@langchain/core": "^0.3.80",
     "@langchain/langgraph-sdk": "^0.0.74",
     "@radix-ui/react-scroll-area": "^1.2.8",
     "@radix-ui/react-select": "^2.2.4",
@@ -43,5 +43,10 @@
     "typescript": "~5.7.2",
     "typescript-eslint": "^8.26.1",
     "vite": "^6.4.1"
+  },
+  "overrides": {
+    "langsmith": "^0.8.0",
+    "uuid": "^11.1.1",
+    "zod": "^4.6.6"
   }
 }
