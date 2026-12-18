@@ -17,6 +17,10 @@ on:
       - 'CONTRIBUTING.md'
       - 'contrib/README.md'
       - 'core/README.md'
+      - '*/README.md'
+      - 'core/**/README.md'
+      - 'contrib/**/README.md'
+      - 'plugins/**/README.md'
       - '.github/workflows/docs-links.yml'
   push:
     branches:
@@ -27,6 +31,10 @@ on:
       - 'CONTRIBUTING.md'
       - 'contrib/README.md'
       - 'core/README.md'
+      - '*/README.md'
+      - 'core/**/README.md'
+      - 'contrib/**/README.md'
+      - 'plugins/**/README.md'
       - '.github/workflows/docs-links.yml'
   workflow_dispatch:
 
@@ -130,4 +138,55 @@ jobs:
           echo "    .github/workflows/docs-links.yml."
           echo ""
           echo "::error::Broken documentation link(s) found — see the lychee report in this job's log and summary."
+          exit 1
+
+  validate-recipe-readmes:
+    name: Check relative links in recipe READMEs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # ratchet:actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check relative links in recipe READMEs
+        id: lychee-recipes
+        # Run --offline for recipe READMEs and <language>/README.md files so
+        # relative filesystem and anchor links are verified without tripping on
+        # localhost URLs or hitting external rate limits across 70+ files.
+        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # ratchet:lycheeverse/lychee-action@v2.9.0
+        with:
+          args: >-
+            --offline
+            --no-progress
+            '*/README.md'
+            'core/**/README.md'
+            'contrib/**/README.md'
+            'plugins/**/README.md'
+          output: lychee-recipes-report.md
+          format: markdown
+          fail: false
+
+      - name: Report broken recipe links
+        env:
+          EXIT_CODE: ${{ steps.lychee-recipes.outputs.exit_code }}
+        run: |
+          set -euo pipefail
+
+          if [ "$EXIT_CODE" = "0" ]; then
+            echo "[PASS] Every relative link in recipe READMEs resolves."
+            exit 0
+          fi
+
+          echo "::group::lychee recipe report"
+          cat lychee-recipes-report.md 2>/dev/null || echo "(no report file was produced)"
+          echo "::endgroup::"
+
+          if [ -f lychee-recipes-report.md ]; then
+            cat lychee-recipes-report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          echo "::error::Broken relative link(s) found in recipe READMEs — see the lychee report in this job's log and summary."
           exit 1
