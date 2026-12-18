@@ -65,8 +65,8 @@ have aged into `RESOLVED`, one sweep is still `running`, one `failed`, one was
 `skipped` as a duplicate trigger, and one lost rubrics to a clustering error.
 
 ```
-tools/mock_aqa_data.py --days 60 --runs-per-day 8 --seed 3   # a bigger deployment
-tools/mock_aqa_data.py --incident-days-ago 10                # move the regression
+uv run --frozen python tools/mock_aqa_data.py --days 60 --runs-per-day 8 --seed 3   # a bigger deployment
+uv run --frozen python tools/mock_aqa_data.py --incident-days-ago 10                # move the regression
 MOCK_KEEP=1 tools/mock_ui.sh                                 # reuse the last file
 ```
 
@@ -76,8 +76,8 @@ month always has plenty, and a view that only works against the busy one breaks
 where nobody is watching.
 
 ```
-tools/mock_aqa_data.py --failure-rate 0    # nothing fails: no clusters, no insights
-tools/mock_aqa_data.py --drop-rate 1       # nothing survives ingestion
+uv run --frozen python tools/mock_aqa_data.py --failure-rate 0    # nothing fails: no clusters, no insights
+uv run --frozen python tools/mock_aqa_data.py --drop-rate 1       # nothing survives ingestion
 MOCK_FAILURE_RATE=0 tools/mock_ui.sh       # the same two, through the dashboard
 MOCK_DROP_RATE=1    tools/mock_ui.sh
 ```
@@ -92,7 +92,7 @@ and the server warns when it is handed a stale file.
 
 ## Inspecting what a sweep fed the clustering model
 
-`tools/local_run.py --dump-dir scratch/<label>` runs the investigation graph and
+`uv run python tools/local_run.py --dump-dir scratch/<label>` runs the investigation graph and
 writes `finding_sets.json` (one set per fetched page, before merging),
 `findings.json` (the merged findings, in the order clustering indexes them), and
 every session-review prompt and its findings under `reviews/`. Diffing two
