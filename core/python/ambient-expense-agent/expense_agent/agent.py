@@ -28,6 +28,7 @@ loop approval.
 
 import base64
 import json
+from typing import Any
 
 from google.adk import Agent, Context, Event, Workflow
 from google.adk.events import RequestInput
@@ -210,25 +211,57 @@ def request_approval(node_input, ctx: Context):  # type: ignore[no-untyped-def]
     )
 
 
-def process_decision(node_input, ctx: Context) -> Event:  # type: ignore[no-untyped-def]
+_MAX_RAW_DECISION_CHARS = 200
+
+
+def _parse_decision(node_input: Any) -> str:
+    """Parse an explicit approval decision from structured or free-text input.
+
+    Returns ``"approve"``, ``"reject"``, or ``"unknown"``. Only an exact
+    ``"approve"`` (ignoring surrounding whitespace, case, and trailing
+    ``.``/``!``) counts as an approval, so negative replies such as
+    ``"do not approve"`` or ``"disapprove"`` can never approve an expense.
+    """
+    raw: Any
+    if isinstance(node_input, dict):
+        raw = node_input.get("decision")
+    elif isinstance(node_input, str):
+        raw = node_input
+    else:
+        return "unknown"
+
+    if not isinstance(raw, str):
+        return "unknown"
+
+    normalized = raw.strip().lower().rstrip(".!")
+    if normalized in ("approve", "reject"):
+        return normalized
+    return "unknown"
+
+
+def process_decision(node_input: Any, ctx: Context) -> Event:
     """Process the human's approval decision and log the outcome."""
     # node_input is the response from RequestInput — the approval UI
-    # sends {"decision": "approve"} or {"decision": "reject"}.
-    decision = "unknown"
-    if isinstance(node_input, dict):
-        decision = node_input.get("decision", "unknown")
-    elif isinstance(node_input, str):
-        decision = "approve" if "approve" in node_input.lower() else "reject"
-
+    # sends {"decision": "approve"} or {"decision": "reject"}, while
+    # free-text clients (such as `adk web`) forward raw text strings.
+    decision = _parse_decision(node_input)
     approved = decision == "approve"
     expense = ctx.state.get("expense_data", {})
     status = "approved" if approved else "rejected"
 
-    log_entry = {
-        "severity": "INFO" if approved else "WARNING",
-        "message": f"Expense {status} by manager",
-        "decision": status,
-    }
+    if decision == "unknown":
+        log_entry: dict[str, Any] = {
+            "severity": "WARNING",
+            "message": "Expense rejected: decision not recognized",
+            "decision": status,
+            "raw_decision": str(node_input)[:_MAX_RAW_DECISION_CHARS],
+        }
+    else:
+        log_entry = {
+            "severity": "INFO" if approved else "WARNING",
+            "message": f"Expense {status} by manager",
+            "decision": status,
+        }
     print(json.dumps(log_entry), flush=True)
 
     submitter = expense.get("submitter", "unknown")
@@ -243,6 +276,11 @@ def process_decision(node_input, ctx: Context) -> Event:  # type: ignore[no-unty
     if approved:
         parts.append(
             "The expense has been logged and will be processed for reimbursement."
+        )
+    elif decision == "unknown":
+        parts.append(
+            "The decision was not recognized (reply exactly 'approve' or "
+            "'reject'); the expense has not been approved."
         )
     else:
         parts.append(
