@@ -116,9 +116,21 @@ PROFILES: dict[str, GateConfig] = {
 }
 
 
+def required_env(name: str) -> str:
+    """Reads a setting declared in .env.example, failing clearly if unset.
+
+    Defaults live in .env.example (the Dockerfile copies it to .env), not
+    in code; a deployment overrides them through its environment.
+    """
+    value = (os.getenv(name) or "").strip()
+    if not value:
+        raise RuntimeError(f"{name} is not set; copy .env.example to .env.")
+    return value
+
+
 def gate_config(profile: str | None = None) -> GateConfig:
-    """Returns the gate profile named by GATE_PROFILE (default: balanced)."""
-    name = (profile or os.getenv("GATE_PROFILE") or "balanced").strip().lower()
+    """Returns the named gate profile, or the one GATE_PROFILE selects."""
+    name = (profile or required_env("GATE_PROFILE")).strip().lower()
     if name not in PROFILES:
         raise ValueError(
             f"Unknown GATE_PROFILE {name!r}; choose one of {sorted(PROFILES)}."

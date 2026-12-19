@@ -53,6 +53,24 @@ def test_gate_profile_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert config.gate_config().name == "strict"
 
 
+@pytest.mark.parametrize("name", ["GATE_PROFILE", "DECISION_MODEL"])
+def test_settings_have_no_code_defaults(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(name, raising=False)
+    with pytest.raises(RuntimeError, match=f"{name} is not set"):
+        config.gate_config() if name == "GATE_PROFILE" else (
+            decisions.decision_model()
+        )
+
+
+def test_env_example_declares_the_defaults() -> None:
+    # Loaded by tests/conftest.py from .env.example, as the Dockerfile does.
+    assert config.required_env("MODEL_NAME") == "gemini-3.8-flash"
+    assert decisions.decision_model() == "gemini-decision-2"
+    assert config.gate_config().name == "balanced"
+
+
 def test_recorded_answers_have_every_question(recorded_answers) -> None:
     for claim_id in ALL_IDS:
         answers = recorded_answers(claim_id)

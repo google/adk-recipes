@@ -38,8 +38,8 @@ import sys
 import time
 from pathlib import Path
 
-DATA_DIR = Path(__file__).resolve().parents[1] / "app" / "data"
-IMAGE_MODEL = os.getenv("IMAGE_MODEL", "gemini-3.1-flash-image")
+RECIPE_DIR = Path(__file__).resolve().parents[1]
+DATA_DIR = RECIPE_DIR / "app" / "data"
 PHOTO_SIZE = (640, 480)
 JPEG_QUALITY = 78
 
@@ -669,12 +669,26 @@ def write_policy_pdfs(out_dir: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def generate_photo(session, project: str, prompt: str) -> tuple[bytes, dict]:
+def _required_env(name: str) -> str:
+    """Reads a setting from the environment, .env or .env.example."""
+    from dotenv import load_dotenv
+
+    load_dotenv(RECIPE_DIR / ".env")
+    load_dotenv(RECIPE_DIR / ".env.example")
+    value = (os.getenv(name) or "").strip()
+    if not value:
+        sys.exit(f"{name} is not set; copy .env.example to .env.")
+    return value
+
+
+def generate_photo(
+    session, project: str, model: str, prompt: str
+) -> tuple[bytes, dict]:
     """Calls Gemini image generation on Vertex AI and returns PNG bytes."""
     url = (
         "https://aiplatform.googleapis.com/v1/projects/"
         f"{project}/locations/global/publishers/google/models/"
-        f"{IMAGE_MODEL}:generateContent"
+        f"{model}:generateContent"
     )
     body = {
         "contents": [
@@ -713,9 +727,8 @@ def write_photos(only: set[str], force: bool) -> list[dict]:
     import google.auth
     from google.auth.transport.requests import AuthorizedSession
 
-    project = os.getenv("GOOGLE_CLOUD_PROJECT")
-    if not project:
-        sys.exit("GOOGLE_CLOUD_PROJECT is not set.")
+    project = _required_env("GOOGLE_CLOUD_PROJECT")
+    model = _required_env("IMAGE_MODEL")
     credentials, _ = google.auth.default(
         scopes=["https://www.googleapis.com/auth/cloud-platform"]
     )
@@ -728,7 +741,9 @@ def write_photos(only: set[str], force: bool) -> list[dict]:
         if path.exists() and not force:
             continue
         path.parent.mkdir(parents=True, exist_ok=True)
-        raw, meta = generate_photo(session, project, claim["photo_prompt"])
+        raw, meta = generate_photo(
+            session, project, model, claim["photo_prompt"]
+        )
         path.write_bytes(to_jpeg(raw))
         usage.append({"claim_id": claim["claim_id"], **meta})
         print(f"wrote {path} ({path.stat().st_size} bytes) usage={meta}")

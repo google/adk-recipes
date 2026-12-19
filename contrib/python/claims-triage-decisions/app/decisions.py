@@ -161,7 +161,7 @@ class DecisionsError(RuntimeError):
 
 
 def decision_model() -> str:
-    return os.getenv("DECISION_MODEL") or "gemini-decision-2"
+    return config.required_env("DECISION_MODEL")
 
 
 def endpoint(project: str) -> str:
@@ -280,7 +280,7 @@ def normalize_answers(response: dict[str, Any]) -> dict[str, dict[str, Any]]:
             labels = list(question["criteria"])
             probs = _as_probabilities(raw.get("probabilities"), labels)
             top = raw.get("choice") or (
-                max(probs, key=probs.get) if probs else None
+                max(probs, key=lambda option: probs[option]) if probs else None
             )
             record.update(value=top, probabilities=probs)
         else:

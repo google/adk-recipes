@@ -52,7 +52,6 @@ import asyncio
 import datetime
 import json
 import logging
-import os
 from typing import Any, Literal
 
 from google.adk import Agent, Context, Event, Workflow
@@ -86,8 +85,6 @@ _DECISION_KEY = "triage_decision"
 _GATE_KEY = "triage_gate"
 _BRIEF_KEY = "triage_brief"
 _AUDIT_KEY = "triage_audit_log"
-
-DEFAULT_MODEL = "gemini-3.8-flash"
 
 _OUTCOMES = {
     "approve": "approved",
@@ -501,7 +498,7 @@ was unavailable and work from the evidence alone.
 
 def _model() -> Gemini:
     return Gemini(
-        model=os.getenv("MODEL_NAME") or DEFAULT_MODEL,
+        model=config.required_env("MODEL_NAME"),
         retry_options=types.HttpRetryOptions(attempts=3),
     )
 

@@ -53,7 +53,11 @@ SWEEP = (0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.99)
 
 def record_live() -> dict:
     """Calls the Decisions API once per bundled claim and saves the answers."""
-    recorded = {"model": decisions.decision_model(), "claims": {}}
+    claims_out: dict[str, dict] = {}
+    recorded: dict[str, object] = {
+        "model": decisions.decision_model(),
+        "claims": claims_out,
+    }
     for claim in claims.labelled_claims():
         claim_id = claim["claim_id"]
         body = decisions.build_request(
@@ -62,7 +66,7 @@ def record_live() -> dict:
         started = time.monotonic()
         response = decisions.call_decisions(body)
         elapsed = time.monotonic() - started
-        recorded["claims"][claim_id] = {
+        claims_out[claim_id] = {
             "latency_s": round(elapsed, 2),
             "response": response,
         }
