@@ -75,7 +75,7 @@ REPO = os.environ.get("GITHUB_REPOSITORY", "google/adk-recipes")
 # The day-to-day maintainer. Assigned to every canary issue alongside the
 # recipe's owner, notified when a recipe has no usable owner, and tagged for
 # a decision once the owner has not responded.
-MAINTAINER = "tommywagz"
+MAINTAINER = "rohityan"
 
 TITLE_PREFIX = "Recipe canary:"
 
