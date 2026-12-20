@@ -13,8 +13,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { Pencil, Trash2 } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import {
@@ -28,10 +33,8 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
-import {
-  deleteLhaSession,
-  renameLhaSession,
-} from "@/lib/horizon-sessions";
+import { deleteLhaSession, renameLhaSession } from "@/lib/horizon-sessions";
+import { isImeComposing } from "@/lib/ime";
 import { cn } from "@/lib/utils";
 
 interface UseChatTitleControlsArgs {
@@ -167,6 +170,7 @@ export function ChatTitleInput({ controls, className }: ChatTitleInputProps) {
       onChange={(e) => controls.setDraft(e.target.value)}
       onBlur={() => void controls.commit()}
       onKeyDown={(e) => {
+        if (isImeComposing(e)) return;
         if (e.key === "Enter") {
           e.preventDefault();
           void controls.commit();
@@ -209,7 +213,10 @@ export function ChatActionButtons({
       >
         <Pencil className="h-3.5 w-3.5" />
       </button>
-      <AlertDialog open={controls.deleteOpen} onOpenChange={controls.setDeleteOpen}>
+      <AlertDialog
+        open={controls.deleteOpen}
+        onOpenChange={controls.setDeleteOpen}
+      >
         <AlertDialogTrigger asChild>
           <button
             type="button"
@@ -224,7 +231,9 @@ export function ChatActionButtons({
           </button>
         </AlertDialogTrigger>
         {controls.deleteOpen && (
-          <AlertDialogContent onClick={stopPropagation ? (e) => e.stopPropagation() : undefined}>
+          <AlertDialogContent
+            onClick={stopPropagation ? (e) => e.stopPropagation() : undefined}
+          >
             <AlertDialogHeader>
               <AlertDialogTitle>Delete chat?</AlertDialogTitle>
               <AlertDialogDescription>
@@ -233,7 +242,9 @@ export function ChatActionButtons({
             </AlertDialogHeader>
             {dialogContent}
             <AlertDialogFooter>
-              <AlertDialogCancel disabled={controls.deleting}>Cancel</AlertDialogCancel>
+              <AlertDialogCancel disabled={controls.deleting}>
+                Cancel
+              </AlertDialogCancel>
               <AlertDialogAction
                 disabled={controls.deleting}
                 onClick={(e) => {

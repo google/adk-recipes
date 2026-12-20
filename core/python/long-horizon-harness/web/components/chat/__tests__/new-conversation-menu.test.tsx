@@ -53,4 +53,16 @@ describe("NewConversationMenu", () => {
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => expect(onCreateProject).toHaveBeenCalledWith("projX"));
   });
+
+  it("ignores Enter and Escape while an IME is composing the name", () => {
+    const { onCreateProject } = setup();
+    fireEvent.click(screen.getByRole("button", { name: /new project/i }));
+    const input = screen.getByLabelText("Project name");
+    fireEvent.change(input, { target: { value: "프로젝" } });
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    fireEvent.keyDown(input, { key: "Escape", isComposing: true });
+    expect(onCreateProject).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Project name")).toHaveValue("프로젝");
+  });
 });

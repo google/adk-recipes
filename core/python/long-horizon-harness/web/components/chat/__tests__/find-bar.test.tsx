@@ -13,13 +13,18 @@
 // limitations under the License.
 
 import { describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { FindBar } from "@/components/chat/find-bar";
 import type { ChatMessage } from "@/components/chat/chat-shell";
 
 function m(id: string, text: string): ChatMessage {
-  return { id, role: "assistant", segments: [{ kind: "text", text }], createdAt: 0 };
+  return {
+    id,
+    role: "assistant",
+    segments: [{ kind: "text", text }],
+    createdAt: 0,
+  };
 }
 
 const MSGS = [m("a", "the fox"), m("b", "another fox"), m("c", "dog")];
@@ -51,7 +56,9 @@ describe("FindBar", () => {
     await userEvent.click(screen.getByRole("button", { name: /next match/i }));
     expect(screen.getByText("2/2")).toBeInTheDocument();
     expect(onActiveMatchChange).toHaveBeenLastCalledWith("b");
-    await userEvent.click(screen.getByRole("button", { name: /previous match/i }));
+    await userEvent.click(
+      screen.getByRole("button", { name: /previous match/i }),
+    );
     expect(screen.getByText("1/2")).toBeInTheDocument();
     expect(onActiveMatchChange).toHaveBeenLastCalledWith("a");
   });
@@ -65,7 +72,23 @@ describe("FindBar", () => {
 
   it("closes on Escape", async () => {
     const { onClose } = setup();
-    await userEvent.type(screen.getByRole("textbox", { name: /find/i }), "{Escape}");
+    await userEvent.type(
+      screen.getByRole("textbox", { name: /find/i }),
+      "{Escape}",
+    );
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it("ignores Enter and Escape while an IME is composing", async () => {
+    const { onClose, onActiveMatchChange } = setup();
+    const input = screen.getByRole("textbox", { name: /find/i });
+    await userEvent.type(input, "fox");
+    onActiveMatchChange.mockClear();
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    fireEvent.keyDown(input, { key: "Escape", isComposing: true });
+    expect(screen.getByText("1/2")).toBeInTheDocument();
+    expect(onActiveMatchChange).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
   });
 });

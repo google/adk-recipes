@@ -13,11 +13,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { findMatches } from "@/lib/find-in-conversation";
+import { isImeComposing } from "@/lib/ime";
 import type { ChatMessage } from "./chat-shell";
 
 export function FindBar({
@@ -42,11 +42,16 @@ export function FindBar({
     inputRef.current?.select();
   }, [focusSignal]);
 
-  const matches = useMemo(() => findMatches(messages, query), [messages, query]);
+  const matches = useMemo(
+    () => findMatches(messages, query),
+    [messages, query],
+  );
 
   // Clamp the cursor whenever the match set changes (new query, edited convo).
   useEffect(() => {
-    setIndex((i) => (matches.length === 0 ? 0 : Math.min(i, matches.length - 1)));
+    setIndex((i) =>
+      matches.length === 0 ? 0 : Math.min(i, matches.length - 1),
+    );
   }, [matches]);
 
   // Report the active match (or null) so the parent can scroll/highlight it.
@@ -60,6 +65,7 @@ export function FindBar({
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
+    if (isImeComposing(e)) return;
     if (e.key === "Escape") {
       e.preventDefault();
       onClose();
@@ -92,7 +98,9 @@ export function FindBar({
         <span
           className={cn(
             "shrink-0 font-mono text-[11px] tabular-nums",
-            matches.length === 0 && query.trim() ? "text-destructive" : "text-muted-foreground",
+            matches.length === 0 && query.trim()
+              ? "text-destructive"
+              : "text-muted-foreground",
           )}
         >
           {count}
