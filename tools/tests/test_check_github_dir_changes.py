@@ -98,6 +98,8 @@ def test_find_github_files(changed, expected):
                 "pyproject.toml",
                 "uv.lock",
                 "biome.json",
+                ".golangci.yml",
+                "AGENTS.md",
             ],
             [
                 ".github/policy.yml",
@@ -106,14 +108,17 @@ def test_find_github_files(changed, expected):
                 "pyproject.toml",
                 "uv.lock",
                 "biome.json",
+                ".golangci.yml",
+                "AGENTS.md",
             ],
         ),
-        # Recipe-level pyproject.toml, uv.lock, biome.json, and nested tools/
-        # directories must remain editable by recipe contributors.
+        # Recipe-level pyproject.toml, uv.lock, biome.json, AGENTS.md, and
+        # nested tools/ directories must remain editable by recipe contributors.
         (
             [
                 "core/python/rag-agent-search/pyproject.toml",
                 "core/python/rag-agent-search/uv.lock",
+                "core/python/rag-agent-search/AGENTS.md",
                 "core/python/rag-agent-search/tools/helper.py",
                 "contrib/typescript/financial-advisor/biome.json",
                 "plugins/retail/skills/search/SKILL.md",
@@ -467,6 +472,8 @@ def test_main_fails_with_multiple_github_files(monkeypatch, capsys):
         "pyproject.toml",
         "uv.lock",
         "biome.json",
+        ".golangci.yml",
+        "AGENTS.md",
     ],
 )
 def test_main_fails_when_non_admin_modifies_other_protected_paths(
@@ -498,6 +505,7 @@ def test_main_passes_when_non_admin_modifies_recipe_pyproject_and_tools(
         io.StringIO(
             "contrib/python/my-agent/pyproject.toml\n"
             "contrib/python/my-agent/uv.lock\n"
+            "core/python/my-agent/AGENTS.md\n"
             "contrib/python/my-agent/tools/search.py\n"
         ),
     )

@@ -16,10 +16,11 @@
 Verify that changes to admin-only repo infrastructure paths are made only by
 repository administrators.
 
-Files under `.github/`, `tools/`, `.agents/`, and repo-root CI/tooling configs
-(`pyproject.toml`, `uv.lock`, `biome.json`) control repository-wide CI,
-validation, and governance. Non-admin pull requests that touch any of these
-paths are rejected with actionable diagnostic messages.
+Files under `.github/`, `tools/`, `.agents/`, and repo-root CI/tooling/governance
+configs (`pyproject.toml`, `uv.lock`, `biome.json`, `.golangci.yml`,
+`AGENTS.md`) control repository-wide CI, validation, and governance. Non-admin
+pull requests that touch any of these paths are rejected with actionable
+diagnostic messages.
 
 Reads changed file paths from stdin (one per line) or from --changed-files,
 and inspects the PR author's repository permission level.
@@ -107,7 +108,9 @@ _DEPENDABOT_ALLOWED_PREFIX = ".github/workflows/"
 # Top-level directories and repo-root files that control CI, validation, and
 # governance. Only repository administrators may modify them.
 ADMIN_ONLY_DIRS = frozenset({".github", "tools", ".agents"})
-ADMIN_ONLY_ROOT_FILES = frozenset({"pyproject.toml", "uv.lock", "biome.json"})
+ADMIN_ONLY_ROOT_FILES = frozenset(
+    {"pyproject.toml", "uv.lock", "biome.json", ".golangci.yml", "AGENTS.md"}
+)
 
 
 def _unquote_git_path(path: str) -> str:
@@ -176,8 +179,10 @@ def find_protected_files(changed_files: list[str]) -> list[str]:
 
     Matches:
       - any file under `.github/`, `tools/`, or `.agents/`
-      - repo-root CI/tooling configs (`pyproject.toml`, `uv.lock`, `biome.json`)
-        without matching recipe-level files like `core/python/foo/pyproject.toml`.
+      - repo-root CI/tooling/governance configs (`pyproject.toml`, `uv.lock`,
+        `biome.json`, `.golangci.yml`, `AGENTS.md`) without matching
+        recipe-level files like `core/python/foo/pyproject.toml` or
+        `core/python/foo/AGENTS.md`.
     """
     protected: list[str] = []
     seen: set[str] = set()
@@ -430,8 +435,9 @@ def main(argv: list[str] | None = None) -> int:
             why=(
                 "Only repository administrators are permitted to create, "
                 "modify, or delete files under `.github/`, `tools/`, "
-                "`.agents/`, or repo-root tooling configs (`pyproject.toml`, "
-                "`uv.lock`, `biome.json`). "
+                "`.agents/`, or repo-root tooling/governance configs "
+                "(`pyproject.toml`, `uv.lock`, `biome.json`, `.golangci.yml`, "
+                "`AGENTS.md`). "
                 f"PR author '{author_desc}' does not have administrator "
                 f"permissions on {repo_desc}."
             ),
@@ -458,8 +464,8 @@ def main(argv: list[str] | None = None) -> int:
         passed_message="No unauthorized changes to admin-only paths.",
         next_step=(
             "Revert changes to protected paths (`.github/`, `tools/`, "
-            "`.agents/`, root `pyproject.toml`, `uv.lock`, `biome.json`) in "
-            "your branch, then push again.\n"
+            "`.agents/`, root `pyproject.toml`, `uv.lock`, `biome.json`, "
+            "`.golangci.yml`, `AGENTS.md`) in your branch, then push again.\n"
             "Only repository administrators are permitted to modify them."
         ),
     )

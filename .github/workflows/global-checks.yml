@@ -3,7 +3,7 @@ name: Global Checks
 # Generic and global pull request checks.
 # Enforces admin-only modification rules for repo-wide infrastructure paths
 # (`.github/`, `tools/`, `.agents/`, and root `pyproject.toml`, `uv.lock`,
-# `biome.json`).
+# `biome.json`, `.golangci.yml`, `AGENTS.md`).
 #
 # SECURITY
 # --------
