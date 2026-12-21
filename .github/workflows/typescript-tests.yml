@@ -194,35 +194,19 @@ jobs:
           echo "Running script '${TEST_SCRIPT}' in ${RECIPE}"
 
           if [ -f "package-lock.json" ]; then
+            PM=npm
             npm ci
-            if [ "$TEST_SCRIPT" = "test" ]; then
-              npm test
-            else
-              npm run "$TEST_SCRIPT"
-            fi
           elif [ -f "pnpm-lock.yaml" ]; then
+            PM=pnpm
             corepack enable
             pnpm install --frozen-lockfile
-            if [ "$TEST_SCRIPT" = "test" ]; then
-              pnpm test
-            else
-              pnpm run "$TEST_SCRIPT"
-            fi
           elif [ -f "yarn.lock" ]; then
+            PM=yarn
             yarn install --frozen-lockfile
-            if [ "$TEST_SCRIPT" = "test" ]; then
-              yarn test
-            else
-              yarn run "$TEST_SCRIPT"
-            fi
           elif [ -f "bun.lockb" ] || [ -f "bun.lock" ]; then
             if command -v bun >/dev/null 2>&1; then
+              PM=bun
               bun install --frozen-lockfile
-              if [ "$TEST_SCRIPT" = "test" ]; then
-                bun test
-              else
-                bun run "$TEST_SCRIPT"
-              fi
             else
               echo "::error file=${RECIPE}::bun is required for ${RECIPE} (found bun.lock/bun.lockb) but bun is not available on this runner."
               exit 1
@@ -233,6 +217,12 @@ jobs:
           else
             echo "::error file=${RECIPE}::No package.json found in ${RECIPE}."
             exit 1
+          fi
+
+          if [ "$TEST_SCRIPT" = "test" ]; then
+            "$PM" test
+          else
+            "$PM" run "$TEST_SCRIPT"
           fi
 
   type-check:
