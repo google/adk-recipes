@@ -17,6 +17,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { FindBar } from "@/components/chat/find-bar";
 import type { ChatMessage } from "@/components/chat/chat-shell";
+import { IME_COMPOSING_KEY_CODE } from "@/lib/ime";
 
 function m(id: string, text: string): ChatMessage {
   return {
@@ -85,7 +86,7 @@ describe("FindBar", () => {
     await userEvent.type(input, "fox");
     onActiveMatchChange.mockClear();
     fireEvent.keyDown(input, { key: "Enter", isComposing: true });
-    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: IME_COMPOSING_KEY_CODE });
     fireEvent.keyDown(input, { key: "Escape", isComposing: true });
     expect(screen.getByText("1/2")).toBeInTheDocument();
     expect(onActiveMatchChange).not.toHaveBeenCalled();

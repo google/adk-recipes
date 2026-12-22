@@ -19,6 +19,7 @@ import {
   ChatTitleInput,
   type ChatTitleControls,
 } from "@/components/chat/chat-title-controls";
+import { IME_COMPOSING_KEY_CODE } from "@/lib/ime";
 
 function setup() {
   const controls: ChatTitleControls = {
@@ -44,7 +45,7 @@ describe("ChatTitleInput", () => {
   it("ignores Enter and Escape while an IME is composing", () => {
     const { controls, input } = setup();
     fireEvent.keyDown(input, { key: "Enter", isComposing: true });
-    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: IME_COMPOSING_KEY_CODE });
     fireEvent.keyDown(input, { key: "Escape", isComposing: true });
     expect(controls.commit).not.toHaveBeenCalled();
     expect(controls.cancel).not.toHaveBeenCalled();

@@ -14,12 +14,14 @@
 
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 
+export const IME_COMPOSING_KEY_CODE = 229;
+
 // True while an IME (Korean, Japanese, Chinese input) is composing text.
 // Enter and Escape pressed then belong to the IME: they commit or cancel the
 // text being composed, so a keydown handler must not also act on them.
-// keyCode 229 catches browsers (Safari) that send the keydown for the key
-// that ends the composition after compositionend, with isComposing=false.
+// IME_COMPOSING_KEY_CODE catches browsers (Safari) that send the keydown for
+// the key that ends the composition after compositionend, with isComposing=false.
 export function isImeComposing(e: KeyboardEvent | ReactKeyboardEvent): boolean {
   const native = "nativeEvent" in e ? e.nativeEvent : e;
-  return native.isComposing || native.keyCode === 229;
+  return native.isComposing || native.keyCode === IME_COMPOSING_KEY_CODE;
 }

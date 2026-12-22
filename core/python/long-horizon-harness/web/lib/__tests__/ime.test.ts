@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import { describe, expect, it } from "vitest";
-import { isImeComposing } from "@/lib/ime";
+import { IME_COMPOSING_KEY_CODE, isImeComposing } from "@/lib/ime";
 
 describe("isImeComposing", () => {
   it("is true while composing or for keyCode 229", () => {
@@ -24,7 +24,10 @@ describe("isImeComposing", () => {
     ).toBe(true);
     expect(
       isImeComposing(
-        new KeyboardEvent("keydown", { key: "Enter", keyCode: 229 }),
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          keyCode: IME_COMPOSING_KEY_CODE,
+        }),
       ),
     ).toBe(true);
   });

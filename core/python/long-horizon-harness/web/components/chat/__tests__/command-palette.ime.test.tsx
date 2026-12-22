@@ -20,6 +20,7 @@ vi.mock("@tanstack/react-router", () => ({
 }));
 
 import { CommandPalette } from "@/components/chat/command-palette";
+import { IME_COMPOSING_KEY_CODE } from "@/lib/ime";
 
 function setup() {
   const onOpenChange = vi.fn();
@@ -43,7 +44,7 @@ describe("CommandPalette — IME composition", () => {
   it("does not select an item on Enter while composing", () => {
     const { onNewChat, input } = setup();
     fireEvent.keyDown(input, { key: "Enter", isComposing: true });
-    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: IME_COMPOSING_KEY_CODE });
     expect(onNewChat).not.toHaveBeenCalled();
     fireEvent.keyDown(input, { key: "Enter" });
     expect(onNewChat).toHaveBeenCalledOnce();
