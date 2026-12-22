@@ -23,6 +23,7 @@ import {
 import { MatButtonModule } from "@angular/material/button";
 import { MatIconModule } from "@angular/material/icon";
 import { MatTooltipModule } from "@angular/material/tooltip";
+import { isImeComposing } from "../lib/ime";
 
 /**
  * The search field of a toolbar: a single-line pill, 36px high with a
@@ -50,7 +51,7 @@ import { MatTooltipModule } from "@angular/material/tooltip";
         [attr.aria-label]="label()"
         [value]="value()"
         (input)="value.set(field.value)"
-        (keydown.escape)="clearValue()"
+        (keydown.escape)="onEscape($event)"
       />
       @if (value()) {
         <button
@@ -186,6 +187,10 @@ export class SearchFieldComponent {
   /** Moves the keyboard focus into the field. */
   focus(): void {
     this.field().nativeElement.focus();
+  }
+
+  onEscape(event: Event): void {
+    if (!isImeComposing(event)) this.clearValue();
   }
 
   /** Empties the field. The clear button leaves the page with the text, so

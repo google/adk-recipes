@@ -85,6 +85,7 @@ import {
   isTerminalTaskStatus,
   listRecordedTasks,
 } from "../../lib/horizon-tasks";
+import { isImeComposing } from "../../lib/ime";
 import { isResubscribeInactiveError } from "../../lib/is-resubscribe-inactive-error";
 import { isTransportError } from "../../lib/is-transport-error";
 import {
@@ -208,7 +209,7 @@ function isMissingContextStoreError(err: unknown): boolean {
                     maxlength="80"
                     [value]="renameDraft()"
                     (input)="onRenameInput($event)"
-                    (keydown.escape)="cancelRename()"
+                    (keydown.escape)="onRenameEscape($event)"
                   />
                   <button
                     type="submit"
@@ -1364,7 +1365,12 @@ export class ChatPageComponent {
       this.openFind();
       return;
     }
-    if (key === "Escape" && this.findOpen() && !hasOverlay) {
+    if (
+      key === "Escape" &&
+      this.findOpen() &&
+      !hasOverlay &&
+      !isImeComposing(event)
+    ) {
       event.preventDefault();
       this.closeFind(true);
       return;
@@ -1570,6 +1576,10 @@ export class ChatPageComponent {
     this.renameDraft.set(
       (event.target as HTMLInputElement | null)?.value ?? "",
     );
+  }
+
+  onRenameEscape(event: Event): void {
+    if (!isImeComposing(event)) this.cancelRename();
   }
 
   cancelRename(): void {
