@@ -148,6 +148,7 @@ export function NewConversationMenu({
           <div className="flex flex-col gap-1 p-1">
             {/* eslint-disable-next-line jsx-a11y/no-autofocus */}
             <input
+              // biome-ignore lint/a11y/noAutofocus: the user chose to name a new project.
               autoFocus
               value={name}
               onChange={(e) => setName(e.target.value)}

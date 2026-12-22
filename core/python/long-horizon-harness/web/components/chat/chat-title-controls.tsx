@@ -75,6 +75,7 @@ export function useChatTitleControls({
   const inputRef = useRef<HTMLInputElement>(null);
 
   // Reset on session switch only — a refetch of the same session must not clobber an in-progress edit.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: sessionId is the reset trigger; adding title would drop an in-progress edit.
   useEffect(() => {
     setEditing(false);
     setDraft(title);

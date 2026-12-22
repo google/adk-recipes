@@ -37,6 +37,7 @@ export function FindBar({
   const [index, setIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: focusSignal is the trigger that refocuses an open find bar.
   useEffect(() => {
     inputRef.current?.focus();
     inputRef.current?.select();
@@ -83,6 +84,7 @@ export function FindBar({
         <Search className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
         <input
           ref={inputRef}
+          // biome-ignore lint/a11y/noAutofocus: the user opened the find bar to type in it.
           autoFocus
           type="text"
           aria-label="Find in conversation"

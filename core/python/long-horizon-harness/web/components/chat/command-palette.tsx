@@ -13,7 +13,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { useNavigate } from "@tanstack/react-router";
 import {
@@ -67,7 +67,7 @@ export function CommandPalette({
     }
   }, [open]);
 
-  const close = () => onOpenChange(false);
+  const close = useCallback(() => onOpenChange(false), [onOpenChange]);
 
   const items = useMemo<Item[]>(() => {
     const q = query.trim().toLowerCase();
@@ -137,6 +137,7 @@ export function CommandPalette({
     navigate,
     canExport,
     onExport,
+    close,
   ]);
 
   useEffect(() => {
@@ -186,6 +187,7 @@ export function CommandPalette({
           <div className="flex items-center gap-2 border-b px-3">
             <Search className="h-4 w-4 shrink-0 text-muted-foreground" />
             <input
+              // biome-ignore lint/a11y/noAutofocus: the user opened the palette to type in it.
               autoFocus
               type="text"
               value={query}

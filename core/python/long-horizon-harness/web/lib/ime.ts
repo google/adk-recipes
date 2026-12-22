@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 
 // True while an IME (Korean, Japanese, Chinese input) is composing text.

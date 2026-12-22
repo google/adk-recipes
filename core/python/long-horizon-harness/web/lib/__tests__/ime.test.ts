@@ -12,18 +12,31 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-
 import { describe, expect, it } from "vitest";
 import { isImeComposing } from "@/lib/ime";
 
 describe("isImeComposing", () => {
   it("is true while composing or for keyCode 229", () => {
-    expect(isImeComposing(new KeyboardEvent("keydown", { key: "Enter", isComposing: true }))).toBe(true);
-    expect(isImeComposing(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229 }))).toBe(true);
+    expect(
+      isImeComposing(
+        new KeyboardEvent("keydown", { key: "Enter", isComposing: true }),
+      ),
+    ).toBe(true);
+    expect(
+      isImeComposing(
+        new KeyboardEvent("keydown", { key: "Enter", keyCode: 229 }),
+      ),
+    ).toBe(true);
   });
 
   it("is false for a plain key press", () => {
-    expect(isImeComposing(new KeyboardEvent("keydown", { key: "Enter" }))).toBe(false);
-    expect(isImeComposing(new KeyboardEvent("keydown", { key: "Escape", keyCode: 27 }))).toBe(false);
+    expect(isImeComposing(new KeyboardEvent("keydown", { key: "Enter" }))).toBe(
+      false,
+    );
+    expect(
+      isImeComposing(
+        new KeyboardEvent("keydown", { key: "Escape", keyCode: 27 }),
+      ),
+    ).toBe(false);
   });
 });
