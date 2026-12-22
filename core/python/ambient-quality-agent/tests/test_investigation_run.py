@@ -36,6 +36,8 @@ from ambient_quality_agent.tools.investigations.models import (
     field_to_column,
     list_snapshot_columns,
 )
+from ambient_quality_agent.tools.orchestrator import paging
+from google.cloud import bigquery
 from pydantic import ValidationError
 
 _STATE: dict = {}
@@ -563,6 +565,321 @@ def test_list_investigations_reports_a_failure_instead_of_raising(
     result = _run(runs.list_investigations(_ctx()))
     assert result["investigations"] == []
     assert "table missing" in result["error"]
+
+
+def _create_numbered(count: int) -> list[str]:
+    """Creates investigations a day apart, oldest first.
+
+    Args:
+        count: How many to create.
+
+    Returns:
+        Their ids, oldest first.
+    """
+    return [
+        _run(
+            runs.create_investigation(
+                _STATE,
+                Investigation(
+                    investigation_id=f"r{n:02d}",
+                    created_at=(
+                        dt.datetime(2026, 1, 1, tzinfo=dt.UTC)
+                        + dt.timedelta(days=n)
+                    ).isoformat(),
+                ),
+            )
+        ).investigation_id
+        for n in range(count)
+    ]
+
+
+def _list_ids(result: dict) -> list[str]:
+    return [r["investigation_id"] for r in result["investigations"]]
+
+
+def test_the_first_page_without_arguments_is_the_list_of_before() -> None:
+    """The newest fifty, oldest first: what a caller that never pages read
+    before the list had pages, and what the chat and the health check read."""
+    created = _create_numbered(60)
+
+    result = _run(runs.list_investigations(_ctx()))
+
+    assert _list_ids(result) == created[-50:]
+    assert _list_ids(result) == [
+        r.investigation_id
+        for r in _run(runs.list_stored_investigations(_STATE))
+    ]
+    assert result["total"] == 60
+    assert result["next_page_token"]
+
+
+def test_the_next_token_reads_the_older_page() -> None:
+    created = _create_numbered(7)
+
+    first = _run(runs.list_investigations(_ctx(), page_size=3))
+    second = _run(
+        runs.list_investigations(
+            _ctx(), page_size=3, page_token=first["next_page_token"]
+        )
+    )
+
+    assert _list_ids(first) == created[4:]
+    assert _list_ids(second) == created[1:4]
+    assert first["total"] == second["total"] == 7
+
+
+def test_the_last_page_has_no_next_token() -> None:
+    created = _create_numbered(7)
+
+    first = _run(runs.list_investigations(_ctx(), page_size=4))
+    last = _run(
+        runs.list_investigations(
+            _ctx(), page_size=4, page_token=first["next_page_token"]
+        )
+    )
+    whole = _run(runs.list_investigations(_ctx(), page_size=7))
+
+    assert _list_ids(last) == created[:3]
+    assert last["next_page_token"] is None
+    assert whole["next_page_token"] is None
+
+
+def test_a_page_size_above_the_cap_is_cut() -> None:
+    _create_numbered(runs.MAX_INVESTIGATIONS_PAGE_SIZE + 5)
+
+    result = _run(runs.list_investigations(_ctx(), page_size=5000))
+
+    assert len(result["investigations"]) == runs.MAX_INVESTIGATIONS_PAGE_SIZE
+    assert result["total"] == runs.MAX_INVESTIGATIONS_PAGE_SIZE + 5
+
+
+def test_an_unreadable_page_token_starts_at_the_first_page() -> None:
+    created = _create_numbered(3)
+
+    result = _run(runs.list_investigations(_ctx(), page_token="not a token"))
+
+    assert _list_ids(result) == created
+
+
+@pytest.mark.parametrize(
+    "past_the_end",
+    [
+        {"page": 10**20},
+        {"page": 2**63},
+        {"page_size": 100, "page": 2**62},
+        {"page_token": paging.encode_page_token(10**30)},
+    ],
+    ids=["huge page", "page at the limit", "product overflows", "forged token"],
+)
+def test_a_page_far_past_the_end_is_empty_with_the_true_total(
+    investigation_store, past_the_end: dict
+) -> None:
+    """An offset the database cannot hold would be its error, not an empty
+    page, so the offset is cut to what it holds before any store is asked."""
+    _create_numbered(3)
+    asked: list[int] = []
+    read = investigation_store.list_recent_page
+
+    def record_offset(**filters):
+        asked.append(filters["offset"])
+        return read(**filters)
+
+    investigation_store.list_recent_page = record_offset
+
+    result = _run(runs.list_investigations(_ctx(), **past_the_end))
+
+    assert result == {
+        "investigations": [],
+        "total": 3,
+        "next_page_token": None,
+    }
+    assert asked == [paging.MAX_PAGE_OFFSET]
+    assert paging.MAX_PAGE_OFFSET == 2**63 - 1
+
+
+def test_the_largest_offset_is_bound_as_an_int64() -> None:
+    """The largest offset the list asks for is one the query can bind."""
+    bound = bigquery.ScalarQueryParameter(
+        "offset", "INT64", paging.MAX_PAGE_OFFSET
+    ).to_api_repr()
+
+    assert int(bound["parameterValue"]["value"]) == 2**63 - 1
+
+
+def test_the_list_filters_on_a_status_whatever_its_case() -> None:
+    created = _create_numbered(4)
+    _run(
+        runs.update_investigation(
+            _STATE, created[1], status=InvestigationStatus.FAILED
+        )
+    )
+
+    failed = _run(runs.list_investigations(_ctx(), status=" Failed"))
+    everything = _run(runs.list_investigations(_ctx(), status="ALL"))
+
+    assert _list_ids(failed) == [created[1]]
+    assert failed["total"] == 1
+    assert _list_ids(everything) == created
+
+
+def test_the_list_takes_several_statuses() -> None:
+    """Everything in flight, whatever its age, in one call."""
+    created = _create_numbered(5)
+    for investigation_id, status in zip(
+        created,
+        (
+            InvestigationStatus.SCHEDULED,
+            InvestigationStatus.DONE,
+            InvestigationStatus.RUNNING,
+            InvestigationStatus.FAILED,
+        ),
+        strict=False,
+    ):
+        _run(runs.update_investigation(_STATE, investigation_id, status=status))
+
+    in_flight = _run(
+        runs.list_investigations(_ctx(), status="pending, Running,scheduled,")
+    )
+
+    assert _list_ids(in_flight) == [created[0], created[2], created[4]]
+    assert in_flight["total"] == 3
+    refused = _run(runs.list_investigations(_ctx(), status="running,stalled"))
+    assert refused["investigations"] == []
+    assert refused["error"].startswith("invalid status 'running,stalled'")
+
+
+def test_a_page_number_opens_that_page_directly() -> None:
+    """A dashboard URL that names page 3 costs one read, not three."""
+    created = _create_numbered(7)
+
+    third = _run(runs.list_investigations(_ctx(), page_size=3, page=3))
+    second = _run(runs.list_investigations(_ctx(), page_size=3, page=2))
+    first = _run(runs.list_investigations(_ctx(), page_size=3, page=1))
+
+    assert _list_ids(third) == created[:1]
+    assert third["next_page_token"] is None
+    assert _list_ids(second) == created[1:4]
+    assert first == _run(runs.list_investigations(_ctx(), page_size=3))
+    # The token wins over the number, as on the insight list.
+    assert (
+        _run(
+            runs.list_investigations(
+                _ctx(),
+                page_size=3,
+                page=3,
+                page_token=first["next_page_token"],
+            )
+        )
+        == second
+    )
+    past = _run(runs.list_investigations(_ctx(), page_size=3, page=9))
+    assert past["investigations"] == []
+    assert past["total"] == 7
+
+
+def test_a_finished_row_carries_its_window_trigger_and_pass_counters() -> None:
+    """What a reader needs to state the pass rate of the newest finished
+    investigation and the window it covers."""
+    _run(
+        runs.create_investigation(
+            _STATE,
+            Investigation(
+                investigation_id="asked",
+                status=InvestigationStatus.DONE,
+                trigger_type="manual",
+                window_start="2026-11-28T00:00:00+00:00",
+                window_end="2026-12-05T00:00:00+00:00",
+                counters=InvestigationCounters(
+                    trajectories_eval_passed=7, trajectories_eval_failed=3
+                ),
+            ),
+        )
+    )
+    _run(runs.create_investigation(_STATE, Investigation()))
+
+    result = _run(runs.list_investigations(_ctx(), status="done", page_size=1))
+
+    (row,) = result["investigations"]
+    assert row["investigation_id"] == "asked"
+    assert row["trigger_type"] == "manual"
+    assert row["window_start"] == "2026-11-28T00:00:00+00:00"
+    assert row["window_end"] == "2026-12-05T00:00:00+00:00"
+    assert row["counters"]["trajectories_eval_passed"] == 7
+    assert row["counters"]["trajectories_eval_failed"] == 3
+
+
+def test_an_unknown_status_is_refused() -> None:
+    """Refused rather than ignored: the whole list, served for a filter that
+    was misspelled, would read as the filtered one."""
+    _create_numbered(2)
+
+    result = _run(runs.list_investigations(_ctx(), status="stalled"))
+
+    assert result["investigations"] == []
+    assert result["error"] == (
+        "invalid status 'stalled'; expected one of: scheduled, pending, "
+        "running, done, failed, skipped, cancelled."
+    )
+
+
+def test_the_totals_and_the_days_take_a_trigger_class() -> None:
+    for trigger_type in ("scheduled", "manual"):
+        _run(
+            runs.create_investigation(
+                _STATE,
+                Investigation(
+                    trigger_type=trigger_type,
+                    window_end="2026-04-02T06:00:00+00:00",
+                ),
+            )
+        )
+
+    for trigger, count in (("", 2), ("ambient", 1), ("Non_Ambient ", 1)):
+        stats = _run(runs.get_investigation_stats(_ctx(), trigger=trigger))
+        daily = _run(runs.get_daily_trends(_ctx(), trigger=trigger))
+        assert stats["stats"]["investigations"] == count, trigger
+        assert [d["investigations"] for d in daily["days"]] == [count], trigger
+
+
+def test_the_daily_trends_build_their_store_off_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A deployed factory loads the agent's configuration, a blocking read
+    that would stall every other request if it ran on the loop."""
+    build_store = runs.store_factory
+    built_on_loop: list[bool] = []
+
+    def _build_store(state):
+        try:
+            asyncio.get_running_loop()
+            built_on_loop.append(True)
+        except RuntimeError:
+            built_on_loop.append(False)
+        return build_store(state)
+
+    monkeypatch.setattr(runs, "store_factory", _build_store)
+
+    daily = _run(runs.get_daily_trends(_ctx()))
+
+    assert "error" not in daily
+    assert built_on_loop == [False]
+
+
+def test_an_unknown_trigger_is_refused() -> None:
+    """Refused rather than ignored: figures of every investigation, served
+    for a filter that was misspelled, would read as the filtered ones."""
+    _run(runs.create_investigation(_STATE, Investigation()))
+
+    stats = _run(runs.get_investigation_stats(_ctx(), trigger="scheduled"))
+    daily = _run(runs.get_daily_trends(_ctx(), trigger="scheduled"))
+
+    assert stats["stats"] == {}
+    assert daily["days"] == []
+    for result in (stats, daily):
+        assert result["error"] == (
+            "invalid trigger 'scheduled'; expected one of: ambient, "
+            "non_ambient."
+        )
 
 
 def test_the_list_says_how_far_each_running_investigation_got(

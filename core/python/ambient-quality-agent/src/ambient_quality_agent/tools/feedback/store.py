@@ -119,8 +119,8 @@ def compute_snapshot_rank(
     return (snapshot.created_at, snapshot.snapshot_at)
 
 
-class FeedbackSnapshotStore(Protocol):
-    """Archives and reads hydrated feedback snapshots in AQuA's internal store."""
+class FeedbackSnapshotWriter(Protocol):
+    """Archives feedback snapshots into AQuA's internal store."""
 
     def record_feedback_snapshots(
         self,
@@ -128,12 +128,16 @@ class FeedbackSnapshotStore(Protocol):
         *,
         snapshot_at: dt.datetime | None = None,
     ) -> None:
-        """Appends hydrated feedback snapshots for sampled trajectories.
+        """Appends feedback snapshots for sampled trajectories.
 
         Args:
-            snapshots: Hydrated feedback records to archive.
+            snapshots: Feedback records to archive.
             snapshot_at: Optional UTC snapshot timestamp; defaults to now.
         """
+
+
+class FeedbackSnapshotStore(FeedbackSnapshotWriter, Protocol):
+    """Archives and reads hydrated feedback snapshots in AQuA's internal store."""
 
     def list_feedback_snapshots(
         self, trajectory_ids: Sequence[str]

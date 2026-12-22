@@ -204,16 +204,17 @@ from ambient_quality_shared.protocol import (
     AgentSelector,
     AttachAgentArgs,
     CancelInvestigationArgs,
+    CounterArgs,
     DestroyMetricsArgs,
     GetInsightArgs,
     GetInvestigationArgs,
     GetSourceSnapshotArgs,
     GetTrajectoryBundleArgs,
     ListInsightsArgs,
+    ListInvestigationsArgs,
     PublishMetricsArgs,
     RecordAppliedArgs,
     Route,
-    WindowArgs,
 )
 from ambient_quality_shared.telemetry import TelemetrySource
 from ambient_quality_shared.terraform_state import STATE_DIR_NAME
@@ -695,7 +696,7 @@ def run_prompt_cmd(
 def list_investigations_cmd(*, url, resource, agent_key) -> None:
     """List the 50 most recent investigations as JSON (``{"investigations": [...]}``), newest last.
 
-    The ``events`` field in each entry is empty; see
+    The ``warnings`` (and ``events``) field in each entry is empty; see
     ``get-investigation --help`` for investigation record fields.
     """
     _emit_result(
@@ -704,7 +705,7 @@ def list_investigations_cmd(*, url, resource, agent_key) -> None:
             resource=resource,
             path=INVESTIGATIONS_LIST_ROUTE,
             payload=_build_agent_key_args(
-                WindowArgs,
+                ListInvestigationsArgs,
                 _resolve_agent_key(agent_key, url=url, resource=resource),
             ),
         )
@@ -726,7 +727,7 @@ def get_investigation_stats_cmd(*, url, resource, agent_key) -> None:
             resource=resource,
             path=INVESTIGATIONS_STATS_ROUTE,
             payload=_build_agent_key_args(
-                WindowArgs,
+                CounterArgs,
                 _resolve_agent_key(agent_key, url=url, resource=resource),
             ),
         )
@@ -751,7 +752,8 @@ def get_investigation_cmd(
       trigger_type  manual, custom (selected conversations), scheduled, or
                     task_fire (delayed run after an agent update)
       due_at        when a scheduled investigation's delayed trigger is due
-      events        progress log; empty in ``list-investigations``
+      warnings      warnings and cancellation notices; empty in ``list-investigations``
+      events        deprecated alias for ``warnings``
       progress      while pending or running, the stage it is in and its
                     counts so far, once it has reported one; else null
 
@@ -1684,6 +1686,22 @@ def _add_attach_options(func):
             help=(
                 "Bucket the agent uploads message content to, checked and "
                 "granted before the agent has telemetry rows."
+            ),
+        ),
+        click.option(
+            "--feedback-table",
+            default=None,
+            help=(
+                "Fully-qualified BigQuery table or view (project.dataset.table) "
+                "holding canonical trajectory_feedback rows; '' clears it."
+            ),
+        ),
+        click.option(
+            "--feedback-location",
+            default=None,
+            help=(
+                "BigQuery location of --feedback-table; defaults to AQuA's "
+                "dataset location."
             ),
         ),
         click.option(

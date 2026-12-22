@@ -40,7 +40,11 @@ import logging
 import re
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
+from ambient_quality_agent import providers
+
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from ambient_quality_agent.tools.objects.store import ObjectStore
 
 logger = logging.getLogger(__name__)
@@ -288,3 +292,9 @@ class ObjectMemoryStore:
 
     def delete_memory(self, memory_id: str) -> bool:
         return delete_memory(self._store, memory_id)
+
+
+memory_store_factory: Callable[[str], MemoryStore] = (
+    providers.build_unbound_provider("memory_store_factory")
+)
+"""Provider factory returning the active `MemoryStore` for an agent; bound by `backends`."""

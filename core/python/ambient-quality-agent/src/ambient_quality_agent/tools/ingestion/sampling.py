@@ -68,7 +68,9 @@ signal adds to it::
   returns normally, so it records no error.
 - ``has_tool_reported_error``: a tool returned a result that reports a
   failure: a non-empty ``error``, ``errors``, ``error_code`` or ``errorCode``
-  field, ``is_error`` or ``isError`` true, or ``success`` false. Such a call
+  field, ``is_error`` or ``isError`` true, or ``success`` false; the two
+  error flags also one level down, in the ``result`` of a result that a tool
+  framework wrapped. Such a call
   does not raise, so it records no error event; each fetcher says how its
   source shows one. Cloud Logging records no tool calls, so there it scores
   0.

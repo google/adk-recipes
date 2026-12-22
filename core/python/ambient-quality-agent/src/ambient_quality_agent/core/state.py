@@ -165,6 +165,13 @@ class WorkflowState(BaseModel):
     """Glob selecting root trajectory files under `atif_uri`; empty uses the
     default rule."""
 
+    feedback_table: str = ""
+    """Fully-qualified ``project.dataset.table`` BigQuery table or view holding
+    canonical `trajectory_feedback` rows; empty disables feedback ingestion."""
+
+    feedback_location: str = ""
+    """BigQuery location of `feedback_table`; empty means
+    `aqa_dataset_location`."""
     data_evaluation_cap: int = 1000
     """Maximum number of trajectories to sample in a single investigation."""
 
@@ -373,6 +380,8 @@ class WorkflowState(BaseModel):
             telemetry_location=cfg.telemetry_location,
             atif_uri=cfg.atif_uri,
             atif_glob=cfg.atif_glob,
+            feedback_table=cfg.feedback_table,
+            feedback_location=cfg.feedback_location,
             data_evaluation_cap=cfg.data_evaluation_cap,
             data_sampling=cfg.data_sampling,
             multi_turn_metrics=list(cfg.multi_turn_metrics),
@@ -412,22 +421,73 @@ class WorkflowState(BaseModel):
     def record_progress_event(
         state: State, text: str, source: str = ""
     ) -> Event:
-        """Records `text` in the investigation's progress log and returns it as an event.
+        """Records progress in the progress log, Cloud Logging, and chat stream.
 
-        Every emitted snippet is recorded three ways:
-        1. Appended to ``state[PROGRESS_LOG_KEY]`` for orchestrator and local runner display.
-        2. Written as an event row to BigQuery for real-time progress tracking.
-        3. Returned as a model-role `Event` so chat clients render it in the stream.
-
-        Persisting the event is best-effort: losing a progress row does not fail
-        the investigation. A cancel is the exception: the write finds the
-        investigation cancelled (`model.append_investigation_event`) and raises,
-        which stops it.
+        Narrative node summaries stay out of the investigation database (only
+        live stage progress via `record_stage_event` and warnings/cancellations
+        via `record_warning_event` are persisted to storage).
 
         Args:
             state: Live session-backed State object.
             text: Markdown progress or diagnostic snippet to emit.
-            source: Emitting node name stamped on the stored row.
+            source: Emitting node name stamped on the log line.
+
+        Returns:
+            Model-role Event containing the emitted text.
+        """
+        log = list(state.get(PROGRESS_LOG_KEY) or [])
+        log.append(text)
+        state[PROGRESS_LOG_KEY] = log
+        if investigation_id := state.get("investigation_id"):
+            logger.info(
+                "[investigation_id=%s] [%s] %s",
+                investigation_id,
+                source or "progress",
+                text.strip(),
+            )
+        return WorkflowState.build_model_event(text)
+
+    @staticmethod
+    def store_warning_event(
+        state: ADKStateLike, text: str, source: str = ""
+    ) -> None:
+        """Persists a user-facing warning to the investigation store.
+
+        Persisting the warning is best-effort, except that a cancelled
+        investigation raises `InvestigationCancelledError` to stop execution.
+
+        Args:
+            state: Workflow state carrying ``investigation_id``.
+            text: Warning text to persist.
+            source: Emitting node name stamped on the stored warning.
+
+        Raises:
+            InvestigationCancelledError: If a user has cancelled the
+                investigation.
+        """
+        if state.get("investigation_id"):
+            try:
+                event_writer(state, text, source)
+            except InvestigationCancelledError:
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "investigations: could not record warning row: %s", exc
+                )
+
+    @staticmethod
+    def record_warning_event(
+        state: State, text: str, source: str = ""
+    ) -> Event:
+        """Records a user-facing warning in the progress log, storage, and chat stream.
+
+        Persisting the warning is best-effort, except that a cancelled
+        investigation raises `InvestigationCancelledError` to stop execution.
+
+        Args:
+            state: Live session-backed State object.
+            text: Warning text to persist and emit.
+            source: Emitting node name stamped on the stored warning.
 
         Returns:
             Model-role Event containing the emitted text.
@@ -439,15 +499,7 @@ class WorkflowState(BaseModel):
         log = list(state.get(PROGRESS_LOG_KEY) or [])
         log.append(text)
         state[PROGRESS_LOG_KEY] = log
-        if state.get("investigation_id"):
-            try:
-                event_writer(state, text, source)
-            except InvestigationCancelledError:
-                raise
-            except Exception as exc:
-                logger.warning(
-                    "investigations: could not record event row: %s", exc
-                )
+        WorkflowState.store_warning_event(state, text, source)
         return WorkflowState.build_model_event(text)
 
     @staticmethod
@@ -456,7 +508,7 @@ class WorkflowState(BaseModel):
     ) -> None:
         """Records how far the investigation got, for its live view.
 
-        Unlike `record_progress_event`, the row stays out of the progress log
+        Unlike `record_warning_event`, the row stays out of the progress log
         and the chat stream: a sweep writes one every few minutes, and only the
         newest says anything. Best-effort for the same reason as there, with
         the same exception: a sweep writes one after every page, so this is

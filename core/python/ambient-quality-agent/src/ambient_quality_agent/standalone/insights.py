@@ -242,6 +242,7 @@ class InMemoryInsightStore:
                         }
                     )
                     if self._is_mine(insight)
+                    and insight.merged_into_insight_id is None
                     and insight.status is not InsightStatus.RESOLVED
                     and insight.updated_at < cutoff
                     else insight
@@ -317,6 +318,7 @@ class InMemoryInsightStore:
                 or target is None
                 or not self._is_mine(source)
                 or not self._is_mine(target)
+                or source.merged_into_insight_id is not None
                 or target.merged_into_insight_id is not None
                 or insight_id == target_insight_id
             ):

@@ -217,10 +217,9 @@ verification pass settled on for it."""
 def insight_correlation_node(ctx: Context) -> Event:
     """Correlate this sweep's findings into deduplicated insights and store them in a db."""
     state = ctx.state
-    # This node runs inside the durable investigation LRO, whose only window is
-    # Cloud Logging -- the record_progress_event goes to the chat stream, not the logs.
-    # So log each milestone at INFO (once per sweep, not noisy) so a deployed run
-    # is observable without reading BigQuery.
+    # Log each milestone at INFO as it finishes (once per sweep, not noisy) so
+    # an in-progress run is observable in Cloud Logging before the final
+    # summary is emitted.
     investigation_id = state.get("investigation_id", "")
     auto_resolve_days = state.get("insights_auto_resolve_days", 0)
     trigger_type = state.get("trigger_type", "")
@@ -387,7 +386,7 @@ def insight_correlation_node(ctx: Context) -> Event:
             len(occurrences),
         )
     else:
-        text = "**Insights:** no failed rubrics to correlate.\n"
+        text = "**Insights:** no findings to correlate.\n"
         logger.info(
             "insight_correlation: investigation_id=%s no failed rubrics; nothing to persist.",
             investigation_id,
@@ -633,14 +632,17 @@ def _render_correlation_summary(
         if cluster.agent_id and cluster.agent_id != root_agent_id:
             shown = f"{shown}, agent `{cluster.agent_id}`"
         cases = [e.trajectory_id for e in cluster.examples if e.trajectory_id]
-        cases_text = ", ".join(cases) if cases else "no case ids"
+        cases_text = ", ".join(cases) if cases else "no trajectory ids"
+        # The dashboard finds the trajectory ids after the "cases:" label and
+        # links them.
         lines.append(
-            f"- _{cluster.label}_ ({shown}): {cluster.finding_count} rubric(s) "
-            f"across {cluster.trajectory_count} trace(s); cases: {cases_text}\n"
+            f"- _{cluster.label}_ ({shown}): {cluster.finding_count} finding(s) "
+            f"across {cluster.trajectory_count} trajectory(s); "
+            f"cases: {cases_text}\n"
         )
     header = (
-        f"**Insights:** {len(findings)} failed rubric(s) grouped into "
-        f"{len(candidates)} candidate issue(s): {statuses.count('new')} new, "
+        f"**Insights:** {len(findings)} finding(s) grouped into "
+        f"{len(candidates)} insight(s): {statuses.count('new')} new, "
         f"{statuses.count('recurring')} recurring.\n"
     )
     return (

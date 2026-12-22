@@ -22,6 +22,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from ambient_quality_agent.tools.investigations.models import (
+    DEPLOYMENT_TRIGGER_TYPES,
     EVENTS_FIELD,
     NON_AMBIENT_TRIGGER_TYPES,
     STAGE_EVENT_SOURCE,
@@ -57,6 +58,9 @@ if TYPE_CHECKING:
     from sqlalchemy import Engine
 
 logger = logging.getLogger(__name__)
+
+_TAKEOVER_STATUSES = (InvestigationStatus.SCHEDULED, InvestigationStatus.FAILED)
+"""Statuses of an existing investigation a new delivery of its trigger may take over."""
 
 _COUNTER_FIELDS = tuple(InvestigationCounters.model_fields.keys())
 
@@ -130,6 +134,27 @@ def _strip_summary_events(
     return {k: v for k, v in summary.items() if k != EVENTS_FIELD}
 
 
+def _format_progress_text(progress: Any) -> str:
+    """Format a stored `progress` payload for `InvestigationEvent.text`.
+
+    Plain-text stage events are wrapped as `{"text": ..., "updated_at": ...}`
+    on write; unwrap them so callers receive the original string back.
+
+    Args:
+        progress: Stored JSONB progress payload.
+
+    Returns:
+        Original plain-text message or JSON-serialized progress dict.
+    """
+    if (
+        isinstance(progress, dict)
+        and set(progress.keys()) <= {"text", "updated_at"}
+        and isinstance(progress.get("text"), str)
+    ):
+        return progress["text"]
+    return json.dumps(progress)
+
+
 def _row_to_investigation(
     row: Any, *, include_events: bool = False
 ) -> Investigation:
@@ -176,7 +201,7 @@ def _row_to_investigation(
                         row.progress.get("updated_at")
                         or row.updated_at.isoformat()
                     ),
-                    text=json.dumps(row.progress),
+                    text=_format_progress_text(row.progress),
                     source=STAGE_EVENT_SOURCE,
                 )
             )
@@ -205,12 +230,33 @@ def _row_to_investigation(
     )
 
 
+def _build_trigger_filters(ambient: bool | None) -> list[Any]:
+    """Build the condition that keeps one class of trigger types.
+
+    Mirrors `matches_trigger_class`: a missing `trigger_type` is ambient.
+
+    Args:
+        ambient: True to keep ambient investigations only, False to keep those
+            of `NON_AMBIENT_TRIGGER_TYPES` only, None to keep all.
+
+    Returns:
+        Conditions to AND together; empty when `ambient` is None.
+    """
+    if ambient is None:
+        return []
+    on_demand = func.coalesce(investigations.c.trigger_type, "").in_(
+        sorted(NON_AMBIENT_TRIGGER_TYPES)
+    )
+    return [~on_demand if ambient else on_demand]
+
+
 class SqlInvestigationStore:
     """PostgreSQL-backed implementation of `InvestigationStore`.
 
     Stores one row per investigation (upserted in place), keeps live stage
     progress in `progress` JSONB and diagnostic messages in `warnings` JSONB,
-    and relies on `uq_investigations_idempotency_key` for atomic deduplication.
+    and deduplicates trigger deliveries by the investigation ID they share
+    (`create_if_new`).
     """
 
     def __init__(self, engine: Engine, observed_agent_key: str = "") -> None:
@@ -227,16 +273,59 @@ class SqlInvestigationStore:
     def append(self, record: Investigation) -> Investigation:
         """Upsert an investigation row, restamping `updated_at`.
 
-        A second investigation carrying the same `idempotency_key` as one
-        that is not `skipped` violates `uq_investigations_idempotency_key`
-        and raises `IntegrityError`: that is how a duplicate trigger
-        delivery is detected, so a caller claiming a trigger catches it.
-
         Args:
             record: Investigation state to persist.
 
         Returns:
             The stored `Investigation` with its refreshed `updated_at`.
+        """
+        stamped, stmt, updates = self._build_upsert(record)
+        with self._engine.begin() as conn:
+            conn.execute(
+                stmt.on_conflict_do_update(
+                    index_elements=[investigations.c.investigation_id],
+                    set_=updates,
+                )
+            )
+        return stamped
+
+    def create_if_new(self, record: Investigation) -> bool:
+        """Stores a new investigation, unless its trigger already created it.
+
+        One statement: insert the row, or update the existing row only while
+        it is ``scheduled`` or ``failed``. Of several deliveries of a trigger,
+        which share one ID, only the first gets a row back.
+
+        Args:
+            record: The new investigation, with its final ID.
+
+        Returns:
+            True when `record` was stored; False when an investigation with its
+            ID exists and is neither ``scheduled`` nor ``failed``, so this is a
+            repeated delivery of its trigger.
+        """
+        _, stmt, updates = self._build_upsert(record)
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[investigations.c.investigation_id],
+            set_=updates,
+            where=investigations.c.status.in_(
+                [s.value for s in _TAKEOVER_STATUSES]
+            ),
+        ).returning(investigations.c.investigation_id)
+        with self._engine.begin() as conn:
+            return conn.execute(stmt).first() is not None
+
+    def _build_upsert(
+        self, record: Investigation
+    ) -> tuple[Investigation, Any, dict[str, Any]]:
+        """Build the insert of a row and the columns an update of it rewrites.
+
+        Args:
+            record: Investigation state to persist.
+
+        Returns:
+            Tuple of (the record with its new `updated_at`, the insert
+            statement, the columns to set when the row already exists).
         """
         now = dt.datetime.now(dt.UTC)
         stamped = record.model_copy(update={"updated_at": now.isoformat()})
@@ -270,42 +359,37 @@ class SqlInvestigationStore:
             summary=_strip_summary_events(stamped.summary),
             counters=counters_json,
         )
-        stmt = stmt.on_conflict_do_update(
-            index_elements=[investigations.c.investigation_id],
-            set_={
-                "status": stmt.excluded.status,
-                "trigger_type": stmt.excluded.trigger_type,
-                "dry_run": stmt.excluded.dry_run,
-                "window_start": stmt.excluded.window_start,
-                "window_end": stmt.excluded.window_end,
-                "due_at": stmt.excluded.due_at,
-                "finished_at": stmt.excluded.finished_at,
-                "updated_at": stmt.excluded.updated_at,
-                "budget_per_metric": stmt.excluded.budget_per_metric,
-                "job_name": stmt.excluded.job_name,
-                "idempotency_key": stmt.excluded.idempotency_key,
-                "error": stmt.excluded.error,
-                "metrics": stmt.excluded.metrics,
-                "custom_overrides": stmt.excluded.custom_overrides,
-                "effective_config": stmt.excluded.effective_config,
-                "summary": stmt.excluded.summary,
-                "counters": stmt.excluded.counters,
-            },
-        )
-        with self._engine.begin() as conn:
-            conn.execute(stmt)
-        return stamped
+        updates = {
+            name: stmt.excluded[name]
+            for name in (
+                "status",
+                "trigger_type",
+                "dry_run",
+                "window_start",
+                "window_end",
+                "due_at",
+                "finished_at",
+                "updated_at",
+                "budget_per_metric",
+                "job_name",
+                "idempotency_key",
+                "error",
+                "metrics",
+                "custom_overrides",
+                "effective_config",
+                "summary",
+                "counters",
+            )
+        }
+        return stamped, stmt, updates
 
     def append_event(
         self, investigation_id: str, text: str, *, source: str = ""
     ) -> None:
         """Record an `InvestigationStore` event as progress or a warning.
 
-        Adapts the single-method protocol to `save_progress` and
-        `append_warning`: stage events (`source == STAGE_EVENT_SOURCE`) become
-        `progress`; every other event is logged to Cloud Logging and appended
-        to `warnings`, because the caller does not say whether it is a
-        warning.
+        Stage events (`source == STAGE_EVENT_SOURCE`) update `progress`; every
+        other event is logged to Cloud Logging and appended to `warnings`.
 
         Args:
             investigation_id: Investigation identifier.
@@ -452,6 +536,65 @@ class SqlInvestigationStore:
             for row in reversed(rows)
         ]
 
+    def list_recent_page(
+        self,
+        *,
+        statuses: Sequence[InvestigationStatus] | None = None,
+        limit: int = DEFAULT_LIST_LIMIT,
+        offset: int = 0,
+        window_start: str | None = None,
+        window_end: str | None = None,
+    ) -> tuple[list[Investigation], int]:
+        """List one page of investigations, without events, and count all that match.
+
+        Pages run from the newest investigation to the oldest, by `created_at`
+        and then by ID, so investigations created at one instant keep one order
+        across pages. The count runs first and the page second, with a plain
+        `LIMIT`, so PostgreSQL reads only the rows of the page; an empty page
+        skips the second query.
+
+        Args:
+            statuses: Optional statuses to keep; None or empty keeps every status.
+            limit: Maximum number of investigations to return; zero or less
+                returns none.
+            offset: Number of matching investigations to skip, newest first.
+            window_start: Optional inclusive ISO lower bound on `window_end`.
+            window_end: Optional inclusive ISO upper bound on `window_end`.
+
+        Returns:
+            Tuple of (the page ordered oldest first, the number of matching
+            investigations across all pages).
+        """
+        filters = self._build_scope_filters(window_start, window_end)
+        if statuses:
+            filters.append(
+                investigations.c.status.in_([str(s) for s in statuses])
+            )
+        offset = max(offset, 0)
+        count_stmt = (
+            select(func.count()).select_from(investigations).where(*filters)
+        )
+        page_stmt = (
+            select(*_LIST_COLUMNS)
+            .where(*filters)
+            .order_by(
+                investigations.c.created_at.desc(),
+                investigations.c.investigation_id.desc(),
+            )
+            .limit(limit)
+            .offset(offset)
+        )
+        with self._engine.connect() as conn:
+            total = int(conn.execute(count_stmt).scalar_one())
+            if limit <= 0 or offset >= total:
+                return [], total
+            rows = conn.execute(page_stmt).all()
+        page = [
+            _row_to_investigation(row, include_events=False)
+            for row in reversed(rows)
+        ]
+        return page, total
+
     def list_latest_stage_events(
         self, investigation_ids: Sequence[str]
     ) -> list[InvestigationEvent]:
@@ -482,7 +625,7 @@ class SqlInvestigationStore:
                 created_at=str(
                     row.progress.get("updated_at") or row.updated_at.isoformat()
                 ),
-                text=json.dumps(row.progress),
+                text=_format_progress_text(row.progress),
                 source=STAGE_EVENT_SOURCE,
             )
             for row in rows
@@ -493,6 +636,7 @@ class SqlInvestigationStore:
         *,
         window_start: str | None = None,
         window_end: str | None = None,
+        ambient: bool | None = None,
     ) -> tuple[dict[str, int], dict[str, str | None]]:
         """Sum investigation counters across rows matching the window.
 
@@ -502,6 +646,9 @@ class SqlInvestigationStore:
         Args:
             window_start: Optional inclusive ISO lower bound on `window_end`.
             window_end: Optional inclusive ISO upper bound on `window_end`.
+            ambient: True to sum ambient investigations only, False to sum
+                those of `NON_AMBIENT_TRIGGER_TYPES` only, None to sum all.
+                The covered span follows the same filter.
 
         Returns:
             Tuple of `(totals, span)` where `totals` contains `investigations`
@@ -518,7 +665,10 @@ class SqlInvestigationStore:
                 )
                 for name in _COUNTER_FIELDS
             ),
-        ).where(*self._build_scope_filters(window_start, window_end))
+        ).where(
+            *self._build_scope_filters(window_start, window_end),
+            *_build_trigger_filters(ambient),
+        )
         with self._engine.connect() as conn:
             row = conn.execute(stmt).one()
         totals = {
@@ -535,17 +685,22 @@ class SqlInvestigationStore:
         *,
         window_start: str | None = None,
         window_end: str | None = None,
+        ambient: bool | None = None,
     ) -> list[dict[str, int | str]]:
         """Sum investigation counters grouped by UTC day of `window_end`.
 
         Groups in the database, as `BigQueryInvestigationStore` does. Rows
         without a `window_end` are left out rather than bucketed under an
         arbitrary day; `unmeasured` counts investigations whose counters are
-        all zero.
+        all zero, and `investigations_done` and `investigations_failed` count
+        those whose status is ``done`` or ``failed``.
 
         Args:
             window_start: Optional inclusive ISO lower bound on `window_end`.
             window_end: Optional inclusive ISO upper bound on `window_end`.
+            ambient: True to count ambient investigations only, False to count
+                those of `NON_AMBIENT_TRIGGER_TYPES` only, None to count all.
+                A day with no investigation of the class is absent.
 
         Returns:
             Chronological list of daily counter dictionaries.
@@ -564,6 +719,16 @@ class SqlInvestigationStore:
                 day.label("day"),
                 func.count().label("investigations"),
                 func.count().filter(measured == 0).label("unmeasured"),
+                func.count()
+                .filter(
+                    investigations.c.status == InvestigationStatus.DONE.value
+                )
+                .label("investigations_done"),
+                func.count()
+                .filter(
+                    investigations.c.status == InvestigationStatus.FAILED.value
+                )
+                .label("investigations_failed"),
                 *(
                     func.coalesce(func.sum(_build_counter_expr(name)), 0).label(
                         name
@@ -574,6 +739,7 @@ class SqlInvestigationStore:
             .where(
                 investigations.c.window_end.is_not(None),
                 *self._build_scope_filters(window_start, window_end),
+                *_build_trigger_filters(ambient),
             )
             .group_by(day)
             .order_by(day)
@@ -588,12 +754,51 @@ class SqlInvestigationStore:
                     for name in (
                         "investigations",
                         "unmeasured",
+                        "investigations_done",
+                        "investigations_failed",
                         *_COUNTER_FIELDS,
                     )
                 },
             }
             for row in rows
         ]
+
+    def list_deployment_timestamps(
+        self,
+        *,
+        window_start: str | None = None,
+        window_end: str | None = None,
+    ) -> list[str]:
+        """List deployment timestamps recorded by update-triggered checks.
+
+        Reads `created_at` rather than `window_end`, so a delayed or pending
+        post-deployment check still lands on the day of the deployment.
+
+        Args:
+            window_start: Optional inclusive ISO lower bound on `created_at`.
+            window_end: Optional inclusive ISO upper bound on `created_at`.
+
+        Returns:
+            Chronologically sorted UTC ISO 8601 deployment timestamps.
+        """
+        stmt = select(investigations.c.created_at).where(
+            func.lower(investigations.c.trigger_type).in_(
+                sorted(DEPLOYMENT_TRIGGER_TYPES)
+            ),
+            investigations.c.status != InvestigationStatus.SKIPPED.value,
+        )
+        if self._agent_key:
+            stmt = stmt.where(
+                investigations.c.observed_agent_key == self._agent_key
+            )
+        if start_dt := _parse_iso_datetime(window_start):
+            stmt = stmt.where(investigations.c.created_at >= start_dt)
+        if end_dt := _parse_iso_datetime(window_end):
+            stmt = stmt.where(investigations.c.created_at <= end_dt)
+        stmt = stmt.order_by(investigations.c.created_at.asc())
+        with self._engine.connect() as conn:
+            rows = conn.execute(stmt).all()
+        return [row.created_at.astimezone(dt.UTC).isoformat() for row in rows]
 
     def _build_scope_filters(
         self, window_start: str | None, window_end: str | None

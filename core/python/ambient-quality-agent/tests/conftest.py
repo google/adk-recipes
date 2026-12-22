@@ -48,7 +48,13 @@ from agentplatform._genai.types.evals import (
     ConversationTurn,
 )
 from ambient_quality_agent.config import Config
+from ambient_quality_agent.standalone.feedback import (
+    InMemoryFeedbackSnapshotStore,
+    InMemoryFeedbackSourceReader,
+)
 from ambient_quality_agent.standalone.files import FileObjectStore
+from ambient_quality_agent.standalone.store import InMemoryStore
+from ambient_quality_agent.tools.evaluation.results import PASSED
 from ambient_quality_agent.tools.ingestion.models import IngestionCounts, Page
 from ambient_quality_agent.tools.ingestion.trajectory_files import (
     TrajectoryFileStore,
@@ -60,6 +66,7 @@ from ambient_quality_agent.tools.investigations.bigquery_store import (
     BigQueryInvestigationStore,
 )
 from ambient_quality_agent.tools.investigations.models import (
+    DEPLOYMENT_TRIGGER_TYPES,
     FIELD_TO_COLUMN,
     IN_FLIGHT_STATUSES,
     NON_AMBIENT_TRIGGER_TYPES,
@@ -68,6 +75,7 @@ from ambient_quality_agent.tools.investigations.models import (
     InvestigationCounters,
     InvestigationEvent,
     InvestigationStatus,
+    matches_trigger_class,
 )
 from ambient_quality_agent.tools.investigations.store import DEFAULT_LIST_LIMIT
 from ambient_quality_agent.tools.review import agentic_reviewer
@@ -150,6 +158,54 @@ FAKE_REVIEW_RESPONSE = '{"findings": []}'
 # --------------------------------------------------------------------------- #
 # Telemetry fakes (fetcher + evaluator) and node-factory wiring               #
 # --------------------------------------------------------------------------- #
+
+
+class RecordingEvaluation:
+    """An `Evaluation` that records each page and passes every trajectory."""
+
+    name = "recording"
+
+    def __init__(self) -> None:
+        self.pages: list[Page] = []
+        self.outcomes: dict[str, str] = {}
+        self.findings_count = 0
+        self.rubrics_count = 0
+        self.pending_count = 0
+
+    @property
+    def trajectory_ids(self) -> list[str]:
+        """IDs of the eval cases and ATIF trajectories evaluated, in order."""
+        return list(self.outcomes)
+
+    def evaluate(self, state: Any, page: Page) -> None:
+        """Records `page` and marks its cases and trajectories passed.
+
+        Args:
+            state: Workflow state, unused.
+            page: Ingested page.
+        """
+        del state
+        self.pages.append(page)
+        for case in page.dataset.eval_cases or ():
+            self.outcomes[str(case.eval_case_id)] = PASSED
+        for item in page.trajectories:
+            self.outcomes[item.trajectory_id] = PASSED
+
+    def finish(self, state: Any) -> None:
+        """Does nothing: `evaluate` records every outcome.
+
+        Args:
+            state: Workflow state, unused.
+        """
+        del state
+
+    def render_summary(self) -> str:
+        """Renders the summary line `run_sweep` returns.
+
+        Returns:
+            How many trajectories were evaluated.
+        """
+        return f"Evaluated {len(self.outcomes)} trajectories."
 
 
 class FakeFetcher:
@@ -650,8 +706,40 @@ class FakeInvestigationStore(BigQueryInvestigationStore):
         records.sort(key=lambda r: r.created_at)
         return records[-limit:]
 
+    def list_recent_page(
+        self,
+        *,
+        statuses=None,
+        limit: int = DEFAULT_LIST_LIMIT,
+        offset: int = 0,
+        window_start: str | None = None,
+        window_end: str | None = None,
+    ):
+        found = [
+            self.get(investigation_id, include_events=False)
+            for investigation_id in {row["run_id"] for row in self.rows}
+        ]
+        records = [
+            r
+            for r in found
+            if r is not None
+            and (not statuses or r.status in statuses)
+            and _in_window(r.window_end, window_start, window_end)
+        ]
+        # Newest first with the id as the tie-breaker, as the query orders
+        # them, so equal creation times keep one order across pages.
+        records.sort(
+            key=lambda r: (r.created_at, r.investigation_id), reverse=True
+        )
+        page = records[offset : offset + max(limit, 0)]
+        return list(reversed(page)), len(records)
+
     def sum_counters_by_day(
-        self, *, window_start: str | None = None, window_end: str | None = None
+        self,
+        *,
+        window_start: str | None = None,
+        window_end: str | None = None,
+        ambient: bool | None = None,
     ) -> list[dict[str, int | str]]:
         """Per-day sums over the rows here, as the real store does in SQL.
 
@@ -662,6 +750,7 @@ class FakeInvestigationStore(BigQueryInvestigationStore):
         Args:
             window_start: Optional ISO timestamp lower bound for the window.
             window_end: Optional ISO timestamp upper bound for the window.
+            ambient: Optional trigger class, as the real store takes it.
 
         Returns:
             List of per-day counter dictionaries sorted by date.
@@ -675,11 +764,32 @@ class FakeInvestigationStore(BigQueryInvestigationStore):
                 continue
             if not _in_window(record.window_end, window_start, window_end):
                 continue
-            day = record.window_end[:10]
+            if not matches_trigger_class(record.trigger_type, ambient):
+                continue
+            # The UTC date, as ``DATE(window_end)`` is in the query.
+            day = (
+                _parse_iso(record.window_end)
+                .astimezone(dt.UTC)
+                .date()
+                .isoformat()
+            )
             bucket = buckets.setdefault(
-                day, {"day": day, "investigations": 0, "unmeasured": 0}
+                day,
+                {
+                    "day": day,
+                    "investigations": 0,
+                    "unmeasured": 0,
+                    "investigations_done": 0,
+                    "investigations_failed": 0,
+                },
             )
             bucket["investigations"] = int(bucket["investigations"]) + 1
+            if record.status in (
+                InvestigationStatus.DONE,
+                InvestigationStatus.FAILED,
+            ):
+                key = f"investigations_{record.status.value}"
+                bucket[key] = int(bucket[key]) + 1
             counters = record.counters.model_dump()
             if not sum(int(v or 0) for v in counters.values()):
                 bucket["unmeasured"] = int(bucket["unmeasured"]) + 1
@@ -687,8 +797,46 @@ class FakeInvestigationStore(BigQueryInvestigationStore):
                 bucket[name] = int(bucket.get(name, 0)) + int(value or 0)
         return [buckets[day] for day in sorted(buckets)]
 
+    def list_deployment_timestamps(
+        self,
+        *,
+        window_start: str | None = None,
+        window_end: str | None = None,
+    ) -> list[str]:
+        """Lists deployment timestamps from update-triggered checks in memory.
+
+        Args:
+            window_start: Optional ISO timestamp lower bound on `created_at`.
+            window_end: Optional ISO timestamp upper bound on `created_at`.
+
+        Returns:
+            Chronologically sorted list of UTC ISO 8601 deployment timestamps.
+        """
+        investigation_ids = {row["run_id"] for row in self.rows}
+        found: list[tuple[dt.datetime, str]] = []
+        for investigation_id in investigation_ids:
+            record = self.get(investigation_id, include_events=False)
+            if record is None or not record.created_at:
+                continue
+            if (
+                record.trigger_type or ""
+            ).lower() not in DEPLOYMENT_TRIGGER_TYPES:
+                continue
+            if record.status == InvestigationStatus.SKIPPED:
+                continue
+            if not _in_window(record.created_at, window_start, window_end):
+                continue
+            moment = _parse_iso(record.created_at).astimezone(dt.UTC)
+            found.append((moment, moment.isoformat()))
+        found.sort(key=lambda item: item[0])
+        return [stamp for _, stamp in found]
+
     def sum_counters(
-        self, *, window_start: str | None = None, window_end: str | None = None
+        self,
+        *,
+        window_start: str | None = None,
+        window_end: str | None = None,
+        ambient: bool | None = None,
     ) -> tuple[dict[str, int], dict[str, str | None]]:
         """The same aggregation the real store does in SQL, over the rows here.
 
@@ -697,6 +845,7 @@ class FakeInvestigationStore(BigQueryInvestigationStore):
         Args:
             window_start: Optional ISO timestamp lower bound.
             window_end: Optional ISO timestamp upper bound.
+            ambient: Optional trigger class, as the real store takes it.
 
         Returns:
             Tuple of (aggregated counter totals dict, window coverage dict).
@@ -711,6 +860,7 @@ class FakeInvestigationStore(BigQueryInvestigationStore):
             for record in records
             if record is not None
             and _in_window(record.window_end, window_start, window_end)
+            and matches_trigger_class(record.trigger_type, ambient)
         ]
         totals = dict.fromkeys(InvestigationCounters.model_fields, 0)
         for record in kept:
@@ -994,8 +1144,9 @@ def patched_factories() -> Iterator[dict[str, Any]]:
     """Swap node seams with test fakes.
 
     Yields a dictionary of fake implementations (fetcher, evaluator, reviewer,
-    model_call, verification_call, insight_store, trajectory_recorder, goal) to
-    avoid network calls during graph execution. ``reviewer`` is the reply
+    model_call, verification_call, insight_store, trajectory_recorder,
+    feedback_source_reader, feedback_snapshot_store, goal) to avoid network
+    calls during graph execution. ``reviewer`` is the reply
     script a `ScriptedReviewer` answers every session review with.
     """
     from ambient_quality_agent.core.nodes import _common
@@ -1004,6 +1155,7 @@ def patched_factories() -> Iterator[dict[str, Any]]:
     one_page = Page(
         dataset=EvaluationDataset(eval_cases=[EvalCase()]), next_page_token=None
     )
+    feedback_backing = InMemoryStore()
     holder: dict[str, Any] = {
         "fetcher": FakeFetcher(pages=[one_page, one_page]),
         "evaluator": FakeEvaluator(),
@@ -1012,6 +1164,12 @@ def patched_factories() -> Iterator[dict[str, Any]]:
         "verification_call": FakeInsightModelCall(FAKE_VERIFY_RESPONSE),
         "insight_store": FakeInsightStore(),
         "trajectory_recorder": FakeTrajectoryRecorder(),
+        "feedback_source_reader": InMemoryFeedbackSourceReader(
+            feedback_backing
+        ),
+        "feedback_snapshot_store": InMemoryFeedbackSnapshotStore(
+            feedback_backing, observed_agent_key="root_agent"
+        ),
         "goal": InvestigationGoal(),
     }
     original_fetcher = _common.fetcher_factory
@@ -1021,6 +1179,12 @@ def patched_factories() -> Iterator[dict[str, Any]]:
     original_verification_call_factory = _common.verification_call_factory
     original_insight_store_factory = _common.insight_store_factory
     original_trajectory_recorder_factory = _common.trajectory_recorder_factory
+    original_feedback_source_reader_factory = (
+        _common.feedback_source_reader_factory
+    )
+    original_feedback_snapshot_store_factory = (
+        _common.feedback_snapshot_store_factory
+    )
     original_goal_loader = _common.goal_loader
     _common.fetcher_factory = lambda ctx: holder["fetcher"]
     _common.evaluator_factory = lambda ctx: holder["evaluator"]
@@ -1032,6 +1196,12 @@ def patched_factories() -> Iterator[dict[str, Any]]:
     _common.insight_store_factory = lambda ctx: holder["insight_store"]
     _common.trajectory_recorder_factory = lambda ctx: holder[
         "trajectory_recorder"
+    ]
+    _common.feedback_source_reader_factory = lambda ctx: holder[
+        "feedback_source_reader"
+    ]
+    _common.feedback_snapshot_store_factory = lambda ctx: holder[
+        "feedback_snapshot_store"
     ]
     _common.goal_loader = lambda ctx: holder["goal"]
     try:
@@ -1045,6 +1215,12 @@ def patched_factories() -> Iterator[dict[str, Any]]:
         _common.insight_store_factory = original_insight_store_factory
         _common.trajectory_recorder_factory = (
             original_trajectory_recorder_factory
+        )
+        _common.feedback_source_reader_factory = (
+            original_feedback_source_reader_factory
+        )
+        _common.feedback_snapshot_store_factory = (
+            original_feedback_snapshot_store_factory
         )
         _common.goal_loader = original_goal_loader
 

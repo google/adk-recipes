@@ -739,6 +739,7 @@ review model gets."""
     ("model", "sha256"),
     [
         ("gemini-4-argon", ATIF_SAMPLE_ARGON_SHA256),
+        ("gemini-helium", ATIF_SAMPLE_BASE_SHA256),
         ("gemini-4-hydrogen", ATIF_SAMPLE_BASE_SHA256),
         ("claude-opus-5-5", ATIF_SAMPLE_BASE_SHA256),
     ],
@@ -760,7 +761,7 @@ def test_each_composed_atif_instruction_is_the_pinned_text(
         _build_session(_annotate(_load_sample_run()))
     ).system_instruction
 
-    assert DEFAULT_REVIEW_MODEL == "gemini-4-hydrogen"
+    assert DEFAULT_REVIEW_MODEL == "gemini-helium"
     assert hashlib.sha256(text.encode("utf-8")).hexdigest() == sha256
 
 
@@ -1662,6 +1663,7 @@ def test_review_node_runs_only_the_review_and_records_metrics_not_run(
         "declined_m": {"kind": "local", "not_run": "uses a model"},
         "broken_m": {"kind": "refused", "not_run": "SyntaxError"},
     }
+    assert len(state["progress_log"]) == 1
     assert "Custom metrics are not run on ATIF trajectories." in json.dumps(
         state["progress_log"]
     )

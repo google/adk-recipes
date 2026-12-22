@@ -27,6 +27,11 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+MAX_PAGE_OFFSET = 2**63 - 1
+"""Largest offset a read tool asks a store for: the largest value a BigQuery
+``INT64`` parameter holds. A page number or a page token past it reads the
+same empty page, so every store answers it alike."""
+
 
 def encode_page_token(offset: int) -> str:
     """Encodes a pagination offset as an opaque token.
@@ -53,7 +58,8 @@ def decode_page_token(token: str) -> int:
         token: Opaque base64-encoded token string.
 
     Returns:
-        Non-negative item offset decoded from the token, or 0 if invalid.
+        Non-negative item offset decoded from the token, at most
+        `MAX_PAGE_OFFSET`, or 0 if invalid.
     """
     if not token:
         return 0
@@ -61,7 +67,24 @@ def decode_page_token(token: str) -> int:
         offset = json.loads(base64.urlsafe_b64decode(token.encode()).decode())[
             "offset"
         ]
-        return max(0, int(offset))
+        return min(max(0, int(offset)), MAX_PAGE_OFFSET)
     except Exception:
         logger.warning("Ignoring unparseable page_token; starting at 0.")
         return 0
+
+
+def resolve_page_offset(page_token: str, page: int, limit: int) -> int:
+    """Resolves the item offset of a page named by a token or by a number.
+
+    Args:
+        page_token: Opaque token of the page, or an empty string.
+        page: 1-based page number, read only without a token; 0 or less is
+            the first page.
+        limit: Items per page, which the page number counts in.
+
+    Returns:
+        Non-negative item offset, at most `MAX_PAGE_OFFSET`.
+    """
+    if page_token:
+        return decode_page_token(page_token)
+    return min(max(0, page - 1) * limit, MAX_PAGE_OFFSET)

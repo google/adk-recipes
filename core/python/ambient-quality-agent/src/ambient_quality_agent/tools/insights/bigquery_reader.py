@@ -43,17 +43,23 @@ from ambient_quality_agent.tools.insights.bigquery_root_cause_store import (
 )
 from ambient_quality_agent.tools.insights.models import (
     ClusterVerification,
+    DailyShareTotal,
     FindingExample,
+    InsightDay,
     InsightOccurrence,
     InsightStatus,
     InsightView,
+    InvestigationSighting,
     OccurrenceState,
     ProposedEdit,
     RootCause,
     list_root_cause_columns,
 )
 from ambient_quality_agent.tools.insights.reader import InsightOrder
-from ambient_quality_agent.tools.investigations.models import counter_to_key
+from ambient_quality_agent.tools.investigations.models import (
+    NON_AMBIENT_TRIGGER_TYPES,
+    counter_to_key,
+)
 from google.api_core.exceptions import NotFound
 from google.cloud import bigquery
 from pydantic import ValidationError
@@ -96,6 +102,33 @@ _IMPACT_SQL = (
 )
 """`reader.compute_impact` over an insight's owned occurrences; NULL for an
 insight without any."""
+
+
+_FIRST_SIGHTING_SQL = """\
+ARRAY_AGG(owned.run_id IGNORE NULLS
+    ORDER BY owned.created_at, owned.occurrence_id LIMIT 1)[
+    SAFE_OFFSET(0)] AS first_investigation_id,
+  ARRAY_AGG(COALESCE(latest_runs.window_end, owned.created_at) IGNORE NULLS
+    ORDER BY owned.created_at, owned.occurrence_id LIMIT 1)[
+    SAFE_OFFSET(0)] AS first_seen_at"""
+"""`InsightView.first_investigation_id` and `InsightView.first_seen_at` over
+an insight's owned occurrences joined to ``latest_runs``, which holds one row
+per investigation, so the join adds none. Both aggregates order alike, so they
+describe one occurrence, the oldest."""
+
+
+_SHARE_RULE_SQL = """\
+IF(
+      latest_runs.custom_selector != '' OR latest_runs.custom_focus != '',
+      latest_runs.custom_selector,
+      latest_runs.stored_selector
+    ) = ''
+    AND latest_runs.window_end IS NOT NULL
+    AND 0 < latest_runs.estimated_judged
+    AND 0 < latest_runs.scanned"""
+"""`reader.is_share_investigation` over a row of ``latest_runs``: a custom
+investigation ran its own selector or none, and any other the attachment's
+stored one."""
 
 
 _ORDER_CLAUSES: dict[InsightOrder, str] = {
@@ -303,7 +336,8 @@ class BigQueryInsightReader:
         return f"""
 WITH owned AS (
   SELECT o.occurrence_id, o.agent_name, o.run_id, o.created_at, o.trace_count,
-         o.trajectory_ids, o.estimated_trajectory_count, {_OWNER_ID} AS owner_id
+         o.item_count, o.trajectory_ids, o.estimated_trajectory_count,
+         {_OWNER_ID} AS owner_id
   FROM `{self._build_table_ref(_OCCURRENCES_TABLE)}` o
   {self._build_owner_join()}
   WHERE o.agent_name = @agent_name
@@ -332,51 +366,12 @@ WITH owned AS (
         only_run = (
             " AND runs.run_id = @investigation_id" if per_investigation else ""
         )
-        # A JSON column may hold JSON text rather than an object, as the
-        # investigation store writes it, so one level is unwrapped first.
-        counters = (
-            "COALESCE(SAFE.PARSE_JSON(JSON_VALUE(inv.counters)), inv.counters)"
-        )
-        overrides = (
-            "COALESCE(SAFE.PARSE_JSON(JSON_VALUE(inv.custom_overrides)),"
-            " inv.custom_overrides)"
-        )
-        stored = (
-            "COALESCE(SAFE.PARSE_JSON(JSON_VALUE(inv.effective_config)),"
-            " inv.effective_config)"
-        )
-        scanned = counter_to_key("trajectories_scanned")
-        estimated_passed = counter_to_key("estimated_trajectories_eval_passed")
-        estimated_failed = counter_to_key("estimated_trajectories_eval_failed")
         return f""",
-latest_runs AS (
-  SELECT
-    inv.run_id,
-    inv.window_end,
-    COALESCE(SAFE_CAST(JSON_VALUE({counters}, '$.{scanned}') AS INT64), 0)
-      AS scanned,
-    COALESCE(SAFE_CAST(JSON_VALUE({counters}, '$.{estimated_passed}') AS INT64), 0)
-      + COALESCE(SAFE_CAST(JSON_VALUE({counters}, '$.{estimated_failed}') AS INT64), 0)
-      AS estimated_judged,
-    COALESCE(JSON_VALUE({overrides}, '$.selector_sql'), '') AS custom_selector,
-    COALESCE(JSON_VALUE({overrides}, '$.session_review_focus'), '') AS custom_focus,
-    COALESCE(JSON_VALUE({stored}, '$.investigation_selector_sql'), '')
-      AS stored_selector
-  FROM `{self._build_table_ref(_INVESTIGATIONS_TABLE)}` inv
-  WHERE inv.observed_agent_name = @agent_name
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY inv.run_id ORDER BY inv.updated_at DESC) = 1
-),
+{self._build_latest_runs_cte()},
 runs AS (
   SELECT latest_runs.run_id, latest_runs.window_end, latest_runs.scanned
   FROM latest_runs
-  WHERE IF(
-      latest_runs.custom_selector != '' OR latest_runs.custom_focus != '',
-      latest_runs.custom_selector,
-      latest_runs.stored_selector
-    ) = ''
-    AND latest_runs.window_end IS NOT NULL
-    AND 0 < latest_runs.estimated_judged
-    AND 0 < latest_runs.scanned
+  WHERE {_SHARE_RULE_SQL}
 ),
 sighted AS (
   SELECT
@@ -398,6 +393,255 @@ shares AS (
     ON runs.window_end BETWEEN sighted.first_end AND sighted.last_end{only_run}
   GROUP BY sighted.owner_id, sighted.estimated
 )"""  # noqa: S608 - trusted identifiers and fixed SQL; values are parameterized
+
+    def _build_latest_runs_cte(self) -> str:
+        """Common table expression holding the latest record of each investigation.
+
+        Returns:
+            SQL defining ``latest_runs``: one row per investigation of the
+            agent, of any trigger and status, with its window end, its
+            trigger type, the counters and the selectors the share and the
+            per-day figures test.
+        """
+        # A JSON column may hold JSON text rather than an object, as the
+        # investigation store writes it, so one level is unwrapped first.
+        counters = (
+            "COALESCE(SAFE.PARSE_JSON(JSON_VALUE(inv.counters)), inv.counters)"
+        )
+        overrides = (
+            "COALESCE(SAFE.PARSE_JSON(JSON_VALUE(inv.custom_overrides)),"
+            " inv.custom_overrides)"
+        )
+        stored = (
+            "COALESCE(SAFE.PARSE_JSON(JSON_VALUE(inv.effective_config)),"
+            " inv.effective_config)"
+        )
+        scanned = counter_to_key("trajectories_scanned")
+        estimated_passed = counter_to_key("estimated_trajectories_eval_passed")
+        estimated_failed = counter_to_key("estimated_trajectories_eval_failed")
+        passed = counter_to_key("trajectories_eval_passed")
+        failed = counter_to_key("trajectories_eval_failed")
+        return f"""latest_runs AS (
+  SELECT
+    inv.run_id,
+    inv.window_end,
+    inv.trigger_type,
+    COALESCE(SAFE_CAST(JSON_VALUE({counters}, '$.{scanned}') AS INT64), 0)
+      AS scanned,
+    COALESCE(SAFE_CAST(JSON_VALUE({counters}, '$.{passed}') AS INT64), 0)
+      + COALESCE(SAFE_CAST(JSON_VALUE({counters}, '$.{failed}') AS INT64), 0)
+      AS judged,
+    COALESCE(SAFE_CAST(JSON_VALUE({counters}, '$.{estimated_passed}') AS INT64), 0)
+      + COALESCE(SAFE_CAST(JSON_VALUE({counters}, '$.{estimated_failed}') AS INT64), 0)
+      AS estimated_judged,
+    COALESCE(JSON_VALUE({overrides}, '$.selector_sql'), '') AS custom_selector,
+    COALESCE(JSON_VALUE({overrides}, '$.session_review_focus'), '') AS custom_focus,
+    COALESCE(JSON_VALUE({stored}, '$.investigation_selector_sql'), '')
+      AS stored_selector
+  FROM `{self._build_table_ref(_INVESTIGATIONS_TABLE)}` inv
+  WHERE inv.observed_agent_name = @agent_name
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY inv.run_id ORDER BY inv.updated_at DESC) = 1
+)"""  # noqa: S608 - trusted identifiers and fixed SQL; values are parameterized
+
+    def _build_counted_cte(self, ambient: bool | None) -> str:
+        """Common table expression holding the investigations the per-day figures count.
+
+        The rule of `reader.is_counted_investigation`, with the UTC day of
+        each investigation's window end and whether a share can be estimated
+        from it (`reader.is_share_investigation`). A NULL trigger type fails
+        both ``IN`` and ``NOT IN``, so it is read as an empty string, which
+        is ambient.
+
+        Args:
+            ambient: True to count ambient investigations only, False to
+                count those of ``@non_ambient`` only, None to count both.
+
+        Returns:
+            SQL defining ``counted`` over ``latest_runs``.
+        """
+        trigger = (
+            ""
+            if ambient is None
+            else (
+                "\n    AND COALESCE(latest_runs.trigger_type, '') "
+                f"{'NOT ' if ambient else ''}IN UNNEST(@non_ambient)"
+            )
+        )
+        return f"""counted AS (
+  SELECT
+    latest_runs.run_id,
+    DATE(latest_runs.window_end) AS day,
+    latest_runs.scanned,
+    ({_SHARE_RULE_SQL}) AS is_share
+  FROM latest_runs
+  WHERE latest_runs.window_end IS NOT NULL
+    AND 0 < latest_runs.judged{trigger}
+)"""  # noqa: S608 - trusted identifiers and fixed SQL; values are parameterized
+
+    def _build_daily_params(
+        self, start_day: dt.date, end_day: dt.date, ambient: bool | None
+    ) -> list[Any]:
+        """Builds the query parameters the per-day reads share.
+
+        Args:
+            start_day: First UTC day of the range.
+            end_day: Last UTC day of the range, included.
+            ambient: The trigger class `_build_counted_cte` filters on.
+
+        Returns:
+            The agent, the two days, and the non-ambient trigger types when a
+            class is asked for.
+        """
+        params: list[Any] = [
+            bigquery.ScalarQueryParameter(
+                "agent_name", "STRING", self._observed_agent_key
+            ),
+            bigquery.ScalarQueryParameter("start_day", "DATE", start_day),
+            bigquery.ScalarQueryParameter("end_day", "DATE", end_day),
+        ]
+        if ambient is not None:
+            params.append(
+                bigquery.ArrayQueryParameter(
+                    "non_ambient", "STRING", sorted(NON_AMBIENT_TRIGGER_TYPES)
+                )
+            )
+        return params
+
+    def list_daily_totals(
+        self, *, start_day: dt.date, end_day: dt.date, ambient: bool | None
+    ) -> list[DailyShareTotal]:
+        """Queries the counted investigations of each UTC day in a range.
+
+        Args:
+            start_day: First UTC day of the range.
+            end_day: Last UTC day of the range, included.
+            ambient: The trigger class `reader.is_counted_investigation`
+                counts.
+
+        Returns:
+            One entry per day with at least one counted investigation, oldest
+            first.
+        """
+        sql = f"""
+WITH {self._build_latest_runs_cte()},
+{self._build_counted_cte(ambient)}
+SELECT
+  counted.day,
+  COUNT(*) AS investigations,
+  COUNTIF(counted.is_share) AS share_investigations,
+  SUM(IF(counted.is_share, counted.scanned, 0)) AS trajectories_scanned
+FROM counted
+WHERE counted.day BETWEEN @start_day AND @end_day
+GROUP BY counted.day
+ORDER BY counted.day
+"""  # noqa: S608 - trusted identifiers and fixed SQL; values are parameterized
+        return [
+            DailyShareTotal(
+                day=row["day"],
+                investigations=int(row["investigations"] or 0),
+                share_investigations=int(row["share_investigations"] or 0),
+                trajectories_scanned=int(row["trajectories_scanned"] or 0),
+            )
+            for row in self._run(
+                sql, self._build_daily_params(start_day, end_day, ambient)
+            )
+        ]
+
+    def get_insight_daily(
+        self,
+        insight_ids: Sequence[str],
+        *,
+        start_day: dt.date,
+        end_day: dt.date,
+        ambient: bool | None,
+    ) -> dict[str, list[InsightDay]]:
+        """Queries what the counted investigations of each UTC day saw of each insight.
+
+        Args:
+            insight_ids: Insights to look up; empty costs no query.
+            start_day: First UTC day of the range.
+            end_day: Last UTC day of the range, included.
+            ambient: The trigger class `reader.is_counted_investigation`
+                counts.
+
+        Returns:
+            For each named insight seen in the range, its days oldest first,
+            keyed by insight ID.
+        """
+        if not insight_ids:
+            return {}
+        sql = f"""{self._build_owned_occurrences_cte()},
+{self._build_latest_runs_cte()},
+{self._build_counted_cte(ambient)}
+SELECT
+  owned.owner_id AS insight_id,
+  counted.day,
+  SUM(owned.trace_count) AS trajectory_count,
+  SUM(IF(counted.is_share, owned.estimated_trajectory_count, NULL))
+    AS estimated_trajectory_count,
+  COUNT(DISTINCT owned.run_id) AS investigations
+FROM owned
+JOIN counted ON counted.run_id = owned.run_id
+WHERE owned.owner_id IN UNNEST(@insight_ids)
+  AND counted.day BETWEEN @start_day AND @end_day
+GROUP BY owned.owner_id, counted.day
+ORDER BY owned.owner_id, counted.day
+"""  # noqa: S608 - trusted identifiers and fixed SQL; values are parameterized
+        params = [
+            *self._build_daily_params(start_day, end_day, ambient),
+            bigquery.ArrayQueryParameter(
+                "insight_ids", "STRING", list(insight_ids)
+            ),
+        ]
+        days: dict[str, list[InsightDay]] = {}
+        for row in self._run(sql, params):
+            days.setdefault(row["insight_id"], []).append(
+                InsightDay(
+                    day=row["day"],
+                    trajectory_count=int(row["trajectory_count"] or 0),
+                    estimated_trajectory_count=row[
+                        "estimated_trajectory_count"
+                    ],
+                    investigations=int(row["investigations"] or 0),
+                )
+            )
+        return days
+
+    def _build_in_run_ctes(self) -> str:
+        """Common table expressions holding what one investigation saw of each insight.
+
+        ``in_run`` sums the occurrences each insight owns in the investigation
+        ``@investigation_id``, and ``in_run_ids`` counts the distinct
+        trajectories they list. An occurrence can count trajectories and list
+        no ID for them; ``in_run.has_unlisted`` marks an insight with one, for
+        which the distinct count would miss them.
+
+        Returns:
+            SQL continuing `_build_share_ctes` with ``in_run`` and
+            ``in_run_ids``, each keyed by ``owner_id``.
+        """
+        return """,
+in_run AS (
+  SELECT
+    owned.owner_id,
+    COUNT(owned.occurrence_id) AS occurrence_count,
+    SUM(owned.item_count) AS finding_count,
+    SUM(owned.trace_count) AS summed,
+    SUM(owned.estimated_trajectory_count) AS estimated,
+    LOGICAL_OR(
+      IFNULL(ARRAY_LENGTH(owned.trajectory_ids), 0) = 0 AND owned.trace_count > 0
+    ) AS has_unlisted
+  FROM owned
+  WHERE owned.run_id = @investigation_id
+  GROUP BY owned.owner_id
+),
+in_run_ids AS (
+  SELECT owned.owner_id, COUNT(DISTINCT listed) AS distinct_ids
+  FROM owned
+  CROSS JOIN UNNEST(owned.trajectory_ids) AS listed
+  WHERE owned.run_id = @investigation_id
+  GROUP BY owned.owner_id
+)"""
 
     def list_insights(
         self,
@@ -460,15 +704,38 @@ shares AS (
             )
         )
         total = int(count_rows[0]["total"]) if count_rows else 0
+        # A page that can hold no row is not asked for, so an offset past the
+        # last match never reaches `LIMIT ... OFFSET`.
+        if limit <= 0 or offset >= total:
+            return [], total
         page_params = [
             *params,
             bigquery.ScalarQueryParameter("limit", "INT64", limit),
             bigquery.ScalarQueryParameter("offset", "INT64", offset),
         ]
+        in_run_ctes = self._build_in_run_ctes() if investigation_id else ""
+        in_run_columns = (
+            """
+  ANY_VALUE(in_run.occurrence_count) AS in_run_occurrence_count,
+  ANY_VALUE(in_run.finding_count) AS in_run_finding_count,
+  ANY_VALUE(IF(
+    in_run.has_unlisted, in_run.summed, COALESCE(in_run_ids.distinct_ids, 0)
+  )) AS in_run_trajectory_count,
+  ANY_VALUE(in_run.estimated) AS in_run_estimated_trajectory_count,"""
+            if investigation_id
+            else ""
+        )
+        in_run_joins = (
+            """
+LEFT JOIN in_run ON in_run.owner_id = i.insight_id
+LEFT JOIN in_run_ids ON in_run_ids.owner_id = i.insight_id"""
+            if investigation_id
+            else ""
+        )
         # ARRAY_AGG(... LIMIT 1)[SAFE_OFFSET(0)] pulls the most recent
         # occurrence's investigation_id inside the GROUP BY; IGNORE NULLS copes with the
         # LEFT JOIN's unmatched (occurrence-less) insights.
-        sql = f"""{self._build_owned_occurrences_cte()}{self._build_share_ctes(per_investigation=bool(investigation_id))}
+        sql = f"""{self._build_owned_occurrences_cte()}{self._build_share_ctes(per_investigation=bool(investigation_id))}{in_run_ctes}
 SELECT
   i.insight_id, i.agent_name, i.agent_id, i.label, i.status, i.created_at,
   i.updated_at, i.resolved_at, i.dismissed_at, i.merged_into_insight_id,
@@ -481,12 +748,14 @@ SELECT
   MAX(owned.created_at) AS last_investigation_at,
   ARRAY_AGG(owned.run_id IGNORE NULLS ORDER BY owned.created_at DESC LIMIT 1)[
     SAFE_OFFSET(0)] AS last_investigation_id,
+  {_FIRST_SIGHTING_SQL},{in_run_columns}
   {self._build_root_cause_marker()},
   {self._build_root_cause_context_ids()}
 FROM `{self._build_table_ref(_INSIGHTS_TABLE)}` i
 LEFT JOIN owned
   ON owned.owner_id = i.insight_id AND owned.agent_name = i.agent_name
-LEFT JOIN shares ON shares.owner_id = i.insight_id
+LEFT JOIN latest_runs ON latest_runs.run_id = owned.run_id
+LEFT JOIN shares ON shares.owner_id = i.insight_id{in_run_joins}
 WHERE {where}
 GROUP BY i.insight_id, i.agent_name, i.agent_id, i.label, i.status,
   i.created_at, i.updated_at, i.resolved_at, i.dismissed_at,
@@ -496,6 +765,23 @@ LIMIT @limit OFFSET @offset
 """  # noqa: S608 - trusted identifiers and fixed SQL; values are parameterized
         rows = self._run(sql, page_params)
         return [_row_to_view(row) for row in rows], total
+
+    def count_unseen_insights(
+        self, pairs: Sequence[tuple[str, str]]
+    ) -> dict[str, int]:
+        """Counts no pair: the warehouse reader has no query for this count.
+
+        A caller without an entry for a pair has no exact count for it, as
+        the contract of the reader says.
+
+        Args:
+            pairs: Tuples of ``(investigation_id, earlier_investigation_id)``.
+
+        Returns:
+            An empty dictionary.
+        """
+        del pairs
+        return {}
 
     def count_affected_conversations(
         self,
@@ -599,11 +885,13 @@ SELECT
   MAX(owned.created_at) AS last_investigation_at,
   ARRAY_AGG(owned.run_id IGNORE NULLS ORDER BY owned.created_at DESC LIMIT 1)[
     SAFE_OFFSET(0)] AS last_investigation_id,
+  {_FIRST_SIGHTING_SQL},
   {self._build_root_cause_marker()},
   {self._build_root_cause_context_ids()}
 FROM `{self._build_table_ref(_INSIGHTS_TABLE)}` i
 LEFT JOIN owned
   ON owned.owner_id = i.insight_id AND owned.agent_name = i.agent_name
+LEFT JOIN latest_runs ON latest_runs.run_id = owned.run_id
 LEFT JOIN shares ON shares.owner_id = i.insight_id
 WHERE i.agent_name = @agent_name AND i.insight_id = @insight_id
 GROUP BY i.insight_id, i.agent_name, i.agent_id, i.label, i.status,
@@ -979,8 +1267,31 @@ def _row_to_view(row: Any) -> InsightView:
         estimated_share=row.get("estimated_share"),
         last_investigation_id=row["last_investigation_id"],
         last_investigation_at=row["last_investigation_at"],
+        first_seen_at=row.get("first_seen_at"),
+        first_investigation_id=row.get("first_investigation_id"),
+        in_investigation=_row_to_sighting(row),
         has_root_cause=bool(row["has_root_cause"]),
         root_cause_context_ids=list(row.get("root_cause_context_ids") or []),
+    )
+
+
+def _row_to_sighting(row: Any) -> InvestigationSighting | None:
+    """Maps the ``in_run_*`` columns of an insights row to an `InvestigationSighting`.
+
+    Args:
+        row: Row mapping returned by BigQuery.
+
+    Returns:
+        The sighting, or None for a row read without an investigation filter,
+        which has no such column.
+    """
+    if row.get("in_run_occurrence_count") is None:
+        return None
+    return InvestigationSighting(
+        occurrence_count=int(row["in_run_occurrence_count"] or 0),
+        trajectory_count=int(row["in_run_trajectory_count"] or 0),
+        finding_count=int(row["in_run_finding_count"] or 0),
+        estimated_trajectory_count=row["in_run_estimated_trajectory_count"],
     )
 
 

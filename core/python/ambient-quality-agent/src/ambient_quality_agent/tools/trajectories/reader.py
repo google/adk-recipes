@@ -33,9 +33,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Protocol
 
-if TYPE_CHECKING:
-    from collections.abc import Sequence
+from ambient_quality_agent.tools.trajectories.models import TrajectoryFinding
 
+if TYPE_CHECKING:
+    import datetime as dt
+    from collections.abc import Iterable, Sequence
+
+    from ambient_quality_agent.tools.insights.models import FindingExample
     from ambient_quality_agent.tools.trajectories.bundles import (
         TrajectoryBundle,
     )
@@ -67,6 +71,61 @@ def build_trace_console_url(project_id: str, trace_ids: Sequence[str]) -> str:
     if not project_id or not trace_ids or not trace_ids[0]:
         return ""
     return f"{_TRACE_CONSOLE_BASE}?project={project_id}&tid={trace_ids[0]}"
+
+
+def build_trajectory_findings(
+    trajectory_id: str,
+    *,
+    insight_id: str,
+    insight_label: str,
+    occurrence_id: str,
+    investigation_id: str,
+    created_at: dt.datetime,
+    examples: Iterable[FindingExample],
+) -> list[TrajectoryFinding]:
+    """Builds the findings one occurrence holds about one trajectory.
+
+    An example names its trajectory itself or through its finding, so both
+    are read.
+
+    Args:
+        trajectory_id: The trajectory, which the occurrence lists.
+        insight_id: The insight the occurrence counts for.
+        insight_label: That insight's label.
+        occurrence_id: The occurrence.
+        investigation_id: The investigation that produced it.
+        created_at: When the occurrence was created.
+        examples: The findings the occurrence kept, of any trajectory.
+
+    Returns:
+        One finding per kept example of the trajectory, in stored order; or,
+        when the occurrence kept none of it, one finding without words. A
+        text stored empty reads as None, as a text that was not kept does.
+    """
+    found = [
+        TrajectoryFinding(
+            insight_id=insight_id,
+            insight_label=insight_label,
+            occurrence_id=occurrence_id,
+            investigation_id=investigation_id,
+            created_at=created_at,
+            expected_behavior=example.finding.expected_behavior or None,
+            actual_behavior=example.finding.actual_behavior or None,
+            agent_id=example.finding.agent_id or None,
+        )
+        for example in examples
+        if (example.trajectory_id or example.finding.trajectory_id)
+        == trajectory_id
+    ]
+    return found or [
+        TrajectoryFinding(
+            insight_id=insight_id,
+            insight_label=insight_label,
+            occurrence_id=occurrence_id,
+            investigation_id=investigation_id,
+            created_at=created_at,
+        )
+    ]
 
 
 class TrajectoryReader(Protocol):
@@ -150,4 +209,24 @@ class TrajectoryReader(Protocol):
             Mapping of trajectory ID to the attachments its preferred copy
             lists; empty for a copy that lists none. A trajectory with no
             stored copy is absent.
+        """
+
+    def list_trajectory_findings(
+        self, trajectory_id: str, *, limit: int
+    ) -> list[TrajectoryFinding]:
+        """Lists the stored findings about a trajectory, across investigations.
+
+        Reads the agent's occurrences that list the trajectory and name an
+        insight, so a rejected or unjudged candidate gives nothing. An empty
+        list does not mean the trajectory passed: a trajectory whose findings
+        were not clustered leaves none either.
+
+        Args:
+            trajectory_id: The trajectory to look up.
+            limit: Maximum occurrences to read, newest first.
+
+        Returns:
+            The findings of each such occurrence
+            (`build_trajectory_findings`), newest occurrence first and then
+            by occurrence ID.
         """

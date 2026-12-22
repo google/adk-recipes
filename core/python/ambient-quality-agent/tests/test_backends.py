@@ -307,32 +307,133 @@ def test_a_standalone_run_keeps_the_metric_library_beside_its_jobs(
     assert store.uri("current/") == f"{tmp_path / 'metrics'}/current/"
 
 
-def test_cloudsql_backend_runs_startup_checks_and_raises_not_implemented(
+def test_cloudsql_backend_runs_startup_checks_and_binds_sql_stores(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """cloudsql runs engine build and startup checks, then refuses fallback."""
+    """`cloudsql` builds the engine, runs startup checks, and binds SQL stores."""
     from ambient_quality_agent import config as config_module
+    from ambient_quality_agent.core.nodes import _common
+    from ambient_quality_agent.tools import conversations
+    from ambient_quality_agent.tools.documents import goal as goal_doc
+    from ambient_quality_agent.tools.documents import memories as memories_doc
+    from ambient_quality_agent.tools.observed_agent_config import (
+        store as agent_store_mod,
+    )
     from ambient_quality_agent.tools.sql import engine as sql_engine
     from ambient_quality_agent.tools.sql import startup as sql_startup
+    from ambient_quality_agent.tools.sql.agent_config_store import (
+        SqlAgentConfigStore,
+    )
+    from ambient_quality_agent.tools.sql.conversation_store import (
+        SqlConversationStore,
+    )
+    from ambient_quality_agent.tools.sql.feedback_store import (
+        SqlFeedbackSnapshotStore,
+    )
+    from ambient_quality_agent.tools.sql.goal_store import SqlGoalStore
+    from ambient_quality_agent.tools.sql.memory_store import SqlMemoryStore
 
     fake_cfg = types.SimpleNamespace(
-        standalone=False, storage_backend="cloudsql"
+        standalone=False,
+        storage_backend="cloudsql",
+        jobs_gcs_bucket="jobs-bucket",
+        source_gcs_bucket="",
+        metrics_gcs_bucket="",
     )
+    fake_engine: Any = object()
     calls: list[str] = []
+
+    def _build_fake_engine(_cfg: Any) -> Any:
+        calls.append("build_engine")
+        return fake_engine
+
     monkeypatch.setattr(config_module, "load", lambda: fake_cfg)
-    monkeypatch.setattr(
-        sql_engine, "build_engine", lambda _cfg: calls.append("build_engine")
-    )
+    monkeypatch.setattr(sql_engine, "build_engine", _build_fake_engine)
     monkeypatch.setattr(
         sql_startup,
         "run_startup_checks",
         lambda: calls.append("run_startup_checks"),
     )
 
-    with pytest.raises(NotImplementedError, match="cloudsql"):
-        backends.configure_providers()
+    previous = {
+        name: getattr(target.module, target.attribute)
+        for name, target in backends.PROVIDERS.items()
+    }
+    try:
+        assert backends.configure_providers() is None
+        assert calls == ["build_engine", "run_startup_checks"]
+        assert isinstance(
+            agent_store_mod.agent_config_store_factory(), SqlAgentConfigStore
+        )
+        assert isinstance(goal_doc.goal_store_factory("a"), SqlGoalStore)
+        assert isinstance(
+            memories_doc.memory_store_factory("a"), SqlMemoryStore
+        )
+        assert isinstance(
+            conversations.conversation_store_factory(), SqlConversationStore
+        )
+        ctx = types.SimpleNamespace(state={"agent_key": "proj/demo"})
+        assert isinstance(
+            _common.feedback_snapshot_store_factory(ctx),
+            SqlFeedbackSnapshotStore,
+        )
+    finally:
+        backends._restore_providers(previous)
 
-    assert calls == ["build_engine", "run_startup_checks"]
+
+@pytest.mark.parametrize(
+    "due_at", [None, "2026-01-01T00:00:00+00:00"], ids=["new", "scheduled"]
+)
+def test_cloudsql_idempotency_skips_gcs_claim(
+    monkeypatch: pytest.MonkeyPatch, due_at: str | None
+) -> None:
+    """Cloud SQL dedups at scheduling time, so no job claims a GCS marker."""
+    import asyncio
+
+    from ambient_quality_agent.core.investigation import (
+        job_execution,
+    )
+    from ambient_quality_agent.core.investigation import (
+        model as inv_model,
+    )
+    from ambient_quality_agent.tools import gcs
+    from ambient_quality_agent.tools.investigations.models import (
+        Investigation,
+        InvestigationStatus,
+    )
+
+    # GCS claim_once must NOT be called when storage_backend == "cloudsql".
+    def _fail_claim(*_args: Any, **_kwargs: Any) -> bool:
+        raise AssertionError("gcs.claim_once should not run on cloudsql")
+
+    monkeypatch.setattr(gcs, "claim_once", _fail_claim)
+
+    async def _skip_update(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    async def _run_fake_graph(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        return {"status": "done", "summary": {}}
+
+    monkeypatch.setattr(inv_model, "update_investigation", _skip_update)
+    monkeypatch.setattr(
+        job_execution, "run_investigation_graph", _run_fake_graph
+    )
+
+    record = Investigation(
+        investigation_id="inv-1",
+        observed_agent_key="proj/demo",
+        status=InvestigationStatus.PENDING,
+        idempotency_key="dedup-1",
+        due_at=due_at,
+        effective_config={
+            "jobs_gcs_bucket": "jobs-bucket",
+            "storage_backend": "cloudsql",
+        },
+    )
+    res = asyncio.run(
+        job_execution._claim_marker_and_run({}, "inv-1", record, lambda _: None)
+    )
+    assert res["status"] == "done"
 
 
 def test_the_bigquery_client_runs_its_jobs_where_the_dataset_lives(
@@ -353,3 +454,72 @@ def test_the_bigquery_client_runs_its_jobs_where_the_dataset_lives(
 
     assert backends._create_bigquery_client(cfg) is client
     assert calls == [("p", "EU")]
+
+
+def test_store_protocol_providers_route_callers_without_touching_jobs_store() -> (
+    None
+):
+    """Overriding the 4 new store providers routes callers through the protocols."""
+    import asyncio
+
+    from ambient_quality_agent.tools import conversations
+    from ambient_quality_agent.tools.documents import goal as goal_doc
+    from ambient_quality_agent.tools.documents import memories as memories_doc
+    from ambient_quality_agent.tools.observed_agent_config import (
+        effective_config,
+    )
+    from ambient_quality_agent.tools.orchestrator import document_tools
+
+    class _FakeAgentConfigStore:
+        def list_agents(self) -> list[str]:
+            return ["proj/alpha"]
+
+        def resolve_default(self, pending: Any = None) -> str | None:
+            return "proj/alpha"
+
+    class _FakeGoalStore:
+        def read_goal(self) -> str | None:
+            return "Keep p95 under 500ms."
+
+    class _FakeMemoryStore:
+        def load_memories(self) -> list[memories_doc.Memory]:
+            return [
+                memories_doc.Memory(
+                    id="abc123def456",
+                    text="Checkout runs on us-central1.",
+                    source="conv-1",
+                    created_at="2026-12-01T00:00:00+00:00",
+                )
+            ]
+
+    class _FakeConversationStore:
+        def get_title(self, context_id: str) -> str | None:
+            return f"Title for {context_id}"
+
+    def _boom() -> Any:
+        raise AssertionError("jobs_store should not be called")
+
+    ctx = types.SimpleNamespace(state={"agent_key": "proj/alpha"})
+    with backends.override_bindings(
+        {
+            "jobs_store": _boom,
+            "agent_config_store": _FakeAgentConfigStore,
+            "goal_store": lambda _agent_key: _FakeGoalStore(),
+            "memory_store": lambda _agent_key: _FakeMemoryStore(),
+            "conversation_store": _FakeConversationStore,
+        }
+    ):
+        assert effective_config.list_agent_keys() == ["proj/alpha"]
+        goal_res = asyncio.run(document_tools.get_goal(ctx))  # type: ignore[arg-type]
+        assert goal_res["goal"] == "Keep p95 under 500ms."
+        assert goal_res["uri"] is None
+        mem_res = asyncio.run(document_tools.list_memories(ctx))  # type: ignore[arg-type]
+        assert [m["id"] for m in mem_res["memories"]] == ["abc123def456"]
+        assert mem_res["uri"] is None
+        assert (
+            conversations.conversation_store_factory().get_title("c1")
+            == "Title for c1"
+        )
+        assert isinstance(
+            goal_doc.goal_store_factory("proj/alpha"), _FakeGoalStore
+        )

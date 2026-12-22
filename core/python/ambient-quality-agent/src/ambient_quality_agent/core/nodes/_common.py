@@ -27,12 +27,15 @@ from ambient_quality_agent.config import DEFAULT_DATA_SAMPLING
 from ambient_quality_agent.core._memory import MemoryGuard
 from ambient_quality_agent.core.session_state import ADKStateLike, LaunchContext
 from ambient_quality_agent.core.state import add_counts
-from ambient_quality_agent.tools.documents import agent_scope
 from ambient_quality_agent.tools.documents import goal as goal_doc
 from ambient_quality_agent.tools.evaluation.agent_platform_eval import (
     AgentPlatformEvalService,
 )
 from ambient_quality_agent.tools.evaluation.models import MetricType
+from ambient_quality_agent.tools.feedback.store import (
+    FeedbackSnapshotWriter,
+    FeedbackSourceReader,
+)
 from ambient_quality_agent.tools.ingestion import selector
 from ambient_quality_agent.tools.ingestion.atif_fetcher import AtifFetcher
 from ambient_quality_agent.tools.ingestion.atif_source import AtifFileSource
@@ -518,7 +521,7 @@ def _create_default_session_reviewer(ctx: Context) -> SessionReviewFn:
 
 
 def _load_default_goal(ctx: Context) -> goal_doc.InvestigationGoal:
-    """Loads the developer's goal for the investigation's agent from the jobs store.
+    """Loads the developer's goal for the investigation's agent from the goal store.
 
     Args:
         ctx: Workflow context.
@@ -528,7 +531,7 @@ def _load_default_goal(ctx: Context) -> goal_doc.InvestigationGoal:
         read gives no goal.
     """
     try:
-        store = agent_scope.resolve_document_store(
+        store = goal_doc.goal_store_factory(
             config_module.extract_agent_key(ctx.state)
         )
     except Exception:
@@ -538,7 +541,7 @@ def _load_default_goal(ctx: Context) -> goal_doc.InvestigationGoal:
             "agent; reviewing without a goal."
         )
         return goal_doc.InvestigationGoal(source="unreadable")
-    return goal_doc.load_investigation_goal(store)
+    return store.load_investigation_goal()
 
 
 def _create_default_model_call(ctx: Context) -> Callable[[str], str]:
@@ -788,6 +791,12 @@ insight_store_factory: Callable[[Context], InsightWriter] = (
 trajectory_recorder_factory: Callable[[LaunchContext], TrajectoryRecorder] = (
     providers.build_unbound_provider("trajectory_recorder_factory")
 )
+feedback_source_reader_factory: Callable[
+    [LaunchContext], FeedbackSourceReader
+] = providers.build_unbound_provider("feedback_source_reader_factory")
+feedback_snapshot_store_factory: Callable[
+    [LaunchContext], FeedbackSnapshotWriter
+] = providers.build_unbound_provider("feedback_snapshot_store_factory")
 
 
 def _create_default_metric_library(ctx: Context) -> tuple[MetricLibrary, str]:

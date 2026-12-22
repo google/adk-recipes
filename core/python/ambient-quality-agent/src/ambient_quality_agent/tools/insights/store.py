@@ -231,11 +231,12 @@ class InsightStore(InsightWriter, Protocol):
         must leave A answering C, not B -- anything already pointing at the
         source moves with it.
 
-        Refuses, returning ``False``, when the source does not exist, when the
-        target does not exist, or when the target is itself already merged into
-        something. The check and the move are one step: the dashboard fires
-        several of these concurrently at one target, so a separate check could
-        be true when it ran and false when the write landed.
+        Refuses, returning ``False``, on self-merge, when the source or target
+        does not exist, or when either the source or the target is already
+        merged into something. The check and the move are one step: the
+        dashboard fires several of these concurrently at one target, so a
+        separate check could be true when it ran and false when the write
+        landed.
 
         Not undoable, on either implementation.
 
@@ -244,6 +245,6 @@ class InsightStore(InsightWriter, Protocol):
             target_insight_id: Target canonical insight identifier.
 
         Returns:
-            True if the merge succeeded, False if either insight is unknown
-            or the target is already merged.
+            True if the merge succeeded, False on self-merge, if either
+            insight is unknown, or if the source or target is already merged.
         """

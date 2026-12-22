@@ -32,13 +32,18 @@ import datetime as dt
 from typing import Any
 
 import pytest
+from ambient_quality_agent.standalone.insights import InMemoryInsightStore
 from ambient_quality_agent.standalone.store import InMemoryStore, Insights
 from ambient_quality_agent.standalone.trajectories import (
     InMemoryTrajectoryReader,
     InMemoryTrajectoryStore,
 )
+from ambient_quality_agent.tools.insights.findings import Finding
 from ambient_quality_agent.tools.insights.models import (
+    FindingExample,
+    Insight,
     InsightOccurrence,
+    InsightStatus,
     OccurrenceState,
 )
 from ambient_quality_agent.tools.trajectories.bundles import TrajectoryBundle
@@ -651,3 +656,354 @@ def test_another_agents_conversation_is_not_resolved(
     )
 
     assert reader.get_trajectory_bundles(["chat-1"]) == {}
+
+
+# --- the findings of a conversation ------------------------------------------- #
+
+
+def _build_example(
+    trajectory_id: str,
+    expected: str = "call create_ticket",
+    actual: str = "no tool call was made",
+    *,
+    agent_id: str = "",
+    named_by_the_finding_only: bool = False,
+) -> FindingExample:
+    """Builds a stored finding of one conversation.
+
+    Args:
+        trajectory_id: The conversation it was found in.
+        expected: What the agent should have done.
+        actual: What it did.
+        agent_id: The failing agent it names; empty for none.
+        named_by_the_finding_only: Whether only the finding carries the
+            conversation's id, and the example none.
+
+    Returns:
+        The example.
+    """
+    return FindingExample(
+        finding=Finding(
+            expected_behavior=expected,
+            actual_behavior=actual,
+            trajectory_id=trajectory_id,
+            agent_id=agent_id,
+        ),
+        trajectory_id="" if named_by_the_finding_only else trajectory_id,
+    )
+
+
+def _seed_insights(
+    backing: InMemoryStore,
+    labels: dict[str, str],
+    occurrences: list[InsightOccurrence],
+) -> None:
+    """Stores insights by label, and their occurrences.
+
+    Args:
+        backing: The store to fill.
+        labels: Each insight's label, by id.
+        occurrences: The occurrences.
+    """
+    backing.update_insights(
+        lambda current: Insights(
+            {
+                insight_id: Insight(
+                    insight_id=insight_id,
+                    observed_agent_key=_AGENT,
+                    label=label,
+                    status=InsightStatus.NEW,
+                    created_at=_NOW,
+                    updated_at=_NOW,
+                )
+                for insight_id, label in labels.items()
+            },
+            occurrences,
+            current.root_causes,
+        )
+    )
+
+
+def _list_findings(
+    reader: InMemoryTrajectoryReader, trajectory_id: str = "case-1"
+) -> list[dict[str, Any]]:
+    return [
+        finding.model_dump()
+        for finding in reader.list_trajectory_findings(trajectory_id, limit=50)
+    ]
+
+
+def test_a_conversation_with_a_stored_example_returns_its_words(
+    backing: InMemoryStore, reader: InMemoryTrajectoryReader
+) -> None:
+    occurrence = _occurrence(
+        "o1", investigation_id="run-1", trajectory_ids=["case-1", "case-2"]
+    ).model_copy(
+        update={
+            "examples": [
+                _build_example("case-2", "say sorry", "said nothing"),
+                _build_example(
+                    "case-1",
+                    "file under an accepted category",
+                    "filed under 'misc'",
+                    agent_id="expense_agent",
+                ),
+            ]
+        }
+    )
+    _seed_insights(
+        backing, {"insight-1": "files a wrong category"}, [occurrence]
+    )
+
+    assert _list_findings(reader) == [
+        {
+            "insight_id": "insight-1",
+            "insight_label": "files a wrong category",
+            "occurrence_id": "o1",
+            "investigation_id": "run-1",
+            "created_at": _NOW,
+            "expected_behavior": "file under an accepted category",
+            "actual_behavior": "filed under 'misc'",
+            "agent_id": "expense_agent",
+        }
+    ]
+
+
+def test_an_example_named_only_by_its_finding_is_matched(
+    backing: InMemoryStore, reader: InMemoryTrajectoryReader
+) -> None:
+    """An example can carry no id of its own and leave it to its finding."""
+    occurrence = _occurrence(
+        "o1", investigation_id="run-1", trajectory_ids=["case-1"]
+    ).model_copy(
+        update={
+            "examples": [
+                _build_example("case-1", named_by_the_finding_only=True)
+            ]
+        }
+    )
+    _seed_insights(backing, {"insight-1": "an issue"}, [occurrence])
+
+    (finding,) = _list_findings(reader)
+
+    assert finding["expected_behavior"] == "call create_ticket"
+    # A finding that names no agent reads as none, not as an empty name.
+    assert finding["agent_id"] is None
+
+
+def test_a_stored_finding_with_empty_text_reads_as_no_text(
+    backing: InMemoryStore, reader: InMemoryTrajectoryReader
+) -> None:
+    """Null, as a text that was not kept is, so a reader draws the insight
+    link without an empty block of text."""
+    occurrence = _occurrence(
+        "o1", investigation_id="run-1", trajectory_ids=["case-1"]
+    ).model_copy(
+        update={
+            "examples": [
+                _build_example("case-1", "", ""),
+                _build_example("case-1", "say sorry", ""),
+            ]
+        }
+    )
+    _seed_insights(backing, {"insight-1": "an issue"}, [occurrence])
+
+    assert [
+        (f["expected_behavior"], f["actual_behavior"])
+        for f in _list_findings(reader)
+    ] == [(None, None), ("say sorry", None)]
+
+
+def test_a_conversation_listed_without_an_example_returns_the_insight_and_no_words(
+    backing: InMemoryStore, reader: InMemoryTrajectoryReader
+) -> None:
+    """An occurrence keeps a sample of its findings and lists every
+    conversation: one it lists and did not sample is still evidence."""
+    occurrence = _occurrence(
+        "o1", investigation_id="run-1", trajectory_ids=["case-1", "case-2"]
+    ).model_copy(update={"examples": [_build_example("case-2")]})
+    _seed_insights(backing, {"insight-1": "an issue"}, [occurrence])
+
+    assert _list_findings(reader) == [
+        {
+            "insight_id": "insight-1",
+            "insight_label": "an issue",
+            "occurrence_id": "o1",
+            "investigation_id": "run-1",
+            "created_at": _NOW,
+            "expected_behavior": None,
+            "actual_behavior": None,
+            "agent_id": None,
+        }
+    ]
+
+
+def test_two_examples_of_one_conversation_are_two_findings(
+    backing: InMemoryStore, reader: InMemoryTrajectoryReader
+) -> None:
+    occurrence = _occurrence(
+        "o1", investigation_id="run-1", trajectory_ids=["case-1"]
+    ).model_copy(
+        update={
+            "examples": [
+                _build_example("case-1", "first rule", "broke the first"),
+                _build_example("case-1", "second rule", "broke the second"),
+            ]
+        }
+    )
+    _seed_insights(backing, {"insight-1": "an issue"}, [occurrence])
+
+    assert [f["expected_behavior"] for f in _list_findings(reader)] == [
+        "first rule",
+        "second rule",
+    ]
+
+
+def test_a_rejected_candidate_is_not_a_finding(
+    backing: InMemoryStore, reader: InMemoryTrajectoryReader
+) -> None:
+    """It names no insight, so there is nothing to link the words to."""
+    rejected = _occurrence(
+        "o1",
+        investigation_id="run-1",
+        trajectory_ids=["case-1"],
+        insight_id=None,
+    ).model_copy(update={"examples": [_build_example("case-1")]})
+    _seed_insights(backing, {}, [rejected])
+
+    assert _list_findings(reader) == []
+
+
+def test_another_agents_occurrence_is_not_a_finding(
+    backing: InMemoryStore, reader: InMemoryTrajectoryReader
+) -> None:
+    theirs = _occurrence(
+        "o1",
+        investigation_id="run-1",
+        trajectory_ids=["case-1"],
+        observed_agent_key=_OTHER,
+    ).model_copy(update={"examples": [_build_example("case-1")]})
+    _seed_insights(backing, {"insight-1": "an issue"}, [theirs])
+
+    assert _list_findings(reader) == []
+
+
+def test_a_merged_insight_is_reported_as_its_target(
+    backing: InMemoryStore, reader: InMemoryTrajectoryReader
+) -> None:
+    """The link has to open the insight that counts the conversation, in the
+    store's own state after a merge and in one that only points at the
+    target."""
+    _seed_insights(
+        backing,
+        {"kept": "the target", "duplicate": "the duplicate"},
+        [
+            _occurrence(
+                "o1",
+                investigation_id="run-1",
+                trajectory_ids=["case-1"],
+                insight_id="duplicate",
+            )
+        ],
+    )
+    backing.update_insights(
+        lambda current: Insights(
+            {
+                **current.insights,
+                "duplicate": current.insights["duplicate"].model_copy(
+                    update={"merged_into_insight_id": "kept"}
+                ),
+            },
+            current.insight_occurrences,
+            current.root_causes,
+        )
+    )
+
+    (pointed,) = _list_findings(reader)
+
+    assert (pointed["insight_id"], pointed["insight_label"]) == (
+        "kept",
+        "the target",
+    )
+
+    InMemoryInsightStore(backing, observed_agent_key=_AGENT).merge_insight(
+        insight_id="duplicate", target_insight_id="kept"
+    )
+    (merged,) = _list_findings(reader)
+    assert (merged["insight_id"], merged["insight_label"]) == (
+        "kept",
+        "the target",
+    )
+
+
+def test_an_insight_without_a_record_has_an_empty_label(
+    backing: InMemoryStore, reader: InMemoryTrajectoryReader
+) -> None:
+    _seed_insights(
+        backing,
+        {},
+        [
+            _occurrence(
+                "o1", investigation_id="run-1", trajectory_ids=["case-1"]
+            )
+        ],
+    )
+
+    (finding,) = _list_findings(reader)
+
+    assert finding["insight_id"] == "insight-1"
+    assert finding["insight_label"] == ""
+
+
+def test_a_conversation_in_no_occurrence_has_an_empty_list(
+    backing: InMemoryStore, reader: InMemoryTrajectoryReader
+) -> None:
+    """Empty is "nothing stored", which a conversation that passed and one
+    whose findings were not clustered both are."""
+    _seed_insights(
+        backing,
+        {"insight-1": "an issue"},
+        [
+            _occurrence(
+                "o1", investigation_id="run-1", trajectory_ids=["case-2"]
+            )
+        ],
+    )
+
+    assert _list_findings(reader) == []
+
+
+def test_findings_of_every_investigation_come_newest_first(
+    backing: InMemoryStore, reader: InMemoryTrajectoryReader
+) -> None:
+    def seen(occurrence_id: str, investigation_id: str, days_ago: int) -> Any:
+        return _occurrence(
+            occurrence_id,
+            investigation_id=investigation_id,
+            trajectory_ids=["case-1"],
+        ).model_copy(update={"created_at": _NOW - dt.timedelta(days=days_ago)})
+
+    _seed_insights(
+        backing,
+        {"insight-1": "an issue"},
+        [
+            seen("o-old", "run-1", 5),
+            seen("o-b", "run-3", 0),
+            seen("o-mid", "run-2", 2),
+            seen("o-a", "run-3", 0),
+        ],
+    )
+
+    findings = _list_findings(reader)
+
+    assert [(f["occurrence_id"], f["investigation_id"]) for f in findings] == [
+        ("o-a", "run-3"),
+        ("o-b", "run-3"),
+        ("o-mid", "run-2"),
+        ("o-old", "run-1"),
+    ]
+    # The cap is on occurrences, taken from the newest end.
+    assert [
+        f.occurrence_id
+        for f in reader.list_trajectory_findings("case-1", limit=2)
+    ] == ["o-a", "o-b"]

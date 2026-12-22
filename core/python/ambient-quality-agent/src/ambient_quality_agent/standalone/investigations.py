@@ -31,10 +31,12 @@ Filtering, ordering, and windowing rules match the production contract:
 from __future__ import annotations
 
 import datetime as dt
+import json
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from ambient_quality_agent.tools.investigations.models import (
+    DEPLOYMENT_TRIGGER_TYPES,
     IN_FLIGHT_STATUSES,
     NON_AMBIENT_TRIGGER_TYPES,
     STAGE_EVENT_SOURCE,
@@ -42,6 +44,7 @@ from ambient_quality_agent.tools.investigations.models import (
     InvestigationEvent,
     InvestigationStatus,
     list_counter_names,
+    matches_trigger_class,
 )
 from ambient_quality_agent.tools.investigations.store import (
     DEFAULT_LIST_LIMIT,
@@ -100,6 +103,23 @@ class InMemoryInvestigationStore:
         self._store.save_investigation(stored)
         return stored
 
+    def create_if_new(self, record: Investigation) -> bool:
+        """Stores a new investigation, unless its trigger already created it.
+
+        Args:
+            record: The new investigation, with its final ID.
+
+        Returns:
+            True when `record` was stored; False when an investigation with its
+            ID exists and is neither ``scheduled`` nor ``failed``, so this is a
+            repeated delivery of its trigger.
+        """
+        return self._store.create_investigation_if_new(
+            record.model_copy(
+                update={"updated_at": _format_utc_now_iso(), "events": []}
+            )
+        )
+
     def append_event(
         self, investigation_id: str, text: str, *, source: str = ""
     ) -> None:
@@ -118,6 +138,31 @@ class InMemoryInvestigationStore:
                 source=source or None,
             ),
         )
+
+    def save_progress(
+        self, investigation_id: str, progress: dict[str, Any]
+    ) -> None:
+        """Records the latest stage progress as a stage event in memory.
+
+        Args:
+            investigation_id: Investigation ID to attach progress to.
+            progress: Stage progress payload dict.
+        """
+        self.append_event(
+            investigation_id, json.dumps(progress), source=STAGE_EVENT_SOURCE
+        )
+
+    def append_warning(
+        self, investigation_id: str, text: str, *, source: str = ""
+    ) -> None:
+        """Records a warning or cancellation notice as an event in memory.
+
+        Args:
+            investigation_id: Investigation ID to attach the warning to.
+            text: Warning or cancellation text.
+            source: Component or node identifier that generated the warning.
+        """
+        self.append_event(investigation_id, text, source=source)
 
     # --- Reads -------------------------------------------------------------- #
 
@@ -178,6 +223,46 @@ class InMemoryInvestigationStore:
         kept.sort(key=lambda r: r.created_at, reverse=True)
         return list(reversed(kept[:limit]))
 
+    def list_recent_page(
+        self,
+        *,
+        statuses: Sequence[InvestigationStatus] | None = None,
+        limit: int = DEFAULT_LIST_LIMIT,
+        offset: int = 0,
+        window_start: str | None = None,
+        window_end: str | None = None,
+    ) -> tuple[list[Investigation], int]:
+        """Lists one page of investigations and counts all that match.
+
+        Pages run from the newest investigation to the oldest, by creation
+        time and then by ID; each page is returned oldest first, without event
+        details.
+
+        Args:
+            statuses: Optional investigation statuses to keep.
+            limit: Maximum number of investigations to return.
+            offset: Number of matching investigations to skip, newest first.
+            window_start: Optional ISO timestamp lower bound for `window_end`.
+            window_end: Optional ISO timestamp upper bound for `window_end`.
+
+        Returns:
+            Tuple of (the page of `Investigation` objects, the number of
+            investigations matching the criteria across all pages).
+        """
+        kept = [
+            record
+            for record in self._list_investigations_in_window(
+                self._list_own_investigations(), window_start, window_end
+            )
+            if not statuses or record.status in statuses
+        ]
+        kept.sort(
+            key=lambda r: (r.created_at, r.investigation_id), reverse=True
+        )
+        # A limit of zero or less is a page of no rows, as the query returns.
+        page = kept[offset : offset + max(limit, 0)]
+        return list(reversed(page)), len(kept)
+
     def list_latest_stage_events(
         self, investigation_ids: Sequence[str]
     ) -> list[InvestigationEvent]:
@@ -203,24 +288,32 @@ class InMemoryInvestigationStore:
         return found
 
     def sum_counters(
-        self, *, window_start: str | None = None, window_end: str | None = None
+        self,
+        *,
+        window_start: str | None = None,
+        window_end: str | None = None,
+        ambient: bool | None = None,
     ) -> tuple[dict[str, int], dict[str, str | None]]:
         """Sums counters across matching investigations and computes their covered time span.
 
         Args:
             window_start: Optional ISO timestamp lower bound for `window_end`.
             window_end: Optional ISO timestamp upper bound for `window_end`.
+            ambient: True to sum ambient investigations only, False to sum
+                those of `NON_AMBIENT_TRIGGER_TYPES` only, None to sum all.
 
         Returns:
             A tuple of:
             - Dict mapping counter names and ``investigations`` to aggregated counts.
             - Dict with ``start`` and ``end`` bounds of the covered telemetry windows.
         """
-        kept = list(
-            self._list_investigations_in_window(
+        kept = [
+            record
+            for record in self._list_investigations_in_window(
                 self._list_own_investigations(), window_start, window_end
             )
-        )
+            if matches_trigger_class(record.trigger_type, ambient)
+        ]
         totals = dict.fromkeys(list_counter_names(), 0)
         for record in kept:
             for name, value in _extract_counters(record).items():
@@ -233,16 +326,24 @@ class InMemoryInvestigationStore:
         return {"investigations": len(kept), **totals}, covered
 
     def sum_counters_by_day(
-        self, *, window_start: str | None = None, window_end: str | None = None
+        self,
+        *,
+        window_start: str | None = None,
+        window_end: str | None = None,
+        ambient: bool | None = None,
     ) -> list[dict[str, int | str]]:
         """Aggregates counters by UTC calendar day of `window_end`.
 
         Investigations lacking a `window_end` timestamp are excluded from daily
-        buckets.
+        buckets. Each day counts every investigation in `investigations`, and
+        those whose status is ``done`` or ``failed`` in `investigations_done`
+        and `investigations_failed`.
 
         Args:
             window_start: Optional ISO timestamp lower bound for `window_end`.
             window_end: Optional ISO timestamp upper bound for `window_end`.
+            ambient: True to count ambient investigations only, False to count
+                those of `NON_AMBIENT_TRIGGER_TYPES` only, None to count all.
 
         Returns:
             List of daily metric dictionaries sorted chronologically by day.
@@ -253,7 +354,9 @@ class InMemoryInvestigationStore:
             self._list_own_investigations(), window_start, window_end
         ):
             day = _compute_utc_day(record.window_end)
-            if day is None:
+            if day is None or not matches_trigger_class(
+                record.trigger_type, ambient
+            ):
                 continue
             bucket = buckets.setdefault(
                 day,
@@ -261,16 +364,60 @@ class InMemoryInvestigationStore:
                     "day": day,
                     "investigations": 0,
                     "unmeasured": 0,
+                    "investigations_done": 0,
+                    "investigations_failed": 0,
                     **dict.fromkeys(names, 0),
                 },
             )
             counters = _extract_counters(record)
             bucket["investigations"] = int(bucket["investigations"]) + 1
+            if record.status in (
+                InvestigationStatus.DONE,
+                InvestigationStatus.FAILED,
+            ):
+                key = f"investigations_{record.status.value}"
+                bucket[key] = int(bucket[key]) + 1
             if not sum(counters.values()):
                 bucket["unmeasured"] = int(bucket["unmeasured"]) + 1
             for name, value in counters.items():
                 bucket[name] = int(bucket[name]) + value
         return [buckets[day] for day in sorted(buckets)]
+
+    def list_deployment_timestamps(
+        self,
+        *,
+        window_start: str | None = None,
+        window_end: str | None = None,
+    ) -> list[str]:
+        """Lists deployment timestamps recorded by update-triggered checks.
+
+        Args:
+            window_start: Optional ISO timestamp lower bound on `created_at`.
+            window_end: Optional ISO timestamp upper bound on `created_at`.
+
+        Returns:
+            Chronologically sorted list of UTC ISO 8601 deployment timestamps.
+        """
+        start = _require(_parse_instant(window_start)) if window_start else None
+        end = _require(_parse_instant(window_end)) if window_end else None
+        found: list[tuple[dt.datetime, str]] = []
+        for record in self._list_own_investigations():
+            if (
+                record.trigger_type or ""
+            ).lower() not in DEPLOYMENT_TRIGGER_TYPES:
+                continue
+            if record.status == InvestigationStatus.SKIPPED:
+                continue
+            moment = _parse_instant(record.created_at)
+            if moment is None:
+                continue
+            if start is not None and moment < start:
+                continue
+            if end is not None and moment > end:
+                continue
+            found.append((moment, moment.astimezone(dt.UTC).isoformat()))
+        found.sort(key=lambda item: item[0])
+        return [stamp for _, stamp in found]
 
     def get_last_finished_window_end(
         self, observed_agent_key: str

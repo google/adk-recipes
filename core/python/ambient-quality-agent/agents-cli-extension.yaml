@@ -28,11 +28,9 @@ name: aqua
 description: Deploy and operate the Ambient Quality Agent alongside an observed agent.
 
 requires:
-  # 1.10 adds support for the `skills:` key (earlier releases reject it).
-  # Wrappers also depend on `deploy --update-only`, `infra show`, and
-  # `create_params.root_agent_name` in the manifest. The ceiling allows
-  # agents-cli 2.x (the Agent Command Center), which runs the hub.aqua hooks.
-  agents_cli: ">=1.10,<3"
+  # PEP 440 `<2.0.0` excludes 2.0.0 pre-releases; `<=2.0.0,!=2.0.0` admits them
+  # while excluding 2.0.0 final and later.
+  agents_cli: ">=1.14,<=2.0.0,!=2.0.0"
   on_incompatible: warn
 
 # agents-cli manages `.agents/skills/agents-cli-aqua/` in the host project:

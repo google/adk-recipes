@@ -41,13 +41,17 @@ import logging
 from typing import TYPE_CHECKING
 
 from ambient_quality_agent.tools.insights.models import (
+    DailyShareTotal,
+    InsightDay,
     InsightStatus,
     InsightView,
+    InvestigationSighting,
 )
 from ambient_quality_agent.tools.insights.reader import (
     InsightOrder,
     compute_estimated_share,
     compute_impact,
+    is_counted_investigation,
     is_share_investigation,
 )
 
@@ -126,7 +130,39 @@ class InMemoryInsightReader:
             views.sort(key=lambda v: (-v.impact, v.insight_id))
         else:
             views.sort(key=_compute_recency_key)
-        return views[offset : offset + limit], len(views)
+        # A limit of zero or less is a page of no rows, as the query returns.
+        return views[offset : offset + max(limit, 0)], len(views)
+
+    def count_unseen_insights(
+        self, pairs: Sequence[tuple[str, str]]
+    ) -> dict[str, int]:
+        """Counts the insights an earlier investigation saw and a later one did not.
+
+        Args:
+            pairs: Tuples of ``(investigation_id, earlier_investigation_id)``.
+
+        Returns:
+            Dictionary from the investigation ID of each pair to the number of
+            insights its earlier investigation saw and it did not.
+        """
+        seen: dict[str, set[str]] = {}
+
+        def list_seen(investigation_id: str) -> set[str]:
+            if investigation_id not in seen:
+                seen[investigation_id] = {
+                    insight.insight_id
+                    for insight in self._list_matching_insights(
+                        None, investigation_id, None, None, None
+                    )
+                }
+            return seen[investigation_id]
+
+        return {
+            investigation_id: len(
+                list_seen(earlier_id) - list_seen(investigation_id)
+            )
+            for investigation_id, earlier_id in pairs
+        }
 
     def count_affected_conversations(
         self,
@@ -265,9 +301,80 @@ class InMemoryInsightReader:
             )
         ]
         matching.sort(
-            key=lambda o: (o.created_at, o.occurrence_id), reverse=True
+            key=lambda o: (-o.created_at.timestamp(), o.occurrence_id)
         )
         return matching[offset : offset + limit], len(matching)
+
+    # --- Per day --------------------------------------------------------------- #
+
+    def list_daily_totals(
+        self, *, start_day: dt.date, end_day: dt.date, ambient: bool | None
+    ) -> list[DailyShareTotal]:
+        """Lists the counted investigations of each UTC day in a range.
+
+        Args:
+            start_day: First UTC day of the range.
+            end_day: Last UTC day of the range, included.
+            ambient: The trigger class `is_counted_investigation` counts.
+
+        Returns:
+            One entry per day with at least one counted investigation, oldest
+            first.
+        """
+        totals: dict[dt.date, DailyShareTotal] = {}
+        for day, is_share, scanned in self._list_counted_investigations(
+            start_day, end_day, ambient
+        ).values():
+            total = totals.setdefault(day, DailyShareTotal(day=day))
+            total.investigations += 1
+            if is_share:
+                total.share_investigations += 1
+                total.trajectories_scanned += scanned
+        return [totals[day] for day in sorted(totals)]
+
+    def get_insight_daily(
+        self,
+        insight_ids: Sequence[str],
+        *,
+        start_day: dt.date,
+        end_day: dt.date,
+        ambient: bool | None,
+    ) -> dict[str, list[InsightDay]]:
+        """Loads what the counted investigations of each UTC day saw of each insight.
+
+        Args:
+            insight_ids: Insights to look up.
+            start_day: First UTC day of the range.
+            end_day: Last UTC day of the range, included.
+            ambient: The trigger class `is_counted_investigation` counts.
+
+        Returns:
+            For each named insight seen in the range, its days oldest first,
+            keyed by insight ID.
+        """
+        counted = self._list_counted_investigations(start_day, end_day, ambient)
+        found: dict[str, list[InsightDay]] = {}
+        for insight_id in dict.fromkeys(insight_ids):
+            days: dict[dt.date, InsightDay] = {}
+            seen: dict[dt.date, set[str]] = {}
+            for occurrence in self._list_owned_occurrences(insight_id):
+                if occurrence.investigation_id not in counted:
+                    continue
+                day, is_share, _ = counted[occurrence.investigation_id]
+                point = days.setdefault(day, InsightDay(day=day))
+                point.trajectory_count += occurrence.trajectory_count
+                if (
+                    is_share
+                    and occurrence.estimated_trajectory_count is not None
+                ):
+                    point.estimated_trajectory_count = (
+                        point.estimated_trajectory_count or 0.0
+                    ) + occurrence.estimated_trajectory_count
+                seen.setdefault(day, set()).add(occurrence.investigation_id)
+                point.investigations = len(seen[day])
+            if days:
+                found[insight_id] = [days[day] for day in sorted(days)]
+        return found
 
     def list_root_causes(
         self, insight_id: str, *, history: bool = False
@@ -394,6 +501,70 @@ class InMemoryInsightReader:
             and occurrence.insight_id == insight_id
         ]
 
+    def _list_counted_investigations(
+        self, start_day: dt.date, end_day: dt.date, ambient: bool | None
+    ) -> dict[str, tuple[dt.date, bool, int]]:
+        """Lists the investigations the per-day figures of a range count.
+
+        Args:
+            start_day: First UTC day of the range.
+            end_day: Last UTC day of the range, included.
+            ambient: The trigger class `is_counted_investigation` counts.
+
+        Returns:
+            For each of this agent's investigations `is_counted_investigation`
+            accepts whose window ended in the range: the UTC day of its window
+            end, whether `is_share_investigation` accepts it, and its
+            `trajectories_scanned`, keyed by id.
+        """
+        counted: dict[str, tuple[dt.date, bool, int]] = {}
+        for investigation in self._store.investigations.values():
+            if (
+                investigation.observed_agent_key != self._observed_agent_key
+                or not is_counted_investigation(investigation, ambient)
+            ):
+                continue
+            end = _parse_instant(investigation.window_end)
+            if end is None:
+                continue
+            day = end.astimezone(dt.UTC).date()
+            if start_day <= day <= end_day:
+                counted[investigation.investigation_id] = (
+                    day,
+                    is_share_investigation(investigation),
+                    investigation.counters.trajectories_scanned,
+                )
+        return counted
+
+    def _resolve_first_seen(self, oldest: InsightOccurrence) -> dt.datetime:
+        """Resolves when an insight was first seen from its oldest occurrence.
+
+        Reads this agent's investigation of any trigger and any status, not
+        only those a share is estimated from.
+
+        Args:
+            oldest: The oldest occurrence the insight owns.
+
+        Returns:
+            The window end of the occurrence's investigation, or the
+            occurrence's `created_at` when the investigation has no record or
+            no window; in UTC, as BigQuery answers a timestamp, so its date is
+            the UTC day.
+        """
+        investigation = self._store.investigations.get(oldest.investigation_id)
+        mine = (
+            investigation is not None
+            and investigation.observed_agent_key == self._observed_agent_key
+        )
+        seen = (
+            _parse_instant(investigation.window_end) if mine else None
+        ) or oldest.created_at
+        # A time stored without a zone is UTC, as `_parse_instant` reads it,
+        # not the local time `astimezone` would take it for.
+        if seen.tzinfo is None:
+            seen = seen.replace(tzinfo=dt.UTC)
+        return seen.astimezone(dt.UTC)
+
     def _list_share_windows(self) -> dict[str, tuple[dt.datetime, int]]:
         """Lists the investigations an insight's share is estimated from.
 
@@ -430,7 +601,8 @@ class InMemoryInsightReader:
             windows: The investigations its share is estimated from, as
                 `_list_share_windows` returns them; read from the store when
                 None.
-            investigation_id: When set, the share is that investigation's.
+            investigation_id: When set, the share is that investigation's,
+                and the view says what that investigation saw of the insight.
 
         Returns:
             `InsightView` combining insight attributes with occurrence and
@@ -438,6 +610,9 @@ class InMemoryInsightReader:
         """
         owned = self._list_owned_occurrences(insight.insight_id)
         newest = max(
+            owned, key=lambda o: (o.created_at, o.occurrence_id), default=None
+        )
+        oldest = min(
             owned, key=lambda o: (o.created_at, o.occurrence_id), default=None
         )
         history = self.list_root_causes(insight.insight_id, history=True)
@@ -462,9 +637,56 @@ class InMemoryInsightReader:
             ),
             last_investigation_id=newest.investigation_id if newest else None,
             last_investigation_at=newest.created_at if newest else None,
+            first_seen_at=self._resolve_first_seen(oldest) if oldest else None,
+            first_investigation_id=(
+                oldest.investigation_id if oldest else None
+            ),
+            in_investigation=(
+                _build_sighting(
+                    [o for o in owned if o.investigation_id == investigation_id]
+                )
+                if investigation_id
+                else None
+            ),
             has_root_cause=bool(history),
             root_cause_context_ids=context_ids,
         )
+
+
+def _build_sighting(
+    occurrences: Sequence[InsightOccurrence],
+) -> InvestigationSighting:
+    """Sums what one investigation saw of an insight.
+
+    The same figures `BigQueryInsightReader._build_in_run_ctes` computes in
+    SQL.
+
+    Args:
+        occurrences: The occurrences the insight owns in the investigation.
+
+    Returns:
+        Their counts. Trajectories are counted once each by ID, unless an
+        occurrence counts trajectories it lists no ID for, in which case the
+        occurrences' counts are summed.
+    """
+    estimates = [
+        o.estimated_trajectory_count
+        for o in occurrences
+        if o.estimated_trajectory_count is not None
+    ]
+    has_unlisted = any(
+        not o.trajectory_ids and o.trajectory_count > 0 for o in occurrences
+    )
+    return InvestigationSighting(
+        occurrence_count=len(occurrences),
+        trajectory_count=(
+            sum(o.trajectory_count for o in occurrences)
+            if has_unlisted
+            else len({t for o in occurrences for t in o.trajectory_ids})
+        ),
+        finding_count=sum(o.finding_count for o in occurrences),
+        estimated_trajectory_count=sum(estimates) if estimates else None,
+    )
 
 
 def _matches_query(insight: Insight, needle: str) -> bool:

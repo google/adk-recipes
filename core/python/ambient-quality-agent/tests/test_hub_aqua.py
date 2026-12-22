@@ -1025,13 +1025,16 @@ def test_manifest_declares_the_hub_hook_commands():
     assert commands["hub.aqua.panels"]["run"][-1] == "panels"
 
 
-def test_manifest_admits_agents_cli_2x():
+def test_manifest_requires_supported_agents_cli_versions():
     spec = _load_manifest()["requires"]["agents_cli"]
     specifiers = pytest.importorskip("packaging.specifiers")
-    admitted = specifiers.SpecifierSet(spec)
-    assert "2.1.0" in admitted
-    assert "1.10" in admitted
-    assert "3.0" not in admitted
+    admitted = specifiers.SpecifierSet(spec, prereleases=True)
+    assert "1.13" not in admitted
+    assert "1.14" in admitted
+    assert "2.0.0a1" in admitted
+    assert "2.0.0rc1" in admitted
+    assert "2.0.0" not in admitted
+    assert "2.1.0" not in admitted
 
 
 def test_manifest_pins_the_aqua_command_packages_to_uv_lock():

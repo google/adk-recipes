@@ -1,0 +1,225 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Generated design-system token primitives. Do not edit by hand.
+
+// Surfaces & neutrals.
+$surface-light: #fcfbfa;
+$surface-dark: #111111;
+$surface-background-light: #fcfbfa;
+$surface-background-dark: #111111;
+$surface-bright-light: #ffffff;
+$surface-bright-dark: #222222;
+$surface-canvas-dark: #191919;
+$surface-dim-light: #f1f0ef;
+$surface-dim-dark: #2a2a2a;
+$on-surface-light: #121212;
+$on-surface-dark: #eaeaea;
+$on-surface-variant-light: rgba(18, 18, 18, 0.6);
+$on-surface-variant-dark: rgba(234, 234, 234, 0.6);
+$on-surface-low-light: rgba(18, 18, 18, 0.08);
+$on-surface-low-dark: rgba(234, 234, 234, 0.12);
+$white: #ffffff;
+$black: #000000;
+
+// Accent roles.
+$accent-light: #9dd2ff;
+$accent-dark: #1f3b9b;
+$accent-container-light: #dcf1ff;
+$accent-container-dark: #192967;
+$accent-fixed: #3186ff;
+
+// Semantic feedback roles.
+$error-light: #de2d29;
+$error-dark: #ff4c45;
+$error-container-light: #ffdeec;
+$error-container-dark: #3c0202;
+$on-error-container-light: #de2d29;
+$on-error-container-dark: #ff4c45;
+$positive-light: #008052;
+$positive-dark: #0ebc5f;
+$positive-container-light: #daf9d4;
+$positive-container-dark: #002220;
+
+// Code block & syntax highlighting palette.
+$code-bg-light: #141414;
+$code-bg-dark: #171717;
+$code-fg: #ffffff;
+$code-grey: #808080;
+$code-blue: #3186ff;
+$code-purple: #7372fe;
+$code-green-light: #2a9c00;
+$code-green-dark: #7ed71e;
+$code-red: #ff5e16;
+$code-yellow: #ffbe00;
+$code-turquoise: #00bba4;
+$code-pink: #fb71f4;
+$code-citron-light: #a09d25;
+$code-citron-dark: #e8fd00;
+
+// Data visualization palette.
+$dataviz-1-light: #000000;
+$dataviz-1-dark: #e0e0e0;
+$dataviz-2: #6a64fd;
+$dataviz-3: #3186ff;
+$dataviz-4: #00bba4;
+$dataviz-5: #9ce337;
+$dataviz-1-hover-light: #cccccc;
+$dataviz-1-hover-dark: #666666;
+$dataviz-1-pressed-light: #aaaaaa;
+$dataviz-1-pressed-dark: #444444;
+$dataviz-2-hover-light: #b8c0ff;
+$dataviz-2-hover-dark: #5746e3;
+$dataviz-2-pressed-light: #8387ff;
+$dataviz-2-pressed-dark: #3d2898;
+$dataviz-3-hover-light: #9dd2ff;
+$dataviz-3-hover-dark: #336ef3;
+$dataviz-3-pressed-light: #4fa0ff;
+$dataviz-3-pressed-dark: #1f3b9b;
+$dataviz-4-hover-light: #25faf6;
+$dataviz-4-hover-dark: #009a82;
+$dataviz-4-pressed-light: #00d9c9;
+$dataviz-4-pressed-dark: #006a5b;
+$dataviz-5-hover-light: #dcf91c;
+$dataviz-5-hover-dark: #7ed71e;
+$dataviz-5-pressed-light: #c7ee1d;
+$dataviz-5-pressed-dark: #43b600;
+
+// State layers.
+$state-hover-light: rgba(0, 0, 0, 0.08);
+$state-hover-dark: rgba(230, 230, 230, 0.08);
+$state-focus-light: rgba(0, 0, 0, 0.08);
+$state-focus-dark: rgba(230, 230, 230, 0.08);
+$state-pressed-light: rgba(0, 0, 0, 0.12);
+$state-pressed-dark: rgba(230, 230, 230, 0.12);
+$state-disabled-light: rgba(0, 0, 0, 0.12);
+$state-disabled-dark: rgba(230, 230, 230, 0.12);
+$state-disabled-label-light: rgba(0, 0, 0, 0.38);
+$state-disabled-label-dark: rgba(230, 230, 230, 0.38);
+
+// Ambient glow elevation (geometry + light/dark colors so light-dark() only wraps <color>).
+$elevation-level1-geometry: 0 0 20px 0;
+$elevation-level1-color-light: rgba(0, 0, 0, 0.04);
+$elevation-level1-color-dark: rgba(0, 0, 0, 0.28);
+$elevation-level2-geometry: 0 0 20px 0;
+$elevation-level2-color-light: rgba(0, 0, 0, 0.11);
+$elevation-level2-color-dark: rgba(0, 0, 0, 0.4);
+
+// Shape scale.
+$corner-none: 0px;
+$corner-extra-small: 4px;
+$corner-small: 8px;
+$corner-medium: 12px;
+$corner-large: 16px;
+$corner-large-increased: 20px;
+$corner-large-max: 24px;
+$corner-extra-large: 28px;
+$corner-extra-large-increased: 32px;
+$corner-extra-large-max: 40px;
+$corner-full: 9999px;
+
+// Spacing scale.
+$space-xs: 4px;
+$space-s: 8px;
+$space-m: 12px;
+$space-l: 16px;
+$space-xl: 20px;
+$space-xxl: 24px;
+$space-xxxl: 28px;
+$space-xxxxl: 40px;
+
+// Icon size scale.
+$icon-xxl-size: 2rem;
+$icon-xl-size: 1.75rem;
+$icon-l-size: 1.5rem;
+$icon-m-size: 1.25rem;
+$icon-s-size: 1rem;
+
+// Opacity state tokens.
+$opacity-hover: 0.08;
+$opacity-focus: 0.08;
+$opacity-pressed: 0.12;
+$opacity-disabled: 0.12;
+$opacity-disabled-label: 0.38;
+
+// Motion durations and easings.
+$duration-short50: 50ms;
+$duration-short100: 100ms;
+$duration-short150: 150ms;
+$duration-short200: 200ms;
+$duration-medium250: 250ms;
+$duration-medium300: 300ms;
+$duration-medium350: 350ms;
+$duration-medium400: 400ms;
+$duration-long450: 450ms;
+$duration-long500: 500ms;
+$duration-long600: 600ms;
+$duration-extralong700: 700ms;
+$duration-extralong800: 800ms;
+$duration-extralong900: 900ms;
+$duration-extralong1000: 1000ms;
+$duration-extralong1500: 1500ms;
+$easing-standard: cubic-bezier(0.2, 0, 0, 1);
+$easing-standard-accelerate: cubic-bezier(0.3, 0, 1, 1);
+$easing-standard-decelerate: cubic-bezier(0, 0, 0, 1);
+$easing-emphasized: cubic-bezier(0.35, 0, 0, 1);
+$easing-emphasized-accelerate: cubic-bezier(0.3, 0, 0.8, 0.15);
+$easing-emphasized-decelerate: cubic-bezier(0.05, 0.7, 0.1, 1);
+$easing-linear: cubic-bezier(0, 0, 1, 1);
+
+// Typography scale (rem values assume 16px root).
+$display-l-size: 2.625rem;
+$display-l-line-height: 3rem;
+$display-l-weight: 280;
+$display-m-size: 2.25rem;
+$display-m-line-height: 2.75rem;
+$display-m-weight: 320;
+$display-s-size: 2rem;
+$display-s-line-height: 2.375rem;
+$display-s-weight: 360;
+$headline-l-size: 1.75rem;
+$headline-l-line-height: 2.25rem;
+$headline-l-weight: 350;
+$headline-m-size: 1.5rem;
+$headline-m-line-height: 1.75rem;
+$headline-m-weight: 380;
+$headline-s-size: 1.25rem;
+$headline-s-line-height: 1.5rem;
+$headline-s-weight: 470;
+$body-l-size: 1.0625rem;
+$body-l-line-height: 1.5rem;
+$body-l-weight: 400;
+$body-l-emphasized-weight: 540;
+$body-m-size: 0.9375rem;
+$body-m-line-height: 1.25rem;
+$body-m-weight: 400;
+$body-m-emphasized-weight: 540;
+$body-s-size: 0.8125rem;
+$body-s-line-height: 1.0625rem;
+$body-s-weight: 400;
+$label-m-size: 0.9375rem;
+$label-m-line-height: 1.25rem;
+$label-m-weight: 370;
+
+// Variable font axes per type scale (weight is driven by font-weight).
+$display-l-axes: "ROND" 100, "wdth" 100, "opsz" 42;
+$display-m-axes: "ROND" 100, "wdth" 100, "opsz" 36;
+$display-s-axes: "ROND" 100, "wdth" 100, "opsz" 32;
+$headline-l-axes: "ROND" 20, "wdth" 100, "opsz" 28;
+$headline-m-axes: "ROND" 20, "wdth" 100, "opsz" 24;
+$headline-s-axes: "ROND" 20, "wdth" 94, "opsz" 20;
+$body-l-axes: "ROND" 0, "wdth" 92, "opsz" 17;
+$body-m-axes: "ROND" 0, "wdth" 92, "opsz" 15;
+$body-s-axes: "ROND" 0, "wdth" 92, "opsz" 13;
+$label-m-axes: "ROND" 0, "wdth" 92, "opsz" 15;

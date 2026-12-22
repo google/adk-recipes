@@ -33,7 +33,8 @@ Wiring::
         ├──► telemetry.setup.shutdown_spans() on exit
         └──► tools.sql.engine.dispose() on exit
 
-    /lha/contexts* ──► LocalTaskStore (when running without a jobs bucket)
+    /lha/contexts* ──► SqlConversationTaskStore + ConversationStore (cloudsql)
+                       or LocalTaskStore (when running without a jobs bucket)
 
     global tracer provider ──► telemetry.setup.attach_gcs_exporter()
 
@@ -61,11 +62,13 @@ small -- everything below is configuration, not a reimplementation.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Any
 
 from a2a.server.tasks import TaskStore
 from ambient_quality_agent import backends
@@ -132,20 +135,32 @@ _use_lf_sse_frames()
 
 
 _local_task_store: LocalTaskStore | None = None
+_sql_task_store: Any = None
 _CONTEXT_TITLE_MAX_LENGTH = 200
 
 
 def _build_task_store() -> TaskStore:
     """Builds a task store for conversation persistence.
 
-    Uses GCS when a jobs bucket is configured, otherwise falls back to an
-    in-memory task store.
+    Uses Cloud SQL when `storage_backend == "cloudsql"` (non-standalone), GCS
+    when a jobs bucket is configured, or falls back to an in-memory task store.
 
     Returns:
-        TaskStore instance (GcsTaskStore or LocalTaskStore).
+        TaskStore instance (`SqlConversationTaskStore`, `GcsTaskStore`, or
+        `LocalTaskStore`).
     """
-    global _local_task_store
-    bucket = config_module.load().jobs_gcs_bucket
+    global _local_task_store, _sql_task_store
+    cfg = config_module.load()
+    if not cfg.standalone and cfg.storage_backend == "cloudsql":
+        from ambient_quality_agent.tools.sql.conversation_store import (
+            SqlConversationTaskStore,
+        )
+
+        _local_task_store = None
+        _sql_task_store = SqlConversationTaskStore(sql_engine.get_engine())
+        return _sql_task_store
+    _sql_task_store = None
+    bucket = cfg.jobs_gcs_bucket
     if not bucket:
         _package_logger.warning(
             "No AQA_JOBS_GCS_BUCKET; chat transcripts last only for this process."
@@ -174,8 +189,9 @@ async def _lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
     # nothing.
     backends.configure_providers()
     # The checks read live BigQuery tables' schemas. Standalone has no
-    # dataset, and an in-process store has no schema to fall behind the models.
-    if not config_module.load().standalone:
+    # dataset, and Cloud SQL applies Alembic migrations in startup checks.
+    cfg = config_module.load()
+    if not cfg.standalone and cfg.storage_backend != "cloudsql":
         await check_investigations_schema()
         await check_insights_schema()
         await check_trajectory_payloads_schema()
@@ -253,11 +269,14 @@ def _build_local_contexts_unavailable_response() -> JSONResponse:
 @app.get("/lha/contexts")
 @app.get("/lha/contexts/")
 async def list_local_contexts() -> JSONResponse:
-    """Lists in-memory conversation contexts when running without a jobs bucket.
+    """Lists conversation contexts from Cloud SQL or the in-memory task store.
 
     Returns:
         JSONResponse with ``contexts`` or HTTP 501 when GCS backs storage.
     """
+    if _sql_task_store is not None:
+        contexts = await _sql_task_store.list_context_summaries()
+        return JSONResponse({"contexts": list(contexts)})
     if _local_task_store is None:
         return _build_local_contexts_unavailable_response()
     return JSONResponse({"contexts": list(_local_task_store.list_contexts())})
@@ -265,7 +284,7 @@ async def list_local_contexts() -> JSONResponse:
 
 @app.get("/lha/contexts/{context_id}/tasks")
 async def list_local_context_tasks(context_id: str) -> JSONResponse:
-    """Lists in-memory tasks for one conversation context.
+    """Lists tasks for one conversation context from Cloud SQL or memory.
 
     Args:
         context_id: Conversation context identifier.
@@ -273,6 +292,9 @@ async def list_local_context_tasks(context_id: str) -> JSONResponse:
     Returns:
         JSONResponse with ``tasks`` or HTTP 501 when GCS backs storage.
     """
+    if _sql_task_store is not None:
+        tasks = await _sql_task_store.list_context_tasks(context_id)
+        return JSONResponse({"tasks": list(tasks)})
     if _local_task_store is None:
         return _build_local_contexts_unavailable_response()
     return JSONResponse(
@@ -282,7 +304,7 @@ async def list_local_context_tasks(context_id: str) -> JSONResponse:
 
 @app.delete("/lha/contexts/{context_id}")
 async def delete_local_context(context_id: str) -> JSONResponse:
-    """Deletes an in-memory conversation context and its saved title.
+    """Deletes a conversation context and its saved title from Cloud SQL or memory.
 
     Args:
         context_id: Conversation context identifier.
@@ -290,6 +312,14 @@ async def delete_local_context(context_id: str) -> JSONResponse:
     Returns:
         JSONResponse with ``deleted`` count or HTTP 501 when GCS backs storage.
     """
+    if _sql_task_store is not None:
+        from ambient_quality_agent.tools import conversations
+
+        deleted = await _sql_task_store.delete_context(context_id)
+        await asyncio.to_thread(
+            conversations.conversation_store_factory().delete_title, context_id
+        )
+        return JSONResponse({"deleted": deleted})
     if _local_task_store is None:
         return _build_local_contexts_unavailable_response()
     return JSONResponse(
@@ -301,7 +331,7 @@ async def delete_local_context(context_id: str) -> JSONResponse:
 async def save_local_context_title(
     context_id: str, request: Request
 ) -> JSONResponse:
-    """Saves a user-chosen title for an in-memory conversation context.
+    """Saves a user-chosen title for a conversation context.
 
     Args:
         context_id: Conversation context identifier.
@@ -310,7 +340,7 @@ async def save_local_context_title(
     Returns:
         JSONResponse with ``title`` or HTTP 400/501 on invalid input or GCS mode.
     """
-    if _local_task_store is None:
+    if _sql_task_store is None and _local_task_store is None:
         return _build_local_contexts_unavailable_response()
     try:
         body = await request.json()
@@ -333,7 +363,16 @@ async def save_local_context_title(
             status_code=400,
         )
     try:
-        _local_task_store.save_context_title(context_id, cleaned)
+        if _sql_task_store is not None:
+            from ambient_quality_agent.tools import conversations
+
+            await asyncio.to_thread(
+                conversations.conversation_store_factory().save_title,
+                context_id,
+                cleaned,
+            )
+        elif _local_task_store is not None:
+            _local_task_store.save_context_title(context_id, cleaned)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     return JSONResponse({"title": cleaned})

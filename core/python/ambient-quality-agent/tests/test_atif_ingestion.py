@@ -2124,7 +2124,7 @@ def test_eval_multi_turn_ingests_atif_files_without_building_evaluator(
         assert (_AGENT, "run-42") in store.trajectory_bundles
 
     progress = json.dumps(state.get("progress_log", ""))
-    assert "0 case(s) evaluated" in progress
+    assert "0 trajectory(s) evaluated" in progress
 
 
 # --- the trajectory id --------------------------------------------------------

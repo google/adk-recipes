@@ -43,12 +43,15 @@ import json
 import logging
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
+from ambient_quality_agent import providers
 from ambient_quality_shared.protocol import (
     ERROR_GOAL_TOO_LONG,
     GOAL_MAX_BYTES,
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from ambient_quality_agent.tools.objects.store import ObjectStore
 
 logger = logging.getLogger(__name__)
@@ -367,3 +370,9 @@ class ObjectGoalStore:
 
     def load_investigation_goal(self) -> InvestigationGoal:
         return load_investigation_goal(self._store)
+
+
+goal_store_factory: Callable[[str], GoalStore] = (
+    providers.build_unbound_provider("goal_store_factory")
+)
+"""Provider factory returning the active `GoalStore` for an agent; bound by `backends`."""

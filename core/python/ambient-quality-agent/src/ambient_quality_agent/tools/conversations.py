@@ -24,8 +24,10 @@ import json
 import logging
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
+from ambient_quality_agent import providers
+
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Callable, Iterable
 
     from ambient_quality_agent.tools.objects.store import ObjectStore
 
@@ -175,3 +177,9 @@ class ObjectConversationStore:
         if not cid:
             return False
         return self._store.delete(build_title_object_name(cid))
+
+
+conversation_store_factory: Callable[[], ConversationStore] = (
+    providers.build_unbound_provider("conversation_store_factory")
+)
+"""Provider factory returning the active `ConversationStore`; bound by `backends`."""

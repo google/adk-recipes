@@ -50,6 +50,10 @@ from ambient_quality_agent import config as config_module
 from ambient_quality_agent.core.investigation import (
     model as investigation_model,
 )
+from ambient_quality_agent.standalone.feedback import (
+    InMemoryFeedbackSnapshotStore,
+    InMemoryFeedbackSourceReader,
+)
 from ambient_quality_agent.standalone.files import (
     JOBS_DIR,
     METRICS_DIR_NAME,
@@ -69,8 +73,16 @@ from ambient_quality_agent.standalone.trajectories import (
     InMemoryTrajectoryReader,
     InMemoryTrajectoryStore,
 )
+from ambient_quality_agent.tools import conversations
+from ambient_quality_agent.tools.documents import agent_scope
+from ambient_quality_agent.tools.documents import goal as goal_doc
+from ambient_quality_agent.tools.documents import memories as memories_doc
 from ambient_quality_agent.tools.insights import matching
+from ambient_quality_agent.tools.objects import store as objects_store
 from ambient_quality_agent.tools.observed_agent_config import effective_config
+from ambient_quality_agent.tools.observed_agent_config import (
+    store as agent_config_store_module,
+)
 from ambient_quality_agent.tools.trajectories.recorder import TrajectoryRecorder
 
 if TYPE_CHECKING:
@@ -153,6 +165,13 @@ def build_bindings(
             observed_agent_key=config_module.extract_agent_key(ctx.state),
             source=ctx.state.get("telemetry_ingestion_source", ""),
         ),
+        "feedback_source_reader": lambda _ctx: InMemoryFeedbackSourceReader(
+            store
+        ),
+        "feedback_snapshot_store": lambda ctx: InMemoryFeedbackSnapshotStore(
+            store,
+            observed_agent_key=config_module.extract_agent_key(ctx.state),
+        ),
         "root_cause_writer": lambda state: InMemoryRootCauseStore(store),
         # Read-only and interactive interfaces for dashboard and chat tools.
         "insight_reader": lambda state: InMemoryInsightReader(
@@ -175,6 +194,20 @@ def build_bindings(
         "source_store": lambda: source,
         # The published code-metric library, beside the jobs directory.
         "metrics_store": lambda: metrics,
+        "agent_config_store": lambda: (
+            agent_config_store_module.ObjectAgentConfigStore(
+                objects_store.jobs_store_factory()
+            )
+        ),
+        "goal_store": lambda agent_key: goal_doc.ObjectGoalStore(
+            agent_scope.resolve_document_store(agent_key)
+        ),
+        "memory_store": lambda agent_key: memories_doc.ObjectMemoryStore(
+            agent_scope.resolve_document_store(agent_key)
+        ),
+        "conversation_store": lambda: conversations.ObjectConversationStore(
+            objects_store.jobs_store_factory()
+        ),
     }
 
 

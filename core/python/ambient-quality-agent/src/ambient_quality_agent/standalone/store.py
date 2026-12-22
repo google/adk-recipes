@@ -51,6 +51,10 @@ from ambient_quality_agent.tools.insights.models import (
 )
 
 if TYPE_CHECKING:
+    from ambient_quality_agent.tools.feedback.models import (
+        TrajectoryFeedback,
+        TrajectoryFeedbackSnapshot,
+    )
     from ambient_quality_agent.tools.investigations.models import (
         Investigation,
         InvestigationEvent,
@@ -93,6 +97,8 @@ class InMemoryStore:
         self._trajectory_bundles: Mapping[
             tuple[str, str], TrajectoryBundle
         ] = {}
+        self._source_feedback: tuple[TrajectoryFeedback, ...] = ()
+        self._feedback_snapshots: tuple[TrajectoryFeedbackSnapshot, ...] = ()
 
     # --- Investigations ----------------------------------------------------- #
 
@@ -125,6 +131,36 @@ class InMemoryStore:
                 **self._investigations,
                 record.investigation_id: record,
             }
+
+    def create_investigation_if_new(self, record: Investigation) -> bool:
+        """Stores a new investigation unless one with its ID already moved on.
+
+        Checks and writes under the write lock, so of two concurrent calls for
+        one ID exactly one stores it.
+
+        Args:
+            record: The new investigation.
+
+        Returns:
+            True when stored; False when an investigation with its ID exists
+            and is neither ``scheduled`` nor ``failed``.
+        """
+        from ambient_quality_agent.tools.investigations.models import (
+            InvestigationStatus,
+        )
+
+        with self._write:
+            current = self._investigations.get(record.investigation_id)
+            if current is not None and current.status not in (
+                InvestigationStatus.SCHEDULED,
+                InvestigationStatus.FAILED,
+            ):
+                return False
+            self._investigations = {
+                **self._investigations,
+                record.investigation_id: record,
+            }
+            return True
 
     def append_investigation_event(
         self, investigation_id: str, event: InvestigationEvent
@@ -296,3 +332,41 @@ class InMemoryStore:
             ):
                 return
             self._trajectory_bundles = {**self._trajectory_bundles, key: bundle}
+
+    # --- Feedback ----------------------------------------------------------- #
+
+    @property
+    def source_feedback(self) -> tuple[TrajectoryFeedback, ...]:
+        """Source feedback rows seeded in memory in append order."""
+        return self._source_feedback
+
+    @property
+    def feedback_snapshots(self) -> tuple[TrajectoryFeedbackSnapshot, ...]:
+        """Archived feedback snapshots in append order."""
+        return self._feedback_snapshots
+
+    def append_source_feedback(
+        self, records: Sequence[TrajectoryFeedback]
+    ) -> None:
+        """Appends source feedback rows for standalone testing and offline runs.
+
+        Args:
+            records: Canonical `TrajectoryFeedback` items to append.
+        """
+        if not records:
+            return
+        with self._write:
+            self._source_feedback = (*self._source_feedback, *records)
+
+    def append_feedback_snapshots(
+        self, snapshots: Sequence[TrajectoryFeedbackSnapshot]
+    ) -> None:
+        """Appends feedback snapshots under the write lock.
+
+        Args:
+            snapshots: `TrajectoryFeedbackSnapshot` items to archive.
+        """
+        if not snapshots:
+            return
+        with self._write:
+            self._feedback_snapshots = (*self._feedback_snapshots, *snapshots)

@@ -15,8 +15,8 @@
 """Provides dashboard route payloads for agent goal and memories documents.
 
 Wraps `tools.documents` to:
-1. Read and write the documents of the agent the request selects
-   (`agent_scope.resolve_document_store`), resolved with the read itself.
+1. Read and write the documents of the agent the request selects through
+   `goal.goal_store_factory` and `memories.memory_store_factory`.
 2. Offload blocking storage I/O from the event loop using `asyncio.to_thread`.
 3. Return structured failure payloads instead of raising unhandled exceptions.
 
@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from ambient_quality_agent.core.session_state import LaunchContext
 from ambient_quality_agent.tools.documents import agent_scope
@@ -39,30 +39,37 @@ from ambient_quality_shared.protocol import (
     ERROR_NO_MEMORY_PREFIX,
 )
 
-if TYPE_CHECKING:
-    from ambient_quality_agent.tools.objects.store import ObjectStore
-
 logger = logging.getLogger(__name__)
 
 
-def resolve_selected_document_store(tool_context: LaunchContext) -> ObjectStore:
-    """Resolves the documents of the agent a request selects, else the default.
+def resolve_selected_goal_store(
+    tool_context: LaunchContext,
+) -> goal_doc.GoalStore:
+    """Resolve the `GoalStore` for the request's selected or default agent.
 
     Args:
-        tool_context: Launch context whose state may select the agent.
+        tool_context: Launch context containing session state.
 
     Returns:
-        The agent's document store; the instance's documents when no agent is
-        attached.
-
-    Raises:
-        Exception: Whatever reading the attachments raised, so that a caller
-            reports the documents as unavailable rather than showing the
-            instance's.
+        The active `GoalStore` scoped to the resolved agent key.
     """
-    return agent_scope.resolve_document_store(
-        agent_scope.resolve_selected_agent_key(tool_context.state)
-    )
+    agent_key = agent_scope.resolve_selected_agent_key(tool_context.state)
+    return goal_doc.goal_store_factory(agent_key)
+
+
+def resolve_selected_memory_store(
+    tool_context: LaunchContext,
+) -> memories_doc.MemoryStore:
+    """Resolve the `MemoryStore` for the request's selected or default agent.
+
+    Args:
+        tool_context: Launch context containing session state.
+
+    Returns:
+        The active `MemoryStore` scoped to the resolved agent key.
+    """
+    agent_key = agent_scope.resolve_selected_agent_key(tool_context.state)
+    return memories_doc.memory_store_factory(agent_key)
 
 
 async def get_goal(tool_context: LaunchContext) -> dict[str, Any]:
@@ -70,9 +77,9 @@ async def get_goal(tool_context: LaunchContext) -> dict[str, Any]:
     the id of its version (`None` when no goal is written)."""
     try:
         store = await asyncio.to_thread(
-            resolve_selected_document_store, tool_context
+            resolve_selected_goal_store, tool_context
         )
-        text = await asyncio.to_thread(goal_doc.read_goal, store)
+        text = await asyncio.to_thread(store.read_goal)
     except Exception as exc:
         logger.warning("documents: reading the goal failed: %s", exc)
         return {
@@ -80,11 +87,16 @@ async def get_goal(tool_context: LaunchContext) -> dict[str, Any]:
             "available": False,
             "reason": f"{type(exc).__name__}: {exc}",
         }
+    uri = (
+        goal_doc.build_goal_uri(store._store)
+        if isinstance(store, goal_doc.ObjectGoalStore)
+        else None
+    )
     # Distinguish an uninitialized document from a storage failure so the UI can show an edit box.
     return {
         "goal": text,
         "available": True,
-        "uri": goal_doc.build_goal_uri(store),
+        "uri": uri,
         "version": goal_doc.compute_goal_version(text) if text else None,
     }
 
@@ -103,9 +115,9 @@ async def set_goal(tool_context: LaunchContext, *, goal: str) -> dict[str, Any]:
     """
     try:
         store = await asyncio.to_thread(
-            resolve_selected_document_store, tool_context
+            resolve_selected_goal_store, tool_context
         )
-        stored = await asyncio.to_thread(goal_doc.save_goal, store, goal)
+        stored = await asyncio.to_thread(store.save_goal, goal)
     except ValueError as exc:
         # Return validation failures (oversized text) directly to caller.
         return {"error": str(exc)}
@@ -135,10 +147,10 @@ async def list_goal_versions(tool_context: LaunchContext) -> dict[str, Any]:
     """
     try:
         store = await asyncio.to_thread(
-            resolve_selected_document_store, tool_context
+            resolve_selected_goal_store, tool_context
         )
         versions, active = await asyncio.to_thread(
-            lambda: (goal_doc.list_versions(store), goal_doc.read_goal(store))
+            lambda: (store.list_versions(), store.read_goal())
         )
     except Exception as exc:
         logger.warning("documents: listing the goal versions failed: %s", exc)
@@ -179,9 +191,9 @@ async def list_memories(tool_context: LaunchContext) -> dict[str, Any]:
     """
     try:
         store = await asyncio.to_thread(
-            resolve_selected_document_store, tool_context
+            resolve_selected_memory_store, tool_context
         )
-        found = await asyncio.to_thread(memories_doc.load_memories, store)
+        found = await asyncio.to_thread(store.load_memories)
     except Exception as exc:
         logger.warning("documents: reading the memories failed: %s", exc)
         return {
@@ -189,6 +201,11 @@ async def list_memories(tool_context: LaunchContext) -> dict[str, Any]:
             "available": False,
             "reason": f"{type(exc).__name__}: {exc}",
         }
+    uri = (
+        memories_doc.build_memories_uri(store._store)
+        if isinstance(store, memories_doc.ObjectMemoryStore)
+        else None
+    )
     return {
         "memories": [
             {
@@ -201,7 +218,7 @@ async def list_memories(tool_context: LaunchContext) -> dict[str, Any]:
         ],
         "note": memories_doc.READ_AS_DATA,
         "available": True,
-        "uri": memories_doc.build_memories_uri(store),
+        "uri": uri,
     }
 
 
@@ -222,11 +239,9 @@ async def delete_memory(
         return {"error": ERROR_MEMORY_ID_REQUIRED}
     try:
         store = await asyncio.to_thread(
-            resolve_selected_document_store, tool_context
+            resolve_selected_memory_store, tool_context
         )
-        deleted = await asyncio.to_thread(
-            memories_doc.delete_memory, store, memory_id
-        )
+        deleted = await asyncio.to_thread(store.delete_memory, memory_id)
     except Exception as exc:
         logger.warning("documents: deleting a memory failed: %s", exc)
         return {"error": f"{type(exc).__name__}: {exc}"}
