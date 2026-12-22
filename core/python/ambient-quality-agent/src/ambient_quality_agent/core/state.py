@@ -223,6 +223,10 @@ class WorkflowState(BaseModel):
     """Whether ingestion copies the files a sampled conversation carries into
     the jobs store (see `Config.store_trajectory_files`)."""
 
+    insights_correlation_mode: str = ""
+    """`Config.insights_correlation_mode`, read through
+    `config.is_loop_correlation`; empty means the correlation loop."""
+
     standalone: bool = False
     """Whether AQA runs on its own, with nothing of it deployed (see
     `Config.standalone`). A standalone sweep fails on a window that holds no
@@ -253,6 +257,17 @@ class WorkflowState(BaseModel):
     trigger_type: str = ""
     """Trigger category identifying investigation origin (e.g. manual, custom,
     scheduled)."""
+
+    custom_metrics_published: bool = False
+    """Whether the observed agent has published runnable custom metrics; set by
+    `review_node` before building the ingestion fetcher so `cloud_ops` can fall
+    back to `CloudOpsFetcher` (`AgentData`) when custom metrics are active."""
+
+    cloud_ops_atif_schema_supported: bool | None = None
+    """Cached result of checking whether a `cloud_ops` `_AllSpans` table holds
+    all columns in `CloudOpsAtifFetcher.SCHEMA_FILE`; populated on first routing
+    check so `review_node` and `build_fetcher` agree without re-reading
+    metadata."""
 
     selector_sql: str = ""
     """SQL query specifying target conversations, replacing the random sample.
@@ -372,6 +387,7 @@ class WorkflowState(BaseModel):
             insights_verification_enabled=cfg.insights_verification_enabled,
             insights_verification_enforced=cfg.insights_verification_enforced,
             store_trajectory_files=cfg.store_trajectory_files,
+            insights_correlation_mode=cfg.insights_correlation_mode,
             standalone=cfg.standalone,
         )
 

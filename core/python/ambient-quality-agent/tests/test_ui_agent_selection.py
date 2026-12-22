@@ -30,6 +30,7 @@ import pytest
 import app as ui_app
 
 _KEY = "acme-prod__support"
+_SHA = "c" * 64
 
 
 class RecordingClient:
@@ -103,6 +104,12 @@ _ROUTES: list[tuple[str, str, str, dict[str, Any]]] = [
         "trajectories/bundle",
         {},
     ),
+    (
+        "GET",
+        f"/api/investigations/n1/attachments/{_SHA}",
+        "trajectories/attachment",
+        {"params": {"trajectory_id": "t1"}},
+    ),
     ("GET", "/api/insights", "insights/list", {}),
     ("GET", "/api/insights/i1", "insights/get", {}),
     ("POST", "/api/insights/i1/dismiss", "insights/dismiss", {}),
@@ -136,7 +143,8 @@ def test_the_routes_cover_every_selectable_endpoint() -> None:
     covered = {
         path.replace("r1", "{investigation_id}")
         .replace("n1", "{investigation_id}")
-        .replace("t1", "{trajectory_id}")
+        .replace("t1", "{trajectory_id:path}")
+        .replace(_SHA, "{sha256}")
         .replace("i1", "{insight_id}")
         .replace("m1", "{memory_id}")
         for _, path, _, _ in _ROUTES
@@ -159,7 +167,9 @@ def test_every_route_passes_the_selected_agent_on(
 ) -> None:
     client = inject(RecordingClient())
 
-    _request(method, path, params={"agent_key": _KEY}, **kwargs)
+    kwargs = dict(kwargs)
+    params = {**kwargs.pop("params", {}), "agent_key": _KEY}
+    _request(method, path, params=params, **kwargs)
 
     assert [called for called, _ in client.calls] == [command]
     assert (client.calls[0][1] or {}).get("agent_key") == _KEY
@@ -175,7 +185,9 @@ def test_a_request_that_selects_no_agent_sends_no_key(
 ) -> None:
     client = inject(RecordingClient())
 
-    _request(method, path, params={"agent_key": "  "}, **kwargs)
+    kwargs = dict(kwargs)
+    params = {**kwargs.pop("params", {}), "agent_key": "  "}
+    _request(method, path, params=params, **kwargs)
 
     assert "agent_key" not in (client.calls[0][1] or {})
 

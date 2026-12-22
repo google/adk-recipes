@@ -261,6 +261,10 @@ class _Unreadable:
     detail: str | None = None
 
 
+class ResolutionAbortedError(Exception):
+    """Raised by an `AtifFiles` backend to stop reference resolution early."""
+
+
 class DocumentResolver:
     """Resolves every reference in one document, embedding subagent files.
 
@@ -278,6 +282,7 @@ class DocumentResolver:
         document: dict[str, Any],
         *,
         bytes_read: int,
+        include_media: bool = True,
     ) -> None:
         """Initializes the resolver.
 
@@ -287,11 +292,14 @@ class DocumentResolver:
             document: The parsed root document, changed in place by
                 `resolve`.
             bytes_read: Bytes already read for the document: the root file.
+            include_media: Whether to inspect media parts (`source.path`).
+                False resolves only external subagent references.
         """
         self._files = files
         self._limits = limits
         self._document = document
         self._bytes_read = bytes_read
+        self._include_media = include_media
         self._reference_count = 0
         self._media_cache: dict[
             tuple[str, str], ResolvedAttachment | _Unreadable | None
@@ -347,9 +355,9 @@ class DocumentResolver:
         trajectory = get_value(self._document, trajectory_path)
         for holder in list_holders(trajectory):
             path = (*trajectory_path, *holder.path)
-            if holder.kind == HolderKind.STEP:
+            if self._include_media and holder.kind == HolderKind.STEP:
                 self._resolve_parts(path, holder.value, "message", directory)
-            elif holder.kind == HolderKind.RESULT:
+            elif self._include_media and holder.kind == HolderKind.RESULT:
                 self._resolve_parts(path, holder.value, "content", directory)
             elif holder.kind == HolderKind.SUBAGENT_REF:
                 self._resolve_subagent_ref(
@@ -625,6 +633,8 @@ class DocumentResolver:
             reason = self._embed_subagent(
                 ref_path, ref, path, trajectory_path, directory, chain, queue
             )
+        except ResolutionAbortedError:
+            raise
         except Exception as err:
             _LOGGER.warning(
                 "Could not resolve the subagent reference at %s: %s",

@@ -39,7 +39,7 @@ The session reviewer's ``ask_about_file`` tool reads a linked file back through
 
 Wiring::
 
-    BigQueryJobFetcher._map_page
+    BigQueryEvalCaseFetcher._map_page
         │ store_trajectory_files()
         ▼
     store_trajectory_files ──► TrajectoryFileStore.store_file()
@@ -114,6 +114,107 @@ _TRAJECTORY_FILE_LINK = re.compile(
 )
 """Suffix pattern matching a trajectory-file link in ``gs://`` or file-path
 form."""
+
+_DATE_SEGMENT_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+"""ISO calendar date segment ``YYYY-MM-DD`` inside a trajectory-file name."""
+
+_SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
+"""URL scheme prefix."""
+
+
+def is_trajectory_file_name(name: str) -> bool:
+    """Checks whether an object name is under `TRAJECTORY_FILES_PREFIX`.
+
+    Refuses empty, `.` and `..` segments so a stored record cannot address
+    objects outside `aqa-trajectory-files/` in the jobs bucket.
+
+    Args:
+        name: Relative object name in the jobs store.
+
+    Returns:
+        True for a valid object name under `TRAJECTORY_FILES_PREFIX`.
+    """
+    return name.startswith(TRAJECTORY_FILES_PREFIX) and not any(
+        segment in ("", ".", "..") for segment in name.split("/")
+    )
+
+
+def extract_trajectory_file_name(
+    uri: str, *, agent_key: str, sha256: str
+) -> str | None:
+    """Extracts the relative object name from a stored trajectory-file URI.
+
+    Accepts a relative object name, a ``gs://<bucket>/...`` URI, or a local
+    path whose tail is
+    ``aqa-trajectory-files/<agent key>/<YYYY-MM-DD>/<sha256>``, where
+    `<agent key>` matches `agent_key` (with `/` replaced by `_`, as in
+    `TrajectoryFileStore`). Rejects other URL schemes, control characters,
+    empty segments and traversal segments.
+
+    Args:
+        uri: Stored `TrajectoryAttachment.uri` value.
+        agent_key: Selected observed agent key.
+        sha256: Expected 64-character lowercase hexadecimal SHA-256 digest.
+
+    Returns:
+        The 4-segment relative object name under `TRAJECTORY_FILES_PREFIX`,
+        or None if `uri` does not match.
+    """
+    if not uri or any(ch < " " or ch == "\x7f" for ch in uri):
+        return None
+    if uri.startswith("gs://"):
+        rest = uri[len("gs://") :]
+        bucket, sep, tail = rest.partition("/")
+        if not sep or not bucket or "?" in rest or "#" in rest:
+            return None
+        candidate = tail
+    elif _SCHEME_RE.match(uri):
+        return None
+    else:
+        marker = f"/{TRAJECTORY_FILES_PREFIX}"
+        if uri.startswith(TRAJECTORY_FILES_PREFIX):
+            prefix, candidate = "", uri
+        elif (idx := uri.rfind(marker)) >= 0:
+            prefix, candidate = uri[:idx], uri[idx + 1 :]
+        else:
+            return None
+        # Reject traversal segments before the trajectory-files prefix too.
+        prefix_parts = prefix.lstrip("/").split("/") if prefix else []
+        if any(segment in ("", ".", "..") for segment in prefix_parts):
+            return None
+    if not is_trajectory_file_name(candidate):
+        return None
+    parts = candidate.split("/")
+    safe_agent = agent_key.replace("/", "_")
+    if (
+        len(parts) != 4
+        or parts[1] != safe_agent
+        or _DATE_SEGMENT_RE.fullmatch(parts[2]) is None
+        or parts[3] != sha256
+    ):
+        return None
+    return candidate
+
+
+def read_trajectory_file(store: ObjectStore, name: str) -> bytes | None:
+    """Reads one trajectory file by its relative object name.
+
+    Args:
+        store: Jobs object store.
+        name: Relative object name under `TRAJECTORY_FILES_PREFIX`.
+
+    Returns:
+        Raw bytes of the stored object, or None if it does not exist.
+
+    Raises:
+        ValueError: If `name` is not a valid name under
+            `TRAJECTORY_FILES_PREFIX`.
+    """
+    if not is_trajectory_file_name(name):
+        raise ValueError(
+            f"trajectory file name must be under {TRAJECTORY_FILES_PREFIX!r}"
+        )
+    return store.read_bytes(name)
 
 
 class TrajectoryFileStore:

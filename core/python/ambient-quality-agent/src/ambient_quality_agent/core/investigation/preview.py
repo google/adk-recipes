@@ -33,7 +33,7 @@ Wiring::
      │       submit_query(), fetch_page() ──► BigQuery
      │           │ add()
      │           ▼
-     │     _BundleCollector ──► build_bundle()
+     │     _BundleCollector ──► build_bundle(), build_atif_bundle()
      ▼ store_factory()
     TrajectoryStore.record_trajectory_bundles() ──► AQuA dataset, or in process
 
@@ -62,6 +62,7 @@ import dataclasses
 import datetime as dt
 import json
 import logging
+import urllib.parse
 from typing import TYPE_CHECKING, Any
 
 from ambient_quality_agent import providers
@@ -77,7 +78,10 @@ from ambient_quality_agent.tools.evaluation.models import MetricType
 from ambient_quality_agent.tools.ingestion import selector
 from ambient_quality_agent.tools.investigations.models import CustomOverrides
 from ambient_quality_agent.tools.observed_agent_config import effective_config
-from ambient_quality_agent.tools.trajectories.bundles import build_bundle
+from ambient_quality_agent.tools.trajectories.bundles import (
+    build_atif_bundle,
+    build_bundle,
+)
 from ambient_quality_agent.tools.trajectories.models import IngestStatus
 from ambient_quality_agent.tools.trajectories.reader import (
     build_trace_console_url,
@@ -85,9 +89,10 @@ from ambient_quality_agent.tools.trajectories.reader import (
 from ambient_quality_agent.tools.trajectories.recorder import (
     NullTrajectoryRecorder,
 )
+from aqua_atif import get_aqua
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from agentplatform._genai.types import EvalCase
     from ambient_quality_agent.config import Config
@@ -130,7 +135,13 @@ PREVIEW_INVESTIGATION_SEGMENT = "preview"
 TRAJECTORY_VIEW_PATH = (
     "/investigations/{investigation_id}/trajectories/{trajectory_id}"
 )
-"""Dashboard URL template for inspecting a trajectory bundle."""
+"""Dashboard URL template for inspecting a trajectory bundle. Each value is
+percent-encoded as one path segment (`build_trajectory_view_path`), since a
+trajectory id can be a path such as ``trial-1/agent/trajectory.json``."""
+
+_URI_SAFE = "!*'()"
+"""The characters besides letters, digits and `-_.~` that `encodeURIComponent`
+leaves as they are; `urllib.parse.quote` escapes them unless told."""
 
 EXAMPLES_NOTE = (
     "These are examples of what the selector matched, not the conversations "
@@ -151,6 +162,12 @@ NO_MATCH_NOTE = (
     "loosen the selector, then preview again."
 )
 """User note displayed when the selector query matches zero conversations."""
+
+UNREADABLE_MATCH_NOTE = (
+    "The selector matched conversations in this window, but none of the "
+    "sampled conversations could be shown in the preview."
+)
+"""User note displayed when matched conversations yield no sampled examples."""
 
 TIMEOUT_NOTE = (
     "The preview ran out of time and returned nothing. Nothing is known about "
@@ -264,7 +281,7 @@ class SelectorPreview:
         if self.timed_out:
             return TIMEOUT_NOTE
         if not self.examples:
-            return NO_MATCH_NOTE
+            return UNREADABLE_MATCH_NOTE if self.matched > 0 else NO_MATCH_NOTE
         # Warn about sampling when preview or budget limits truncate the match set.
         if (
             self.matched > len(self.examples)
@@ -600,7 +617,8 @@ class _Sighting:
 
     bundle: TrajectoryBundle
     trace_ids: tuple[str, ...]
-    case: EvalCase
+    case: EvalCase | None = None
+    trajectory: Mapping[str, Any] | None = None
 
 
 class _BundleCollector(NullTrajectoryRecorder):
@@ -631,41 +649,83 @@ class _BundleCollector(NullTrajectoryRecorder):
     ) -> None:
         """Record an ingested trajectory bundle in memory.
 
-        An ATIF document is not collected: a preview shows what a selector
-        picks, and an ATIF source takes no selector.
-
         Args:
             trajectory_id: Unique trajectory identifier.
             session_id: Session identifier (unused; investigation trajectories
                 are not recorded).
             trace_ids: Associated Cloud Trace IDs.
             status: Ingestion status of the conversation.
-            case: Assembled evaluation case, or None if ingestion failed.
+            case: Assembled evaluation case, or None if not case-based.
             agent_revision: Observed revision of the target agent.
-            trajectory: An ingested ATIF document; not collected.
-            provenance: Where the ATIF document's file is; unused.
+            trajectory: Ingested ATIF document, or None if not ATIF-based.
+            provenance: Source metadata and copied attachments for ATIF
+                documents, or None.
             reason: Why the trajectory is not ingested; unused.
             sampling: How the conversation was picked (unused; investigation
                 trajectories are not recorded).
         """
         # Unused: preview records no investigation trajectories.
-        del session_id, trajectory, provenance, reason, sampling
-        if case is None:
+        del session_id, reason, sampling
+        if case is not None:
+            bundle = build_bundle(
+                case,
+                observed_agent_key=self._observed_agent_key,
+                trajectory_id=trajectory_id,
+                created_at=dt.datetime.now(dt.UTC),
+                partial=status is IngestStatus.PARTIAL,
+                agent_revision=agent_revision,
+            )
+            self.sightings.append(
+                _Sighting(
+                    bundle=bundle,
+                    trace_ids=tuple(trace_ids),
+                    case=case,
+                )
+            )
             return
+        if trajectory is None:
+            return
+        bundle = build_atif_bundle(
+            trajectory,
+            observed_agent_key=self._observed_agent_key,
+            trajectory_id=trajectory_id,
+            created_at=dt.datetime.now(dt.UTC),
+            partial=status is IngestStatus.PARTIAL,
+            agent_revision=agent_revision,
+            source_uri=provenance.source_uri if provenance else None,
+            source_updated_at=(
+                provenance.source_updated_at if provenance else None
+            ),
+            attachments=provenance.attachments if provenance else (),
+        )
         self.sightings.append(
             _Sighting(
-                bundle=build_bundle(
-                    case,
-                    observed_agent_key=self._observed_agent_key,
-                    trajectory_id=trajectory_id,
-                    created_at=dt.datetime.now(dt.UTC),
-                    partial=status is IngestStatus.PARTIAL,
-                    agent_revision=agent_revision,
-                ),
+                bundle=bundle,
                 trace_ids=tuple(trace_ids),
-                case=case,
+                trajectory=trajectory,
             )
         )
+
+
+def build_trajectory_view_path(
+    investigation_id: str, trajectory_id: str
+) -> str:
+    """Builds the dashboard path of one trajectory's page.
+
+    Encodes each id as the dashboard's router does (`encodeURIComponent`), so
+    a `/`, `?`, `#` or `%` in an id stays inside its segment.
+
+    Args:
+        investigation_id: Investigation the page is opened from.
+        trajectory_id: Trajectory to show.
+
+    Returns:
+        `TRAJECTORY_VIEW_PATH` with both ids percent-encoded.
+    """
+    return TRAJECTORY_VIEW_PATH.format(
+        investigation_id=urllib.parse.quote(investigation_id, safe=_URI_SAFE),
+        trajectory_id=urllib.parse.quote(trajectory_id, safe=_URI_SAFE),
+    )
 
 
 def _build_previewed_conversation(
@@ -681,14 +741,18 @@ def _build_previewed_conversation(
         A populated `PreviewedConversation` instance.
     """
     trajectory_id = sighting.bundle.manifest.trajectory_id
+    first_user_message = (
+        _extract_first_user_message(sighting.case)
+        if sighting.case is not None
+        else _extract_first_atif_user_message(sighting.trajectory)
+    )
     return PreviewedConversation(
         trajectory_id=trajectory_id,
-        trajectory_view_path=TRAJECTORY_VIEW_PATH.format(
-            investigation_id=PREVIEW_INVESTIGATION_SEGMENT,
-            trajectory_id=trajectory_id,
+        trajectory_view_path=build_trajectory_view_path(
+            PREVIEW_INVESTIGATION_SEGMENT, trajectory_id
         ),
         step_count=sighting.bundle.manifest.step_count,
-        first_user_message=_extract_first_user_message(sighting.case),
+        first_user_message=first_user_message,
         trace_url=build_trace_console_url(project_id, sighting.trace_ids)
         or None,
     )
@@ -715,6 +779,62 @@ def _extract_first_user_message(case: EvalCase) -> str:
             if text:
                 return _truncate_first_message(text)
     return ""
+
+
+def _extract_first_atif_user_message(
+    document: Mapping[str, Any] | None,
+) -> str:
+    """Extracts and truncates the opening user message from an ATIF document.
+
+    Reads root steps with `source == "user"` in order until one yields text,
+    preferring a non-empty string `message`, then text parts in `message`, then
+    text parts in `extra.aqua.message`.
+
+    Args:
+        document: ATIF root trajectory document, or None.
+
+    Returns:
+        Truncated user message, or an empty string if none is present.
+    """
+    if document is None:
+        return ""
+    for step in document.get("steps") or ():
+        if not isinstance(step, dict) or step.get("source") != "user":
+            continue
+        message = step.get("message")
+        if isinstance(message, str):
+            text = message.strip()
+            if text:
+                return _truncate_first_message(text)
+        elif isinstance(message, list):
+            text = _join_atif_text_parts(message)
+            if text:
+                return _truncate_first_message(text)
+        aqua = get_aqua(step)
+        if aqua is not None and isinstance(aqua.get("message"), list):
+            text = _join_atif_text_parts(aqua["message"])
+            if text:
+                return _truncate_first_message(text)
+    return ""
+
+
+def _join_atif_text_parts(parts: Sequence[Any]) -> str:
+    """Joins non-empty text parts from an ATIF content-part list.
+
+    Args:
+        parts: Sequence of ATIF content part dicts.
+
+    Returns:
+        Space-joined text content, or an empty string if no text parts exist.
+    """
+    return " ".join(
+        part["text"].strip()
+        for part in parts
+        if isinstance(part, dict)
+        and part.get("type") == "text"
+        and isinstance(part.get("text"), str)
+        and part["text"].strip()
+    ).strip()
 
 
 def _truncate_first_message(text: str) -> str:

@@ -26,10 +26,12 @@ what the observed agent's instrumentation emits, so check a key with a preview
 before relying on it.
 
 Read attributes with `JSON_VALUE(attributes, '$."<key>"')`. The keys that
-matter: `gen_ai.conversation.id` (the session), `gen_ai.agent.name`,
-`gen_ai.tool.name`, `gen_ai.input.messages`, `gen_ai.output.messages`,
-`gen_ai.system_instructions`, `gen_ai.tool.definitions`. The deployment revision
-is a resource attribute: `JSON_VALUE(resource.attributes, '$."service.version"')`.
+matter: `gen_ai.conversation.id` (the session), `gen_ai.agent.name` (or
+`gen_ai.workflow.name` on ADK `Workflow` roots where `gen_ai.agent.name` is
+absent), `gen_ai.tool.name`, `gen_ai.input.messages`,
+`gen_ai.output.messages`, `gen_ai.system_instructions`,
+`gen_ai.tool.definitions`. The deployment revision is a resource attribute:
+`JSON_VALUE(resource.attributes, '$."service.version"')`.
 
 **Execution spans carry no session id.** `call_llm` and `execute_tool <name>`
 spans omit `gen_ai.conversation.id`, so a condition on a tool, an error status
@@ -57,7 +59,10 @@ JOIN (
 ) AS failed
 USING (trace_id)
 WHERE s.start_time BETWEEN @window_start AND @window_end
-  AND JSON_VALUE(s.attributes, '$."gen_ai.agent.name"') = @agent_name
+  AND COALESCE(
+        JSON_VALUE(s.attributes, '$."gen_ai.agent.name"'),
+        JSON_VALUE(s.attributes, '$."gen_ai.workflow.name"')
+      ) = @agent_name
   AND JSON_VALUE(s.attributes, '$."gen_ai.conversation.id"') IS NOT NULL
 GROUP BY target_id
 ```
@@ -73,7 +78,10 @@ issue_refund'` -- or by elapsed span time,
 SELECT JSON_VALUE(attributes, '$."gen_ai.conversation.id"') AS target_id
 FROM `SELECTOR_TABLE`
 WHERE start_time BETWEEN @window_start AND @window_end
-  AND JSON_VALUE(attributes, '$."gen_ai.agent.name"') = @agent_name
+  AND COALESCE(
+        JSON_VALUE(attributes, '$."gen_ai.agent.name"'),
+        JSON_VALUE(attributes, '$."gen_ai.workflow.name"')
+      ) = @agent_name
   AND JSON_VALUE(resource.attributes, '$."service.version"') = '12'
   AND JSON_VALUE(attributes, '$."gen_ai.conversation.id"') IS NOT NULL
 GROUP BY target_id

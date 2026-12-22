@@ -1,0 +1,599 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Extension Actions Hook Output (hub <ext> actions --json)",
+  "description": "What an extension's `hub.<name>.actions` hook prints for `--agent A --json [--fleet F]`: the actions that fit that row now, for the signed-in person. `hub actions` merges these across extensions. An entry that breaks these rules is skipped with a note. `hub <name> actions run ID --agent A --json [--param NAME=VALUE]...` runs one and prints `{outcome, message, state?, url?, one_time?, same_tab?, notice?, callback?}`; `outcome` is one of ok, refused, not_found, conflict, needs_update, bad_params, failed. When `same_tab` is true on a `url` result, `callback` may carry `{agent?, params?}` for the team instance to seal into the OAuth flow cookie and forward to `hub <name> actions finish`. On the team instance, an extension opted into ID tokens whose action returns an `https://accounts.google.com` OAuth URL may also handle `hub <name> actions finish [--fleet F] --param=state=STATE --param=code=CODE [--param=NAME=VALUE]... --json`, printing `{outcome, message}` (`outcome` one of ok, refused, bad_params, conflict, failed).",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "id",
+      "title"
+    ],
+    "properties": {
+      "id": {
+        "type": "string",
+        "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+        "description": "Kebab-case, unique within the extension. It is the `{action}` of the route."
+      },
+      "title": {
+        "type": "string",
+        "minLength": 1
+      },
+      "destructive": {
+        "type": "boolean",
+        "default": false,
+        "description": "Deletes something that cannot be recovered. The UI confirms before it calls; the route does not ask."
+      },
+      "confirm": {
+        "type": "string",
+        "description": "The question the UI asks for a destructive action."
+      },
+      "result": {
+        "type": "string",
+        "enum": [
+          "state",
+          "url",
+          "info",
+          "job"
+        ],
+        "default": "state",
+        "description": "`url` when the result carries a link for the UI to open. `info` for an action that runs nothing: ACC shows `info` in a dialog and never calls route 18 for it; it takes no params and is not destructive. `job` for a long, interactive action ACC runs as a job on the local hub (route 18j, never route 18): `hub <ext> actions run ID --agent A [--param ...] --events jsonl` prints `job-event-v1` lines, a `handoff` line for each step a person must take, and a last `result` line. Values the person entered for a handoff reach only that job hook via the `ACC_ACTION_INPUT` environment variable (JSON object keyed by handoff action), never argv or files. A job action is never `remote` or `destructive`."
+      },
+      "same_tab": {
+        "type": "boolean",
+        "default": false,
+        "description": "Optional, with `result` `url`: open the returned link in the current tab rather than a new tab, so an OAuth redirect can return to ACC."
+      },
+      "remote": {
+        "type": "boolean",
+        "default": false,
+        "description": "The extension allows this action on the Agent Command Center's team instance, where it acts as the signed-in person with their ID token (`hub deploy --pass-id-token NAME`). Mark it only for an action the hook checks the person may take: on their own agent, on a group row an action the extension's own service allows them, such as an admin's pause, or an approval action (`kind: approval`) whose `waiting` approvals the extension's own API lists as ones the person may answer. On the team instance core lists and runs only the actions marked true; locally it is ignored."
+      },
+      "primary": {
+        "type": "boolean",
+        "default": false,
+        "description": "The row's main action: ACC shows it as a filled button in the row's page header (for a group row's action with an `entry`, in that entry's header), and runs it through the same dialog as any action. At most one per row: core keeps the first it lists for the row (across extensions, in load order; on the team instance, the first left once the actions not marked `remote` are dropped) and lists any later one as an ordinary action, with a note."
+      },
+      "entry": {
+        "type": "string",
+        "enum": [
+          "builder",
+          "manager"
+        ],
+        "description": "Optional, on a group row's action (or `manager` on an agent row's, see `bulk`): ACC shows it in the header of the extension's entry of that mode (03-hooks.md 3.1.2) instead of the group's page, as Substrate shows New agent on its Builder entry and Pause on its Manager entry. An action marked `manager` also runs in ACC's Manager mode, which is otherwise read-only: the extension decides who may act, and on the team instance `remote` and the person's ID token still apply. Core skips an action with any other value, with a note."
+      },
+      "mark": {
+        "enum": ["slack", "google-chat", "ms-teams", "whatsapp"],
+        "description": "Optional. A brand mark ACC draws for the action where it offers a choice between actions (a job dialog's option cards), from the same set as panel row icons."
+      },
+      "icon": {
+        "enum": [
+          "open",
+          "add",
+          "start",
+          "pause",
+          "stop",
+          "update",
+          "end",
+          "edit",
+          "approve",
+          "note"
+        ],
+        "description": "Optional. What the action does, from this fixed set; ACC draws its own glyph for it in menus and buttons (`end` and `update` differ, for example, where both are destructive). Without it ACC picks one from `result` and `destructive`. A hook names one of these words, never a glyph."
+      },
+      "kind": {
+        "type": "string",
+        "enum": [
+          "action",
+          "approval"
+        ],
+        "default": "action",
+        "description": "`approval` for the action that answers the tool calls waiting for the person, listed in `waiting`: ACC lists them in Home's Needs you list, with Approve and Deny, and on the row. Core skips one off this shape, with a note: its `id` is `approve`, not `destructive`, `primary` or `confirm`, `result` `state`, and exactly two required params, `approval` (its `choices` are the ids in `waiting`) and `decision` (`choices` of `allow`, `deny` or both). It is the only action a hook may offer on the team instance on a row the person does not own, and only for approvals the extension's own API says the person may answer."
+      },
+      "waiting": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 50,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "title",
+            "since"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "The approval's id: one of the `approval` param's choices, with the id rule (1 to 256 letters, digits or `_.:~@+=-`, no `/` or `..`)."
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "description": "What waits, in the extension's words (a tool call's title), on one line with no control characters."
+            },
+            "since": {
+              "type": "number",
+              "minimum": 0,
+              "description": "When it started waiting, in seconds since the epoch."
+            },
+            "detail": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000,
+              "description": "What the tool call would do: its input as the extension shows it, at most 2,000 characters with no control, zero-width or bidi characters (the title's rule). ACC shows it before Approve."
+            },
+            "truncated": {
+              "type": "boolean",
+              "default": false,
+              "description": "The detail is cut: approving allows all of the input, not only what `detail` shows."
+            },
+            "started_by": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 254,
+              "description": "Who started the run that waits, in the extension's words (a person), with the title's rule."
+            }
+          }
+        },
+        "description": "An approval action's waiting tool calls, and only an approval action's."
+      },
+      "params": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,31}$"
+            },
+            "required": {
+              "type": "boolean",
+              "default": false
+            },
+            "choices": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "text": {
+              "type": "boolean",
+              "default": false,
+              "description": "Free text the person types, instead of an id. Core checks the value on the local hub and the team instance alike: not empty, at most `max_length` characters, no control characters (C0, DEL, C1, U+2028, U+2029, lone surrogates, the zero-width U+200B to U+200F and U+2060, the bidi controls U+061C, U+202A to U+202E and U+2066 to U+2069, and the byte order mark U+FEFF), and the whole value matching `pattern`. It reaches the hook as one argv value (`--param=NAME=VALUE`) and is never logged or audited, only its name. A param without `text` is an id: one of `choices`, or 1 to 256 letters, digits or `_.:~@+=-` with no `/` or `..`."
+            },
+            "max_length": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1024,
+              "default": 1024,
+              "description": "The longest value core takes for a text param."
+            },
+            "pattern": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "description": "A whole-value pattern for a text param, in a safe subset core can check without backtracking: literal characters, escaped punctuation (`\\.`), `.`, `\\d`, `\\w` and `[...]` classes (ranges, `^`, the same escapes), each with an optional `?`, `*`, `+`, `{m}`, `{m,}` or `{m,n}` (n at most 1024, and at most 256 positions in all). No groups, alternation, anchors, lazy quantifiers or lookarounds. It means what the same text means as a JavaScript `u` regular expression; `\\d` and `\\w` are ASCII. A hook entry with any other pattern is skipped with a note."
+            },
+            "placeholder": {
+              "type": "string",
+              "maxLength": 120,
+              "description": "A one-line example the UI shows in an empty text field."
+            },
+            "hint": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "description": "What `pattern` allows, in plain words and one line: a lowercase phrase completing \"must be ...\" (for example \"lowercase letters and digits, up to 31 characters\"). The UI shows it under the field with its first letter capitalized, and core says the value \"must be\" this instead of quoting the pattern."
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80,
+              "description": "Optional. What the dialog calls the param, one line of plain text with no control characters. Without it ACC shows the name with `_` as spaces."
+            },
+            "labels": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "description": "Optional, with `choices`: what the picker shows for some of the choices, keyed by the choice (for example `{\"harness:claude-code\": \"Claude Code agents\"}`), each one line of plain text. Every key is one of `choices`; a choice with no label shows as sent. The value sent is always the choice itself."
+            },
+            "multi": {
+              "type": "boolean",
+              "default": false,
+              "description": "Optional, with `choices`: pick zero or more choices, sent as a comma-separated string of choice values."
+            },
+            "default": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              ],
+              "description": "Optional initial value for the dialog (a string for a single-choice or text param, or a list of choice values when `multi` is true; values for `choices`/`multi` must be members of `choices`)."
+            },
+            "warnings": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500
+              },
+              "description": "Optional, with `choices`: a warning shown in the dialog when that choice is picked, keyed by the choice, one line of plain text each."
+            },
+            "enabled_when": {
+              "type": "object",
+              "minProperties": 1,
+              "propertyNames": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]{0,31}$"
+              },
+              "additionalProperties": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "description": "Optional: enable this field in the dialog only when every named sibling choice param holds one of the listed values. Not valid with required: true."
+            },
+            "disabled_hint": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "description": "Optional, with `enabled_when`: a one-line hint shown under the field while it is disabled."
+            }
+          },
+          "dependentSchemas": {
+            "max_length": {
+              "required": [
+                "text"
+              ],
+              "properties": {
+                "text": {
+                  "const": true
+                }
+              }
+            },
+            "pattern": {
+              "required": [
+                "text"
+              ],
+              "properties": {
+                "text": {
+                  "const": true
+                }
+              }
+            },
+            "placeholder": {
+              "required": [
+                "text"
+              ],
+              "properties": {
+                "text": {
+                  "const": true
+                }
+              }
+            },
+            "hint": {
+              "required": [
+                "text"
+              ],
+              "properties": {
+                "text": {
+                  "const": true
+                }
+              }
+            },
+            "choices": {
+              "properties": {
+                "text": {
+                  "const": false
+                }
+              }
+            },
+            "labels": {
+              "required": [
+                "choices"
+              ]
+            },
+            "multi": {
+              "required": [
+                "choices"
+              ],
+              "properties": {
+                "text": {
+                  "const": false
+                }
+              }
+            },
+            "warnings": {
+              "required": [
+                "choices"
+              ]
+            },
+            "enabled_when": {
+              "properties": {
+                "required": {
+                  "const": false
+                }
+              }
+            },
+            "disabled_hint": {
+              "required": [
+                "enabled_when"
+              ]
+            }
+          }
+        }
+      },
+      "info": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "title",
+          "blocks"
+        ],
+        "description": "Sent with `result: info`, and only then: what ACC shows in a dialog when the person picks the action, with no run and no call to route 18. The dialog titles itself `title`, then `body`, then each block as a code snippet with Copy (its `label` in the header, its `note` under it), then `notes`. Core refuses control characters in every text (a block's `text` may break lines), because Copy puts it in a terminal.",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "description": "The dialog's title, one line."
+          },
+          "body": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000,
+            "description": "One paragraph under the title."
+          },
+          "blocks": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "description": "In order. Each one is shown as a snippet with Copy.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "label",
+                "text"
+              ],
+              "properties": {
+                "label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80,
+                  "description": "The snippet's header, one line."
+                },
+                "text": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4000,
+                  "description": "What Copy copies: a command or a settings file. Line breaks only; no other control character."
+                },
+                "note": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 500,
+                  "description": "One line under the snippet."
+                }
+              }
+            }
+          },
+          "notes": {
+            "type": "array",
+            "maxItems": 8,
+            "description": "Lines after the blocks, in order.",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            }
+          }
+        }
+      },
+      "bulk": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "confirm"
+        ],
+        "properties": {
+          "confirm": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 600,
+            "description": "One line, with no control characters, said once when the person picks this action on several agents: what it does to each, in the extension's words. ACC adds the agents' names, how many are skipped and the Cancel and confirm buttons."
+          },
+          "doing": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40,
+            "description": "Optional: the action as it runs, one word or two with no control characters, for the bar's progress (\"Suspending 3 of 7\"). Without it ACC shows the action's title."
+          },
+          "spent_usd": {
+            "type": "number",
+            "minimum": 0,
+            "description": "What this agent has spent, in US dollars. ACC adds it up over the agents picked."
+          },
+          "budget_usd": {
+            "type": "number",
+            "minimum": 0,
+            "description": "This agent's budget, in US dollars, 0 or absent for none. ACC says the total spent against the total budget only when some picked agent sends `spent_usd`."
+          }
+        },
+        "description": "Optional, with `\"entry\": \"manager\"` on an agent row's action: the person may pick this action on several agents at once in ACC's Manager mode, which runs it once per agent through route 18, so the extension still checks each. The action must be one an agent's row lists only for the people who may act on it from Manager (Substrate: an admin, on their own agents). Not for an approval or an info action."
+      },
+      "presentation": {
+        "description": "Optional. How ACC presents the action before running it: `dialog` (default when absent) opens the standard parameter dialog; `route` navigates to a named ACC route and optionally maps action param names to URL query param names.",
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "dialog"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "route"
+            ],
+            "properties": {
+              "kind": {
+                "const": "route"
+              },
+              "route": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+              },
+              "param_map": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_]{0,31}$"
+                },
+                "additionalProperties": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64,
+                  "pattern": "^[a-zA-Z0-9_-]+$"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "dependentSchemas": {
+      "waiting": {
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "const": "approval"
+          }
+        }
+      },
+      "info": {
+        "properties": {
+          "confirm": false,
+          "result": {
+            "const": "info"
+          },
+          "destructive": {
+            "const": false
+          },
+          "params": {
+            "maxItems": 0
+          }
+        }
+      }
+    },
+    "if": {
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "const": "approval"
+        }
+      }
+    },
+    "then": {
+      "required": [
+        "waiting",
+        "params"
+      ],
+      "properties": {
+        "id": {
+          "const": "approve"
+        },
+        "destructive": {
+          "const": false
+        },
+        "primary": {
+          "const": false
+        },
+        "result": {
+          "const": "state"
+        },
+        "confirm": false
+      }
+    },
+    "allOf": [
+      {
+        "if": {
+          "required": [
+            "result"
+          ],
+          "properties": {
+            "result": {
+              "const": "info"
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "info"
+          ]
+        }
+      },
+      {
+        "if": {
+          "required": [
+            "same_tab"
+          ],
+          "properties": {
+            "same_tab": {
+              "const": true
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "result"
+          ],
+          "properties": {
+            "result": {
+              "const": "url"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

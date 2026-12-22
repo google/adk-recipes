@@ -182,6 +182,16 @@ resource "google_project_iam_member" "aiplatform_user" {
   member  = local.engine_member
 }
 
+# Managed sessions (`agentengine://`) create, read, update, and append events
+# to sessions as this account, and `roles/aiplatform.user` carries none of
+# those permissions. Granted at the project level alongside `aiplatform.user`,
+# so it reaches sessions on other engines in the same project.
+resource "google_project_iam_member" "aiplatform_session_user" {
+  project = var.project_id
+  role    = "roles/aiplatform.sessionUser"
+  member  = local.engine_member
+}
+
 # Running the query jobs. Reading what they query is granted per dataset.
 resource "google_project_iam_member" "bigquery_job_user" {
   project = var.project_id

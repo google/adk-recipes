@@ -37,6 +37,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections import deque
 from collections.abc import Mapping
 from typing import Any, NamedTuple
 
@@ -50,7 +51,7 @@ from agentplatform._genai.types.evals import (
 from ambient_quality_agent.tools.evaluation.models import MetricType
 from ambient_quality_agent.tools.ingestion import sampling, selector
 from ambient_quality_agent.tools.ingestion.base import (
-    BigQueryJobFetcher,
+    BigQueryEvalCaseFetcher,
     build_join_back_window,
 )
 from ambient_quality_agent.tools.ingestion.instruction_changes import (
@@ -80,10 +81,12 @@ logger = logging.getLogger(__name__)
 _EVENT_USER_MESSAGE = "USER_MESSAGE_RECEIVED"
 _EVENT_AGENT_STARTING = "AGENT_STARTING"
 _EVENT_LLM_REQUEST = "LLM_REQUEST"
+_EVENT_LLM_RESPONSE = "LLM_RESPONSE"
 _EVENT_AGENT_RESPONSE = "AGENT_RESPONSE"
 _EVENT_TOOL_STARTING = "TOOL_STARTING"
 _EVENT_TOOL_COMPLETED = "TOOL_COMPLETED"
 _EVENT_TOOL_ERROR = "TOOL_ERROR"
+_EVENT_TOOL_PAUSED = "TOOL_PAUSED"
 _EVENT_LLM_ERROR = "LLM_ERROR"
 _EVENT_AGENT_ERROR = "AGENT_ERROR"
 _EVENT_INVOCATION_ERROR = "INVOCATION_ERROR"
@@ -112,6 +115,20 @@ _FORMATTED_TEXT = re.compile(r"(?s)text: '(.*)'")
 _FORMATTED_OTHER_PART = re.compile(
     r" \| (?:call: |resp: |Executable code |Code execution result |other(?: \| |\Z))"
 )
+# Anchored header patterns for scanning multi-part `_format_content` strings
+# left to right. None can scan past the next `" | "` separator, keeping total
+# header checks O(n) amortized across the response.
+_TEXT_SEGMENT_PREFIX = "text: '"
+_TEXT_SEGMENT_PREFIX_LEN = len(_TEXT_SEGMENT_PREFIX)
+_SEGMENT_SEPARATOR = " | "
+_SEGMENT_SEPARATOR_LEN = len(_SEGMENT_SEPARATOR)
+# Opening `text: '` and closing `'` (an empty `text: ''` closes cleanly and is
+# skipped when collecting visible narration).
+_MIN_CLOSED_TEXT_SEGMENT_LEN = _TEXT_SEGMENT_PREFIX_LEN + 1
+_OTHER_SEGMENT = "other"
+_TOOL_NAME_PART_RE = re.compile(r"(?:call|resp): [^\s|']+(?: \| |\Z)")
+_EXEC_CODE_PART_RE = re.compile(r"Executable code \([^\s|()]{1,64}\): ")
+_CODE_RESULT_PART_RE = re.compile(r"Code execution result \([^\s|()]{1,64}\): ")
 
 
 class _PairedEvent(NamedTuple):
@@ -142,6 +159,17 @@ _HITL_COMPLETED_EVENTS = frozenset(
         _EVENT_HITL_INPUT_REQUEST_COMPLETED,
     }
 )
+# Synthetic HITL tool names logged alongside HITL_*_REQUEST rows; their
+# TOOL_PAUSED copies are excluded so each HITL prompt appears once.
+_HITL_TOOLS = frozenset(
+    {
+        "adk_request_credential",
+        "adk_request_confirmation",
+        "adk_request_input",
+    }
+)
+# Pause kind emitted by the analytics plugin for regular tool pauses (vs HITL).
+_PAUSE_KIND_TOOL = "tool"
 _RUNTIME_ERROR_EVENTS = {
     _EVENT_LLM_ERROR: LLM_ERROR_RESPONSE,
     _EVENT_AGENT_ERROR: AGENT_ERROR_RESPONSE,
@@ -151,6 +179,33 @@ _RUNTIME_ERROR_EVENTS = {
 _ERROR_EVENTS = frozenset({_EVENT_TOOL_ERROR, *_RUNTIME_ERROR_EVENTS})
 # Rows that carry agent configuration, not conversation.
 _CONFIGURATION_EVENTS = frozenset({_EVENT_LLM_REQUEST, _EVENT_AGENT_STARTING})
+# Runner-callback events logged under the invocation's starting agent rather
+# than the active sub-agent; any of these ends the active model step for every
+# agent in the invocation.
+_INVOCATION_STEP_BOUNDARY_EVENTS = frozenset(
+    {
+        _EVENT_USER_MESSAGE,
+        _EVENT_TOOL_PAUSED,
+        *_HITL_REQUEST_EVENTS,
+        *_HITL_COMPLETED_EVENTS,
+        _EVENT_A2A_INTERACTION,
+        _EVENT_INVOCATION_ERROR,
+    }
+)
+# Per-agent model and tool events that begin a subsequent step for the same
+# agent, bounding the lookahead for a matching `AGENT_RESPONSE`. Excludes
+# `LLM_RESPONSE` so consecutive responses preceding one `AGENT_RESPONSE` all
+# see that reply.
+_AGENT_STEP_BOUNDARY_EVENTS = frozenset(
+    {
+        _EVENT_LLM_REQUEST,
+        _EVENT_TOOL_STARTING,
+        _EVENT_TOOL_COMPLETED,
+        _EVENT_TOOL_ERROR,
+        _EVENT_LLM_ERROR,
+        _EVENT_AGENT_ERROR,
+    }
+)
 
 
 # Default target definitions for multi-turn and single-turn queries.
@@ -172,8 +227,8 @@ _OBSERVED_AGENT_NAME_SQL = (
 # at, so `agent` names that agent even when a sub-agent wrote the reply. The
 # real author is in `attributes.source_event_author`. An AGENT_RESPONSE logged
 # when a final response tool completes has no such key, and its `agent` already
-# names the tool's agent. HITL request and A2A_INTERACTION rows come from the
-# same callback without an author attribute, so they keep `agent`.
+# names the tool's agent. TOOL_PAUSED, HITL request, and A2A_INTERACTION rows
+# come from the same callback without an author attribute, so they keep `agent`.
 _EVENT_AUTHOR_SQL = """COALESCE(
         IF(
           e.event_type = 'AGENT_RESPONSE',
@@ -184,6 +239,16 @@ _EVENT_AUTHOR_SQL = """COALESCE(
       )"""
 
 _JOIN_BACK_WINDOW = build_join_back_window("e.timestamp")
+
+# Exclude synthetic HITL pauses in SQL because HITL_*_REQUEST rows already
+# carry those prompts.
+_TOOL_PAUSED_FILTER_SQL = (
+    "(\n"
+    f"    e.event_type != '{_EVENT_TOOL_PAUSED}'\n"
+    "    OR COALESCE(JSON_VALUE(e.attributes, '$.adk.pause_kind'), "
+    f"'{_PAUSE_KIND_TOOL}') = '{_PAUSE_KIND_TOOL}'\n"
+    "  )"
+)
 
 
 def _build_multi_turn_targets(projection: str) -> str:
@@ -243,19 +308,44 @@ _WEIGHTED_ERROR_EVENTS_SQL = (
     "'TOOL_ERROR', 'LLM_ERROR', 'AGENT_ERROR', 'INVOCATION_ERROR', 'NODE_ERROR'"
 )
 
-# An empty string records no reason.
-_FINISH_REASON_SQL = "NULLIF(JSON_VALUE(attributes, '$.finish_reason'), '')"
 
-# The plugin sets `cache_type` on every final model response and
-# `finish_reason` when the model reported one; streamed partial chunks carry
-# neither, so a turn with a final response counts only those. Plugin versions
-# that set neither, such as ADK 1.35's, mark no response final, and a turn
-# without one counts every response, as the plugin's own views do.
-_TERMINAL_RESPONSE_SQL = (
-    "event_type = 'LLM_RESPONSE' AND ("
-    f"{_FINISH_REASON_SQL} IS NOT NULL"
-    " OR JSON_VALUE(attributes, '$.cache_type') IS NOT NULL)"
-)
+def _build_finish_reason_sql(alias: str = "") -> str:
+    """Build the SQL expression for a non-empty model finish reason.
+
+    Args:
+        alias: Optional trailing-dot table alias (for example ``"e."``).
+
+    Returns:
+        SQL expression evaluating to the finish reason, or NULL when empty.
+    """
+    return f"NULLIF(JSON_VALUE({alias}attributes, '$.finish_reason'), '')"
+
+
+def _build_terminal_response_sql(alias: str = "") -> str:
+    """Build the SQL predicate identifying a terminal ``LLM_RESPONSE`` row.
+
+    The plugin sets ``cache_type`` on every final model response and
+    ``finish_reason`` when the model reported one; streamed partial chunks
+    carry neither, so a turn with a final response uses only those. Plugin
+    versions that set neither, such as ADK 1.35's, mark no response final, and
+    a turn without one uses every response, as the plugin's own views do.
+
+    Args:
+        alias: Optional trailing-dot table alias (for example ``"e."``).
+
+    Returns:
+        Boolean SQL predicate over one event row.
+    """
+    return (
+        f"{alias}event_type = 'LLM_RESPONSE' AND ("
+        f"{_build_finish_reason_sql(alias)} IS NOT NULL"
+        f" OR JSON_VALUE({alias}attributes, '$.cache_type') IS NOT NULL)"
+    )
+
+
+# An empty string records no reason.
+_FINISH_REASON_SQL = _build_finish_reason_sql()
+_TERMINAL_RESPONSE_SQL = _build_terminal_response_sql()
 
 _USAGE_COUNT_SQL = (
     "SAFE_CAST(JSON_VALUE(attributes, '$.usage_metadata.total_token_count')"
@@ -418,6 +508,22 @@ def _build_measures_sql(id_column: str, table_ref: str) -> str:
 """  # noqa: S608 - trusted identifiers and fixed SQL; values are parameterized
 
 
+# Text-only, call-only, and single-part partial SSE rows carry no paired
+# tool-call narration; filtering inside `ARRAY_AGG` omits them from `events`
+# while letting `LOGICAL_OR` observe terminal `LLM_RESPONSE` markers across
+# every row in the group.
+_LLM_RESPONSE_FILTER_SQL = r"""(
+    e.event_type != 'LLM_RESPONSE'
+    OR (
+      STRPOS(JSON_VALUE(e.content, '$.response'), "text: '") > 0
+      AND REGEXP_CONTAINS(
+        JSON_VALUE(e.content, '$.response'),
+        r'(?:^| \| )call: '
+      )
+    )
+  )"""
+
+
 def _build_multi_turn_sql(target_ctes: str, table_ref: str) -> str:
     """Build the session-level ingestion query over the sampled sessions.
 
@@ -434,24 +540,35 @@ WITH {target_ctes}
 SELECT
   e.session_id,
   ANY_VALUE(t.{sampling.SAMPLING_COLUMN}) AS {sampling.SAMPLING_COLUMN},
+  LOGICAL_OR({_build_terminal_response_sql("e.")}) AS has_terminal_llm_response,
   ARRAY_AGG(
-    STRUCT(
-      e.invocation_id,
-      e.event_type,
-      {_EVENT_AUTHOR_SQL} AS agent,
-      IF(e.event_type = 'LLM_REQUEST', NULL, e.content) AS content,
-      e.error_message,
-      IF(
-        e.event_type = 'LLM_REQUEST',
-        JSON_VALUE(e.content.system_prompt),
-        NULL
-      ) AS system_prompt,
-      IF(
-        e.event_type = 'LLM_REQUEST',
-        JSON_QUERY(e.attributes, '$.tools'),
-        NULL
-      ) AS tools
+    IF(
+      {_LLM_RESPONSE_FILTER_SQL},
+      STRUCT(
+        e.invocation_id,
+        e.event_type,
+        {_EVENT_AUTHOR_SQL} AS agent,
+        IF(e.event_type = 'LLM_REQUEST', NULL, e.content) AS content,
+        e.error_message,
+        IF(
+          e.event_type = 'LLM_REQUEST',
+          JSON_VALUE(e.content.system_prompt),
+          NULL
+        ) AS system_prompt,
+        IF(
+          e.event_type = 'LLM_REQUEST',
+          JSON_QUERY(e.attributes, '$.tools'),
+          NULL
+        ) AS tools,
+        IF(
+          e.event_type = 'LLM_RESPONSE',
+          {_build_terminal_response_sql("e.")},
+          NULL
+        ) AS is_final_response
+      ),
+      NULL
     )
+    IGNORE NULLS
     ORDER BY e.timestamp ASC
   ) AS events
 FROM `{table_ref}` AS e
@@ -461,12 +578,14 @@ WHERE {_JOIN_BACK_WINDOW}
     'USER_MESSAGE_RECEIVED',
     'AGENT_STARTING',
     'LLM_REQUEST',
+    'LLM_RESPONSE',
     'LLM_ERROR',
     'AGENT_RESPONSE',
     'AGENT_ERROR',
     'TOOL_STARTING',
     'TOOL_COMPLETED',
     'TOOL_ERROR',
+    'TOOL_PAUSED',
     'INVOCATION_ERROR',
     'HITL_CREDENTIAL_REQUEST',
     'HITL_CONFIRMATION_REQUEST',
@@ -476,6 +595,7 @@ WHERE {_JOIN_BACK_WINDOW}
     'HITL_INPUT_REQUEST_COMPLETED',
     'A2A_INTERACTION'
 )
+  AND {_TOOL_PAUSED_FILTER_SQL}
 GROUP BY e.session_id
 """  # noqa: S608 - may embed agent selector SQL, gated by precheck_selector's table guard and dry-run allowlist
 
@@ -499,23 +619,34 @@ SELECT
   -- The conversation this turn was part of, so a reader can walk from one to
   -- the other. Not used to build the case, whose id is the invocation.
   ANY_VALUE(e.session_id) AS session_id,
+  LOGICAL_OR({_build_terminal_response_sql("e.")}) AS has_terminal_llm_response,
   ARRAY_AGG(
-    STRUCT(
-      e.event_type,
-      {_EVENT_AUTHOR_SQL} AS agent,
-      IF(e.event_type = 'LLM_REQUEST', NULL, e.content) AS content,
-      e.error_message,
-      IF(
-        e.event_type = 'LLM_REQUEST',
-        JSON_VALUE(e.content.system_prompt),
-        NULL
-      ) AS system_prompt,
-      IF(
-        e.event_type = 'LLM_REQUEST',
-        JSON_QUERY(e.attributes, '$.tools'),
-        NULL
-      ) AS tools
+    IF(
+      {_LLM_RESPONSE_FILTER_SQL},
+      STRUCT(
+        e.event_type,
+        {_EVENT_AUTHOR_SQL} AS agent,
+        IF(e.event_type = 'LLM_REQUEST', NULL, e.content) AS content,
+        e.error_message,
+        IF(
+          e.event_type = 'LLM_REQUEST',
+          JSON_VALUE(e.content.system_prompt),
+          NULL
+        ) AS system_prompt,
+        IF(
+          e.event_type = 'LLM_REQUEST',
+          JSON_QUERY(e.attributes, '$.tools'),
+          NULL
+        ) AS tools,
+        IF(
+          e.event_type = 'LLM_RESPONSE',
+          {_build_terminal_response_sql("e.")},
+          NULL
+        ) AS is_final_response
+      ),
+      NULL
     )
+    IGNORE NULLS
     ORDER BY e.timestamp ASC
   ) AS events
 FROM `{table_ref}` AS e
@@ -525,12 +656,14 @@ WHERE {_JOIN_BACK_WINDOW}
     'USER_MESSAGE_RECEIVED',
     'AGENT_STARTING',
     'LLM_REQUEST',
+    'LLM_RESPONSE',
     'LLM_ERROR',
     'AGENT_RESPONSE',
     'AGENT_ERROR',
     'TOOL_STARTING',
     'TOOL_COMPLETED',
     'TOOL_ERROR',
+    'TOOL_PAUSED',
     'INVOCATION_ERROR',
     'HITL_CREDENTIAL_REQUEST',
     'HITL_CONFIRMATION_REQUEST',
@@ -540,14 +673,15 @@ WHERE {_JOIN_BACK_WINDOW}
     'HITL_INPUT_REQUEST_COMPLETED',
     'A2A_INTERACTION'
 )
+  AND {_TOOL_PAUSED_FILTER_SQL}
 GROUP BY e.invocation_id
 """  # noqa: S608 - trusted identifiers and fixed SQL; values are parameterized
 
 
-class BigQueryFetcher(BigQueryJobFetcher):
+class BigQueryFetcher(BigQueryEvalCaseFetcher):
     """Fetches and shapes agent telemetry from BigQuery.
 
-    Inherits all BigQuery job/paging plumbing from `BigQueryJobFetcher`;
+    Inherits all BigQuery job/paging plumbing from `BigQueryEvalCaseFetcher`;
     only the SQL templates and the (never-dropping, inline) row mapping
     are specific to the flat analytics-events schema.
     """
@@ -646,7 +780,16 @@ class BigQueryFetcher(BigQueryJobFetcher):
             Constructed evaluation case. An agent whose events logged no tools
             has `AgentConfig.tools` set to None.
         """
-        events = _drop_propagated_errors(row.get("events") or [])
+        is_multi_turn = metric_type is MetricType.MULTI_TURN
+        events = _drop_started_tool_pauses(
+            list(row.get("events") or []), is_multi_turn=is_multi_turn
+        )
+        events = _filter_conversational_llm_responses(
+            events,
+            is_multi_turn=is_multi_turn,
+            has_terminal_llm_response=row.get("has_terminal_llm_response"),
+        )
+        events = _drop_propagated_errors(events)
         instructions = _collect_agent_instructions(events)
         tool_baselines = _collect_agent_tools(events)
         turn_events = _pair_with_active_config(events, tool_baselines)
@@ -731,6 +874,132 @@ def _drop_propagated_errors(
             continue
         kept.append(event)
     return kept
+
+
+def _extract_pause_kind(event: Mapping[str, Any]) -> str | None:
+    """Extract ``attributes.adk.pause_kind`` from a ``TOOL_PAUSED`` row.
+
+    Args:
+        event: Event mapping.
+
+    Returns:
+        The ``pause_kind`` string when present, or None when absent or invalid.
+    """
+    attributes = event.get("attributes")
+    if isinstance(attributes, str):
+        try:
+            attributes = json.loads(attributes)
+        except (json.JSONDecodeError, RecursionError):
+            return None
+    if not isinstance(attributes, Mapping):
+        return None
+    adk = attributes.get("adk")
+    if not isinstance(adk, Mapping):
+        return None
+    pause_kind = adk.get("pause_kind")
+    return pause_kind if isinstance(pause_kind, str) else None
+
+
+def _extract_tool_args(content: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Extract tool call arguments safe for `FunctionCall.args`.
+
+    The analytics plugin replaces oversized payloads with placeholder strings
+    such as ``[SANITIZE_BUDGET_EXCEEDED]``. Passing a non-mapping value to
+    `FunctionCall.args` fails Pydantic validation, so non-mapping values coerce
+    to an empty dict while ``None`` is preserved.
+
+    Args:
+        content: Event ``content`` mapping.
+
+    Returns:
+        Argument dictionary, ``None`` when absent or null, or ``{}`` when
+        ``args`` is a non-mapping value.
+    """
+    raw_args = content.get("args")
+    if raw_args is None:
+        return None
+    if isinstance(raw_args, Mapping):
+        return dict(raw_args)
+    return {}
+
+
+def _build_tool_call_key(
+    event: Mapping[str, Any], *, is_multi_turn: bool
+) -> tuple[Any, str, str] | None:
+    """Build a matching key for pairing ``TOOL_PAUSED`` with ``TOOL_STARTING``.
+
+    The key intentionally omits ``agent`` because ADK logs ``TOOL_PAUSED`` from
+    the Runner's event callback under the invocation's starting agent while
+    ``TOOL_STARTING`` logs under the active sub-agent executing the tool.
+
+    Args:
+        event: Event mapping for a tool pause or start row.
+        is_multi_turn: Whether events span multiple invocations in one session.
+
+    Returns:
+        ``(invocation_scope, tool, canonical_args)`` when the row names a
+        non-empty tool, or None for orphan or malformed rows.
+    """
+    content = _extract_content(event)
+    tool = content.get("tool")
+    if not isinstance(tool, str) or not tool:
+        return None
+    normalized_args = _extract_tool_args(content) or {}
+    try:
+        canonical_args = json.dumps(
+            normalized_args,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        )
+    except (TypeError, ValueError, RecursionError):
+        canonical_args = repr(normalized_args)
+    invocation_scope = event.get("invocation_id") if is_multi_turn else None
+    return (invocation_scope, tool, canonical_args)
+
+
+def _drop_started_tool_pauses(
+    events: list[Mapping[str, Any]], *, is_multi_turn: bool
+) -> list[Mapping[str, Any]]:
+    """Drop HITL, orphan, and already-started ``TOOL_PAUSED`` rows.
+
+    ADK logs ``TOOL_PAUSED`` when a long-running tool call appears on an event,
+    before tool execution starts. Server-executed tools continue immediately to
+    ``TOOL_STARTING`` in the same invocation, whereas client-handled pauses stop
+    before ``before_tool_callback`` and never log ``TOOL_STARTING``. Matching
+    each pending pause one-for-one against a later ``TOOL_STARTING`` in FIFO
+    order keeps unstarted pauses without duplicating server-executed calls or
+    canceling a later pause that reuses earlier arguments.
+
+    Args:
+        events: Chronological sequence of event mappings.
+        is_multi_turn: Whether events belong to a multi-turn session row.
+
+    Returns:
+        Events with duplicate, HITL, and orphan ``TOOL_PAUSED`` rows omitted.
+    """
+    kept: list[Mapping[str, Any] | None] = []
+    pending_pauses: dict[tuple[Any, str, str], deque[int]] = {}
+    for event in events:
+        event_type = _extract_event_type(event)
+        if event_type == _EVENT_TOOL_PAUSED:
+            pause_kind = _extract_pause_kind(event)
+            if pause_kind is not None and pause_kind != _PAUSE_KIND_TOOL:
+                continue
+            key = _build_tool_call_key(event, is_multi_turn=is_multi_turn)
+            if key is None or key[1] in _HITL_TOOLS:
+                continue
+            pending_pauses.setdefault(key, deque()).append(len(kept))
+            kept.append(event)
+            continue
+        if event_type == _EVENT_TOOL_STARTING:
+            key = _build_tool_call_key(event, is_multi_turn=is_multi_turn)
+            if key is not None:
+                queue = pending_pauses.get(key)
+                if queue:
+                    kept[queue.popleft()] = None
+        kept.append(event)
+    return [event for event in kept if event is not None]
 
 
 def _collect_agent_instructions(
@@ -1036,10 +1305,17 @@ def _build_event_part(event: Mapping[str, Any]) -> Part:
         return Part(text=content.get("text_summary"))
     if event_type == _EVENT_AGENT_RESPONSE:
         return Part(text=_unwrap_formatted_text(content.get("response")))
-    if event_type == _EVENT_TOOL_STARTING or event_type in _HITL_REQUEST_EVENTS:
+    if event_type == _EVENT_LLM_RESPONSE:
+        return Part(
+            text=_extract_tool_call_response_text(content.get("response"))
+        )
+    if (
+        event_type in (_EVENT_TOOL_STARTING, _EVENT_TOOL_PAUSED)
+        or event_type in _HITL_REQUEST_EVENTS
+    ):
         return Part(
             function_call=FunctionCall(
-                name=content.get("tool"), args=content.get("args")
+                name=content.get("tool"), args=_extract_tool_args(content)
             )
         )
     if (
@@ -1095,6 +1371,239 @@ def _unwrap_formatted_text(value: Any) -> Any:
     if text is None or _FORMATTED_OTHER_PART.search(value):
         return value
     return text.group(1).replace("' | text: '", "\n")
+
+
+def _is_formatted_part_start(value: str, index: int) -> bool:
+    """Check whether ``value[index:]`` begins a ``_format_content`` part header.
+
+    Uses anchored prefix matches bounded by the next delimiter (or 64-character
+    label cap) so checking every separator stays O(n) amortized across
+    ``value``.
+
+    Args:
+        value: Formatted ``content.response`` string.
+        index: Character offset to inspect.
+
+    Returns:
+        True if ``value[index:]`` starts a ``_format_content`` segment header.
+    """
+    if value.startswith(_TEXT_SEGMENT_PREFIX, index):
+        return True
+    if value.startswith(("call: ", "resp: "), index):
+        return _TOOL_NAME_PART_RE.match(value, index) is not None
+    if value.startswith("Executable code (", index):
+        return _EXEC_CODE_PART_RE.match(value, index) is not None
+    if value.startswith("Code execution result (", index):
+        return _CODE_RESULT_PART_RE.match(value, index) is not None
+    if value.startswith(_OTHER_SEGMENT, index):
+        end = index + len(_OTHER_SEGMENT)
+        return end == len(value) or value.startswith(_SEGMENT_SEPARATOR, end)
+    return False
+
+
+def _extract_tool_call_response_text(value: Any) -> str | None:
+    """Extract text parts from a formatted ``LLM_RESPONSE`` carrying a tool call.
+
+    The analytics plugin skips ``AGENT_RESPONSE`` whenever a model event
+    includes a function call, leaving any accompanying narration only inside
+    ``LLM_RESPONSE.content.response`` formatted by ``_format_content``
+    (``text: '...'`` and ``call: <tool>`` segments joined by ``" | "``).
+
+    Note: ``_format_content`` renders ``thought=True`` parts and visible text
+    parts identically as ``text: '...'``, and ``LLM_RESPONSE`` rows record an
+    empty ``content_parts`` array, so thought text emitted when
+    ``include_thoughts=True`` is indistinguishable from visible narration in
+    this payload.
+
+    Args:
+        value: The ``content.response`` value logged on ``LLM_RESPONSE``.
+
+    Returns:
+        Non-whitespace text segments joined by ``"\\n"`` in part order when
+        ``value`` contains at least one valid ``call: <tool>`` segment and at
+        least one ``text: '...'`` segment with non-whitespace content;
+        ``None`` otherwise.
+    """
+    if not isinstance(value, str) or not _is_formatted_part_start(value, 0):
+        return None
+
+    texts: list[str] = []
+    has_call = False
+    seg_start = 0
+    in_text = value.startswith(_TEXT_SEGMENT_PREFIX, 0)
+    is_atomic = value.startswith(("call: ", "resp: ", _OTHER_SEGMENT), 0)
+    cursor = _TEXT_SEGMENT_PREFIX_LEN if in_text else 0
+
+    while True:
+        sep = value.find(_SEGMENT_SEPARATOR, cursor)
+        if sep == -1:
+            seg = value[seg_start:]
+            if in_text:
+                if len(seg) < _MIN_CLOSED_TEXT_SEGMENT_LEN or not seg.endswith(
+                    "'"
+                ):
+                    return None
+                segment_text = seg[_TEXT_SEGMENT_PREFIX_LEN:-1]
+                if segment_text.strip():
+                    texts.append(segment_text)
+            elif seg.startswith("call: "):
+                if _TOOL_NAME_PART_RE.fullmatch(seg) is None:
+                    return None
+                has_call = True
+            break
+
+        next_start = sep + _SEGMENT_SEPARATOR_LEN
+        if is_atomic:
+            # Atomic segments (`call: <name>`, `resp: <name>`, `other`) cannot
+            # contain `" | "`, so the next offset must begin a valid part.
+            if not _is_formatted_part_start(value, next_start):
+                return None
+            if value.startswith("call: ", seg_start):
+                has_call = True
+        elif in_text:
+            # A `text: '...'` segment closes only where `'` precedes `" | "`
+            # and the next offset begins another formatted part.
+            if (
+                sep < seg_start + _MIN_CLOSED_TEXT_SEGMENT_LEN
+                or value[sep - 1] != "'"
+                or not _is_formatted_part_start(value, next_start)
+            ):
+                cursor = next_start
+                continue
+            segment_text = value[seg_start + _TEXT_SEGMENT_PREFIX_LEN : sep - 1]
+            if segment_text.strip():
+                texts.append(segment_text)
+        elif not _is_formatted_part_start(value, next_start):
+            cursor = next_start
+            continue
+
+        seg_start = next_start
+        in_text = value.startswith(_TEXT_SEGMENT_PREFIX, seg_start)
+        is_atomic = value.startswith(
+            ("call: ", "resp: ", _OTHER_SEGMENT), seg_start
+        )
+        cursor = seg_start + (_TEXT_SEGMENT_PREFIX_LEN if in_text else 0)
+
+    if not has_call or not texts:
+        return None
+    return "\n".join(texts)
+
+
+def _is_terminal_llm_response(event: Mapping[str, Any]) -> bool | None:
+    """Determine whether an ``LLM_RESPONSE`` row represents a final response.
+
+    Args:
+        event: Projected or raw ``LLM_RESPONSE`` event mapping.
+
+    Returns:
+        ``True`` when marked terminal (projected flag, ``finish_reason``, or
+        ``cache_type``), ``False`` when marked partial or lacking terminal
+        attributes on a row with attributes, or ``None`` when neither signal is
+        present on the mapping.
+    """
+    flag = event.get("is_final_response")
+    if isinstance(flag, bool):
+        return flag
+    raw_attrs = event.get("attributes")
+    if isinstance(raw_attrs, str):
+        try:
+            parsed_attrs: Any = json.loads(raw_attrs)
+        except json.JSONDecodeError:
+            parsed_attrs = None
+    else:
+        parsed_attrs = raw_attrs
+    if isinstance(parsed_attrs, Mapping):
+        finish_reason = parsed_attrs.get("finish_reason")
+        cache_type = parsed_attrs.get("cache_type")
+        if (isinstance(finish_reason, str) and bool(finish_reason)) or (
+            isinstance(cache_type, str) and bool(cache_type)
+        ):
+            return True
+        return False
+    return None
+
+
+def _filter_conversational_llm_responses(
+    events: list[Mapping[str, Any]],
+    *,
+    is_multi_turn: bool,
+    has_terminal_llm_response: bool | None = None,
+) -> list[Mapping[str, Any]]:
+    """Keep only terminal ``LLM_RESPONSE`` rows that narrate a tool call.
+
+    1. When the query observed a terminal ``LLM_RESPONSE`` in the group
+       (``has_terminal_llm_response=True``) or an invocation in ``events``
+       carries one, drop non-terminal SSE partial chunks; when none are marked
+       (such as ADK 1.35 tables), keep unmarked rows.
+    2. Require ``_extract_tool_call_response_text`` to find both non-whitespace
+       text and a tool call so empty, whitespace-only, text-only, call-only,
+       and malformed rows never become turn events or consume
+       ``TurnInstructionTracker`` state deltas.
+    3. Drop an ``LLM_RESPONSE`` followed before the next invocation-wide or
+       same-agent step boundary by an ``AGENT_RESPONSE`` from the same agent,
+       preventing duplicate replies when plain-text prose mimics
+       ``' | call: <name>``.
+
+    Args:
+        events: Chronological sequence of event mappings.
+        is_multi_turn: True when events span a multi-turn session keyed by
+            ``invocation_id``; False for a single-turn invocation.
+        has_terminal_llm_response: Optional group-level ``LOGICAL_OR`` result
+            computed across all ``LLM_RESPONSE`` rows before ``ARRAY_AGG``
+            filtering; ``None`` falls back to inspecting ``events``.
+
+    Returns:
+        Event list with non-conversational or duplicate ``LLM_RESPONSE`` rows
+        removed.
+    """
+    has_terminal_by_inv: dict[Any, bool] = {}
+    for event in events:
+        if _extract_event_type(event) != _EVENT_LLM_RESPONSE:
+            continue
+        inv_id = event.get("invocation_id") if is_multi_turn else None
+        if _is_terminal_llm_response(event) is True:
+            has_terminal_by_inv[inv_id] = True
+
+    kept: list[Mapping[str, Any]] = []
+    total = len(events)
+    for index, event in enumerate(events):
+        if _extract_event_type(event) != _EVENT_LLM_RESPONSE:
+            kept.append(event)
+            continue
+
+        inv_id = event.get("invocation_id") if is_multi_turn else None
+        if (
+            has_terminal_llm_response is True
+            or has_terminal_by_inv.get(inv_id, False)
+        ) and _is_terminal_llm_response(event) is False:
+            continue
+
+        content = _extract_content(event)
+        if _extract_tool_call_response_text(content.get("response")) is None:
+            continue
+
+        agent = event.get("agent")
+        followed_by_agent_response = False
+        for later_index in range(index + 1, total):
+            later = events[later_index]
+            later_inv = later.get("invocation_id") if is_multi_turn else None
+            if later_inv != inv_id:
+                continue
+            later_type = _extract_event_type(later)
+            if later_type in _INVOCATION_STEP_BOUNDARY_EVENTS:
+                break
+            if later.get("agent") != agent:
+                continue
+            if later_type == _EVENT_AGENT_RESPONSE:
+                followed_by_agent_response = True
+                break
+            if later_type in _AGENT_STEP_BOUNDARY_EVENTS:
+                break
+        if followed_by_agent_response:
+            continue
+
+        kept.append(event)
+    return kept
 
 
 def _resolve_error_message(

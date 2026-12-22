@@ -56,6 +56,10 @@ from ambient_quality_agent.tools.ingestion.models import (
     IngestedTrajectory,
     Page,
 )
+from ambient_quality_agent.tools.ingestion.trajectory_files import (
+    MAX_TRAJECTORY_FILE_BYTES,
+    TrajectoryFileStore,
+)
 from ambient_quality_agent.tools.insights import clustering
 from ambient_quality_agent.tools.insights.findings import (
     Finding,
@@ -66,6 +70,7 @@ from ambient_quality_agent.tools.metrics.library import (
     MetricLibrary,
     RemoteCodeMetric,
 )
+from ambient_quality_agent.tools.objects import store as objects
 from ambient_quality_agent.tools.review import agentic_reviewer
 from ambient_quality_agent.tools.review.agentic_reviewer import (
     atif,
@@ -79,7 +84,11 @@ from ambient_quality_agent.tools.review.agentic_reviewer.atif import (
 from ambient_quality_agent.tools.review.agentic_reviewer.tools import (
     grep_read,
 )
+from ambient_quality_agent.tools.review.agentic_reviewer.tools.attachment import (
+    ATTACHMENT_TOOL,
+)
 from ambient_quality_agent.tools.trajectories import bundles
+from ambient_quality_agent.tools.trajectories.models import TrajectoryAttachment
 from aqua_atif import (
     TOOL_ERROR_CHECK,
     MissingMarker,
@@ -91,7 +100,15 @@ from aqua_atif import (
 from google.genai import types
 
 from .conftest import ScriptedReviewer, make_agent_case, make_code_metric
-from .test_agentic_reviewer import FakeClient, _answer
+from .test_agentic_reviewer import (
+    FakeClient,
+    _answer,
+    _list_function_responses,
+)
+from .test_agentic_reviewer_attachment_wiring import (
+    _FakeAttachmentClient,
+    _list_tool_names,
+)
 
 _FIXTURES = pathlib.Path(__file__).parent / "fixtures" / "atif"
 _GOLDEN = _FIXTURES / "review_prompt"
@@ -1673,6 +1690,12 @@ def test_review_node_records_nothing_without_a_metric_library(
 # Root-cause analysis and the chat.
 
 
+_SECRET_URIS = (
+    "gs://prod-bucket/runs/run-42.atif.json",
+    "gs://jobs-bucket/aqa-trajectory-files/agent/2026-01-01/" + "5b" * 32,
+)
+
+
 def _build_stored_bundle() -> bundles.TrajectoryBundle:
     """Build a partial ATIF bundle whose document has a 403 missing marker.
 
@@ -1693,6 +1716,17 @@ def _build_stored_bundle() -> bundles.TrajectoryBundle:
         trajectory_id="run-42",
         created_at=dt.datetime(2026, 1, 1, tzinfo=dt.UTC),
         partial=True,
+        source_uri=_SECRET_URIS[0],
+        source_updated_at=dt.datetime(2026, 1, 1, tzinfo=dt.UTC),
+        attachments=[
+            TrajectoryAttachment(
+                location="steps[0].message[1]",
+                uri=_SECRET_URIS[1],
+                media_type="image/png",
+                sha256="5b" * 32,
+                size_bytes=31337,
+            )
+        ],
     )
 
 
@@ -1706,10 +1740,28 @@ def test_the_root_cause_tool_hands_the_model_the_reviewers_document() -> None:
     assert dashboard["status"] == "partial"
     assert entry["format"] == "atif"
     assert entry["status"] == bundles.ATIF_MODEL_STATUS
-    for leaked in ("read_error", '"403"', '"reason"', "partial"):
+    for leaked in (
+        *_SECRET_URIS,
+        "read_error",
+        '"403"',
+        '"reason"',
+        "partial",
+        "31337",
+        "5b" * 32,
+    ):
         assert leaked not in text, leaked
         assert leaked in json.dumps(dashboard), leaked
-    assert set(entry) == set(dashboard)
+    assert set(entry) == {
+        "trajectory_id",
+        "status",
+        "step_count",
+        "steps_returned",
+        "steps",
+        "agents",
+        "recorded_at",
+        "format",
+        "atif",
+    }
     assert entry["atif"]["steps"][0]["extra"] == {
         "aqua": {"missing": ["message[1]"]}
     }
@@ -1964,3 +2016,636 @@ def test_atif_elider_preserves_extra_aqua_on_secondary_holders() -> None:
         "subagent_trajectory_ref"
     ][0]
     assert ref["extra"]["aqua"] == {"missing": ["trajectory"]}
+
+
+# Multimodal ask_about_file support on ATIF trajectories.
+
+_PNG_BYTES = b"\x89PNG\r\n\x1a\n" + bytes(range(32))
+_PDF_BYTES = b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n"
+
+
+def _build_file_store() -> TrajectoryFileStore:
+    """Build a test `TrajectoryFileStore` backed by the in-memory jobs store.
+
+    Returns:
+        Configured `TrajectoryFileStore` for `_AGENT`.
+    """
+    return TrajectoryFileStore(
+        objects.jobs_store_factory(),
+        _AGENT,
+        today=lambda: dt.date(2026, 11, 30),
+    )
+
+
+def _store_attachment(
+    file_store: TrajectoryFileStore,
+    location: str,
+    data: bytes,
+    media_type: str,
+    *,
+    size_bytes: int | None = None,
+) -> TrajectoryAttachment:
+    """Store `data` in `file_store` and return its `TrajectoryAttachment`.
+
+    Args:
+        file_store: Trajectory file store receiving `data`.
+        location: JSON path of the content part in the ATIF document.
+        data: Raw file bytes to store.
+        media_type: MIME type recorded on the attachment.
+        size_bytes: Optional override for `TrajectoryAttachment.size_bytes`;
+            None uses `len(data)`.
+
+    Returns:
+        Stored `TrajectoryAttachment` metadata.
+    """
+    sha256 = hashlib.sha256(data).hexdigest()
+    uri = file_store.store_file(data, sha256)
+    return TrajectoryAttachment(
+        location=location,
+        uri=uri,
+        media_type=media_type,
+        sha256=sha256,
+        size_bytes=len(data) if size_bytes is None else size_bytes,
+    )
+
+
+def test_atif_readable_attachments_join_file_uri_and_declare_ask_about_file() -> (
+    None
+):
+    file_store = _build_file_store()
+    document = _load_sample_run()
+    document["steps"][0]["message"] = [
+        {"type": "text", "text": "Fix the button."},
+        {
+            "type": "image",
+            "source": {"media_type": "image/png", "path": "images/shot.png"},
+        },
+        {
+            "type": "image",
+            "source": {
+                "media_type": "image/png",
+                "path": "https://example.com/logo.png",
+            },
+        },
+        {
+            "type": "image",
+            "source": {
+                "media_type": "image/png",
+                "path": "images/missing.png",
+            },
+        },
+    ]
+    stored = _annotate(
+        document,
+        markers=(
+            PendingMissingMarker(
+                ("steps", 0),
+                MissingMarker("message[3]", Reason.READ_ERROR, "404"),
+            ),
+        ),
+    )
+    attachment = _store_attachment(
+        file_store, "steps[0].message[1]", _PNG_BYTES, "image/png"
+    )
+    trajectory = agentic_reviewer.build_atif_trajectory(
+        "run-42", stored, attachments=[attachment]
+    )
+    original_snapshot = copy.deepcopy(trajectory.document)
+    attachment_client = _FakeAttachmentClient("a red checkout error banner")
+    finding = {
+        "agent_id": _AGENT,
+        "expected_behavior": "read the error banner shown in the screenshot",
+        "actual_behavior": "ignored the red checkout error banner",
+    }
+    reviewer_client = FakeClient(
+        [
+            types.GenerateContentResponse(
+                candidates=[
+                    types.Candidate(
+                        content=types.Content(
+                            role="model",
+                            parts=[
+                                types.Part(
+                                    function_call=types.FunctionCall(
+                                        name=ATTACHMENT_TOOL,
+                                        args={
+                                            "file_uri": attachment.uri,
+                                            "question": "What does the image show?",
+                                        },
+                                    )
+                                )
+                            ],
+                        ),
+                        finish_reason=types.FinishReason.STOP,
+                    )
+                ]
+            ),
+            _answer([finding]),
+        ]
+    )
+
+    outcome = agentic_reviewer.review_trajectory(
+        trajectory,
+        build_atif_revisions(trajectory.document),
+        client=reviewer_client,
+        trajectory_file_store=file_store,
+        attachment_client=attachment_client,  # type: ignore[arg-type]
+    )
+
+    assert len(outcome.findings) == 1
+    assert ATTACHMENT_TOOL in _list_tool_names(reviewer_client)[0]
+    first_contents, first_config = reviewer_client.models.requests[0]
+    instruction = first_config.system_instruction
+    assert isinstance(instruction, str)
+    assert (
+        atif_prompts.ATIF_ATTACHMENT_TOOL_NOTE.format(
+            prefix=file_store.link_prefix
+        )
+        in instruction
+    )
+    assert atif_prompts.ATIF_ATTACHMENT_NOTE not in instruction
+    # Stored part gets source.file_uri; http(s) and 404 parts do not; input unmutated.
+    first_message = first_contents[0].parts[0].text
+    assert isinstance(first_message, str)
+    parsed_first = json.loads(first_message.removeprefix("## Session\n"))
+    parts = parsed_first["steps"][0]["message"]
+    assert parts[1]["source"]["path"] == "images/shot.png"
+    assert parts[1]["source"]["file_uri"] == attachment.uri
+    assert "file_uri" not in parts[2]["source"]
+    assert "file_uri" not in parts[3]["source"]
+    assert trajectory.document == original_snapshot
+    # AttachmentTool actually read the stored PNG bytes and answered the reviewer.
+    assert len(attachment_client.models.requests) == 1
+    sent_parts = attachment_client.models.requests[0]["contents"]
+    assert any(
+        isinstance(part, types.Part)
+        and part.inline_data is not None
+        and part.inline_data.data == _PNG_BYTES
+        for part in sent_parts
+    )
+    (response,) = _list_function_responses(
+        reviewer_client.models.requests[1][0]
+    )
+    assert response.name == ATTACHMENT_TOOL
+    assert response.response == {"result": "a red checkout error banner"}
+
+
+def test_atif_attachments_skip_oversized_refused_foreign_and_missing_store() -> (
+    None
+):
+    file_store = _build_file_store()
+    document = _load_sample_run()
+    document["steps"][0]["message"] = ""
+    document["steps"][0]["extra"] = {
+        "aqua": {
+            "message": [
+                {"type": "text", "text": "Check these files."},
+                {
+                    "type": "image",
+                    "source": {"media_type": "image/png", "path": "big.png"},
+                },
+                {
+                    "type": "file",
+                    "source": {
+                        "media_type": "application/zip",
+                        "path": "archive.zip",
+                    },
+                },
+                {
+                    "type": "image",
+                    "source": {"media_type": "image/png", "path": "small.png"},
+                },
+            ]
+        }
+    }
+    stored = _annotate(document)
+    oversized = _store_attachment(
+        file_store,
+        "steps[0].extra.aqua.message[1]",
+        _PNG_BYTES,
+        "image/png",
+        size_bytes=MAX_TRAJECTORY_FILE_BYTES + 1,
+    )
+    refused = _store_attachment(
+        file_store,
+        "steps[0].extra.aqua.message[2]",
+        b"PK\x03\x04",
+        "application/zip",
+    )
+    foreign = TrajectoryAttachment(
+        location="steps[0].extra.aqua.message[3]",
+        uri="gs://other-bucket/aqa-trajectory-files/other/2026-11-30/abc",
+        media_type="image/png",
+        sha256="abc",
+        size_bytes=12,
+    )
+    small_png = _store_attachment(
+        file_store,
+        "steps[0].extra.aqua.message[3]",
+        _PNG_BYTES,
+        "image/png",
+    )
+    invalid_path = TrajectoryAttachment(
+        location="steps[not-an-index]",
+        uri=small_png.uri,
+        media_type="image/png",
+        sha256=small_png.sha256,
+        size_bytes=small_png.size_bytes,
+    )
+    empty_path = TrajectoryAttachment(
+        location="",
+        uri=small_png.uri,
+        media_type="image/png",
+        sha256=small_png.sha256,
+        size_bytes=small_png.size_bytes,
+    )
+    missing_part = TrajectoryAttachment(
+        location="steps[99].message[0]",
+        uri=small_png.uri,
+        media_type="image/png",
+        sha256=small_png.sha256,
+        size_bytes=small_png.size_bytes,
+    )
+    text_part_without_source = TrajectoryAttachment(
+        location="steps[0].extra.aqua.message[0]",
+        uri=small_png.uri,
+        media_type="image/png",
+        sha256=small_png.sha256,
+        size_bytes=small_png.size_bytes,
+    )
+
+    # Oversized + refused + foreign + malformed/missing locations alone -> no readable files.
+    unreadable_only = agentic_reviewer.build_atif_trajectory(
+        "run-42",
+        stored,
+        attachments=[
+            oversized,
+            refused,
+            foreign,
+            invalid_path,
+            empty_path,
+            missing_part,
+            text_part_without_source,
+        ],
+    )
+    doc_none = agentic_reviewer.build_review_document(
+        unreadable_only, trajectory_file_store=file_store
+    )
+    prompt_none = agentic_reviewer.build_review_prompt(doc_none)
+    assert prompt_none.readable_files == {}
+    assert atif_prompts.ATIF_ATTACHMENT_NOTE in prompt_none.system_instruction
+    assert "ask_about_file" not in prompt_none.system_instruction
+    bridge_none = doc_none.data["steps"][0]["extra"]["aqua"]["message"]
+    for idx in (1, 2, 3):
+        assert "file_uri" not in bridge_none[idx]["source"]
+
+    # Without trajectory_file_store -> no readable files even for a valid PNG.
+    with_valid = agentic_reviewer.build_atif_trajectory(
+        "run-42", stored, attachments=[oversized, refused, small_png]
+    )
+    doc_no_store = agentic_reviewer.build_review_document(with_valid)
+    assert doc_no_store.readable_files == {}
+    assert (
+        atif_prompts.ATIF_ATTACHMENT_NOTE
+        in agentic_reviewer.build_review_prompt(doc_no_store).system_instruction
+    )
+
+    # With one accepted file + one refused <= 20 MiB + one oversized -> only the
+    # accepted file enters readable_files and receives source.file_uri, so the
+    # reviewer does not waste a tool call on unsupported MIME types.
+    doc_mixed = agentic_reviewer.build_review_document(
+        with_valid, trajectory_file_store=file_store
+    )
+    assert doc_mixed.readable_files == {small_png.uri: "image/png"}
+    bridge_mixed = doc_mixed.data["steps"][0]["extra"]["aqua"]["message"]
+    assert "file_uri" not in bridge_mixed[1]["source"]
+    assert "file_uri" not in bridge_mixed[2]["source"]
+    assert bridge_mixed[3]["source"]["file_uri"] == small_png.uri
+
+    # Duplicate URI across parts keeps only the accepted entry regardless of order.
+    same_uri_refused = TrajectoryAttachment(
+        location="steps[0].extra.aqua.message[2]",
+        uri=small_png.uri,
+        media_type="application/octet-stream",
+        sha256=small_png.sha256,
+        size_bytes=small_png.size_bytes,
+    )
+    refused_first_document = agentic_reviewer.build_review_document(
+        agentic_reviewer.build_atif_trajectory(
+            "run-42", stored, attachments=[same_uri_refused, small_png]
+        ),
+        trajectory_file_store=file_store,
+    )
+    accepted_first_document = agentic_reviewer.build_review_document(
+        agentic_reviewer.build_atif_trajectory(
+            "run-42", stored, attachments=[small_png, same_uri_refused]
+        ),
+        trajectory_file_store=file_store,
+    )
+    assert refused_first_document.readable_files == {small_png.uri: "image/png"}
+    assert accepted_first_document.readable_files == {
+        small_png.uri: "image/png"
+    }
+    refused_first_bridge = refused_first_document.data["steps"][0]["extra"][
+        "aqua"
+    ]["message"]
+    accepted_first_bridge = accepted_first_document.data["steps"][0]["extra"][
+        "aqua"
+    ]["message"]
+    assert "file_uri" not in refused_first_bridge[2]["source"]
+    assert refused_first_bridge[3]["source"]["file_uri"] == small_png.uri
+    assert "file_uri" not in accepted_first_bridge[2]["source"]
+    assert accepted_first_bridge[3]["source"]["file_uri"] == small_png.uri
+
+
+def test_atif_elider_keeps_readable_file_uri_across_data_urls_results_bridge_and_subagents() -> (
+    None
+):
+    file_store = _build_file_store()
+    huge_data_url = "data:image/png;base64," + "A" * 5000
+    huge_text = "x" * (elided_trajectory.INLINE_RESULT_CHARS + 500)
+    document = _build_rich_run()
+    # 1. Step message with huge data: URL.
+    document["steps"][1]["message"] = [
+        {"type": "text", "text": "Here is the screenshot."},
+        {
+            "type": "image",
+            "source": {"media_type": "image/png", "path": huge_data_url},
+        },
+    ]
+    # 2. Observation result content list with large text sibling + image.
+    document["steps"][2]["observation"]["results"][0]["content"] = [
+        {"type": "text", "text": huge_text},
+        {
+            "type": "image",
+            "source": {"media_type": "image/png", "path": "result-shot.png"},
+        },
+    ]
+    # 3. Step bridge extra.aqua.message with PDF FilePart.
+    document["steps"].append(
+        {
+            "step_id": 6,
+            "source": "user",
+            "message": "",
+            "extra": {
+                "aqua": {
+                    "message": [
+                        {"type": "text", "text": "See invoice PDF."},
+                        {
+                            "type": "file",
+                            "source": {
+                                "media_type": "application/pdf",
+                                "path": "docs/invoice.pdf",
+                            },
+                        },
+                    ]
+                }
+            },
+        }
+    )
+    # 4. Result bridge extra.aqua.content with large text sibling + PDF FilePart.
+    document["steps"][2]["observation"]["results"].append(
+        {
+            "source_call_id": "call_2",
+            "content": "",
+            "extra": {
+                "aqua": {
+                    "content": [
+                        {"type": "text", "text": huge_text},
+                        {
+                            "type": "file",
+                            "source": {
+                                "media_type": "application/pdf",
+                                "path": "docs/report.pdf",
+                            },
+                        },
+                    ]
+                }
+            },
+        }
+    )
+    # 5. Embedded subagent step image.
+    document["subagent_trajectories"][0]["steps"][0]["message"] = [
+        {"type": "text", "text": "Subagent saw an image."},
+        {
+            "type": "image",
+            "source": {"media_type": "image/png", "path": "sub/shot.png"},
+        },
+    ]
+    stored = _annotate(document)
+    att_step = _store_attachment(
+        file_store, "steps[1].message[1]", _PNG_BYTES, "image/png"
+    )
+    att_result = _store_attachment(
+        file_store,
+        "steps[2].observation.results[0].content[1]",
+        _PNG_BYTES,
+        "image/png",
+    )
+    att_step_bridge = _store_attachment(
+        file_store,
+        "steps[5].extra.aqua.message[1]",
+        _PDF_BYTES,
+        "application/pdf",
+    )
+    att_result_bridge = _store_attachment(
+        file_store,
+        "steps[2].observation.results[1].extra.aqua.content[1]",
+        _PDF_BYTES,
+        "application/pdf",
+    )
+    att_subagent = _store_attachment(
+        file_store,
+        "subagent_trajectories[0].steps[0].message[1]",
+        _PNG_BYTES,
+        "image/png",
+    )
+    trajectory = agentic_reviewer.build_atif_trajectory(
+        "run-7",
+        stored,
+        attachments=[
+            att_step,
+            att_result,
+            att_step_bridge,
+            att_result_bridge,
+            att_subagent,
+        ],
+    )
+    review_doc = agentic_reviewer.build_review_document(
+        trajectory, trajectory_file_store=file_store
+    )
+    elided = json.loads(review_doc.render_elided())
+
+    # 1. data: URL path is elided, while file_uri and media_type stay intact.
+    step_source = elided["steps"][1]["message"][1]["source"]
+    assert step_source["file_uri"] == att_step.uri
+    assert step_source["media_type"] == "image/png"
+    assert "$elided" in step_source["path"]
+    # 2. Result text sibling is elided, while result image file_uri stays intact.
+    res_content = elided["steps"][2]["observation"]["results"][0]["content"]
+    assert "$elided" in res_content[0]
+    assert res_content[1]["source"]["file_uri"] == att_result.uri
+    # 3. Step bridge FilePart file_uri stays intact.
+    step_bridge_src = elided["steps"][5]["extra"]["aqua"]["message"][1][
+        "source"
+    ]
+    assert step_bridge_src["file_uri"] == att_step_bridge.uri
+    # 4. Result bridge FilePart file_uri stays intact beside elided sibling.
+    res_bridge = elided["steps"][2]["observation"]["results"][1]["extra"][
+        "aqua"
+    ]["content"]
+    assert "$elided" in res_bridge[0]
+    assert res_bridge[1]["source"]["file_uri"] == att_result_bridge.uri
+    # 5. Embedded subagent attachment file_uri stays intact.
+    sub_src = elided["subagent_trajectories"][0]["steps"][0]["message"][1][
+        "source"
+    ]
+    assert sub_src["file_uri"] == att_subagent.uri
+
+
+def test_atif_elider_budgets_result_text_parts_together_beside_media() -> None:
+    file_store = _build_file_store()
+    document = _build_rich_run()
+    # Five short text parts (individually under INLINE_RESULT_CHARS, together
+    # over it) interleaved with two readable images are stubbed in place so
+    # every list index matches the full document.
+    short_chunk = "a" * 80
+    document["steps"][2]["observation"]["results"][0]["content"] = [
+        {"type": "text", "text": f"chunk-0 {short_chunk}"},
+        {"type": "text", "text": f"chunk-1 {short_chunk}"},
+        {
+            "type": "image",
+            "source": {"media_type": "image/png", "path": "first.png"},
+        },
+        {"type": "text", "text": f"chunk-2 {short_chunk}"},
+        {
+            "type": "image",
+            "source": {"media_type": "image/png", "path": "second.png"},
+        },
+        {"type": "text", "text": f"chunk-3 {short_chunk}"},
+        {"type": "text", "text": f"chunk-4 {short_chunk}"},
+    ]
+    # Two short text parts that together fit within INLINE_RESULT_CHARS stay
+    # inline in order alongside a readable image.
+    document["steps"][2]["observation"]["results"].append(
+        {
+            "source_call_id": "call_2",
+            "content": [
+                {"type": "text", "text": "before"},
+                {
+                    "type": "image",
+                    "source": {"media_type": "image/png", "path": "inline.png"},
+                },
+                {"type": "text", "text": "after"},
+            ],
+        }
+    )
+    # Media-only result list stays intact without adding a stub.
+    document["steps"][2]["observation"]["results"].append(
+        {
+            "content": [
+                {
+                    "type": "image",
+                    "source": {"media_type": "image/png", "path": "only.png"},
+                },
+            ],
+        }
+    )
+    stored = _annotate(document)
+    first_image = _store_attachment(
+        file_store,
+        "steps[2].observation.results[0].content[2]",
+        _PNG_BYTES,
+        "image/png",
+    )
+    second_image = _store_attachment(
+        file_store,
+        "steps[2].observation.results[0].content[4]",
+        _PNG_BYTES,
+        "image/png",
+    )
+    inline_image = _store_attachment(
+        file_store,
+        "steps[2].observation.results[1].content[1]",
+        _PNG_BYTES,
+        "image/png",
+    )
+    only_image = _store_attachment(
+        file_store,
+        "steps[2].observation.results[2].content[0]",
+        _PNG_BYTES,
+        "image/png",
+    )
+    trajectory = agentic_reviewer.build_atif_trajectory(
+        "run-7",
+        stored,
+        attachments=[first_image, second_image, inline_image, only_image],
+    )
+    review_document = agentic_reviewer.build_review_document(
+        trajectory, trajectory_file_store=file_store
+    )
+    elided = json.loads(review_document.render_elided())
+    results = elided["steps"][2]["observation"]["results"]
+
+    elided_content = results[0]["content"]
+    assert len(elided_content) == 7
+    assert elided_content[0]["$elided"].startswith("object, ")
+    assert elided_content[1]["$elided"].startswith("object, ")
+    assert elided_content[2]["source"]["file_uri"] == first_image.uri
+    assert elided_content[3]["$elided"].startswith("object, ")
+    assert elided_content[4]["source"]["file_uri"] == second_image.uri
+    assert elided_content[5]["$elided"].startswith("object, ")
+    assert elided_content[6]["$elided"].startswith("object, ")
+
+    inline_content = results[1]["content"]
+    assert inline_content[0] == {"type": "text", "text": "before"}
+    assert inline_content[1]["source"]["file_uri"] == inline_image.uri
+    assert inline_content[2] == {"type": "text", "text": "after"}
+
+    media_only_content = results[2]["content"]
+    assert len(media_only_content) == 1
+    assert media_only_content[0]["source"]["file_uri"] == only_image.uri
+
+
+def test_review_evaluation_forwards_ingested_atif_attachments() -> None:
+    file_store = _build_file_store()
+    document = _load_sample_run()
+    document["steps"][0]["message"] = [
+        {"type": "text", "text": "Fix it."},
+        {
+            "type": "image",
+            "source": {"media_type": "image/png", "path": "shot.png"},
+        },
+    ]
+    stored = _annotate(document)
+    attachment = _store_attachment(
+        file_store, "steps[0].message[1]", _PNG_BYTES, "image/png"
+    )
+    received: list[agentic_reviewer.AtifTrajectory] = []
+
+    def _capture_reviewer(
+        subject: Any,
+        revisions: Any,
+        *,
+        session_review_focus: str = "",
+        goal: str = "",
+    ) -> list[Finding]:
+        del revisions, session_review_focus, goal
+        assert isinstance(subject, agentic_reviewer.AtifTrajectory)
+        received.append(subject)
+        return []
+
+    evaluation = ReviewEvaluation(_capture_reviewer, InvestigationGoal())
+    state: dict[str, Any] = {}
+    _review_page(
+        evaluation,
+        state,
+        _build_atif_page(
+            IngestedTrajectory("run-42", stored, attachments=(attachment,))
+        ),
+    )
+
+    assert len(received) == 1
+    assert received[0].attachments == (attachment,)
+    # Stored insight-example steps never receive internal file_uri links.
+    assert "file_uri" not in json.dumps(received[0].document)

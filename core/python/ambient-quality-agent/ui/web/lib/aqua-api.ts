@@ -1148,6 +1148,40 @@ export interface TrajectoryBundle {
   /** The stored ATIF document, its steps included; null when its header was
    *  not stored. Set only when `format` is `"atif"`. */
   atif?: Record<string, unknown> | null;
+  /** Copied attachments stored for an ATIF document. Set only when `format`
+   *  is `"atif"`; serve one with `buildTrajectoryAttachmentUrl`. */
+  attachments?: TrajectoryAttachment[];
+  /** The review checks the document's markers switch off. Set only when
+   *  `format` is `"atif"`. */
+  disabled_checks?: AtifDisabledCheck[];
+  /** The producer's file and its object time. Set only when `format` is
+   *  `"atif"`. */
+  source_uri?: string | null;
+  source_updated_at?: string | null;
+}
+
+/** One review check that an ATIF document's markers switch off. */
+export interface AtifDisabledCheck {
+  check_id: string;
+  /** Such as `unlisted-tool check`. */
+  name: string;
+  /** What was not recorded, such as `tool definitions not recorded`. */
+  summary: string;
+  /** The objects whose markers switch it off: their paths from the document
+   *  root (`""` for the root, `subagent_trajectories[0]` for a subagent's
+   *  root, or a step, call, result or reference). */
+  holders: string[];
+}
+
+/** One entry of an ATIF manifest's `attachments`. */
+export interface TrajectoryAttachment {
+  /** Where the copy belongs in the document, such as `steps[0].message[1]`. */
+  location: string;
+  /** Link to the copy in the trajectory file store. */
+  uri: string;
+  media_type: string;
+  sha256: string;
+  size_bytes: number;
 }
 
 /** A tool call reconciled with its reply, as the timeline hands it to a view. */
@@ -1295,13 +1329,51 @@ export const trajectoryBundleQuery = (
   ] as const,
   queryFn: () =>
     getJson<{ trajectory_bundle: TrajectoryBundle }>(
-      buildAgentPath(
-        `/api/investigations/${encodeURIComponent(investigationId)}/trajectories/${encodeURIComponent(trajectoryId)}`,
-        agentKey,
-      ),
+      buildTrajectoryBundlePath(agentKey, investigationId, trajectoryId),
     ),
   staleTime: 60_000,
 });
+
+/** The path of one trajectory's bundle.
+ *
+ * Each id is one encoded segment, so a trajectory id that is a path
+ * (`trial-1/agent/trajectory.json`) or holds `?`, `#` or `%` reaches
+ * `ui/app.py` whole. An id that is exactly `.` or `..` cannot travel in a
+ * path: the URL standard removes it, even percent-encoded. */
+export function buildTrajectoryBundlePath(
+  agentKey: AgentKey,
+  investigationId: string,
+  trajectoryId: string,
+): string {
+  return buildAgentPath(
+    `/api/investigations/${encodeURIComponent(investigationId)}/trajectories/${encodeURIComponent(trajectoryId)}`,
+    agentKey,
+  );
+}
+
+/** The URL of one attachment of an ATIF trajectory: a copy its manifest's
+ *  `attachments` lists, by `sha256`. `ui/app.py` serves it only when listed,
+ *  inline for a PNG, JPEG, GIF or WebP image and as a download otherwise, so
+ *  an `<img src>` works for those four types only. Pass the part's
+ *  `location` (the entry's), so bytes also listed for another part under
+ *  another media type still get this part's type. The investigation is the
+ *  page's, which a read-only viewer's host may check. The trajectory id goes
+ *  in the query, where any id, `.` and `..` included, travels unchanged. */
+export function buildTrajectoryAttachmentUrl(
+  agentKey: AgentKey,
+  investigationId: string,
+  trajectoryId: string,
+  sha256: string,
+  location?: string,
+): string {
+  const query = location
+    ? `trajectory_id=${encodeURIComponent(trajectoryId)}&location=${encodeURIComponent(location)}`
+    : `trajectory_id=${encodeURIComponent(trajectoryId)}`;
+  return buildAgentPath(
+    `/api/investigations/${encodeURIComponent(investigationId)}/attachments/${encodeURIComponent(sha256)}?${query}`,
+    agentKey,
+  );
+}
 
 export const goalQuery = (agentKey: AgentKey) => ({
   queryKey: [...buildAgentScope(agentKey), "goal"] as const,

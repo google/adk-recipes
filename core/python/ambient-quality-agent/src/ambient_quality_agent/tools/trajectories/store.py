@@ -57,25 +57,28 @@ _EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
 
 def compute_manifest_rank(
     manifest: TrajectoryManifest,
-) -> tuple[bool, int, bool, dt.datetime]:
+) -> tuple[bool, int, int, bool, dt.datetime]:
     """Computes a sort rank for choosing between stored copies of a trajectory.
 
     The same rule as `bigquery_reader.PAYLOAD_PREFERENCE`:
     1. The latest `source_updated_at`: an ATIF file can gain steps after a
        sweep stored it, and the latest version of the file wins. A copy
        without one sorts after every copy with one.
-    2. A fully ingested copy over a partial or truncated one.
-    3. The earliest creation timestamp.
+    2. More copied `attachments`: a sweep copy that stored media replaces an
+       earlier preview copy that omitted media (`store_trajectory_files=False`).
+    3. A fully ingested copy over a partial or truncated one.
+    4. The earliest creation timestamp.
 
     Copies from sources other than ATIF files have no `source_updated_at`, so
-    for them the rank is the second and third rules alone.
+    for them the rank is rules 2 through 4 alone.
 
     Args:
         manifest: Trajectory manifest to rank.
 
     Returns:
         A tuple of (has no source time, negated source time in microseconds,
-        is_incomplete, created_at) suitable for min() comparison.
+        negated copied attachment count, is_incomplete, created_at) suitable
+        for min() comparison.
     """
     updated_at = manifest.source_updated_at
     newest_first = 0
@@ -86,6 +89,7 @@ def compute_manifest_rank(
     return (
         updated_at is None,
         newest_first,
+        -len(manifest.attachments or ()),
         manifest.status is not TrajectoryStatus.INGESTED,
         manifest.created_at,
     )

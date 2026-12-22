@@ -1,0 +1,724 @@
+{
+  "logs": [
+    {
+      "labels": {
+        "event.name": "gen_ai.client.inference.operation.details",
+        "gcp.vertex.agent.event_id": "eb1167b3-67a9-4378-bc65-c1e582e2e662",
+        "gcp.vertex.agent.invocation_id": "e-e3e70682-c209-4cac-a29f-6fbed82c07cd",
+        "gen_ai.agent.name": "expense_filer",
+        "gen_ai.conversation.id": "session-1",
+        "gen_ai.input.messages_ref": "memory:///completions/f7c1bd87-4da5-4709-9471-3d60c8a70639_inputs.jsonl",
+        "gen_ai.output.messages_ref": "memory:///completions/f7c1bd87-4da5-4709-9471-3d60c8a70639_outputs.jsonl",
+        "gen_ai.response.finish_reasons": "[\"stop\"]",
+        "gen_ai.system_instructions_ref": "memory:///completions/2714e49bb48a65ca36de422196531a07d866ea86743b054d5ef7619327ae05ef_system_instruction.jsonl",
+        "gen_ai.tool.definitions": "[{\"description\":\"Files one expense claim.\\n\\nArgs:\\n    amount: The amount, in `currency`.\\n    currency: The ISO currency code.\\n    date: The date of the expense, as YYYY-MM-DD.\\n    purpose: Why the expense was made.\\n\\nReturns:\\n    The id and the status of the filed claim.\",\"name\":\"file_expense\",\"parameters\":\"\",\"type\":\"function\"},{\"description\":\"Signal that this agent has completed its delegated task. Call this when you have finished your delegated task.\",\"name\":\"finish_task\",\"parameters\":\"\",\"type\":\"function\"}]",
+        "gen_ai.tool.definitions_ref": "memory:///completions/ec61666218feefbcedee45b6f28ce7f26d8a26a87b166139bfc7c8316da7a52a_tool.definitions.jsonl",
+        "gen_ai.usage.input_tokens": "301",
+        "gen_ai.usage.output_tokens": "31"
+      },
+      "logName": "projects/recorder-project/logs/aiplatform.googleapis.com%2Freasoning_engine_stdout",
+      "otel": {
+        "resource": {
+          "attributes": {
+            "gcp.resource_type": "aiplatform.googleapis.com/ReasoningEngine",
+            "location": "us-central1",
+            "reasoning_engine_id": "1234567890123456789",
+            "resource_container": "projects/recorder-project",
+            "service.name": "adk-otel-recorder",
+            "telemetry.sdk.language": "python",
+            "telemetry.sdk.name": "opentelemetry",
+            "telemetry.sdk.version": "1.42.1"
+          }
+        },
+        "scope": {
+          "attributes": {
+            "gcp.client.name": "google.genai",
+            "gcp.client.repo": "googleapis/python-genai",
+            "gcp.client.version": "2.34.0",
+            "pypi.package.name": "opentelemetry-instrumentation-google-genai"
+          },
+          "name": "opentelemetry.instrumentation.google_genai",
+          "schema_url": "https://opentelemetry.io/schemas/1.30.0",
+          "version": "0.7b2"
+        }
+      },
+      "resource": {
+        "labels": {
+          "location": "us-central1",
+          "reasoning_engine_id": "1234567890123456789",
+          "resource_container": "projects/recorder-project"
+        },
+        "type": "aiplatform.googleapis.com/ReasoningEngine"
+      },
+      "spanId": "0000000000000004",
+      "timestamp": "2026-01-01T00:00:00.004Z",
+      "trace": "00000000000000000000000000000001",
+      "traceSampled": true
+    },
+    {
+      "labels": {
+        "event.name": "gen_ai.client.inference.operation.details",
+        "gcp.vertex.agent.event_id": "b4862b21-fb97-4435-8856-1712e8e5216a",
+        "gcp.vertex.agent.invocation_id": "e-e3e70682-c209-4cac-a29f-6fbed82c07cd",
+        "gen_ai.agent.name": "expense_filer",
+        "gen_ai.conversation.id": "session-1",
+        "gen_ai.input.messages_ref": "memory:///completions/259f4329-e6f4-490b-9a16-4106cf6a659e_inputs.jsonl",
+        "gen_ai.output.messages_ref": "memory:///completions/259f4329-e6f4-490b-9a16-4106cf6a659e_outputs.jsonl",
+        "gen_ai.response.finish_reasons": "[\"stop\"]",
+        "gen_ai.system_instructions_ref": "memory:///completions/2714e49bb48a65ca36de422196531a07d866ea86743b054d5ef7619327ae05ef_system_instruction.jsonl",
+        "gen_ai.tool.definitions": "[{\"description\":\"Files one expense claim.\\n\\nArgs:\\n    amount: The amount, in `currency`.\\n    currency: The ISO currency code.\\n    date: The date of the expense, as YYYY-MM-DD.\\n    purpose: Why the expense was made.\\n\\nReturns:\\n    The id and the status of the filed claim.\",\"name\":\"file_expense\",\"parameters\":\"\",\"type\":\"function\"},{\"description\":\"Signal that this agent has completed its delegated task. Call this when you have finished your delegated task.\",\"name\":\"finish_task\",\"parameters\":\"\",\"type\":\"function\"}]",
+        "gen_ai.tool.definitions_ref": "memory:///completions/ec61666218feefbcedee45b6f28ce7f26d8a26a87b166139bfc7c8316da7a52a_tool.definitions.jsonl",
+        "gen_ai.usage.input_tokens": "352",
+        "gen_ai.usage.output_tokens": "22"
+      },
+      "logName": "projects/recorder-project/logs/aiplatform.googleapis.com%2Freasoning_engine_stdout",
+      "otel": {
+        "resource": {
+          "attributes": {
+            "gcp.resource_type": "aiplatform.googleapis.com/ReasoningEngine",
+            "location": "us-central1",
+            "reasoning_engine_id": "1234567890123456789",
+            "resource_container": "projects/recorder-project",
+            "service.name": "adk-otel-recorder",
+            "telemetry.sdk.language": "python",
+            "telemetry.sdk.name": "opentelemetry",
+            "telemetry.sdk.version": "1.42.1"
+          }
+        },
+        "scope": {
+          "attributes": {
+            "gcp.client.name": "google.genai",
+            "gcp.client.repo": "googleapis/python-genai",
+            "gcp.client.version": "2.34.0",
+            "pypi.package.name": "opentelemetry-instrumentation-google-genai"
+          },
+          "name": "opentelemetry.instrumentation.google_genai",
+          "schema_url": "https://opentelemetry.io/schemas/1.30.0",
+          "version": "0.7b2"
+        }
+      },
+      "resource": {
+        "labels": {
+          "location": "us-central1",
+          "reasoning_engine_id": "1234567890123456789",
+          "resource_container": "projects/recorder-project"
+        },
+        "type": "aiplatform.googleapis.com/ReasoningEngine"
+      },
+      "spanId": "0000000000000007",
+      "timestamp": "2026-01-01T00:00:00.011Z",
+      "trace": "00000000000000000000000000000001",
+      "traceSampled": true
+    }
+  ],
+  "meta": {
+    "env": {
+      "ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS": "false",
+      "ADK_EXPERIMENTAL_TELEMETRY": "true",
+      "ADK_TELEMETRY_SCHEMA_VERSION_OPT_IN": "2",
+      "GOOGLE_CLOUD_AGENT_ENGINE_ID": "1234567890123456789",
+      "GOOGLE_CLOUD_AGENT_ENGINE_LOCATION": "us-central1",
+      "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT": "NO_CONTENT",
+      "OTEL_INSTRUMENTATION_GENAI_COMPLETION_HOOK": "upload",
+      "OTEL_INSTRUMENTATION_GENAI_UPLOAD_BASE_PATH": "memory://completions",
+      "OTEL_INSTRUMENTATION_GENAI_UPLOAD_FORMAT": "jsonl",
+      "OTEL_SEMCONV_STABILITY_OPT_IN": "gen_ai_latest_experimental"
+    },
+    "packages": {
+      "google-adk": "2.9.2",
+      "opentelemetry-instrumentation-google-genai": "0.7b2",
+      "opentelemetry-sdk": "1.42.1",
+      "opentelemetry-util-genai": "0.3b0"
+    },
+    "pair": "adk2.9-genai0.7",
+    "recording": "adk2.9-genai0.7/schema2_semconv-experimental_upload-hook",
+    "scenario": "task_agent_root"
+  },
+  "payloads": {
+    "memory:///completions/259f4329-e6f4-490b-9a16-4106cf6a659e_inputs.jsonl": "{\"role\":\"user\",\"parts\":[{\"content\":\"File my taxi receipt: 42 EUR on 3 March, for a client visit.\",\"type\":\"text\"}],\"index\":0}\n{\"role\":\"assistant\",\"parts\":[{\"arguments\":{\"amount\":42,\"currency\":\"EUR\",\"date\":\"2026-03-03\",\"purpose\":\"Taxi to a client visit\"},\"name\":\"file_expense\",\"id\":\"file_expense_0\",\"type\":\"tool_call\"}],\"index\":1}\n{\"role\":\"user\",\"parts\":[{\"response\":{\"expense_id\":\"EXP-1093\",\"status\":\"submitted\"},\"id\":\"file_expense_0\",\"type\":\"tool_call_response\"}],\"index\":2}\n",
+    "memory:///completions/259f4329-e6f4-490b-9a16-4106cf6a659e_outputs.jsonl": "{\"role\":\"assistant\",\"parts\":[{\"arguments\":{\"result\":\"Filed expense EXP-1093: 42 EUR taxi on 3 March.\"},\"name\":\"finish_task\",\"id\":\"finish_task_0\",\"type\":\"tool_call\"}],\"finish_reason\":\"stop\",\"index\":0}\n",
+    "memory:///completions/2714e49bb48a65ca36de422196531a07d866ea86743b054d5ef7619327ae05ef_system_instruction.jsonl": "{\"content\":\"File the user's expense claim, then finish the task.\\n\\nYou are an agent. Your internal name is \\\"expense_filer\\\". The description about you is \\\"Files expense claims.\\\".\\n\\nDo NOT call `finish_task` prematurely. Use your available tools to\\nfully complete every aspect of the delegated task first. If the\\ntask is unclear, ask the user for clarification before proceeding.\\nOnce the task is fully complete, call `finish_task` by itself with\\nno accompanying text output.\",\"type\":\"text\",\"index\":0}\n",
+    "memory:///completions/ec61666218feefbcedee45b6f28ce7f26d8a26a87b166139bfc7c8316da7a52a_tool.definitions.jsonl": "{\"name\":\"file_expense\",\"description\":\"Files one expense claim.\\n\\nArgs:\\n    amount: The amount, in `currency`.\\n    currency: The ISO currency code.\\n    date: The date of the expense, as YYYY-MM-DD.\\n    purpose: Why the expense was made.\\n\\nReturns:\\n    The id and the status of the filed claim.\",\"parameters\":{\"properties\":{\"amount\":{\"title\":\"Amount\",\"type\":\"number\"},\"currency\":{\"title\":\"Currency\",\"type\":\"string\"},\"date\":{\"title\":\"Date\",\"type\":\"string\"},\"purpose\":{\"title\":\"Purpose\",\"type\":\"string\"}},\"required\":[\"amount\",\"currency\",\"date\",\"purpose\"],\"title\":\"file_expenseParams\",\"type\":\"object\"},\"type\":\"function\",\"index\":0}\n{\"name\":\"finish_task\",\"description\":\"Signal that this agent has completed its delegated task. Call this when you have finished your delegated task.\",\"parameters\":{\"additionalProperties\":false,\"description\":\"Default output schema when no custom output_schema is provided.\\n\\nUsed by FinishTaskTool to generate the function declaration when the\\ntask agent does not define an explicit output_schema.\",\"properties\":{\"result\":{\"title\":\"Result\",\"type\":\"string\"}},\"required\":[\"result\"],\"title\":\"_DefaultTaskOutput\",\"type\":\"object\"},\"type\":\"function\",\"index\":1}\n",
+    "memory:///completions/f7c1bd87-4da5-4709-9471-3d60c8a70639_inputs.jsonl": "{\"role\":\"user\",\"parts\":[{\"content\":\"File my taxi receipt: 42 EUR on 3 March, for a client visit.\",\"type\":\"text\"}],\"index\":0}\n",
+    "memory:///completions/f7c1bd87-4da5-4709-9471-3d60c8a70639_outputs.jsonl": "{\"role\":\"assistant\",\"parts\":[{\"arguments\":{\"amount\":42,\"currency\":\"EUR\",\"date\":\"2026-03-03\",\"purpose\":\"Taxi to a client visit\"},\"name\":\"file_expense\",\"id\":\"file_expense_0\",\"type\":\"tool_call\"}],\"finish_reason\":\"stop\",\"index\":0}\n"
+  },
+  "spans": [
+    {
+      "apphub": {
+        "application": {
+          "container": null,
+          "id": null,
+          "location": null
+        },
+        "service": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        },
+        "workload": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        }
+      },
+      "attributes": {
+        "gen_ai.conversation.id": "session-1",
+        "gen_ai.operation.name": "invoke_workflow",
+        "gen_ai.workflow.name": "expense_filer"
+      },
+      "dropped_attributes_count": 0,
+      "dropped_events_count": 0,
+      "dropped_links_count": 0,
+      "duration_nano": 17000000,
+      "end_time": "2026-01-01T00:00:00.017000Z",
+      "end_time_unix_nano": 1767225600017000000,
+      "events": [],
+      "instrumentation_scope": {
+        "attributes": null,
+        "dropped_attributes_count": 0,
+        "name": "gcp.vertex.agent",
+        "version": "2.9.2"
+      },
+      "kind": 1,
+      "links": [],
+      "name": "invoke_workflow expense_filer",
+      "parent_span_id": null,
+      "receive_time": "2026-01-01T00:00:00.017000Z",
+      "receive_time_unix_nano": 1767225600017000000,
+      "resource": {
+        "attributes": {
+          "service.name": "adk-otel-recorder",
+          "telemetry.sdk.language": "python",
+          "telemetry.sdk.name": "opentelemetry",
+          "telemetry.sdk.version": "1.42.1"
+        },
+        "dropped_attributes_count": 0
+      },
+      "resource_schema_url": null,
+      "scope_schema_url": "https://opentelemetry.io/schemas/1.36.0",
+      "span_id": "0000000000000001",
+      "start_time": "2026-01-01T00:00:00.000000Z",
+      "start_time_unix_nano": 1767225600000000000,
+      "status": {
+        "code": null,
+        "message": null
+      },
+      "trace_id": "00000000000000000000000000000001",
+      "trace_state": null
+    },
+    {
+      "apphub": {
+        "application": {
+          "container": null,
+          "id": null,
+          "location": null
+        },
+        "service": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        },
+        "workload": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        }
+      },
+      "attributes": {
+        "gen_ai.agent.description": "Files expense claims.",
+        "gen_ai.agent.name": "expense_filer",
+        "gen_ai.conversation.id": "session-1",
+        "gen_ai.operation.name": "invoke_agent"
+      },
+      "dropped_attributes_count": 0,
+      "dropped_events_count": 0,
+      "dropped_links_count": 0,
+      "duration_nano": 15000000,
+      "end_time": "2026-01-01T00:00:00.016000Z",
+      "end_time_unix_nano": 1767225600016000000,
+      "events": [],
+      "instrumentation_scope": {
+        "attributes": null,
+        "dropped_attributes_count": 0,
+        "name": "gcp.vertex.agent",
+        "version": "2.9.2"
+      },
+      "kind": 1,
+      "links": [],
+      "name": "invoke_agent expense_filer",
+      "parent_span_id": "0000000000000001",
+      "receive_time": "2026-01-01T00:00:00.016000Z",
+      "receive_time_unix_nano": 1767225600016000000,
+      "resource": {
+        "attributes": {
+          "service.name": "adk-otel-recorder",
+          "telemetry.sdk.language": "python",
+          "telemetry.sdk.name": "opentelemetry",
+          "telemetry.sdk.version": "1.42.1"
+        },
+        "dropped_attributes_count": 0
+      },
+      "resource_schema_url": null,
+      "scope_schema_url": "https://opentelemetry.io/schemas/1.36.0",
+      "span_id": "0000000000000002",
+      "start_time": "2026-01-01T00:00:00.001000Z",
+      "start_time_unix_nano": 1767225600001000000,
+      "status": {
+        "code": null,
+        "message": null
+      },
+      "trace_id": "00000000000000000000000000000001",
+      "trace_state": null
+    },
+    {
+      "apphub": {
+        "application": {
+          "container": null,
+          "id": null,
+          "location": null
+        },
+        "service": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        },
+        "workload": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        }
+      },
+      "attributes": {
+        "gcp.vertex.agent.event_id": "eb1167b3-67a9-4378-bc65-c1e582e2e662",
+        "gcp.vertex.agent.invocation_id": "e-e3e70682-c209-4cac-a29f-6fbed82c07cd",
+        "gcp.vertex.agent.llm_request": "{}",
+        "gcp.vertex.agent.llm_response": "{}",
+        "gcp.vertex.agent.session_id": "session-1",
+        "gen_ai.request.model": "gemini-2.5-flash",
+        "gen_ai.response.finish_reasons": [
+          "stop"
+        ],
+        "gen_ai.system": "gcp.vertex.agent",
+        "gen_ai.usage.input_tokens": "301",
+        "gen_ai.usage.output_tokens": "31"
+      },
+      "dropped_attributes_count": 0,
+      "dropped_events_count": 0,
+      "dropped_links_count": 0,
+      "duration_nano": 6000000,
+      "end_time": "2026-01-01T00:00:00.008000Z",
+      "end_time_unix_nano": 1767225600008000000,
+      "events": [],
+      "instrumentation_scope": {
+        "attributes": null,
+        "dropped_attributes_count": 0,
+        "name": "gcp.vertex.agent",
+        "version": "2.9.2"
+      },
+      "kind": 1,
+      "links": [],
+      "name": "call_llm",
+      "parent_span_id": "0000000000000002",
+      "receive_time": "2026-01-01T00:00:00.008000Z",
+      "receive_time_unix_nano": 1767225600008000000,
+      "resource": {
+        "attributes": {
+          "service.name": "adk-otel-recorder",
+          "telemetry.sdk.language": "python",
+          "telemetry.sdk.name": "opentelemetry",
+          "telemetry.sdk.version": "1.42.1"
+        },
+        "dropped_attributes_count": 0
+      },
+      "resource_schema_url": null,
+      "scope_schema_url": "https://opentelemetry.io/schemas/1.36.0",
+      "span_id": "0000000000000003",
+      "start_time": "2026-01-01T00:00:00.002000Z",
+      "start_time_unix_nano": 1767225600002000000,
+      "status": {
+        "code": null,
+        "message": null
+      },
+      "trace_id": "00000000000000000000000000000001",
+      "trace_state": null
+    },
+    {
+      "apphub": {
+        "application": {
+          "container": null,
+          "id": null,
+          "location": null
+        },
+        "service": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        },
+        "workload": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        }
+      },
+      "attributes": {
+        "code.function.name": "google.genai.AsyncModels.generate_content",
+        "gcp.vertex.agent.event_id": "eb1167b3-67a9-4378-bc65-c1e582e2e662",
+        "gcp.vertex.agent.invocation_id": "e-e3e70682-c209-4cac-a29f-6fbed82c07cd",
+        "gen_ai.agent.name": "expense_filer",
+        "gen_ai.conversation.id": "session-1",
+        "gen_ai.input.messages_ref": "memory:///completions/f7c1bd87-4da5-4709-9471-3d60c8a70639_inputs.jsonl",
+        "gen_ai.operation.name": "generate_content",
+        "gen_ai.output.messages_ref": "memory:///completions/f7c1bd87-4da5-4709-9471-3d60c8a70639_outputs.jsonl",
+        "gen_ai.request.model": "gemini-2.5-flash",
+        "gen_ai.response.finish_reasons": [
+          "stop"
+        ],
+        "gen_ai.system_instructions_ref": "memory:///completions/2714e49bb48a65ca36de422196531a07d866ea86743b054d5ef7619327ae05ef_system_instruction.jsonl",
+        "gen_ai.tool.definitions": "[{\"name\":\"file_expense\",\"description\":\"Files one expense claim.\\n\\nArgs:\\n    amount: The amount, in `currency`.\\n    currency: The ISO currency code.\\n    date: The date of the expense, as YYYY-MM-DD.\\n    purpose: Why the expense was made.\\n\\nReturns:\\n    The id and the status of the filed claim.\",\"parameters\":null,\"type\":\"function\"},{\"name\":\"finish_task\",\"description\":\"Signal that this agent has completed its delegated task. Call this when you have finished your delegated task.\",\"parameters\":null,\"type\":\"function\"}]",
+        "gen_ai.tool.definitions_ref": "memory:///completions/ec61666218feefbcedee45b6f28ce7f26d8a26a87b166139bfc7c8316da7a52a_tool.definitions.jsonl",
+        "gen_ai.usage.input_tokens": "301",
+        "gen_ai.usage.output_tokens": "31"
+      },
+      "dropped_attributes_count": 0,
+      "dropped_events_count": 0,
+      "dropped_links_count": 0,
+      "duration_nano": 2000000,
+      "end_time": "2026-01-01T00:00:00.005000Z",
+      "end_time_unix_nano": 1767225600005000000,
+      "events": [],
+      "instrumentation_scope": {
+        "attributes": {
+          "gcp.client.name": "google.genai",
+          "gcp.client.repo": "googleapis/python-genai",
+          "gcp.client.version": "2.34.0",
+          "pypi.package.name": "opentelemetry-instrumentation-google-genai"
+        },
+        "dropped_attributes_count": 0,
+        "name": "opentelemetry.instrumentation.google_genai",
+        "version": "0.7b2"
+      },
+      "kind": 1,
+      "links": [],
+      "name": "generate_content gemini-2.5-flash",
+      "parent_span_id": "0000000000000003",
+      "receive_time": "2026-01-01T00:00:00.005000Z",
+      "receive_time_unix_nano": 1767225600005000000,
+      "resource": {
+        "attributes": {
+          "service.name": "adk-otel-recorder",
+          "telemetry.sdk.language": "python",
+          "telemetry.sdk.name": "opentelemetry",
+          "telemetry.sdk.version": "1.42.1"
+        },
+        "dropped_attributes_count": 0
+      },
+      "resource_schema_url": null,
+      "scope_schema_url": "https://opentelemetry.io/schemas/1.30.0",
+      "span_id": "0000000000000004",
+      "start_time": "2026-01-01T00:00:00.003000Z",
+      "start_time_unix_nano": 1767225600003000000,
+      "status": {
+        "code": null,
+        "message": null
+      },
+      "trace_id": "00000000000000000000000000000001",
+      "trace_state": null
+    },
+    {
+      "apphub": {
+        "application": {
+          "container": null,
+          "id": null,
+          "location": null
+        },
+        "service": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        },
+        "workload": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        }
+      },
+      "attributes": {
+        "gcp.vertex.agent.event_id": "1846d424-c17c-4279-a3c6-612f48268673",
+        "gcp.vertex.agent.llm_request": "{}",
+        "gcp.vertex.agent.llm_response": "{}",
+        "gcp.vertex.agent.tool_call_args": "{}",
+        "gcp.vertex.agent.tool_response": "{}",
+        "gen_ai.agent.name": "expense_filer",
+        "gen_ai.operation.name": "execute_tool",
+        "gen_ai.tool.call.id": "adk-e443df78-9558-467f-9ba9-1faf7a024204",
+        "gen_ai.tool.description": "Files one expense claim.\n\nArgs:\n    amount: The amount, in `currency`.\n    currency: The ISO currency code.\n    date: The date of the expense, as YYYY-MM-DD.\n    purpose: Why the expense was made.\n\nReturns:\n    The id and the status of the filed claim.",
+        "gen_ai.tool.name": "file_expense",
+        "gen_ai.tool.type": "FunctionTool"
+      },
+      "dropped_attributes_count": 0,
+      "dropped_events_count": 0,
+      "dropped_links_count": 0,
+      "duration_nano": 1000000,
+      "end_time": "2026-01-01T00:00:00.007000Z",
+      "end_time_unix_nano": 1767225600007000000,
+      "events": [],
+      "instrumentation_scope": {
+        "attributes": null,
+        "dropped_attributes_count": 0,
+        "name": "gcp.vertex.agent",
+        "version": "2.9.2"
+      },
+      "kind": 1,
+      "links": [],
+      "name": "execute_tool file_expense",
+      "parent_span_id": "0000000000000003",
+      "receive_time": "2026-01-01T00:00:00.007000Z",
+      "receive_time_unix_nano": 1767225600007000000,
+      "resource": {
+        "attributes": {
+          "service.name": "adk-otel-recorder",
+          "telemetry.sdk.language": "python",
+          "telemetry.sdk.name": "opentelemetry",
+          "telemetry.sdk.version": "1.42.1"
+        },
+        "dropped_attributes_count": 0
+      },
+      "resource_schema_url": null,
+      "scope_schema_url": "https://opentelemetry.io/schemas/1.36.0",
+      "span_id": "0000000000000005",
+      "start_time": "2026-01-01T00:00:00.006000Z",
+      "start_time_unix_nano": 1767225600006000000,
+      "status": {
+        "code": null,
+        "message": null
+      },
+      "trace_id": "00000000000000000000000000000001",
+      "trace_state": null
+    },
+    {
+      "apphub": {
+        "application": {
+          "container": null,
+          "id": null,
+          "location": null
+        },
+        "service": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        },
+        "workload": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        }
+      },
+      "attributes": {
+        "gcp.vertex.agent.event_id": "b4862b21-fb97-4435-8856-1712e8e5216a",
+        "gcp.vertex.agent.invocation_id": "e-e3e70682-c209-4cac-a29f-6fbed82c07cd",
+        "gcp.vertex.agent.llm_request": "{}",
+        "gcp.vertex.agent.llm_response": "{}",
+        "gcp.vertex.agent.session_id": "session-1",
+        "gen_ai.request.model": "gemini-2.5-flash",
+        "gen_ai.response.finish_reasons": [
+          "stop"
+        ],
+        "gen_ai.system": "gcp.vertex.agent",
+        "gen_ai.usage.input_tokens": "352",
+        "gen_ai.usage.output_tokens": "22"
+      },
+      "dropped_attributes_count": 0,
+      "dropped_events_count": 0,
+      "dropped_links_count": 0,
+      "duration_nano": 6000000,
+      "end_time": "2026-01-01T00:00:00.015000Z",
+      "end_time_unix_nano": 1767225600015000000,
+      "events": [],
+      "instrumentation_scope": {
+        "attributes": null,
+        "dropped_attributes_count": 0,
+        "name": "gcp.vertex.agent",
+        "version": "2.9.2"
+      },
+      "kind": 1,
+      "links": [],
+      "name": "call_llm",
+      "parent_span_id": "0000000000000002",
+      "receive_time": "2026-01-01T00:00:00.015000Z",
+      "receive_time_unix_nano": 1767225600015000000,
+      "resource": {
+        "attributes": {
+          "service.name": "adk-otel-recorder",
+          "telemetry.sdk.language": "python",
+          "telemetry.sdk.name": "opentelemetry",
+          "telemetry.sdk.version": "1.42.1"
+        },
+        "dropped_attributes_count": 0
+      },
+      "resource_schema_url": null,
+      "scope_schema_url": "https://opentelemetry.io/schemas/1.36.0",
+      "span_id": "0000000000000006",
+      "start_time": "2026-01-01T00:00:00.009000Z",
+      "start_time_unix_nano": 1767225600009000000,
+      "status": {
+        "code": null,
+        "message": null
+      },
+      "trace_id": "00000000000000000000000000000001",
+      "trace_state": null
+    },
+    {
+      "apphub": {
+        "application": {
+          "container": null,
+          "id": null,
+          "location": null
+        },
+        "service": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        },
+        "workload": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        }
+      },
+      "attributes": {
+        "code.function.name": "google.genai.AsyncModels.generate_content",
+        "gcp.vertex.agent.event_id": "b4862b21-fb97-4435-8856-1712e8e5216a",
+        "gcp.vertex.agent.invocation_id": "e-e3e70682-c209-4cac-a29f-6fbed82c07cd",
+        "gen_ai.agent.name": "expense_filer",
+        "gen_ai.conversation.id": "session-1",
+        "gen_ai.input.messages_ref": "memory:///completions/259f4329-e6f4-490b-9a16-4106cf6a659e_inputs.jsonl",
+        "gen_ai.operation.name": "generate_content",
+        "gen_ai.output.messages_ref": "memory:///completions/259f4329-e6f4-490b-9a16-4106cf6a659e_outputs.jsonl",
+        "gen_ai.request.model": "gemini-2.5-flash",
+        "gen_ai.response.finish_reasons": [
+          "stop"
+        ],
+        "gen_ai.system_instructions_ref": "memory:///completions/2714e49bb48a65ca36de422196531a07d866ea86743b054d5ef7619327ae05ef_system_instruction.jsonl",
+        "gen_ai.tool.definitions": "[{\"name\":\"file_expense\",\"description\":\"Files one expense claim.\\n\\nArgs:\\n    amount: The amount, in `currency`.\\n    currency: The ISO currency code.\\n    date: The date of the expense, as YYYY-MM-DD.\\n    purpose: Why the expense was made.\\n\\nReturns:\\n    The id and the status of the filed claim.\",\"parameters\":null,\"type\":\"function\"},{\"name\":\"finish_task\",\"description\":\"Signal that this agent has completed its delegated task. Call this when you have finished your delegated task.\",\"parameters\":null,\"type\":\"function\"}]",
+        "gen_ai.tool.definitions_ref": "memory:///completions/ec61666218feefbcedee45b6f28ce7f26d8a26a87b166139bfc7c8316da7a52a_tool.definitions.jsonl",
+        "gen_ai.usage.input_tokens": "352",
+        "gen_ai.usage.output_tokens": "22"
+      },
+      "dropped_attributes_count": 0,
+      "dropped_events_count": 0,
+      "dropped_links_count": 0,
+      "duration_nano": 2000000,
+      "end_time": "2026-01-01T00:00:00.012000Z",
+      "end_time_unix_nano": 1767225600012000000,
+      "events": [],
+      "instrumentation_scope": {
+        "attributes": {
+          "gcp.client.name": "google.genai",
+          "gcp.client.repo": "googleapis/python-genai",
+          "gcp.client.version": "2.34.0",
+          "pypi.package.name": "opentelemetry-instrumentation-google-genai"
+        },
+        "dropped_attributes_count": 0,
+        "name": "opentelemetry.instrumentation.google_genai",
+        "version": "0.7b2"
+      },
+      "kind": 1,
+      "links": [],
+      "name": "generate_content gemini-2.5-flash",
+      "parent_span_id": "0000000000000006",
+      "receive_time": "2026-01-01T00:00:00.012000Z",
+      "receive_time_unix_nano": 1767225600012000000,
+      "resource": {
+        "attributes": {
+          "service.name": "adk-otel-recorder",
+          "telemetry.sdk.language": "python",
+          "telemetry.sdk.name": "opentelemetry",
+          "telemetry.sdk.version": "1.42.1"
+        },
+        "dropped_attributes_count": 0
+      },
+      "resource_schema_url": null,
+      "scope_schema_url": "https://opentelemetry.io/schemas/1.30.0",
+      "span_id": "0000000000000007",
+      "start_time": "2026-01-01T00:00:00.010000Z",
+      "start_time_unix_nano": 1767225600010000000,
+      "status": {
+        "code": null,
+        "message": null
+      },
+      "trace_id": "00000000000000000000000000000001",
+      "trace_state": null
+    },
+    {
+      "apphub": {
+        "application": {
+          "container": null,
+          "id": null,
+          "location": null
+        },
+        "service": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        },
+        "workload": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        }
+      },
+      "attributes": {
+        "gcp.vertex.agent.event_id": "5a921187-19c7-4df4-8f4f-f31e78de5857",
+        "gcp.vertex.agent.llm_request": "{}",
+        "gcp.vertex.agent.llm_response": "{}",
+        "gcp.vertex.agent.tool_call_args": "{}",
+        "gcp.vertex.agent.tool_response": "{}",
+        "gen_ai.agent.name": "expense_filer",
+        "gen_ai.operation.name": "execute_tool",
+        "gen_ai.tool.call.id": "adk-12e0c8b2-bad6-40fb-9948-8dec4f65d4d9",
+        "gen_ai.tool.description": "Signal that this agent has completed its delegated task. Call this when you have finished your delegated task.",
+        "gen_ai.tool.name": "finish_task",
+        "gen_ai.tool.type": "FinishTaskTool"
+      },
+      "dropped_attributes_count": 0,
+      "dropped_events_count": 0,
+      "dropped_links_count": 0,
+      "duration_nano": 1000000,
+      "end_time": "2026-01-01T00:00:00.014000Z",
+      "end_time_unix_nano": 1767225600014000000,
+      "events": [],
+      "instrumentation_scope": {
+        "attributes": null,
+        "dropped_attributes_count": 0,
+        "name": "gcp.vertex.agent",
+        "version": "2.9.2"
+      },
+      "kind": 1,
+      "links": [],
+      "name": "execute_tool finish_task",
+      "parent_span_id": "0000000000000006",
+      "receive_time": "2026-01-01T00:00:00.014000Z",
+      "receive_time_unix_nano": 1767225600014000000,
+      "resource": {
+        "attributes": {
+          "service.name": "adk-otel-recorder",
+          "telemetry.sdk.language": "python",
+          "telemetry.sdk.name": "opentelemetry",
+          "telemetry.sdk.version": "1.42.1"
+        },
+        "dropped_attributes_count": 0
+      },
+      "resource_schema_url": null,
+      "scope_schema_url": "https://opentelemetry.io/schemas/1.36.0",
+      "span_id": "0000000000000008",
+      "start_time": "2026-01-01T00:00:00.013000Z",
+      "start_time_unix_nano": 1767225600013000000,
+      "status": {
+        "code": null,
+        "message": null
+      },
+      "trace_id": "00000000000000000000000000000001",
+      "trace_state": null
+    }
+  ]
+}

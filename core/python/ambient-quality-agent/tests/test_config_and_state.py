@@ -79,6 +79,38 @@ def _set_required(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv(key, value)
 
 
+def test_the_correlation_mode_defaults_to_the_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set_required(monkeypatch)
+    monkeypatch.delenv("AQA_INSIGHTS_CORRELATION_MODE", raising=False)
+
+    cfg = config_module.load()
+
+    assert cfg.insights_correlation_mode == config_module.CORRELATION_MODE_LOOP
+    assert config_module.is_loop_correlation(cfg.insights_correlation_mode)
+    assert not config_module.is_loop_correlation("batch")
+
+
+def test_an_unknown_correlation_mode_fails_at_load(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set_required(monkeypatch)
+    monkeypatch.setenv("AQA_INSIGHTS_CORRELATION_MODE", "btach")
+
+    with pytest.raises(ValueError, match="AQA_INSIGHTS_CORRELATION_MODE"):
+        config_module.load()
+
+
+def test_the_correlation_mode_ignores_case_and_spaces(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set_required(monkeypatch)
+    monkeypatch.setenv("AQA_INSIGHTS_CORRELATION_MODE", " Batch ")
+
+    assert config_module.load().insights_correlation_mode == "batch"
+
+
 def test_load_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     """With only required vars set, defaults are applied."""
     _set_required(monkeypatch)
@@ -467,6 +499,42 @@ def test_invalid_quality_analysis_mode_raises() -> None:
     """Verify invalid quality_analysis_mode values fail validation."""
     with pytest.raises(ValueError, match="quality_analysis_mode"):
         make_config(quality_analysis_mode="vibes")
+
+
+def test_storage_backend_defaults_to_bigquery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set_required(monkeypatch)
+
+    assert config_module.load().storage_backend == "bigquery"
+
+
+def test_storage_backend_accepts_cloudsql() -> None:
+    cfg = make_config(
+        storage_backend="cloudsql",
+        cloudsql_instance="proj:us-central1:aqa",
+    )
+    assert cfg.storage_backend == "cloudsql"
+
+
+def test_storage_backend_cloudsql_accepts_database_url() -> None:
+    cfg = make_config(
+        storage_backend="cloudsql",
+        cloudsql_instance="",
+        database_url="postgresql+pg8000://aqa:aqa@localhost:5432/aqa",
+    )
+    assert cfg.storage_backend == "cloudsql"
+    assert cfg.database_url == "postgresql+pg8000://aqa:aqa@localhost:5432/aqa"
+
+
+def test_invalid_storage_backend_raises() -> None:
+    with pytest.raises(ValueError, match="storage_backend"):
+        make_config(storage_backend="sqlite")
+
+
+def test_cloudsql_without_instance_raises() -> None:
+    with pytest.raises(ValueError, match="AQA_CLOUDSQL_INSTANCE"):
+        make_config(storage_backend="cloudsql", cloudsql_instance="")
 
 
 def test_the_dataset_location_does_not_move_the_telemetry_location(

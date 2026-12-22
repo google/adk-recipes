@@ -1525,6 +1525,26 @@ def test_fetch_page_pages_documents_and_counts_each_outcome() -> None:
     assert set(store.trajectory_bundles) == {(_AGENT, "t-a"), (_AGENT, "t-d")}
 
 
+def test_fetch_page_attaches_copied_attachment_entries_to_trajectories() -> (
+    None
+):
+    source = _FixedSource([_build_with_image("a", trajectory_id="t-a")])
+    fetcher = _build_fetcher(source)
+    execution_id = fetcher.submit_query(
+        _AGENT, MetricType.MULTI_TURN, _START, _END
+    )
+
+    page = fetcher.fetch_page(execution_id, MetricType.MULTI_TURN)
+
+    assert len(page.trajectories) == 1
+    attachments = page.trajectories[0].attachments
+    assert len(attachments) == 1
+    assert attachments[0].location == "steps[0].message[1]"
+    assert attachments[0].media_type == "image/png"
+    assert attachments[0].size_bytes == len(_PNG)
+    assert attachments[0].uri.startswith("gs://jobs/aqa-trajectory-files/")
+
+
 def test_the_memory_guard_stops_the_page_before_a_document() -> None:
     source = _FixedSource(
         [_build_with_image(k, trajectory_id=k) for k in "abcd"]
@@ -1683,21 +1703,25 @@ def test_the_bigquery_row_carries_ingest_reason() -> None:
     assert rows[1]["ingest_reason"] == "invalid JSON"
 
 
-def test_the_preview_collector_takes_an_atif_document_and_collects_nothing() -> (
-    None
-):
+def test_the_preview_collector_collects_an_atif_bundle() -> None:
     collector = preview._BundleCollector(observed_agent_key=_AGENT)
+    sample = _load_sample_run()
 
     collector.add(
         trajectory_id="run-42",
         session_id=None,
         trace_ids=(),
         status=IngestStatus.INGESTED,
-        trajectory=_load_sample_run(),
+        trajectory=sample,
         provenance=AtifProvenance(),
     )
 
-    assert collector.sightings == []
+    assert len(collector.sightings) == 1
+    sighting = collector.sightings[0]
+    assert sighting.bundle.manifest.trajectory_id == "run-42"
+    assert sighting.bundle.manifest.trajectory_format == "atif"
+    assert sighting.case is None
+    assert sighting.trajectory == sample
 
 
 # --- wiring: build_fetcher, Page and the sweep -------------------------------
@@ -2324,6 +2348,7 @@ def test_an_atif_sweep_estimates_all_traffic_from_uniform_sample(
 
     verdict = _SplitVerdict()
     state = _build_state(str(runs))
+    state["data_sampling"] = "uniform"
     with (
         caplog.at_level(logging.WARNING),
         backends.override_providers(
@@ -2351,6 +2376,58 @@ def test_an_atif_sweep_estimates_all_traffic_from_uniform_sample(
     assert state["counters"]["trajectories_evaluated_with_risk_signals"] == 0
     assert len(rows) == 2
     assert all(row.inclusion_probability == pytest.approx(0.5) for row in rows)
+
+
+def test_an_atif_sweep_samples_weighted_by_default_and_counts_risk_signals(
+    tmp_path: pathlib.Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    runs = tmp_path / "runs"
+    _write(
+        runs,
+        "t-err.atif.json",
+        _build_document(
+            trajectory_id="t-err",
+            extra={"error": {"type": "TIMEOUT", "message": "30s"}},
+        ),
+    )
+    _write(
+        runs,
+        "t-ok.atif.json",
+        _build_document(trajectory_id="t-ok"),
+    )
+
+    capture = _Capture()
+    state = _build_state(str(runs))
+    with (
+        caplog.at_level(logging.WARNING),
+        backends.override_providers(
+            standalone=True, jobs_dir=tmp_path / ".aqua" / "jobs"
+        ) as store,
+    ):
+        _sweep.run_sweep(
+            mock.MagicMock(state=state),
+            [capture],
+            node_name="review",
+            budget=10,
+        )
+
+        assert store is not None
+        rows = {
+            row.trajectory_id: row
+            for row in store.investigation_trajectories.values()
+        }
+
+    assert "carry no sampling probability" not in caplog.text
+    assert state["counters"]["trajectories_scanned"] == 2
+    assert state["counters"]["trajectories_evaluated_with_risk_signals"] == 1
+    assert rows["t-err"].inclusion_probability == pytest.approx(1.0)
+    assert rows["t-err"].sampling_weight is not None
+    assert rows["t-err"].sampling_weight > 1.0
+    assert rows["t-err"].sampling_signals == SamplingSignals(has_error=True)
+    assert rows["t-ok"].inclusion_probability == pytest.approx(1.0)
+    assert rows["t-ok"].sampling_weight == pytest.approx(1.0)
+    assert rows["t-ok"].sampling_signals == SamplingSignals()
 
 
 def test_gcs_to_gcs_attachment_copy_streams_hash_and_rewrites_without_buffering() -> (

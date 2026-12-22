@@ -49,7 +49,13 @@ from ambient_quality_agent.tools.trajectories.models import (
     TrajectoryStatus,
     TrajectoryStep,
 )
-from aqua_atif import JsonPath, build_reviewer_document, format_location
+from aqua_atif import (
+    JsonPath,
+    build_reviewer_document,
+    format_json_path,
+    format_location,
+    list_disabled_checks,
+)
 
 if TYPE_CHECKING:
     import datetime as dt
@@ -486,6 +492,17 @@ def format_bundle(
 
     * ``format``: ``"atif"``, used by the trajectory page to select rendering.
     * ``atif``: the rebuilt ATIF document, or None when the header was omitted.
+    * ``disabled_checks``: the review checks that the document's markers switch
+      off, as ``{check_id, name, summary, holders}`` in the order their first
+      marker appears, so the dashboard can name them without a copy of the
+      marker table. ``holders`` lists the path of each object whose markers
+      switch the check off, written by `aqua_atif.format_json_path` (``""``
+      for the root).
+    * ``attachments``: the manifest's entries, ``{location, uri, media_type,
+      sha256, size_bytes}``, which the attachment route checks a requested
+      sha256 against.
+    * ``source_uri``, ``source_updated_at``: the producer's file and its object
+      time (ISO 8601).
 
     Args:
         trajectory_id: Trajectory identifier.
@@ -520,6 +537,25 @@ def format_bundle(
         formatted["steps"] = []
         formatted["format"] = ATIF_TRAJECTORY_FORMAT
         formatted["atif"] = document
+        formatted["disabled_checks"] = [
+            {
+                "check_id": use.check.check_id,
+                "name": use.check.name,
+                "summary": use.check.summary,
+                "holders": [format_json_path(path) for path in use.holders],
+            }
+            for use in (list_disabled_checks(document) if document else [])
+        ]
+        formatted["attachments"] = [
+            attachment.model_dump(mode="json")
+            for attachment in manifest.attachments or []
+        ]
+        formatted["source_uri"] = manifest.source_uri
+        formatted["source_updated_at"] = (
+            manifest.source_updated_at.isoformat()
+            if manifest.source_updated_at
+            else None
+        )
     return formatted
 
 
@@ -530,18 +566,33 @@ no model reads; what is missing is in the document's `extra.aqua.missing`.
 A `truncated` bundle keeps `"truncated"`, because write-cap drops leave no
 marker in the document."""
 
+_ATIF_MODEL_KEYS = (
+    "trajectory_id",
+    "status",
+    "step_count",
+    "steps_returned",
+    "steps",
+    "agents",
+    "recorded_at",
+    "format",
+    "atif",
+)
+"""The keys of an ATIF bundle a model reads, in order."""
+
 
 def format_model_bundle(
     trajectory_id: str, bundle: TrajectoryBundle | None
 ) -> dict[str, Any]:
     """Formats a trajectory bundle for a model to read.
 
-    An `AgentData` bundle, or none, formats as in `format_bundle`. For an ATIF
-    bundle, ``atif`` is `aqua_atif.build_reviewer_document` of the stored
-    document, in which each marker is its path, and ``status`` is
-    `ATIF_MODEL_STATUS` unless the bundle is `truncated` (which stays
-    ``"truncated"`` so the model sees that steps or the header were dropped at
-    the write cap).
+    An `AgentData` bundle, or none, formats as in `format_bundle`. An ATIF
+    bundle keeps only `_ATIF_MODEL_KEYS`: ``atif`` is
+    `aqua_atif.build_reviewer_document` of the stored document, in which each
+    marker is its path, and ``status`` is `ATIF_MODEL_STATUS` unless the
+    bundle is `truncated` (which stays ``"truncated"`` so the model sees that
+    steps or the header were dropped at the write cap). Left out: the
+    attachment entries, ``source_uri``, ``source_updated_at``, and
+    ``disabled_checks``, whose checks follow from the markers.
 
     Args:
         trajectory_id: Trajectory identifier.
@@ -559,4 +610,4 @@ def format_model_bundle(
     )
     if formatted.get("status") != TrajectoryStatus.TRUNCATED.value:
         formatted["status"] = ATIF_MODEL_STATUS
-    return formatted
+    return {key: formatted[key] for key in _ATIF_MODEL_KEYS}

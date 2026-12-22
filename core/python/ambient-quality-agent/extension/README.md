@@ -75,7 +75,7 @@ gcloud projects add-iam-policy-binding "$PROJECT" \
 
 ### BigQuery storage (required)
 
-The agent uses a single BigQuery dataset containing eight tables:
+The agent uses a single BigQuery dataset containing ten tables:
 - `insights` and `insight_occurrences`: Read and written by the
   `insight_correlation` node.
 - `insight_root_causes`: Stores diagnoses recorded by RCA chat turns for an
@@ -87,13 +87,17 @@ The agent uses a single BigQuery dataset containing eight tables:
 - `trajectory_payloads` and `trajectory_payload_turns`: Archive conversation
   payloads (a manifest row per conversation and turn-level details,
   respectively).
+- `trajectory_feedback` and `trajectory_feedback_snapshots`: Store canonical
+  customer or SME ratings and archived hydrated feedback snapshots for sampled
+  trajectories.
 
 Table schemas are defined in
 [`terraform/modules/aqa/schemas`](../terraform/modules/aqa/schemas). The
 Terraform files [`insights.tf`](../terraform/modules/aqa/insights.tf),
 [`investigations.tf`](../terraform/modules/aqa/investigations.tf),
-[`trajectories.tf`](../terraform/modules/aqa/trajectories.tf), and
-[`trajectory_payloads.tf`](../terraform/modules/aqa/trajectory_payloads.tf)
+[`trajectories.tf`](../terraform/modules/aqa/trajectories.tf),
+[`trajectory_payloads.tf`](../terraform/modules/aqa/trajectory_payloads.tf), and
+[`trajectory_feedback.tf`](../terraform/modules/aqa/trajectory_feedback.tf)
 provision the dataset and tables. Applying the Terraform module sets
 `AQA_DATASET` in the engine environment, making manual table creation
 unnecessary.
@@ -158,6 +162,22 @@ bq mk --table --schema /tmp/turns.json \
   --time_partitioning_expiration 2592000 \
   --label component:aqa --label observed_deployment:"$DEPLOYMENT" \
   "$PROJECT:$DATASET.trajectory_payload_turns"
+
+jq '.schema' terraform/modules/aqa/schemas/trajectory_feedback.json > /tmp/feedback.json
+bq mk --table --schema /tmp/feedback.json \
+  --clustering_fields agent_name,trajectory_id \
+  --time_partitioning_type DAY --time_partitioning_field created_at \
+  --time_partitioning_expiration 2592000 \
+  --label component:aqa --label observed_deployment:"$DEPLOYMENT" \
+  "$PROJECT:$DATASET.trajectory_feedback"
+
+jq '.schema' terraform/modules/aqa/schemas/trajectory_feedback_snapshots.json > /tmp/feedback_snapshots.json
+bq mk --table --schema /tmp/feedback_snapshots.json \
+  --clustering_fields agent_name,trajectory_id \
+  --time_partitioning_type DAY --time_partitioning_field snapshot_at \
+  --time_partitioning_expiration 2592000 \
+  --label component:aqa --label observed_deployment:"$DEPLOYMENT" \
+  "$PROJECT:$DATASET.trajectory_feedback_snapshots"
 ```
 
 To update tables in an existing deployment when new columns are added (for
@@ -193,14 +213,15 @@ table lacks a declared column, naming each missing column in the error.
 `bq` reads only table schemas from these files. Clustering, partitioning, and
 labels must be provided through CLI flags that match the Terraform
 configuration. Schema tests (`tests/test_insights_schema.py`,
-`tests/test_investigations_schema.py`, `tests/test_trajectories_schema.py`, and
-`tests/test_trajectory_payloads_schema.py`) verify that manual flags stay in
-sync with Terraform.
+`tests/test_investigations_schema.py`, `tests/test_trajectories_schema.py`,
+`tests/test_trajectory_payloads_schema.py`, and `tests/test_feedback_schema.py`)
+verify that manual flags stay in sync with Terraform.
 
-The three trajectory tables require partitioning at creation time, as BigQuery
-does not allow adding partitions to existing tables:
-- `trajectory_payloads` and `trajectory_payload_turns`: Default to a 30-day
-  expiration window (`--time_partitioning_expiration 2592000`), configurable via
+The partitioned trajectory and feedback tables require partitioning at creation
+time, as BigQuery does not allow adding partitions to existing tables:
+- `trajectory_payloads`, `trajectory_payload_turns`, `trajectory_feedback`, and
+  `trajectory_feedback_snapshots`: Default to a 30-day expiration window
+  (`--time_partitioning_expiration 2592000`), configurable via
   `trajectory_payload_retention_days` in Terraform.
 - `trajectories`: Stores metadata without conversation content. It has no
   expiration because it retains the historical data displayed in daily charts.

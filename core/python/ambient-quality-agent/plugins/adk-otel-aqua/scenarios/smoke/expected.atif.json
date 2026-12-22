@@ -1,0 +1,113 @@
+{
+  "schema_version": "ATIF-v1.8",
+  "session_id": "${invoke_agent[weather_agent]#1.attr:gen_ai.conversation.id}",
+  "trajectory_id": "${invoke_agent[weather_agent]#1.attr:gen_ai.conversation.id}",
+  "agent": {
+    "name": "weather_agent",
+    "version": "",
+    "model_name": "gemini-2.5-flash",
+    "tool_definitions": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_weather",
+          "description": "Returns the current weather for a city.\n\nArgs:\n    city: The city name.\n\nReturns:\n    The city and its weather.",
+          "parameters": {
+            "properties": {
+              "city": {
+                "title": "City",
+                "type": "string"
+              }
+            },
+            "required": [
+              "city"
+            ],
+            "title": "get_weatherParams",
+            "type": "object"
+          }
+        }
+      }
+    ]
+  },
+  "steps": [
+    {
+      "step_id": 1,
+      "source": "system",
+      "message": "Answer weather questions with the get_weather tool.\n\nYou are an agent. Your internal name is \"weather_agent\". The description about you is \"Answers questions about the weather.\"."
+    },
+    {
+      "step_id": 2,
+      "source": "user",
+      "timestamp": "${invoke_agent[weather_agent]#1.start_time}",
+      "message": "What is the weather in Paris?"
+    },
+    {
+      "step_id": 3,
+      "source": "agent",
+      "timestamp": "${generate_content[weather_agent]#1.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "message": "",
+      "tool_calls": [
+        {
+          "tool_call_id": "${execute_tool[get_weather]#1.attr:gen_ai.tool.call.id}",
+          "function_name": "get_weather",
+          "arguments": {
+            "city": "Paris"
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "${execute_tool[get_weather]#1.attr:gen_ai.tool.call.id}",
+            "content": "{\"city\": \"Paris\", \"weather\": \"sunny\", \"temperature_celsius\": 21}"
+          }
+        ]
+      },
+      "metrics": {
+        "prompt_tokens": 52,
+        "completion_tokens": 6
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[weather_agent]#1.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[weather_agent]#1.span_id}",
+        "event_id": "${generate_content[weather_agent]#1.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "step_id": 4,
+      "source": "agent",
+      "timestamp": "${generate_content[weather_agent]#2.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "message": "It is sunny in Paris, at 21 °C.",
+      "metrics": {
+        "prompt_tokens": 75,
+        "completion_tokens": 20,
+        "cached_tokens": 32,
+        "extra": {
+          "reasoning_tokens": 8
+        }
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[weather_agent]#2.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[weather_agent]#2.span_id}",
+        "event_id": "${generate_content[weather_agent]#2.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    }
+  ],
+  "final_metrics": {
+    "total_prompt_tokens": 127,
+    "total_completion_tokens": 26,
+    "total_cached_tokens": 32,
+    "total_steps": 4
+  },
+  "extra": {
+    "aqua": {
+      "records_tool_errors": true
+    }
+  }
+}

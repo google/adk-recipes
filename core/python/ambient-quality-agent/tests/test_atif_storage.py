@@ -77,6 +77,24 @@ _MONDAY = _NOW
 _FRIDAY = _NOW + dt.timedelta(days=4)
 
 
+def _build_attachment(index: int = 0) -> TrajectoryAttachment:
+    """Builds a minimal `TrajectoryAttachment` for ranking tests.
+
+    Args:
+        index: Zero-based part index used in the attachment location.
+
+    Returns:
+        A synthetic `TrajectoryAttachment` entry.
+    """
+    return TrajectoryAttachment(
+        location=f"steps[0].message[{index}]",
+        uri=f"gs://jobs/aqa-trajectory-files/agent/2026-06-01/{index:064x}",
+        media_type="image/png",
+        sha256=f"{index:064x}",
+        size_bytes=16,
+    )
+
+
 def _build_manifest(
     *,
     status: TrajectoryStatus = TrajectoryStatus.INGESTED,
@@ -84,6 +102,7 @@ def _build_manifest(
     source_updated_at: dt.datetime | None = None,
     steps: int = 1,
     agent: str = _AGENT,
+    attachments: list[TrajectoryAttachment] | None = None,
 ) -> TrajectoryManifest:
     """Builds a `TrajectoryManifest` for ranking and storage tests.
 
@@ -93,6 +112,7 @@ def _build_manifest(
         source_updated_at: Source modification timestamp for ATIF manifests.
         steps: Recorded step count.
         agent: Observed agent key.
+        attachments: Copied attachments stored with the manifest, or None.
 
     Returns:
         The built `TrajectoryManifest`.
@@ -105,6 +125,7 @@ def _build_manifest(
         step_count=steps,
         trajectory_format="atif" if source_updated_at else None,
         source_updated_at=source_updated_at,
+        attachments=attachments,
     )
 
 
@@ -179,6 +200,20 @@ _RANKED = [
         _build_manifest(created_at=_FRIDAY),
         id="other sources: two of a kind keep the earlier",
     ),
+    pytest.param(
+        _build_manifest(created_at=_FRIDAY, attachments=[_build_attachment(0)]),
+        _build_manifest(created_at=_MONDAY, attachments=[]),
+        id="other sources: a sweep with attachments replaces an earlier preview without",
+    ),
+    pytest.param(
+        _build_manifest(
+            created_at=_FRIDAY,
+            status=TrajectoryStatus.PARTIAL,
+            attachments=[_build_attachment(0)],
+        ),
+        _build_manifest(created_at=_MONDAY, attachments=[]),
+        id="other sources: a partial sweep with attachments replaces an earlier preview without",
+    ),
 ]
 
 
@@ -239,16 +274,38 @@ def _rank_in_sql(manifests: list[TrajectoryManifest]) -> TrajectoryManifest:
         return moment.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")
 
     connection = sqlite3.connect(":memory:")
+
+    def query_json_array(raw: str | None) -> str | None:
+        if raw is None:
+            return None
+        parsed = json.loads(raw)
+        return json.dumps(parsed) if isinstance(parsed, list) else None
+
+    def array_length(raw: str | None) -> int | None:
+        if raw is None:
+            return None
+        return len(json.loads(raw))
+
+    connection.create_function("JSON_QUERY_ARRAY", 1, query_json_array)
+    connection.create_function("ARRAY_LENGTH", 1, array_length)
     connection.execute(
         "CREATE TABLE payloads (row INTEGER, source_updated_at TEXT, "
-        "status TEXT, created_at TEXT)"
+        "attachments TEXT, status TEXT, created_at TEXT)"
     )
     connection.executemany(
-        "INSERT INTO payloads VALUES (?, ?, ?, ?)",
+        "INSERT INTO payloads VALUES (?, ?, ?, ?, ?)",
         [
             (
                 index,
                 format_utc_text(manifest.source_updated_at),
+                json.dumps(
+                    [
+                        item.model_dump(mode="json")
+                        for item in manifest.attachments
+                    ]
+                )
+                if manifest.attachments is not None
+                else None,
                 manifest.status.value,
                 format_utc_text(manifest.created_at),
             )
@@ -293,6 +350,14 @@ def test_both_rank_implementations_pick_the_same_copy() -> None:
                 source_updated_at=pick_moment()
                 if generator.random() < 0.6
                 else None,
+                attachments=(
+                    None
+                    if generator.random() < 0.3
+                    else [
+                        _build_attachment(idx)
+                        for idx in range(generator.randrange(3))
+                    ]
+                ),
             )
             for _ in range(generator.randrange(1, 6))
         ]

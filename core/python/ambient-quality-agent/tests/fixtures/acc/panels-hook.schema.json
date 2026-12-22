@@ -1,0 +1,1160 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Extension Panels Hook Output (hub <ext> panels --json)",
+  "description": "What an extension's `hub.<name>.panels` hook prints (#371). With `--agent A [--fleet F] --json` it prints the list of the agent's panels; with `--panel ID` added it prints that one panel's body, built only from the fixed blocks below, or `{}` when the agent has no such panel; with `--item KEY` added to `--panel ID` it prints the body of one item of that panel (one insight, one investigation): the same body shape, its `id` the panel id, its `title` and blocks describing the item, or `{}` when the panel has no such item. The hook gets `--item` only when ACC asks for an item, and a key is an opaque id the panel's own rows named (the rule of a trace id). A panel is an extension's own read page that ACC has no view for (a budget, an activity log): the extension sends data, ACC draws it with its own components. Anything ACC already shows (traces, eval runs) goes through that page's own contract, never a panel, so core drops a panel whose id is one of ACC's page ids. Every value is plain text: ACC never renders HTML from it, the only URLs are https links in a `link` field, and a table's `row_links` name one of ACC's own pages of an agent, or a panel (and one item of it) of the extension that printed the table, never a URL. `agents-cli hub panels` validates the output; a bad panel or block is dropped with a note, and rows or items past a cap are cut with a note. It never fails the agent's view. With `--scope extension [--panel ID] --json` instead of `--agent`, it lists (or prints) the extension's own `builder` and `manager` pages, with no agent or fleet behind them (`extension-panels/v1`, route 19x): ACC shows them as tabs on the extension's page.",
+  "oneOf": [
+    {
+      "title": "Panel list",
+      "type": "array",
+      "maxItems": 12,
+      "items": {
+        "$ref": "#/$defs/panelEntry"
+      }
+    },
+    {
+      "title": "Not this extension's panel",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    {
+      "$ref": "#/$defs/panelBody"
+    }
+  ],
+  "$defs": {
+    "panelId": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+      "maxLength": 40,
+      "not": {
+        "enum": [
+          "overview",
+          "playground",
+          "eval-runs",
+          "datasets",
+          "deployments",
+          "sessions",
+          "traces",
+          "logs",
+          "monitoring"
+        ]
+      },
+      "description": "Kebab-case and unique within the agent. Never one of ACC's own page ids: those pages have their own contracts. A panel with the id of one of the extension's tabs replaces that tab's link on the Overview."
+    },
+    "panelEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title",
+        "placement"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/panelId"
+        },
+        "title": {
+          "$ref": "#/$defs/shortText"
+        },
+        "placement": {
+          "$ref": "#/$defs/placement"
+        },
+        "overview": {
+          "type": "boolean",
+          "description": "Optional. true asks ACC's agent Overview to read this panel's body for its key metrics and recent activity (the first meter and the first timeline). When no panel sets it, the Overview reads the first panels in order until it has both."
+        },
+        "icon": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(_[a-z0-9]+)*$",
+          "maxLength": 40,
+          "description": "Optional. A Material Symbols name (`insights`, `account_tree`) ACC draws on the panel's navigation row when its icon font has that glyph, else it draws the extension's icon. A value that breaks the pattern is dropped with a note; the panel stays."
+        }
+      }
+    },
+    "placement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode"
+      ],
+      "description": "Where ACC shows the page. ACC gathers an extension's pages of one mode under one entry named after the extension, opening a page with one sub-tab per page in the hook's order. `builder` and `manager` are for a group row's pages (`kind` `group`): Builder's entry holds what a person does with the extension for themselves, Manager's what admins do across the fleet. Those pages send the mode only: the extension's manifest (`acc.entries`) declares the entries and where they sit, and ACC draws them before any hook runs. ACC shows the Manager entry to everyone in Manager; a person the hook lists no Manager page for is told that admins see those pages. `agent` is for an agent row's pages: one tab on the agent, in `group`. ACC drops a page whose mode doesn't fit its row.",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "builder",
+            "manager",
+            "agent"
+          ]
+        },
+        "group": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+          "maxLength": 40,
+          "description": "Required for an `agent` page: a group of the agent's nav (`build`, `evaluate`, `ship` and `operate`; ACC puts a group it doesn't know in its Extensions group). Deprecated on a `builder` or `manager` page: core accepts and ignores it, with a note, from an extension written for the earlier contract."
+        },
+        "after": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+          "maxLength": 40,
+          "description": "Optional on an `agent` page: the id of the core entry in the group it follows (`sessions`, ...); absent, or an id the group doesn't have: after the group's core entries. Deprecated on a `builder` or `manager` page, like `group`."
+        }
+      },
+      "if": {
+        "properties": {
+          "mode": {
+            "const": "agent"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "group"
+        ]
+      }
+    },
+    "panelBody": {
+      "title": "Panel body (with --panel ID)",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title",
+        "blocks"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/panelId",
+          "description": "The id asked for with --panel."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "The page's title. At most 80 characters in a read without `--item`, at most 200 in a read with `--item KEY`, where it names the item (an insight's label) and ACC draws it whole. The schema cannot see the request, so it holds the larger bound; core refuses a longer title with a note, and the panel is skipped."
+        },
+        "updated": {
+          "$ref": "#/$defs/time",
+          "description": "When the extension read the data."
+        },
+        "blocks": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "$ref": "#/$defs/block"
+          }
+        },
+        "notes": {
+          "type": "array",
+          "maxItems": 5,
+          "items": {
+            "$ref": "#/$defs/longText"
+          }
+        },
+        "identity": {
+          "$ref": "#/$defs/identityPanel",
+          "description": "Optional structured per-agent identity summary, access grant status, and recent token activity."
+        },
+        "new_agent": {
+          "$ref": "#/$defs/newAgentPanel",
+          "description": "Optional structured fleet metadata for creating a new agent (templates, runtimes, quotas, and access grant status)."
+        }
+      }
+    },
+    "identityGrant": {
+      "type": "object",
+      "description": "Caller's personal access grant status on the fleet.",
+      "additionalProperties": false,
+      "required": [
+        "configured",
+        "granted",
+        "email",
+        "granted_at",
+        "presets",
+        "scopes",
+        "broken_reason",
+        "broken_at"
+      ],
+      "properties": {
+        "configured": {
+          "type": "boolean"
+        },
+        "granted": {
+          "type": "boolean"
+        },
+        "email": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 254
+        },
+        "granted_at": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "presets": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/shortText"
+          }
+        },
+        "scopes": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/longText"
+          }
+        },
+        "broken_reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 500
+        },
+        "broken_at": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "not_configured_reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 500
+        },
+        "unreadable_reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 500
+        }
+      }
+    },
+    "presetSpec": {
+      "type": "object",
+      "description": "One access preset definition mapping a preset name to its scope, allowed hosts, and display label.",
+      "additionalProperties": false,
+      "required": [
+        "scope",
+        "hosts",
+        "label"
+      ],
+      "properties": {
+        "scope": {
+          "$ref": "#/$defs/longText"
+        },
+        "hosts": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/longText"
+          }
+        },
+        "label": {
+          "$ref": "#/$defs/shortText"
+        }
+      }
+    },
+    "presetMap": {
+      "type": "object",
+      "description": "Map of access preset identifiers to their scope, host, and label definitions (at most 16 entries).",
+      "maxProperties": 16,
+      "propertyNames": {
+        "$ref": "#/$defs/shortText"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/presetSpec"
+      }
+    },
+    "identityPanel": {
+      "type": "object",
+      "description": "Structured per-agent identity summary, access configuration, grant state, and recent token activity.",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "runs_as",
+        "presets",
+        "buckets",
+        "scopes",
+        "hosts",
+        "who",
+        "is_owner",
+        "blocked",
+        "grant",
+        "token_events"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "personal",
+            "team",
+            "task"
+          ]
+        },
+        "runs_as": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode",
+            "email",
+            "label"
+          ],
+          "properties": {
+            "mode": {
+              "enum": [
+                "none",
+                "person",
+                "team"
+              ]
+            },
+            "email": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 254
+            },
+            "label": {
+              "$ref": "#/$defs/longText"
+            }
+          }
+        },
+        "presets": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/shortText"
+          }
+        },
+        "buckets": {
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "$ref": "#/$defs/longText"
+          }
+        },
+        "scopes": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/longText"
+          }
+        },
+        "hosts": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/longText"
+          }
+        },
+        "who": {
+          "$ref": "#/$defs/longText"
+        },
+        "is_owner": {
+          "type": "boolean"
+        },
+        "blocked": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "code",
+                "reason"
+              ],
+              "properties": {
+                "code": {
+                  "$ref": "#/$defs/shortText"
+                },
+                "reason": {
+                  "$ref": "#/$defs/longText"
+                }
+              }
+            }
+          ]
+        },
+        "grant": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/identityGrant"
+            }
+          ]
+        },
+        "preset_map": {
+          "$ref": "#/$defs/presetMap"
+        },
+        "token_events": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "time",
+              "kind",
+              "title",
+              "detail",
+              "tone"
+            ],
+            "properties": {
+              "time": {
+                "$ref": "#/$defs/time"
+              },
+              "kind": {
+                "enum": [
+                  "google_token_minted",
+                  "google_token_refused"
+                ]
+              },
+              "title": {
+                "$ref": "#/$defs/shortText"
+              },
+              "detail": {
+                "type": "string",
+                "maxLength": 500
+              },
+              "tone": {
+                "$ref": "#/$defs/tone"
+              }
+            }
+          }
+        }
+      }
+    },
+    "newAgentPanel": {
+      "type": "object",
+      "description": "Structured fleet metadata for creating a new agent, including available templates, runtimes, quotas, and grant status.",
+      "additionalProperties": false,
+      "required": [
+        "fleet",
+        "email",
+        "default_name",
+        "owned",
+        "max_agents",
+        "budget_usd",
+        "templates",
+        "runtimes",
+        "taken_names",
+        "grant"
+      ],
+      "properties": {
+        "fleet": {
+          "$ref": "#/$defs/shortText"
+        },
+        "email": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 254
+        },
+        "default_name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 80
+        },
+        "owned": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "max_agents": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "budget_usd": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "templates": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "label",
+              "sandboxes"
+            ],
+            "properties": {
+              "name": {
+                "$ref": "#/$defs/shortText"
+              },
+              "label": {
+                "$ref": "#/$defs/longText"
+              },
+              "sandboxes": {
+                "type": "array",
+                "maxItems": 16,
+                "items": {
+                  "$ref": "#/$defs/shortText"
+                }
+              }
+            }
+          }
+        },
+        "runtimes": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "label"
+            ],
+            "properties": {
+              "id": {
+                "$ref": "#/$defs/shortText"
+              },
+              "label": {
+                "$ref": "#/$defs/shortText"
+              }
+            }
+          }
+        },
+        "taken_names": {
+          "type": "array",
+          "maxItems": 500,
+          "items": {
+            "$ref": "#/$defs/shortText"
+          }
+        },
+        "grant": {
+          "$ref": "#/$defs/identityGrant"
+        },
+        "preset_map": {
+          "$ref": "#/$defs/presetMap"
+        }
+      }
+    },
+    "shortText": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80
+    },
+    "longText": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500
+    },
+    "time": {
+      "type": "string",
+      "maxLength": 40,
+      "description": "ISO-8601 with a zone, such as 2026-11-05T10:00:00Z."
+    },
+    "tone": {
+      "type": "string",
+      "enum": [
+        "neutral",
+        "positive",
+        "warning",
+        "error"
+      ],
+      "default": "neutral"
+    },
+    "panelIcon": {
+      "type": "string",
+      "enum": [
+        "slack",
+        "google-chat",
+        "ms-teams",
+        "whatsapp"
+      ],
+      "description": "Allowlisted static logo served by ACC from public/images/logos/<icon>.svg."
+    },
+    "connectionState": {
+      "type": "string",
+      "enum": [
+        "connected",
+        "available",
+        "warning",
+        "error"
+      ],
+      "default": "connected"
+    },
+    "connectionNode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "label"
+      ],
+      "properties": {
+        "label": {
+          "$ref": "#/$defs/shortText"
+        },
+        "detail": {
+          "$ref": "#/$defs/shortText"
+        },
+        "icon": {
+          "$ref": "#/$defs/panelIcon"
+        },
+        "state": {
+          "$ref": "#/$defs/connectionState"
+        },
+        "metric": {
+          "$ref": "#/$defs/shortText"
+        },
+        "link": {
+          "$ref": "#/$defs/link"
+        },
+        "action": {
+          "$ref": "#/$defs/actionRef"
+        }
+      }
+    },
+    "link": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "label",
+        "url"
+      ],
+      "properties": {
+        "label": {
+          "$ref": "#/$defs/shortText"
+        },
+        "url": {
+          "type": "string",
+          "pattern": "^https://",
+          "maxLength": 2048
+        }
+      }
+    },
+    "cell": {
+      "oneOf": [
+        {
+          "type": "string",
+          "maxLength": 500
+        },
+        {
+          "type": "number"
+        }
+      ]
+    },
+    "block": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/kv"
+        },
+        {
+          "$ref": "#/$defs/table"
+        },
+        {
+          "$ref": "#/$defs/timeline"
+        },
+        {
+          "$ref": "#/$defs/meter"
+        },
+        {
+          "$ref": "#/$defs/notice"
+        },
+        {
+          "$ref": "#/$defs/scorecards"
+        },
+        {
+          "$ref": "#/$defs/connections"
+        }
+      ]
+    },
+    "kv": {
+      "title": "Label and value pairs",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "items"
+      ],
+      "properties": {
+        "type": {
+          "const": "kv"
+        },
+        "title": {
+          "$ref": "#/$defs/shortText"
+        },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 24,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "label",
+              "value"
+            ],
+            "properties": {
+              "label": {
+                "$ref": "#/$defs/shortText"
+              },
+              "value": {
+                "$ref": "#/$defs/cell"
+              },
+              "link": {
+                "$ref": "#/$defs/link"
+              },
+              "action": {
+                "$ref": "#/$defs/actionRef"
+              }
+            }
+          }
+        }
+      }
+    },
+    "table": {
+      "title": "Columns and rows of strings and numbers",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "columns",
+        "rows"
+      ],
+      "properties": {
+        "type": {
+          "const": "table"
+        },
+        "title": {
+          "$ref": "#/$defs/shortText"
+        },
+        "columns": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/shortText"
+          }
+        },
+        "rows": {
+          "type": "array",
+          "maxItems": 50,
+          "description": "Each row has one cell per column. Core keeps the first 50 rows and notes the rest.",
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/cell"
+            }
+          }
+        },
+        "row_keys": {
+          "type": "array",
+          "maxItems": 50,
+          "description": "Optional. One key per row, in the rows' order: what a row's action takes instead of the row's first cell, such as an id the table doesn't show. ACC never shows a key. Core drops the block when the list doesn't have one entry per row.",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "row_links": {
+          "type": "array",
+          "maxItems": 50,
+          "description": "Optional. One entry per row, in the rows' order: the page a click on the row opens, or null for a row that opens nothing. A link names an agent of the same extension and either one of ACC's own pages of it or one panel of the extension that printed the table (with an optional `item` key for the page of one item of that panel), never a URL, so it can't leave ACC. ACC opens it on the row's own fleet. Core drops the block when the list doesn't have one entry per row or an entry breaks these rules.",
+          "items": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/rowLink"
+              }
+            ]
+          }
+        },
+        "row_icons": {
+          "type": "array",
+          "maxItems": 50,
+          "description": "Optional. One entry per row, in the rows' order: an allowlisted logo drawn beside the row's first cell, or null.",
+          "items": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/panelIcon"
+              }
+            ]
+          }
+        },
+        "row_tones": {
+          "type": "array",
+          "maxItems": 50,
+          "description": "Optional. One entry per row, in the rows' order: a status tone drawn beside the row's first cell, or null.",
+          "items": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/tone"
+              }
+            ]
+          }
+        },
+        "action": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "param"
+          ],
+          "description": "Optional. Each row offers one of the row's own actions (the actions hook's id) with `param` set to the row's key from `row_keys`, else to its first cell, as a button at the row's end that opens the action's dialog. ACC shows it only when the actions hook lists that action for the person with that param, and, when the param has choices, only on a row whose key (or first cell) is one of them.",
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+            },
+            "param": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,31}$"
+            }
+          }
+        }
+      }
+    },
+    "timeline": {
+      "title": "Events, newest first",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "items"
+      ],
+      "properties": {
+        "type": {
+          "const": "timeline"
+        },
+        "title": {
+          "$ref": "#/$defs/shortText"
+        },
+        "items": {
+          "type": "array",
+          "maxItems": 100,
+          "description": "Core keeps the first 100 items and notes the rest.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "time",
+              "title"
+            ],
+            "properties": {
+              "time": {
+                "$ref": "#/$defs/time"
+              },
+              "title": {
+                "$ref": "#/$defs/shortText"
+              },
+              "detail": {
+                "$ref": "#/$defs/longText"
+              },
+              "tone": {
+                "$ref": "#/$defs/tone"
+              },
+              "icon": {
+                "$ref": "#/$defs/panelIcon"
+              },
+              "link": {
+                "$ref": "#/$defs/link"
+              }
+            }
+          }
+        }
+      }
+    },
+    "meter": {
+      "title": "A value against a maximum, such as spend against a budget",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "label",
+        "value",
+        "max"
+      ],
+      "properties": {
+        "type": {
+          "const": "meter"
+        },
+        "title": {
+          "$ref": "#/$defs/shortText"
+        },
+        "label": {
+          "$ref": "#/$defs/shortText"
+        },
+        "value": {
+          "type": "number",
+          "minimum": 0
+        },
+        "max": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 12,
+          "description": "Shown after the numbers. `USD` shows them as dollars."
+        },
+        "tone": {
+          "$ref": "#/$defs/tone"
+        },
+        "detail": {
+          "$ref": "#/$defs/longText"
+        }
+      }
+    },
+    "notice": {
+      "title": "One line of status or advice",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "tone",
+        "text"
+      ],
+      "properties": {
+        "type": {
+          "const": "notice"
+        },
+        "title": {
+          "$ref": "#/$defs/shortText"
+        },
+        "tone": {
+          "$ref": "#/$defs/tone"
+        },
+        "text": {
+          "$ref": "#/$defs/longText"
+        },
+        "link": {
+          "$ref": "#/$defs/link"
+        },
+        "action": {
+          "$ref": "#/$defs/actionRef"
+        }
+      }
+    },
+    "scorecards": {
+      "title": "Row of up to 4 KPI tiles, each with an optional sparkline",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "items"
+      ],
+      "properties": {
+        "type": {
+          "const": "scorecards"
+        },
+        "title": {
+          "$ref": "#/$defs/shortText"
+        },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "label",
+              "value"
+            ],
+            "properties": {
+              "label": {
+                "$ref": "#/$defs/shortText"
+              },
+              "value": {
+                "$ref": "#/$defs/cell"
+              },
+              "unit": {
+                "$ref": "#/$defs/shortText"
+              },
+              "detail": {
+                "$ref": "#/$defs/longText"
+              },
+              "tone": {
+                "$ref": "#/$defs/tone"
+              },
+              "sparkline": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 48,
+                "items": {
+                  "type": "number"
+                }
+              },
+              "points": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 48,
+                "items": {
+                  "$ref": "#/$defs/shortText"
+                }
+              }
+            },
+            "dependentRequired": {
+              "points": [
+                "sparkline"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "connections": {
+      "title": "Left-to-right routing pipeline from sources through an optional intermediary to targets",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "sources",
+        "targets"
+      ],
+      "properties": {
+        "type": {
+          "const": "connections"
+        },
+        "title": {
+          "$ref": "#/$defs/shortText"
+        },
+        "sources": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 6,
+          "items": {
+            "$ref": "#/$defs/connectionNode"
+          }
+        },
+        "via": {
+          "$ref": "#/$defs/connectionNode"
+        },
+        "targets": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 12,
+          "items": {
+            "$ref": "#/$defs/connectionNode"
+          }
+        }
+      }
+    },
+    "rowLink": {
+      "title": "A table row's link to one of ACC's own pages of an agent, or to a panel of the same extension",
+      "description": "Two forms. Page form: `agent` with optional `page` (and `trace` with `page: traces`). Panel form: `agent` with `panel` (a panel id of the extension that printed the table) and an optional `item`. `panel` excludes `page` and `trace`; `item` needs `panel`. A link that breaks these rules drops the block with a note.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "agent"
+      ],
+      "properties": {
+        "agent": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:~@+=-]{0,255}$",
+          "description": "The agent's name, as its row in the agents list has it; no `/` or `..`."
+        },
+        "page": {
+          "enum": [
+            "overview",
+            "playground",
+            "eval-runs",
+            "datasets",
+            "deployments",
+            "sessions",
+            "traces",
+            "logs",
+            "monitoring"
+          ],
+          "default": "overview",
+          "description": "Which of ACC's pages of the agent opens."
+        },
+        "trace": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:~@+=-]{0,255}$",
+          "description": "With `page: traces`: the one trace to open, as the agent's traces list names it; no `/` or `..`."
+        },
+        "panel": {
+          "$ref": "#/$defs/panelId",
+          "description": "Panel form: the id of one panel of the extension that printed the table. ACC opens that panel for the agent on the row's own fleet."
+        },
+        "item": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:~@+=-]{0,255}$",
+          "description": "With `panel`: the key of one item of that panel (one insight); ACC reads the panel with `--item KEY`. No `/` or `..`."
+        }
+      },
+      "dependentSchemas": {
+        "trace": {
+          "required": [
+            "page"
+          ],
+          "properties": {
+            "page": {
+              "const": "traces"
+            }
+          }
+        },
+        "item": {
+          "required": [
+            "panel"
+          ]
+        },
+        "panel": {
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "page"
+                ]
+              },
+              {
+                "required": [
+                  "trace"
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    "actionRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ],
+      "description": "Optional on a `notice` and on a `kv` item. One of the agent's own actions (the actions hook's id), offered as a button beside the line it sits on: Approve beside the notice that says approvals wait, Move to latest beside the build line. ACC shows the button only when the actions hook lists that action for the person, and runs it as the action's own dialog (params, confirmation) would; it never draws an action the hook doesn't list. A panel names no action it needs ACC to run for it: an action runs as the person, as anywhere else.",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+        }
+      }
+    }
+  }
+}

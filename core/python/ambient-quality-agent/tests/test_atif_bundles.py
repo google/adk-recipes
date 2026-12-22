@@ -18,8 +18,8 @@
   document comes out of `format_bundle(...)["atif"]`, subagents included.
 * **The write cap.** A step or header over the cap is left out and the
   manifest is `truncated`.
-* **`format_bundle`** adds `format` and `atif`; an `AgentData` bundle omits
-  ATIF fields.
+* **`format_bundle`** adds `format`, `atif`, `disabled_checks`, `attachments`,
+  and source metadata; an `AgentData` bundle omits ATIF fields.
 
 The cap is patched small so tests need kilobytes rather than tens of megabytes.
 """
@@ -48,6 +48,8 @@ from ambient_quality_agent.tools.trajectories.models import (
 )
 from aqua_atif import (
     annotate_document,
+    format_json_path,
+    list_disabled_checks,
     parse_document,
     validate_document,
 )
@@ -326,12 +328,43 @@ def test_partial_outranks_the_write_cap(small_cap: None) -> None:
 
 def test_an_atif_bundle_formats_with_its_document() -> None:
     document = _load_stored(_FIXTURES / "sample_run.atif.json")
+    attachment = TrajectoryAttachment(
+        location="steps[0].message[1]",
+        uri=f"{_LINK}/{'a' * 64}",
+        media_type="image/png",
+        sha256="a" * 64,
+        size_bytes=42,
+    )
+    bundle = build_atif_bundle(
+        copy.deepcopy(document),
+        observed_agent_key=_AGENT,
+        trajectory_id="root-1",
+        created_at=_NOW,
+        partial=False,
+        source_uri="gs://prod/runs/sample_run.atif.json",
+        source_updated_at=_NOW,
+        attachments=[attachment],
+    )
 
-    formatted = format_bundle("root-1", _build_bundle(copy.deepcopy(document)))
+    formatted = format_bundle("root-1", bundle)
 
     assert formatted["format"] == "atif"
     assert formatted["atif"] == document
     assert formatted["step_count"] == len(document["steps"])
+    assert formatted["attachments"] == [attachment.model_dump(mode="json")]
+    assert formatted["source_uri"] == "gs://prod/runs/sample_run.atif.json"
+    assert formatted["source_updated_at"] == _NOW.isoformat()
+    expected_checks = [
+        {
+            "check_id": use.check.check_id,
+            "name": use.check.name,
+            "summary": use.check.summary,
+            "holders": [format_json_path(path) for path in use.holders],
+        }
+        for use in list_disabled_checks(document)
+    ]
+    assert formatted["disabled_checks"] == expected_checks
+    assert formatted["disabled_checks"]
 
 
 def test_an_agentdata_bundle_formats_as_before() -> None:

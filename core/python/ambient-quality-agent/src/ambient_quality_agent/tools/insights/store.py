@@ -27,7 +27,7 @@ through `InsightReader`.
 from __future__ import annotations
 
 import datetime as dt
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -43,7 +43,7 @@ class InsightWriter(Protocol):
     """Write interface used by `insight_correlation` during an investigation.
 
     Kept narrower than `InsightStore` so workflow test doubles and
-    `quality.store.JsonInsightStore` only need to implement the four correlation
+    `quality.store.JsonInsightStore` only need to implement the correlation
     operations without operator curation methods.
     """
 
@@ -94,6 +94,21 @@ class InsightWriter(Protocol):
         Raises:
             Exception: Whatever the judge raised, if it raised for every agent
                 it was asked about.
+        """
+
+    def list_open_insights(self) -> list[Insight]:
+        """List the insights a sweep's candidates may attach to, newest first.
+
+        The same selection `find_existing_insights` offers its judge: resolved
+        and merged insights are skipped, dismissed ones kept. The
+        correlation loop ranks this list directly, so both paths attach a
+        candidate to the same set of insights.
+
+        Ordered by ``updated_at`` descending, ``insight_id`` breaking ties.
+
+        Returns:
+            This agent's open insights across every attributed agent; callers
+            scope them by `Insight.agent_id`.
         """
 
     def save_investigation_result(
@@ -151,6 +166,34 @@ class InsightWriter(Protocol):
             now: Timestamp marking resolution.
             window_days: Days of inactivity before an insight is resolved (0
                 disables resolution).
+        """
+
+
+@runtime_checkable
+class CandidateRecorder(Protocol):
+    """Optional hook for a writer that measures what correlation grouped.
+
+    The batch path shows a sweep's candidates to the writer by asking
+    `InsightWriter.find_existing_insights` to match them. The correlation loop
+    matches a cluster in the call that builds it, so nothing carries the
+    candidates to the writer, and the occurrence saved for each one keeps only
+    `clustering.MAX_EXAMPLES` of its findings. An offline evaluation harness
+    that reports which findings landed together implements this; a
+    deployment's store does not, and `insight_correlation` skips the call for a
+    writer without it.
+    """
+
+    def record_candidates(
+        self,
+        candidates: Sequence[Cluster],
+        matched_by_cluster: Mapping[int, str | None],
+    ) -> None:
+        """Records the candidates a sweep built and the insight each matched.
+
+        Args:
+            candidates: The sweep's candidate clusters, by position.
+            matched_by_cluster: Candidate position to the id of the open
+                insight it matched, or ``None`` where it matched none.
         """
 
 

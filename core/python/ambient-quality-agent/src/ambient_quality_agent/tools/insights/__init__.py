@@ -18,9 +18,11 @@ Wiring::
 
     insight_correlation ─┬─► merge_finding_sets()
       │                  ├─► cluster_and_label(), validate_clusters(), attach_examples()
-      │                  └─► merge_clusters(), verify_clusters()
+      │                  ├─► merge_clusters(), verify_clusters()
+      │                  └─► correlation_loop.correlate_findings(), loop mode
       │ find_existing_insights(),           insight_tools
-      │ save_investigation_result(), ...      │ dismiss_insight(), merge_insight()
+      │ list_open_insights(),                 │ dismiss_insight(), merge_insight()
+      │ save_investigation_result(), ...      │
       ▼                                       ▼
     InsightWriter (Protocol) ◄── extends ── InsightStore (Protocol)
                                               ▲ implements

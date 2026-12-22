@@ -172,11 +172,11 @@ recipe-local Biome config. A finding is fixed in the code, or suppressed with a
 CSS formatter is for `format`: Biome's CSS parser rejects Tailwind's `@apply`
 unless a config option enables it, and adk-recipes does not lint CSS.
 
-**The `e2e/` suite is not wired up.** All nine `*.spec.mjs` files sit in
+**The `e2e/` suite is not wired up.** All ten `*.spec.mjs` files sit in
 Playwright's `testDir`, but not one declares a `test()`: they are plain Node
 scripts that drive a live deployment at `AQUA_BASE_URL` (default
 `localhost:8080`), while `playwright.config.ts` starts a dev server and points
-`baseURL` at it. So `npm run test:e2e` collects nine files and runs nothing.
+`baseURL` at it. So `npm run test:e2e` collects ten files and runs nothing.
 Converting them, or moving them out of `testDir`, is an open item.
 
 ## Unused exports

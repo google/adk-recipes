@@ -128,7 +128,7 @@ class InMemoryInsightStore:
         """
         if not candidates:
             return {}
-        open_insights = self._list_open_insights()
+        open_insights = self.list_open_insights()
         if not open_insights:
             return dict.fromkeys(range(len(candidates)))
         hits = matching.match_candidates_by_scope(
@@ -146,6 +146,28 @@ class InMemoryInsightStore:
             index: (open_insights[hit].insight_id if hit is not None else None)
             for index, hit in hits.items()
         }
+
+    def list_open_insights(self) -> list[Insight]:
+        """Returns open insights eligible for duplicate matching, newest first.
+
+        Excludes resolved and merged insights while retaining dismissed ones.
+        Ties in `updated_at` are broken by `insight_id` for deterministic batching.
+
+        Returns:
+            List of open `Insight` objects ordered by `updated_at` descending, then `insight_id`.
+        """
+        mine = [
+            insight
+            for insight in self._store.insights.values()
+            if self._is_mine(insight)
+            and insight.status is not InsightStatus.RESOLVED
+            and insight.merged_into_insight_id is None
+        ]
+        return sorted(
+            sorted(mine, key=lambda i: i.insight_id),
+            key=lambda i: i.updated_at,
+            reverse=True,
+        )
 
     def save_investigation_result(
         self,
@@ -348,25 +370,3 @@ class InMemoryInsightStore:
 
     def _is_mine(self, insight: Insight) -> bool:
         return insight.observed_agent_key == self._observed_agent_key
-
-    def _list_open_insights(self) -> list[Insight]:
-        """Returns open insights eligible for duplicate matching, newest first.
-
-        Excludes resolved and merged insights while retaining dismissed ones.
-        Ties in `updated_at` are broken by `insight_id` for deterministic batching.
-
-        Returns:
-            List of open `Insight` objects ordered by `updated_at` descending, then `insight_id`.
-        """
-        mine = [
-            insight
-            for insight in self._store.insights.values()
-            if self._is_mine(insight)
-            and insight.status is not InsightStatus.RESOLVED
-            and insight.merged_into_insight_id is None
-        ]
-        return sorted(
-            sorted(mine, key=lambda i: i.insight_id),
-            key=lambda i: i.updated_at,
-            reverse=True,
-        )

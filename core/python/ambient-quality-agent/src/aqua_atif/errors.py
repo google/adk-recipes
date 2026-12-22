@@ -148,9 +148,9 @@ def add_errors(document: dict[str, Any]) -> None:
     """
     for holder in list_holders(document):
         if holder.kind == HolderKind.RESULT:
-            error = _read_result_error(holder.value)[1]
+            error = extract_result_error(holder.value)
         elif holder.kind in (HolderKind.STEP, HolderKind.TRAJECTORY):
-            error = _read_step_or_trajectory_error(holder.value)
+            error = extract_step_or_trajectory_error(holder.value)
         else:
             continue
         _set_error(holder, error)
@@ -187,6 +187,21 @@ def records_tool_errors(document: Mapping[str, Any]) -> bool:
     return False
 
 
+def extract_result_error(result: Mapping[str, Any]) -> AquaError | None:
+    """Extracts producer error conventions on one observation result.
+
+    Reads `extra.error`, `extra.is_error`, or producer-written
+    `extra.aqua.error` without mutating the document.
+
+    Args:
+        result: The observation result mapping.
+
+    Returns:
+        The normalized error when the result failed, or None otherwise.
+    """
+    return _read_result_error(result)[1]
+
+
 def _read_result_error(
     result: Mapping[str, Any],
 ) -> tuple[bool, AquaError | None]:
@@ -218,10 +233,10 @@ def _read_result_error(
     return False, None
 
 
-def _read_step_or_trajectory_error(
+def extract_step_or_trajectory_error(
     holder: Mapping[str, Any],
 ) -> AquaError | None:
-    """Reads `extra.error` or producer-written `extra.aqua.error`.
+    """Extracts `extra.error` or producer-written `extra.aqua.error`.
 
     Args:
         holder: A step or trajectory object.

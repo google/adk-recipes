@@ -45,6 +45,8 @@ from aqua_atif.annotate import (
 from aqua_atif.errors import (
     AquaError,
     extract_error,
+    extract_result_error,
+    extract_step_or_trajectory_error,
 )
 from aqua_atif.markers import (
     AGENT_REVISION_CHECK,
@@ -229,6 +231,8 @@ __all__ = [
     "build_subagent_index",
     "compute_ingest_status",
     "extract_error",
+    "extract_result_error",
+    "extract_step_or_trajectory_error",
     "find_embedded_subagent",
     "format_json_path",
     "format_location",

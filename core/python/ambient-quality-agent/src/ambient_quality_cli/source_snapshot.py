@@ -51,7 +51,7 @@ from pathlib import Path
 from typing import Any, Protocol, TypeVar
 
 from ambient_quality_cli import rest_client as rest_client_lib
-from ambient_quality_shared import engine_agent
+from ambient_quality_shared import engine_agent, engine_resource
 from ambient_quality_shared.protocol import (
     AgentSelector,
     CommitSourceSnapshotArgs,
@@ -166,26 +166,6 @@ def load_deployment_metadata(root: Path) -> dict[str, Any]:
     return metadata
 
 
-def extract_engine_location(engine: str) -> str:
-    """Extracts the region from an Agent Runtime resource name.
-
-    Args:
-        engine: Full resource name, `projects/P/locations/L/reasoningEngines/ID`.
-
-    Returns:
-        The location segment.
-
-    Raises:
-        SnapshotError: If the resource name has no location segment.
-    """
-    parts = engine.split("/")
-    if "locations" in parts:
-        index = parts.index("locations")
-        if index + 1 < len(parts) and parts[index + 1]:
-            return parts[index + 1]
-    raise SnapshotError(f"no location in engine resource name '{engine}'")
-
-
 def _parse_created_at(revision: dict[str, Any]) -> dt.datetime:
     """Parses a runtime revision's RFC 3339 creation timestamp.
 
@@ -258,12 +238,17 @@ def list_revisions(
 
     Raises:
         rest_client_lib.ApiError: If the API answers with an error.
-        SnapshotError: If the resource name has no location.
+        SnapshotError: If the resource name is malformed or has an invalid
+            location.
     """
-    url = (
-        f"https://{extract_engine_location(engine)}-aiplatform.googleapis.com/"
-        f"{_REVISIONS_API_VERSION}/{engine}/runtimeRevisions"
-    )
+    try:
+        normalized, location = engine_resource.parse_engine_resource(engine)
+        origin = engine_resource.build_engine_origin(location)
+    except ValueError as exc:
+        raise SnapshotError(
+            f"invalid engine resource name '{engine}': {exc}"
+        ) from exc
+    url = f"{origin}/{_REVISIONS_API_VERSION}/{normalized}/runtimeRevisions"
     revisions: list[dict[str, Any]] = []
     page_token = ""
     while True:

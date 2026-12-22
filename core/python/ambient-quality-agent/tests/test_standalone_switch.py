@@ -314,9 +314,14 @@ def _standalone_config() -> Any:
     agent name matches between the sweep's investigation config and dashboard reads.
 
     Returns:
-        Config instance with standalone mode enabled.
+        Config instance with standalone mode enabled, correlating in batch,
+        which `patched_factories` scripts.
     """
-    return dataclasses.replace(effective_config.load({}), standalone=True)
+    return dataclasses.replace(
+        effective_config.load({}),
+        standalone=True,
+        insights_correlation_mode="batch",
+    )
 
 
 def _standalone_run(state: dict[str, Any]) -> Any:
@@ -376,6 +381,69 @@ def test_a_sweep_runs_and_its_insights_read_back(
     assert total >= 1
     assert insights[0].label
     # And the store really is where they went, not a fake the graph was handed.
+    assert len(store.insights) == total
+
+
+def test_a_sweep_in_the_default_mode_reads_back_its_loop_insight(
+    patched_factories: dict[str, Any],
+    no_bigquery: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The sweep above pins batch, because `patched_factories` scripts the
+    batch calls. A deployment correlates with the loop, so the same
+    store-and-read path is checked in that mode too."""
+    _finds_one_defect(patched_factories)
+    answer = json.dumps(
+        {
+            "reason": "one finding",
+            "finding_ids": [0],
+            "new_label": "made no tool call",
+        }
+    )
+    monkeypatch.setattr(
+        _common, "correlation_call_factory", lambda ctx: lambda prompt: answer
+    )
+    monkeypatch.setattr(
+        _common,
+        "embedding_call_factory",
+        lambda ctx: lambda batch: [[1.0] for _ in batch],
+    )
+    jobs = tmp_path / "job"
+    _attach_agent_file(jobs)
+    state: dict[str, Any] = {}
+
+    with backends.override_providers(standalone=True, jobs_dir=jobs) as store:
+        record = create_investigation(
+            state,
+            runs.Investigation(
+                status=runs.InvestigationStatus.PENDING,
+                observed_agent_key=_standalone_config().observed_agent_name,
+                effective_config=dataclasses.asdict(
+                    dataclasses.replace(
+                        _standalone_config(),
+                        insights_correlation_mode=(
+                            config_module.CORRELATION_MODE_LOOP
+                        ),
+                    )
+                ),
+                **_WINDOW,
+            ),
+        )
+        result = asyncio.run(
+            execute.execute_investigation(
+                record.investigation_id, StateContext(state)
+            )
+        )
+
+        assert result["status"] == "done", result.get("error")
+        insights, total = insight_tools.reader_factory(state).list_insights(
+            limit=10, offset=0
+        )
+
+    assert patched_factories["model_call"].prompts == []
+    assert total == 1
+    assert insights[0].label == "made no tool call"
     assert len(store.insights) == total
 
 
