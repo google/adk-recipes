@@ -146,7 +146,7 @@ Deploy AQuA on its own, then attach one or more observed agents.
 Clone `google/adk-recipes` and move into the AQuA directory:
 
 ```sh
-git clone --depth=1 --branch ambient-quality-agent/v0.6.0 \
+git clone --depth=1 --branch ambient-quality-agent/v0.6.1 \
   https://github.com/google/adk-recipes.git
 cd adk-recipes/core/python/ambient-quality-agent
 ```
@@ -261,7 +261,7 @@ Run these commands from your agent's `agents-cli` project root:
 
 ```sh
 agents-cli extension add google/adk-recipes#core/python/ambient-quality-agent \
-  --ref ambient-quality-agent/v0.6.0
+  --ref ambient-quality-agent/v0.6.1
 agents-cli install
 ```
 

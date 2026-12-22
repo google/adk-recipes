@@ -172,6 +172,12 @@ def _selected_columns() -> dict[str, set[str]]:
         ],
         [],
         [],
+        # The count of `list_recent_page`: past the offset asked for, so the
+        # page statement runs too.
+        [{"total": 99}],
+        [],
+        [],
+        [],
         [],
         [],
         [],
@@ -181,7 +187,14 @@ def _selected_columns() -> dict[str, set[str]]:
     )
     store.get("r1")
     store.list_recent()
+    store.list_recent_page(
+        statuses=[InvestigationStatus.DONE],
+        offset=50,
+        window_start="2026-06-01T00:00:00+00:00",
+    )
     store.sum_counters()
+    store.sum_counters(ambient=True)
+    store.sum_counters_by_day(ambient=False)
     store.list_stale_pending(lease_minutes=30)
     store.list_overdue_scheduled(grace_minutes=60)
 

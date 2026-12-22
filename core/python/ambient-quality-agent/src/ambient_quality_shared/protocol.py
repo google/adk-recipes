@@ -91,6 +91,24 @@ class WindowArgs(AgentKeyArgs, total=False):
     window_end: str
 
 
+class CounterArgs(WindowArgs, total=False):
+    """A time window and a trigger class for counter totals."""
+
+    # "ambient", "non_ambient", or "" for every investigation.
+    trigger: str
+
+
+class ListInvestigationsArgs(WindowArgs, total=False):
+    """A time window, a status filter and a page of the investigation list."""
+
+    # Status names separated by commas, "all", or "" for every status.
+    status: str
+    page_size: int
+    page_token: str
+    # 1-based; ignored when page_token is set.
+    page: int
+
+
 class GetInvestigationArgs(AgentKeyArgs):
     investigation_id: str
 
@@ -120,6 +138,16 @@ class ListInsightsArgs(WindowArgs, total=False):
     day: str
     # Text matched against the label or an id prefix, ignoring case.
     query: str
+    # UTC days of per-day figures, counted back from today; 0 for none.
+    daily_days: int
+    # "ambient", "non_ambient", or "" for every investigation.
+    daily_trigger: str
+
+
+class CountUnseenInsightsArgs(AgentKeyArgs):
+    # Each pair names an investigation and the one it is compared with:
+    # [investigation_id, earlier_investigation_id].
+    pairs: list[list[str]]
 
 
 class GetInsightArgs(AgentKeyArgs):
@@ -129,6 +157,8 @@ class GetInsightArgs(AgentKeyArgs):
     include_trajectories: NotRequired[bool]
     include_edits: NotRequired[bool]
     page_token: NotRequired[str]
+    daily_days: NotRequired[int]
+    daily_trigger: NotRequired[str]
 
 
 class DismissInsightArgs(AgentKeyArgs):
@@ -149,6 +179,8 @@ class ListInvestigationTrajectoriesArgs(WindowArgs, total=False):
 class GetTrajectoryBundleArgs(AgentKeyArgs):
     trajectory_id: str
     investigation_id: NotRequired[str]
+    # True to also read the stored findings about the trajectory.
+    include_findings: NotRequired[bool]
 
 
 class GetTrajectoryAttachmentArgs(AgentKeyArgs):
@@ -235,16 +267,17 @@ class RecordAppliedArgs(AgentSelector, total=False):
 # The agent mounts these, the front-ends call them, and the mock server stands
 # in for the agent locally. All three read them from here.
 
-INVESTIGATIONS_LIST_ROUTE = Route("investigations/list", WindowArgs)
+INVESTIGATIONS_LIST_ROUTE = Route("investigations/list", ListInvestigationsArgs)
 INVESTIGATIONS_GET_ROUTE = Route("investigations/get", GetInvestigationArgs)
-INVESTIGATIONS_STATS_ROUTE = Route("investigations/stats", WindowArgs)
-INVESTIGATIONS_DAILY_ROUTE = Route("investigations/daily", WindowArgs)
+INVESTIGATIONS_STATS_ROUTE = Route("investigations/stats", CounterArgs)
+INVESTIGATIONS_DAILY_ROUTE = Route("investigations/daily", CounterArgs)
 INVESTIGATIONS_SCHEDULE_ROUTE = Route("investigations/schedule", AgentKeyArgs)
 INVESTIGATIONS_CANCEL_ROUTE = Route(
     "investigations/cancel", CancelInvestigationArgs
 )
 INSIGHTS_LIST_ROUTE = Route("insights/list", ListInsightsArgs)
 INSIGHTS_GET_ROUTE = Route("insights/get", GetInsightArgs)
+INSIGHTS_UNSEEN_ROUTE = Route("insights/unseen", CountUnseenInsightsArgs)
 INSIGHTS_DISMISS_ROUTE = Route("insights/dismiss", DismissInsightArgs)
 INSIGHTS_MERGE_ROUTE = Route("insights/merge", MergeInsightArgs)
 INVESTIGATION_TRAJECTORIES_OUTCOMES_ROUTE = Route(

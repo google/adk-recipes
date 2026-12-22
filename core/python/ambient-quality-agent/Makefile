@@ -32,8 +32,8 @@ lint-check:
 	@echo "$(MYPY) <$(words $(MYPY_PATHS)) exported files>"
 	@$(MYPY) $(MYPY_PATHS)
 
-# Formats and lints the dashboard frontend with Biome; the scripts in
-# ui/web/package.json define the version and file coverage.
+# Formats (Biome) and lints (ESLint + Biome) the dashboard frontend; the
+# scripts in ui/web/package.json define the versions and file coverage.
 format-ui:
 	npm --prefix ui/web run format
 

@@ -622,28 +622,40 @@ ORDER BY updated_at DESC, insight_id
         a single ``COALESCE`` resolves a pointer of depth one and nothing
         deeper.
 
-        The ``EXISTS`` is the one refusal, expressed inside the statement rather
-        than as a read followed by a write: the dashboard fires N-1 of these
-        concurrently at one target, so a separate check could be true when it
-        ran and false when the update landed. Returns whether anything moved --
-        false when the source is unknown, or when the target is unknown or is
-        itself a duplicate.
+        The ``EXISTS`` checks are the refusals, expressed inside the statement
+        rather than as a read followed by a write: the dashboard fires N-1 of
+        these concurrently at one target, so a separate check could be true
+        when it ran and false when the update landed. Returns whether anything
+        moved -- false on self-merge, when either insight is unknown, or when
+        the source or target is already merged.
 
         Args:
             insight_id: Identifier of the duplicate insight to fold.
             target_insight_id: Identifier of the canonical target insight.
 
         Returns:
-            True if the merge succeeded, False if either insight is unknown
-            or the target is already merged.
+            True if the merge succeeded, False on self-merge, if either
+            insight is unknown, or if the source or target is already merged.
         """
+        if (
+            not insight_id
+            or not target_insight_id
+            or insight_id == target_insight_id
+        ):
+            return False
+        table_ref = self._build_table_ref(_INSIGHTS_TABLE)
         affected = self._run_dml(
-            f"UPDATE `{self._build_table_ref(_INSIGHTS_TABLE)}` "  # noqa: S608 - trusted identifiers and fixed SQL; values are parameterized
+            f"UPDATE `{table_ref}` "  # noqa: S608 - trusted identifiers and fixed SQL; values are parameterized
             "SET merged_into_insight_id = @target_insight_id, merged_at = @now "
             "WHERE agent_name = @agent_name "
             "AND (insight_id = @insight_id OR merged_into_insight_id = @insight_id) "
             "AND EXISTS (SELECT 1 FROM "
-            f"`{self._build_table_ref(_INSIGHTS_TABLE)}` t "
+            f"`{table_ref}` i "
+            "WHERE i.agent_name = @agent_name "
+            "AND i.insight_id = @insight_id "
+            "AND i.merged_into_insight_id IS NULL) "
+            "AND EXISTS (SELECT 1 FROM "
+            f"`{table_ref}` t "
             "WHERE t.agent_name = @agent_name "
             "AND t.insight_id = @target_insight_id "
             "AND t.merged_into_insight_id IS NULL)",
@@ -698,6 +710,7 @@ ORDER BY updated_at DESC, insight_id
             f"UPDATE `{self._build_table_ref(_INSIGHTS_TABLE)}` "  # noqa: S608 - trusted identifiers and fixed SQL; values are parameterized
             f"SET status = '{InsightStatus.RESOLVED.value}', resolved_at = @now "
             f"WHERE agent_name = @agent_name "
+            "AND merged_into_insight_id IS NULL "
             f"AND status != '{InsightStatus.RESOLVED.value}' "
             "AND updated_at < TIMESTAMP_SUB(@now, INTERVAL @days DAY)",
             params,

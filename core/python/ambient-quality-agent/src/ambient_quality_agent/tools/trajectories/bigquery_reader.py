@@ -29,9 +29,12 @@ writes and keeps one copy, and the two answer `get_trajectory_bundles` alike.
 
 from __future__ import annotations
 
+import json
+import logging
 from typing import TYPE_CHECKING, Any
 
 from ambient_quality_agent.core.labels import build_request_labels
+from ambient_quality_agent.tools.insights.models import FindingExample
 from ambient_quality_agent.tools.trajectories.bundles import TrajectoryBundle
 from ambient_quality_agent.tools.trajectories.models import (
     DailyOutcome,
@@ -39,18 +42,26 @@ from ambient_quality_agent.tools.trajectories.models import (
     InvestigationTrajectory,
     InvestigationTrajectoryView,
     TrajectoryAttachment,
+    TrajectoryFinding,
     TrajectoryManifest,
     TrajectoryProcessingState,
     TrajectoryStatus,
     TrajectoryStep,
 )
+from ambient_quality_agent.tools.trajectories.reader import (
+    build_trajectory_findings,
+)
 from google.cloud import bigquery
+from pydantic import ValidationError
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+logger = logging.getLogger(__name__)
+
 _INVESTIGATION_TRAJECTORIES_TABLE = "trajectories"
 _OCCURRENCES_TABLE = "insight_occurrences"
+_INSIGHTS_TABLE = "insights"
 _MANIFESTS_TABLE = "trajectory_payloads"
 _STEPS_TABLE = "trajectory_payload_turns"
 
@@ -405,6 +416,62 @@ QUALIFY ROW_NUMBER() OVER (
             for row in self._run(sql, params)
         }
 
+    def list_trajectory_findings(
+        self, trajectory_id: str, *, limit: int
+    ) -> list[TrajectoryFinding]:
+        """Queries the stored findings about a trajectory, across investigations.
+
+        Args:
+            trajectory_id: The trajectory to look up.
+            limit: Maximum occurrences to read, newest first.
+
+        Returns:
+            The findings of each occurrence of the agent that lists the
+            trajectory and names an insight, newest occurrence first.
+        """
+        sql = f"""
+SELECT
+  occ.occurrence_id,
+  occ.run_id,
+  occ.created_at,
+  occ.rubrics,
+  COALESCE(m.merged_into_insight_id, occ.insight_id) AS insight_id,
+  owner.label AS insight_label
+FROM `{self._build_table_ref(_OCCURRENCES_TABLE)}` AS occ
+LEFT JOIN `{self._build_table_ref(_INSIGHTS_TABLE)}` AS m
+  ON m.insight_id = occ.insight_id AND m.agent_name = occ.agent_name
+LEFT JOIN `{self._build_table_ref(_INSIGHTS_TABLE)}` AS owner
+  ON owner.agent_name = occ.agent_name
+  AND owner.insight_id = COALESCE(m.merged_into_insight_id, occ.insight_id)
+WHERE occ.agent_name = @agent_name
+  AND occ.insight_id IS NOT NULL
+  AND @trajectory_id IN UNNEST(occ.trajectory_ids)
+ORDER BY occ.created_at DESC, occ.occurrence_id
+LIMIT @limit
+"""  # noqa: S608 - trusted identifiers and fixed SQL; values are parameterized
+        params = [
+            bigquery.ScalarQueryParameter(
+                "agent_name", "STRING", self._observed_agent_key
+            ),
+            bigquery.ScalarQueryParameter(
+                "trajectory_id", "STRING", trajectory_id
+            ),
+            bigquery.ScalarQueryParameter("limit", "INT64", limit),
+        ]
+        return [
+            finding
+            for row in self._run(sql, params)
+            for finding in build_trajectory_findings(
+                trajectory_id,
+                insight_id=row["insight_id"],
+                insight_label=row.get("insight_label") or "",
+                occurrence_id=row["occurrence_id"],
+                investigation_id=row["run_id"],
+                created_at=row["created_at"],
+                examples=_parse_examples(row.get("rubrics")),
+            )
+        ]
+
     def _build_investigation_trajectories_join(self) -> str:
         """Constructs SQL FROM clause joining trajectories with insight occurrences.
 
@@ -498,6 +565,47 @@ LEFT JOIN (
             query_parameters=params, labels=build_request_labels()
         )
         return self._client.query(sql, job_config=job_config).result()
+
+
+def _parse_examples(raw: Any) -> list[FindingExample]:
+    """Rebuilds the finding examples of an occurrence from its ``rubrics`` column.
+
+    The column reads back as JSON text or as an already-parsed value depending
+    on the BigQuery client version. A payload or an entry that cannot be read
+    is skipped: a finding without its words is still shown as evidence of its
+    insight.
+
+    Args:
+        raw: Raw JSON string or parsed value from BigQuery.
+
+    Returns:
+        The examples that could be read.
+    """
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError) as exc:
+        logger.warning(
+            "trajectories: unparseable stored rubrics payload: %s", exc
+        )
+        return []
+    if not isinstance(data, list):
+        logger.warning(
+            "trajectories: stored rubrics payload is a %s, not a list",
+            type(data).__name__,
+        )
+        return []
+    examples: list[FindingExample] = []
+    for item in data:
+        try:
+            examples.append(FindingExample.model_validate(item))
+        except ValidationError as exc:
+            logger.warning(
+                "trajectories: skipping a malformed stored rubric example: %s",
+                exc,
+            )
+    return examples
 
 
 def _row_to_investigation_trajectory(row: Any) -> InvestigationTrajectory:

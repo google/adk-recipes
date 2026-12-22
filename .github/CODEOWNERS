@@ -2,7 +2,7 @@
 # Routing is by language folder. Last matching rule wins.
 #
 # HOW TO CHANGE THE CATCH-ALL REVIEWER:
-#   Edit the `*` line below and replace @tommywagz with any GitHub username.
+#   Edit the `*` line below to update the catch-all GitHub usernames.
 #   Submit a PR — it will require approval from the current catch-all reviewer.
 #
 # HOW TO ADD A NEW LANGUAGE FOLDER:
@@ -20,7 +20,7 @@
 #     gh api repos/google/adk-recipes/codeowners/errors
 
 # Catch-all: docs, root configs, anything not matched below
-* @tommywagz @rohityan @ymodak
+* @rohityan @ymodak
 
 # Repository governance (CI, policy, this file) stays with the repo admins.
 /.github/**            @rohityan @ymodak @pierpaolo28
@@ -29,8 +29,8 @@
 /core/python/**        @eliasecchig
 /core/go/**            @ToniCorinne
 /core/java/**          @eliasecchig
-/core/typescript/**    @tommywagz @ymodak
-/core/kotlin/**        @tommywagz @ymodak
+/core/typescript/**    @ymodak @rohityan
+/core/kotlin/**        @ymodak @rohityan
 
 # Recipes owned by their authors. Listed after the language lines above,
 # because the last matching rule wins.
@@ -38,11 +38,11 @@
 /core/python/genmedia-for-commerce/** @lspataroG @giuliosalierno @eliasecchig
 
 # --- contrib/ ---
-/contrib/python/**     @tommywagz @ymodak
+/contrib/python/**     @ymodak @rohityan
 /contrib/go/**         @ToniCorinne
-/contrib/java/**       @tommywagz @ymodak
-/contrib/typescript/** @tommywagz @ymodak
-/contrib/kotlin/**     @tommywagz @ymodak
+/contrib/java/**       @ymodak @rohityan
+/contrib/typescript/** @ymodak @rohityan
+/contrib/kotlin/**     @ymodak @rohityan
 
 # --- plugins/ ---
-/plugins/**            @tommywagz @ymodak
+/plugins/**            @ymodak @rohityan

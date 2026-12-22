@@ -34,6 +34,7 @@ Terraform schemas.
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import logging
 import uuid
@@ -112,8 +113,25 @@ class InvestigationCancelledError(Exception):
 STALE_IN_FLIGHT_MINUTES = 30
 """Minutes an in-flight investigation may go without stage progress before
 readers stop treating it as active. Kept in sync with ``STALE_AFTER_MS`` in
-``ui/web/lib/investigation-state.ts`` and ``STALE_AFTER_SECONDS`` in
+``ui/web/src/app/lib/investigation-state.ts`` and ``STALE_AFTER_SECONDS`` in
 ``tools/mock_aqa_server.py``."""
+
+
+def compute_trigger_investigation_id(trigger_key: str) -> str:
+    """Derives the ID of the investigation a trigger starts from the trigger's key.
+
+    Every delivery of a trigger computes the same ID, so the copies of one
+    trigger land on one investigation record.
+
+    Args:
+        trigger_key: The trigger's idempotency key (an audit event id, or an
+            agent and time bucket for a scheduled tick).
+
+    Returns:
+        A 32-hex-digit investigation ID, the length of a generated one.
+    """
+    return hashlib.sha256(trigger_key.encode()).hexdigest()[:32]
+
 
 SCHEDULED_INVESTIGATION_GRACE_MINUTES = 60
 """Minutes past its due time a ``SCHEDULED`` investigation may wait for its
@@ -141,6 +159,70 @@ Excluded from `InvestigationStore.get_last_finished_window_end` and health
 checks because manual and custom investigations can target arbitrary time
 windows.
 """
+
+DEPLOYMENT_TRIGGER_TYPES = frozenset({"task_fire", "update"})
+"""Trigger types recorded when an observed agent deployment triggers a check."""
+
+AMBIENT_TRIGGER_CLASS = "ambient"
+"""Names every ``trigger_type`` outside `NON_AMBIENT_TRIGGER_TYPES` in a
+trigger filter (`parse_trigger_class`)."""
+
+NON_AMBIENT_TRIGGER_CLASS = "non_ambient"
+"""Names the trigger types of `NON_AMBIENT_TRIGGER_TYPES` in a trigger filter
+(`parse_trigger_class`)."""
+
+
+def parse_trigger_class(
+    text: str, name: str = "trigger"
+) -> tuple[bool | None, str | None]:
+    """Parses a trigger filter into the ``ambient`` argument of the stores.
+
+    A caller names a class rather than trigger types, so the set of ambient
+    types is defined once, by `NON_AMBIENT_TRIGGER_TYPES`. Unrecognized values
+    return an error to prevent serving figures of an unintended set of
+    investigations.
+
+    Args:
+        text: `AMBIENT_TRIGGER_CLASS`, `NON_AMBIENT_TRIGGER_CLASS`, or an empty
+            string for every investigation; case is ignored.
+        name: Parameter name for formatting the error message.
+
+    Returns:
+        A tuple of (ambient, error_message). ``ambient`` is True for ambient
+        investigations only, False for the others only, and None for all. On
+        success, error_message is None.
+    """
+    normalized = (text or "").strip().lower()
+    if not normalized:
+        return None, None
+    if normalized == AMBIENT_TRIGGER_CLASS:
+        return True, None
+    if normalized == NON_AMBIENT_TRIGGER_CLASS:
+        return False, None
+    return (
+        None,
+        f"invalid {name} {text!r}; expected one of: "
+        f"{AMBIENT_TRIGGER_CLASS}, {NON_AMBIENT_TRIGGER_CLASS}.",
+    )
+
+
+def matches_trigger_class(
+    trigger_type: str | None, ambient: bool | None
+) -> bool:
+    """Checks whether a trigger type belongs to the class a filter asks for.
+
+    Args:
+        trigger_type: The ``trigger_type`` of an investigation; a missing one
+            is ambient.
+        ambient: True to accept ambient types only, False to accept
+            `NON_AMBIENT_TRIGGER_TYPES` only, None to accept every type.
+
+    Returns:
+        True if the trigger type is in the class.
+    """
+    if ambient is None:
+        return True
+    return ((trigger_type or "") not in NON_AMBIENT_TRIGGER_TYPES) == ambient
 
 
 class CustomOverrides(BaseModel):

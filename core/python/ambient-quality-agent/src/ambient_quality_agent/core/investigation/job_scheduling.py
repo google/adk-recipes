@@ -25,7 +25,7 @@ Wiring::
                                                   ├──► derive_window_and_budget()
                                                   ├──► locking.InvestigationLock
                                                   │      acquire(), release()
-                                                  ├──► model.create_investigation(),
+                                                  ├──► model.create_investigation_if_new(),
                                                   │      get_stored_investigation(), update_investigation(),
                                                   │      fail_stale_pending_investigations(),
                                                   │      fail_overdue_scheduled_investigations()
@@ -79,6 +79,7 @@ from ambient_quality_agent.tools.investigations.models import (
     MANUAL_TRIGGER_TYPE,
     SCHEDULED_INVESTIGATION_GRACE_MINUTES,
     CustomOverrides,
+    compute_trigger_investigation_id,
 )
 from ambient_quality_agent.tools.observed_agent_config import effective_config
 
@@ -274,10 +275,11 @@ async def _launch_investigation(
     clock in that key, so every attempt at one fire derives the same key.
 
     `scheduled_investigation_id` names the `SCHEDULED` record an observed-agent update
-    left for this trigger. While that record is still scheduled, the investigation is
-    recorded under its ID, so one redeploy reads as one investigation from arrival to
-    result. Once it has moved on -- a redelivered trigger after the investigation began --
-    the investigation gets an ID of its own, as any other duplicate does.
+    left for this trigger. The investigation is recorded under its ID, so one redeploy
+    reads as one investigation from arrival to result. A trigger with a key always
+    gets the ID computed from that key, so a redelivered trigger finds the record the
+    first delivery made and is skipped unless that record is still scheduled or failed
+    (`model.create_investigation_if_new`).
 
     Args:
         context: Launch context containing workflow state and session info.
@@ -372,6 +374,16 @@ async def _launch_investigation(
         effective_config=effective_config.serialize_config(config),
         idempotency_key=idempotency_key,
     )
+    if idempotency_key:
+        # Every delivery of a trigger gets the same ID, so a repeat finds the
+        # first delivery's record (`create_investigation_if_new`).
+        record = record.model_copy(
+            update={
+                "investigation_id": compute_trigger_investigation_id(
+                    idempotency_key
+                )
+            }
+        )
     if scheduled is not None:
         record = record.model_copy(
             update={
@@ -400,7 +412,7 @@ async def _launch_investigation(
             # Prevent returning an existing sweep that does not match the requested overrides.
             return {
                 "error": (
-                    f"a sweep of {agent_key!r} is already "
+                    f"an investigation of {agent_key!r} is already "
                     f"running as {holder}; your investigation was not started"
                 ),
                 "running_investigation_id": holder,
@@ -412,13 +424,26 @@ async def _launch_investigation(
                 state,
                 scheduled.investigation_id,
                 status=InvestigationStatus.SKIPPED,
-                error=f"a sweep was already running as {holder}; skipped",
+                error=(
+                    f"an investigation was already running as {holder}; skipped"
+                ),
             )
         return await _get_running_investigation_view(state, agent_key, holder)
 
     updated: Investigation | None = None
     try:
-        await model.create_investigation(state, record)
+        if not await model.create_investigation_if_new(state, record):
+            logger.info(
+                "Trigger %r for %r was already delivered as %s; skipping.",
+                record.idempotency_key,
+                agent_key,
+                record.investigation_id,
+            )
+            return {
+                "status": "skipped",
+                "reason": "duplicate",
+                "error": "duplicate trigger; skipped",
+            }
         changes = await _dispatch(record, context, config)
         updated = await model.get_stored_investigation(
             state, record.investigation_id

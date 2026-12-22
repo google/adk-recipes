@@ -21,32 +21,32 @@ Wiring::
         └───────────────┬───────────────────────────────┘
         ├── cloudsql ──► tools.sql.engine.build_engine()
         │                tools.sql.startup.run_startup_checks()
-        ┌── deployed ───┴── standalone ───────────┐
-        ▼                                         ▼
-    build_deployed_bindings()                 standalone.bindings
+        │                build_cloudsql_bindings()
+        │                  Sql* stores + GcsObjectStore(artifacts),
+        │                  BigQueryFeedbackSourceReader ─────────────┐
+        ┌── deployed ───┴── standalone ───────────┐                  │
+        ▼                                         ▼                  │
+    build_deployed_bindings()                 standalone.bindings    │
       build_bigquery_bindings()                 create_store() ──► InMemoryStore
-        BigQueryInvestigationStore,             build_bindings()
-        BigQueryInsightStore,                     InMemory* adapters,
-        BigQueryRootCauseStore,                   FileObjectStore(.aqua/job/),
-        TrajectoryRecorder,                       FileObjectStore(.aqua/source/),
-                                                  FileObjectStore(.aqua/metrics/)
-        BigQueryTrajectoryStore,
-        BigQueryInsightReader,
-        BigQueryTrajectoryReader
-      build_gcs_bindings()
-        GcsObjectStore(jobs bucket),
-        GcsObjectStore(source bucket),
-        GcsObjectStore(metrics bucket)
-        │                                         │
-        └───────────────► bind_providers() ◄──────┘
+        BigQuery* stores & readers              build_bindings()     │
+      build_gcs_bindings()                        InMemory* adapters,│
+        GcsObjectStore(jobs/source/metrics)       FileObjectStore    │
+        Object* adapters                          Object* adapters   │
+        │                                         │                  │
+        └───────────────► bind_providers() ◄──────┴──────────────────┘
                               │ sets each PROVIDERS target
                               ▼
     investigation.model.store_factory, core.state.event_writer,
     _common.insight_store_factory, _common.trajectory_recorder_factory,
+    _common.feedback_source_reader_factory,
+    _common.feedback_snapshot_store_factory,
     root_cause_tools.store_factory, insight_tools.reader_factory,
     insight_tools.store_factory, trajectory_tools.reader_factory,
     investigation.preview.store_factory, objects.store.jobs_store_factory,
-    objects.store.source_store_factory, objects.store.metrics_store_factory
+    objects.store.source_store_factory, objects.store.metrics_store_factory,
+    observed_agent_config.store.agent_config_store_factory,
+    documents.goal.goal_store_factory, documents.memories.memory_store_factory,
+    conversations.conversation_store_factory
 
     offline.run_investigation_async(), tests
         │ override_bindings()
@@ -63,22 +63,24 @@ module attribute holding its factory, which callers look up when they need one
 (a service locator). `configure_providers()` binds every provider at start-up,
 from one set of bindings per backend.
 
-Two backends bind the same providers:
+Three backends bind the same providers:
 
-- **Deployed**: BigQuery for AQuA's dataset, the jobs bucket for the goal,
-  the memories and the attached agents' configurations, the source bucket
-  for the observed agents' source snapshots, and the metrics bucket for the
-  code-metric library.
+- **Deployed (BigQuery)**: BigQuery for AQuA's dataset, the jobs bucket for the
+  goal, memories and attached agents' configurations, the source bucket for
+  source snapshots, and the metrics bucket for the code-metric library.
+- **Deployed (Cloud SQL)**: PostgreSQL for all structured entities and chat
+  history, with Cloud Storage for binary artifacts (jobs, source, metrics).
 - **Standalone**: one in-memory store in place of the dataset, and files under
   `.aqua/job/`, `.aqua/source/` and `.aqua/metrics/` in place of the buckets,
   so a standalone run keeps nothing in a Cloud project.
 
-`configure_providers()` reads `Config.standalone` and binds one set. Every entry
-point calls it, and nothing else needs to. Telemetry, the goal and the model
-calls are providers too (`PIPELINE_PROVIDERS`), but no backend binds them, as
-both backends reach them the same way; `override_bindings()` rebinds them for
-an offline run. This is the only module that imports
-both backends; the modules that own a provider declare it and nothing more.
+`configure_providers()` reads `Config.standalone` and `Config.storage_backend`
+and binds one set. Every entry point calls it, and nothing else needs to.
+Telemetry, the goal and the model calls are providers too (`PIPELINE_PROVIDERS`),
+but no backend binds them, as all backends reach them the same way;
+`override_bindings()` rebinds them for an offline run. This is the only module
+that imports the storage backends; the modules that own a provider declare it
+and nothing more.
 
 ## An unbound provider raises
 
@@ -122,7 +124,16 @@ from ambient_quality_agent.core.investigation import (
 )
 from ambient_quality_agent.core.nodes import _common
 from ambient_quality_agent.standalone import bindings as standalone_bindings
-from ambient_quality_agent.tools import gcs
+from ambient_quality_agent.tools import conversations, gcs
+from ambient_quality_agent.tools.documents import agent_scope
+from ambient_quality_agent.tools.documents import goal as goal_doc
+from ambient_quality_agent.tools.documents import memories as memories_doc
+from ambient_quality_agent.tools.feedback.bigquery_snapshot_store import (
+    BigQueryFeedbackSnapshotStore,
+)
+from ambient_quality_agent.tools.feedback.bigquery_source_reader import (
+    BigQueryFeedbackSourceReader,
+)
 from ambient_quality_agent.tools.insights.bigquery_reader import (
     BigQueryInsightReader,
 )
@@ -138,6 +149,9 @@ from ambient_quality_agent.tools.investigations.bigquery_store import (
 from ambient_quality_agent.tools.objects import store as objects_store
 from ambient_quality_agent.tools.objects.gcs_store import GcsObjectStore
 from ambient_quality_agent.tools.observed_agent_config import effective_config
+from ambient_quality_agent.tools.observed_agent_config import (
+    store as agent_config_store_module,
+)
 from ambient_quality_agent.tools.orchestrator import (
     insight_tools,
     trajectory_tools,
@@ -152,10 +166,11 @@ from ambient_quality_agent.tools.trajectories.recorder import TrajectoryRecorder
 from google.cloud import bigquery
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Mapping
+    from collections.abc import Callable, Iterator, Mapping, Sequence
     from pathlib import Path
 
     from ambient_quality_agent.standalone.store import InMemoryStore
+    from sqlalchemy import Engine
 
 logger = logging.getLogger(__name__)
 
@@ -186,6 +201,12 @@ PROVIDERS: dict[str, ProviderTarget] = {
     "trajectory_recorder": ProviderTarget(
         _common, "trajectory_recorder_factory"
     ),
+    "feedback_source_reader": ProviderTarget(
+        _common, "feedback_source_reader_factory"
+    ),
+    "feedback_snapshot_store": ProviderTarget(
+        _common, "feedback_snapshot_store_factory"
+    ),
     "root_cause_writer": ProviderTarget(root_cause_tools, "store_factory"),
     "insight_reader": ProviderTarget(insight_tools, "reader_factory"),
     "insight_store": ProviderTarget(insight_tools, "store_factory"),
@@ -196,11 +217,19 @@ PROVIDERS: dict[str, ProviderTarget] = {
     "jobs_store": ProviderTarget(objects_store, "jobs_store_factory"),
     "source_store": ProviderTarget(objects_store, "source_store_factory"),
     "metrics_store": ProviderTarget(objects_store, "metrics_store_factory"),
+    "agent_config_store": ProviderTarget(
+        agent_config_store_module, "agent_config_store_factory"
+    ),
+    "goal_store": ProviderTarget(goal_doc, "goal_store_factory"),
+    "memory_store": ProviderTarget(memories_doc, "memory_store_factory"),
+    "conversation_store": ProviderTarget(
+        conversations, "conversation_store_factory"
+    ),
     **_PIPELINE_TARGETS,
 }
 """Every provider, keyed by what it provides rather than by where it lives.
 
-One list, so the two backends cannot cover different sets. Each returns a
+One list, so the backends cannot cover different sets. Each returns a
 mapping over these keys less `PIPELINE_PROVIDERS`, and `bind_providers`
 refuses one that does not.
 """
@@ -228,6 +257,30 @@ def _create_bigquery_client(cfg: Any) -> bigquery.Client:
     """
     return clients.create_bigquery_client(
         cfg.project_id, cfg.aqa_dataset_location
+    )
+
+
+def build_feedback_source_reader(ctx: Any) -> BigQueryFeedbackSourceReader:
+    """Builds a `BigQueryFeedbackSourceReader` for the active workflow state.
+
+    Customer feedback lives in the customer's own BigQuery table
+    (`feedback_table`), so every deployed backend reads it from there.
+
+    Args:
+        ctx: Workflow node invocation context carrying state.
+
+    Returns:
+        Configured `BigQueryFeedbackSourceReader` instance.
+    """
+    state = ctx.state
+    location = state.get("feedback_location") or state.get(
+        "aqa_dataset_location", "us-central1"
+    )
+    return BigQueryFeedbackSourceReader(
+        source_client=clients.create_bigquery_client(
+            state["project_id"], location
+        ),
+        source_table_ref=state["feedback_table"],
     )
 
 
@@ -266,6 +319,29 @@ def build_bigquery_bindings() -> dict[str, Callable[..., Any]]:
             investigation_id=state.get("investigation_id", ""),
             observed_agent_key=config_module.extract_agent_key(state),
             source=state.get("telemetry_ingestion_source", ""),
+        )
+
+    def build_feedback_snapshot_store(
+        ctx: Any,
+    ) -> BigQueryFeedbackSnapshotStore:
+        """Builds a `BigQueryFeedbackSnapshotStore` scoped to the active state.
+
+        Args:
+            ctx: Workflow node invocation context carrying state.
+
+        Returns:
+            Configured `BigQueryFeedbackSnapshotStore` instance.
+        """
+        state = ctx.state
+        snapshot_location = state.get("aqa_dataset_location", "us-central1")
+        snapshot_client = clients.create_bigquery_client(
+            state["project_id"], snapshot_location
+        )
+        return BigQueryFeedbackSnapshotStore(
+            snapshot_client=snapshot_client,
+            project_id=state["project_id"],
+            dataset=state.get("aqa_dataset", "aqua_insights"),
+            observed_agent_key=config_module.extract_agent_key(state),
         )
 
     def build_root_cause_writer(state: Any) -> BigQueryRootCauseStore:
@@ -320,6 +396,8 @@ def build_bigquery_bindings() -> dict[str, Callable[..., Any]]:
         ),
         "insight_writer": build_insight_writer,
         "trajectory_recorder": build_trajectory_recorder,
+        "feedback_source_reader": build_feedback_source_reader,
+        "feedback_snapshot_store": build_feedback_snapshot_store,
         "root_cause_writer": build_root_cause_writer,
         "insight_reader": build_insight_reader,
         "insight_store": build_insight_store,
@@ -364,6 +442,20 @@ def build_gcs_bindings() -> dict[str, Callable[..., Any]]:
         "jobs_store": lambda: jobs,
         "source_store": lambda: source,
         "metrics_store": lambda: metrics,
+        "agent_config_store": lambda: (
+            agent_config_store_module.ObjectAgentConfigStore(
+                objects_store.jobs_store_factory()
+            )
+        ),
+        "goal_store": lambda agent_key: goal_doc.ObjectGoalStore(
+            agent_scope.resolve_document_store(agent_key)
+        ),
+        "memory_store": lambda agent_key: memories_doc.ObjectMemoryStore(
+            agent_scope.resolve_document_store(agent_key)
+        ),
+        "conversation_store": lambda: conversations.ObjectConversationStore(
+            objects_store.jobs_store_factory()
+        ),
     }
 
 
@@ -374,6 +466,117 @@ def build_deployed_bindings() -> dict[str, Callable[..., Any]]:
         Mapping of provider names to their factory callables.
     """
     return {**build_bigquery_bindings(), **build_gcs_bindings()}
+
+
+def build_cloudsql_bindings(engine: Engine) -> dict[str, Callable[..., Any]]:
+    """Constructs every provider binding for the Cloud SQL (PostgreSQL) backend.
+
+    Binary/artifact buckets (`jobs_store`, `source_store`, `metrics_store`) stay
+    on Cloud Storage and customer feedback is read from the customer's BigQuery
+    table, while all structured entities use PostgreSQL via `engine`.
+
+    Args:
+        engine: Process-wide SQLAlchemy `Engine`.
+
+    Returns:
+        Mapping of provider names to their factory callables.
+    """
+    from ambient_quality_agent.tools.insights import matching
+    from ambient_quality_agent.tools.sql.agent_config_store import (
+        SqlAgentConfigStore,
+    )
+    from ambient_quality_agent.tools.sql.conversation_store import (
+        SqlConversationStore,
+    )
+    from ambient_quality_agent.tools.sql.feedback_store import (
+        SqlFeedbackSnapshotStore,
+    )
+    from ambient_quality_agent.tools.sql.goal_store import SqlGoalStore
+    from ambient_quality_agent.tools.sql.insight_store import (
+        SqlInsightReader,
+        SqlInsightStore,
+    )
+    from ambient_quality_agent.tools.sql.investigation_store import (
+        SqlInvestigationStore,
+    )
+    from ambient_quality_agent.tools.sql.memory_store import SqlMemoryStore
+    from ambient_quality_agent.tools.sql.root_cause_store import (
+        SqlRootCauseStore,
+    )
+    from ambient_quality_agent.tools.sql.trajectory_store import (
+        SqlTrajectoryReader,
+        SqlTrajectoryStore,
+    )
+
+    def build_matcher(ctx: Any) -> matching.Matcher:
+        model_call = _common.match_call_factory(ctx)
+
+        def match_candidates(
+            candidates: Sequence[str], existing: Sequence[str]
+        ) -> dict[int, int | None]:
+            return matching.match_all_candidates(
+                candidates, existing, model_call=model_call
+            )
+
+        return match_candidates
+
+    def build_insight_writer(ctx: Any) -> SqlInsightStore:
+        return SqlInsightStore(
+            engine,
+            config_module.extract_agent_key(ctx.state),
+            matcher=build_matcher(ctx),
+        )
+
+    def build_trajectory_recorder(ctx: Any) -> TrajectoryRecorder:
+        state = ctx.state
+        agent_key = config_module.extract_agent_key(state)
+        return TrajectoryRecorder(
+            store=SqlTrajectoryStore(engine, agent_key),
+            investigation_id=state.get("investigation_id", ""),
+            observed_agent_key=agent_key,
+            source=state.get("telemetry_ingestion_source", ""),
+        )
+
+    gcs_bindings = build_gcs_bindings()
+    return {
+        "jobs_store": gcs_bindings["jobs_store"],
+        "source_store": gcs_bindings["source_store"],
+        "metrics_store": gcs_bindings["metrics_store"],
+        "investigation_store": lambda state: SqlInvestigationStore(
+            engine, effective_config.load(state).resolve_agent_key()
+        ),
+        "event_writer": lambda state, text, source: (
+            investigation_model.append_investigation_event(
+                SqlInvestigationStore(engine),
+                state["investigation_id"],
+                text,
+                source=source,
+            )
+        ),
+        "insight_writer": build_insight_writer,
+        "trajectory_recorder": build_trajectory_recorder,
+        "feedback_source_reader": build_feedback_source_reader,
+        "feedback_snapshot_store": lambda ctx: SqlFeedbackSnapshotStore(
+            engine, config_module.extract_agent_key(ctx.state)
+        ),
+        "root_cause_writer": lambda _state: SqlRootCauseStore(engine),
+        "insight_reader": lambda state: SqlInsightReader(
+            engine, effective_config.load(state).resolve_agent_key()
+        ),
+        "insight_store": lambda state: SqlInsightStore(
+            engine, effective_config.load(state).resolve_agent_key()
+        ),
+        "trajectory_reader": lambda state: SqlTrajectoryReader(
+            engine, effective_config.load(state).resolve_agent_key()
+        ),
+        "preview_trajectory_store": lambda config: SqlTrajectoryStore(
+            engine, config.resolve_agent_key()
+        ),
+        "agent_config_store": lambda: SqlAgentConfigStore(engine),
+        "goal_store": lambda agent_key: SqlGoalStore(engine, agent_key),
+        "memory_store": lambda agent_key: SqlMemoryStore(engine, agent_key),
+        "conversation_store": lambda: SqlConversationStore(engine),
+    }
 
 
 def bind_providers(bindings: dict[str, Callable[..., Any]]) -> dict[str, Any]:
@@ -436,11 +639,6 @@ def configure_providers(
 
     Returns:
         The `InMemoryStore` instance in standalone mode, or None for deployments.
-
-    Raises:
-        NotImplementedError: When ``storage_backend`` is ``cloudsql`` in a
-            deployed (non-standalone) run, after initializing the engine and
-            schema, because the SQL store bindings are not implemented yet.
     """
     cfg = config_module.load()
     if cfg.standalone:
@@ -459,12 +657,10 @@ def configure_providers(
         from ambient_quality_agent.tools.sql.engine import build_engine
         from ambient_quality_agent.tools.sql.startup import run_startup_checks
 
-        build_engine(cfg)
+        engine = build_engine(cfg)
         run_startup_checks()
-        raise NotImplementedError(
-            "storage_backend 'cloudsql' initialized the engine and schema, "
-            "but the Cloud SQL store classes are not implemented yet."
-        )
+        bind_providers(build_cloudsql_bindings(engine))
+        return None
     bind_providers(build_deployed_bindings())
     return None
 

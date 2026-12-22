@@ -59,10 +59,13 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
+from ambient_quality_agent import providers
 from ambient_quality_agent.config import ObservedAgentConfig
 from ambient_quality_shared.agent_key import SEPARATOR, extract_agent_name
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from ambient_quality_agent.tools.objects.store import ObjectStore
 
 logger = logging.getLogger(__name__)
@@ -432,7 +435,15 @@ class ObjectAgentConfigStore:
         return list_agents(self._store)
 
     def resolve_default(self, pending: AgentRecord | None = None) -> str | None:
+        if pending is None:
+            return resolve_default(self._store)
         return resolve_default(self._store, pending=pending)
+
+
+agent_config_store_factory: Callable[[], AgentConfigStore] = (
+    providers.build_unbound_provider("agent_config_store_factory")
+)
+"""Provider factory returning the active `AgentConfigStore`; bound by `backends`."""
 
 
 def resolve_default(

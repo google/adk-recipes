@@ -111,6 +111,16 @@ resource "google_cloud_run_v2_service" "ui" {
         value = google_storage_bucket.jobs.name
       }
 
+      # On Cloud SQL deployments, tell the UI to proxy `/lha/contexts*` to the
+      # agent API instead of reading chat JSON directly from the jobs bucket.
+      dynamic "env" {
+        for_each = local.cloudsql ? [1] : []
+        content {
+          name  = "AQA_STORAGE_BACKEND"
+          value = "cloudsql"
+        }
+      }
+
       # Defense-in-depth: verify the IAP JWT signature in the application.
       dynamic "env" {
         for_each = var.ui_iap_enabled ? [1] : []

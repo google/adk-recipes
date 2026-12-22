@@ -16,10 +16,10 @@
 
 The CLI talks to AQuA only through its API, so it never touches the jobs
 store. It sends the fields it wants changed; this module merges them over what
-the agent is observed with now, validates the result, and stores it with
-`store` in the jobs store (`objects.store.jobs_store_factory`): the jobs bucket
-in a deployment, `.aqua/job/` in a standalone run. The engine's service account
-already reads and writes the jobs bucket, and no other principal needs to.
+the agent is observed with now, validates the result, and stores it through
+`store.agent_config_store_factory` (backed by the jobs bucket or Cloud SQL in
+a deployment, and `.aqua/job/` in a standalone run). The engine's service
+account already holds storage access, and no other principal needs to.
 
 **Validation is the runtime's own.** The merged fields become an
 `ObservedAgentConfig` and pass through `Config.copy_with_agent`, the same gate
@@ -92,6 +92,9 @@ from ambient_quality_agent.config import config as env_config
 from ambient_quality_agent.tools.evaluation.models import (
     MULTI_TURN_METRICS,
     SINGLE_TURN_METRICS,
+)
+from ambient_quality_agent.tools.feedback.store import (
+    is_valid_feedback_table_ref,
 )
 from ambient_quality_agent.tools.ingestion import selector
 from ambient_quality_agent.tools.ingestion.atif_source import build_glob_pattern
@@ -251,14 +254,14 @@ async def attach_agent(
     name = agent_name.strip()
     if refusal := _validate_command(name or agent_key, fields):
         return {"error": refusal}
-    jobs = objects.jobs_store_factory()
+    agent_store = store.agent_config_store_factory()
     # Named in the messages below even if resolving the key fails.
     key = agent_key or name
     try:
         key = agent_key or await asyncio.to_thread(
-            _resolve_stored_key, jobs, name, fields
+            _resolve_stored_key, agent_store, name, fields
         )
-        stored = await asyncio.to_thread(store.get_agent_record, jobs, key)
+        stored = await asyncio.to_thread(agent_store.get_agent_record, key)
     except objects.StorageNotConfiguredError:
         return {"error": _NO_BUCKET}
     except Exception as exc:
@@ -330,11 +333,13 @@ async def attach_agent(
         return {"error": stale_selector}
 
     changes = _compute_changes(before, after)
-    is_default = await asyncio.to_thread(_is_default_once_saved, jobs, after)
+    is_default = await asyncio.to_thread(
+        _is_default_once_saved, agent_store, after
+    )
     result: dict[str, Any] = {
         "agent_key": key,
         "agent_name": after.agent_name,
-        "object": jobs.uri(store.build_object_name(key)),
+        "object": _format_store_uri(agent_store, store.build_object_name(key)),
         "attached": stored is not None,
         # So that a CLI does not discover a table for an agent stored as
         # reading files.
@@ -407,7 +412,7 @@ async def attach_agent(
         return result
 
     try:
-        saved = await asyncio.to_thread(store.save_agent_record, jobs, after)
+        saved = await asyncio.to_thread(agent_store.save_agent_record, after)
     except Exception as exc:
         logger.warning(
             "attach: writing the object for %s failed", key, exc_info=True
@@ -419,8 +424,25 @@ async def attach_agent(
     return result
 
 
+def _format_store_uri(
+    agent_store: store.AgentConfigStore, object_name: str
+) -> str:
+    """Format an object URI when backed by an `ObjectStore`, else empty string.
+
+    Args:
+        agent_store: Active `AgentConfigStore`.
+        object_name: Relative object path or prefix.
+
+    Returns:
+        Storage URI for object-store backends, or empty string otherwise.
+    """
+    if isinstance(agent_store, store.ObjectAgentConfigStore):
+        return agent_store._store.uri(object_name)
+    return ""
+
+
 def _resolve_stored_key(
-    jobs: objects.ObjectStore, name: str, fields: dict[str, Any]
+    agent_store: store.AgentConfigStore, name: str, fields: dict[str, Any]
 ) -> str:
     """Chooses the key of the attachment an attach without a key writes.
 
@@ -429,7 +451,7 @@ def _resolve_stored_key(
     changing one setting does not start a second attachment.
 
     Args:
-        jobs: Store holding the attachments.
+        agent_store: Store holding the attachments.
         name: The agent's root agent name.
         fields: Requested fields; `observed_project_id` names the agent's
             project.
@@ -440,8 +462,8 @@ def _resolve_stored_key(
         agent name, as `keys.resolve_stored_key` chooses for the project the
         agent runs in.
     """
-    if "observed_project_id" not in fields and store.get_agent_record(
-        jobs, name
+    if "observed_project_id" not in fields and agent_store.get_agent_record(
+        name
     ):
         return name
     project = keys.resolve_key_project(
@@ -451,7 +473,7 @@ def _resolve_stored_key(
         name,
         project,
         config=env_config,
-        lookup=lambda key: store.get_agent_record(jobs, key),
+        lookup=agent_store.get_agent_record,
     )
 
 
@@ -581,9 +603,9 @@ async def record_applied(
                 "error": "Only grants to this deployment's service account "
                 f"({account or 'unknown'}) can be recorded."
             }
-    jobs = objects.jobs_store_factory()
+    agent_store = store.agent_config_store_factory()
     try:
-        stored = await asyncio.to_thread(store.get_agent_record, jobs, name)
+        stored = await asyncio.to_thread(agent_store.get_agent_record, name)
         if stored is None:
             return {
                 "error": f"{name} is not attached, so there is nothing to record "
@@ -604,7 +626,7 @@ async def record_applied(
         else:
             after = dataclasses.replace(before, grants=grants)
         record = dataclasses.replace(stored, applied=after)
-        saved = await asyncio.to_thread(store.save_agent_record, jobs, record)
+        saved = await asyncio.to_thread(agent_store.save_agent_record, record)
     except objects.StorageNotConfiguredError:
         return {"error": _NO_BUCKET}
     except Exception as exc:
@@ -671,9 +693,9 @@ async def list_agents() -> dict[str, Any]:
         agent's key, and this engine's trigger target, or `{"error": ...}`
         when listing fails.
     """
-    jobs = objects.jobs_store_factory()
+    agent_store = store.agent_config_store_factory()
     try:
-        names = await asyncio.to_thread(store.list_agents, jobs)
+        names = await asyncio.to_thread(agent_store.list_agents)
     except objects.StorageNotConfiguredError:
         return {"error": _NO_BUCKET}
     except Exception as exc:
@@ -685,7 +707,7 @@ async def list_agents() -> dict[str, Any]:
     for name in names:
         entry: dict[str, Any] = {"agent_key": name}
         try:
-            record = await asyncio.to_thread(store.get_agent_record, jobs, name)
+            record = await asyncio.to_thread(agent_store.get_agent_record, name)
         except Exception as exc:
             entry["error"] = f"{type(exc).__name__}: {exc}"
             agents.append(entry)
@@ -734,7 +756,7 @@ async def list_agents() -> dict[str, Any]:
     for entry in agents:
         entry["watched"] = entry["agent_key"] == default_agent
     return {
-        "prefix": jobs.uri(store.AGENTS_PREFIX),
+        "prefix": _format_store_uri(agent_store, store.AGENTS_PREFIX),
         "agents": agents,
         "default_agent": default_agent,
         "trigger_target": build_trigger_target(),
@@ -754,9 +776,9 @@ async def detach_agent(*, agent_key: str) -> dict[str, Any]:
     name = agent_key.strip()
     if refusal := _validate_agent_name(name):
         return {"error": refusal}
-    jobs = objects.jobs_store_factory()
+    agent_store = store.agent_config_store_factory()
     try:
-        deleted = await asyncio.to_thread(store.delete_agent_record, jobs, name)
+        deleted = await asyncio.to_thread(agent_store.delete_agent_record, name)
     except objects.StorageNotConfiguredError:
         return {"error": _NO_BUCKET}
     except Exception as exc:
@@ -874,6 +896,16 @@ def _validate_command(name: str, fields: dict[str, Any]) -> str:
             f"underscores, dashes and spaces, got {table!r}"
         )
     wrong.extend(_list_atif_violations(fields))
+    feedback_table = fields.get("feedback_table")
+    if (
+        isinstance(feedback_table, str)
+        and feedback_table
+        and not is_valid_feedback_table_ref(feedback_table)
+    ):
+        wrong.append(
+            "feedback_table must be a '[domain:]project.dataset.table' identifier of "
+            f"letters, digits, underscores and hyphens, got {feedback_table!r}"
+        )
     return "; ".join(wrong)
 
 
@@ -1104,7 +1136,7 @@ def _matches_annotation(value: Any, annotation: Any) -> bool:
 
 
 def _is_default_once_saved(
-    jobs: objects.ObjectStore, record: store.AgentRecord
+    agent_store: store.AgentConfigStore, record: store.AgentRecord
 ) -> bool:
     """Checks whether `record`'s agent is the default once it is saved.
 
@@ -1112,7 +1144,7 @@ def _is_default_once_saved(
     attached agent, which saving `record` can change.
 
     Args:
-        jobs: Store holding the attached agents.
+        agent_store: Store holding the attached agents.
         record: The agent's record as it would be saved.
 
     Returns:
@@ -1120,7 +1152,7 @@ def _is_default_once_saved(
         cannot be read, since a request selecting none then gets no agent.
     """
     try:
-        return store.resolve_default(jobs, pending=record) == record.agent_key
+        return agent_store.resolve_default(pending=record) == record.agent_key
     except Exception:
         logger.warning(
             "attach: resolving the default attached agent failed", exc_info=True

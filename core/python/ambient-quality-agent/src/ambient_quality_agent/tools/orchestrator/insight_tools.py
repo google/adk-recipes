@@ -44,17 +44,22 @@ from ambient_quality_agent import providers
 from ambient_quality_agent.core.session_state import ADKStateLike, LaunchContext
 from ambient_quality_agent.tools.insights.models import InsightStatus
 from ambient_quality_agent.tools.insights.reader import InsightOrder
+from ambient_quality_agent.tools.investigations.models import (
+    parse_trigger_class,
+)
 from ambient_quality_agent.tools.observed_agent_config import effective_config
 from ambient_quality_agent.tools.orchestrator import trajectory_tools
 from ambient_quality_agent.tools.orchestrator.paging import (
     decode_page_token,
     encode_page_token,
+    resolve_page_offset,
 )
 from ambient_quality_shared.protocol import ERROR_NO_INSIGHT_FOUND_PREFIX
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
+    from ambient_quality_agent.tools.insights.models import InsightDay
     from ambient_quality_agent.tools.insights.reader import InsightReader
     from ambient_quality_agent.tools.insights.store import InsightStore
 
@@ -69,6 +74,10 @@ MAX_INSIGHTS_PAGE_SIZE = 100
 Prevents single-query performance degradation by capping page size while
 allowing callers to retrieve additional results using `next_page_token`.
 """
+
+MAX_DAILY_DAYS = 92
+"""Most UTC days of per-day figures `list_insights` and `get_insight` return;
+a longer request is cut to it."""
 
 OCCURRENCES_PAGE_SIZE = 30
 """Default page size for occurrences returned by `get_insight`."""
@@ -200,9 +209,9 @@ def _parse_tri_state(value: str, name: str) -> tuple[bool | None, str | None]:
     Empty strings represent unfiltered queries. Unrecognized values return an
     error to prevent returning unintended unfiltered supersets.
 
-    Matches the encoding from ui.app._encode_tri_state and
-    core.command_routes._encode_tri_state, duplicated here to keep UI and agent
-    deployments decoupled without shared imports.
+    Matches the encoding from ui.routers.runtime.encode_tri_state and
+    core.command_routes._encode_tri_state: each end of the sentinel contract
+    carries its own copy. Change all three together.
 
     Args:
         value: Input string to parse ('true', 'false', or '').
@@ -219,6 +228,95 @@ def _parse_tri_state(value: str, name: str) -> tuple[bool | None, str | None]:
     return None, f"invalid {name} {value!r}; expected 'true', 'false', or ''."
 
 
+def _read_utc_today() -> dt.date:
+    """Returns the current UTC date.
+
+    Used as a seam that tests can pin, so the range of per-day figures is
+    deterministic.
+
+    Returns:
+        Today's date in UTC.
+    """
+    return dt.datetime.now(tz=dt.UTC).date()
+
+
+def _parse_daily_range(
+    daily_days: int, daily_trigger: str
+) -> tuple[tuple[dt.date, dt.date, bool | None] | None, str | None]:
+    """Parses the request for per-day figures into a range of UTC days.
+
+    The range ends on the UTC day of the call, that day included, so it
+    describes the days a caller's own clock windows `get_daily_trends` by.
+    Without a positive number of days nothing is requested, and the trigger
+    is not read.
+
+    Args:
+        daily_days: Number of UTC days requested; above `MAX_DAILY_DAYS` it
+            is cut to it.
+        daily_trigger: The trigger class of the figures, as
+            `parse_trigger_class` reads it.
+
+    Returns:
+        A tuple of (range, error_message). The range is (first day, last day,
+        ambient), or None when no figures are requested. On success,
+        error_message is None.
+    """
+    if daily_days <= 0:
+        return None, None
+    ambient, error = parse_trigger_class(daily_trigger, "daily_trigger")
+    if error:
+        return None, error
+    end_day = _read_utc_today()
+    days = min(daily_days, MAX_DAILY_DAYS)
+    return (end_day - dt.timedelta(days=days - 1), end_day, ambient), None
+
+
+async def _read_daily(
+    reader: InsightReader,
+    insight_ids: Sequence[str],
+    daily_range: tuple[dt.date, dt.date, bool | None],
+    daily_trigger: str,
+) -> tuple[dict[str, Any], dict[str, list[InsightDay]]]:
+    """Reads the per-day figures of a range, the totals and the insights' days together.
+
+    Args:
+        reader: The insight reader.
+        insight_ids: The insights whose days to read.
+        daily_range: The first day, the last day and the trigger class, as
+            `_parse_daily_range` returns them.
+        daily_trigger: The trigger class as the caller named it.
+
+    Returns:
+        A tuple of (the ``daily_totals`` answer, each insight's days keyed by
+        insight ID).
+    """
+    start_day, end_day, ambient = daily_range
+    totals, days = await asyncio.gather(
+        asyncio.to_thread(
+            lambda: reader.list_daily_totals(
+                start_day=start_day, end_day=end_day, ambient=ambient
+            )
+        ),
+        asyncio.to_thread(
+            lambda: reader.get_insight_daily(
+                insight_ids,
+                start_day=start_day,
+                end_day=end_day,
+                ambient=ambient,
+            )
+        ),
+    )
+    return (
+        {
+            "start_day": start_day.isoformat(),
+            "end_day": end_day.isoformat(),
+            "trigger": daily_trigger.strip().lower(),
+            "days": [total.model_dump(mode="json") for total in totals],
+        },
+        days,
+    )
+
+
 async def list_insights(
     tool_context: LaunchContext,
     *,
@@ -233,6 +331,8 @@ async def list_insights(
     day: str = "",
     page: int = 0,
     query: str = "",
+    daily_days: int = 0,
+    daily_trigger: str = "",
 ) -> dict[str, Any]:
     """List durable quality insights for the observed agent (paginated).
 
@@ -240,6 +340,10 @@ async def list_insights(
         status: optional lifecycle filter -- ``NEW``, ``RECURRING``, or
             ``RESOLVED``; empty (the default) returns every status.
         investigation_id: keep only issues seen in that sweep (empty = every sweep).
+            Each issue then carries ``in_investigation``, its counts inside
+            that sweep alone (occurrences, conversations, findings, estimated
+            conversations of all traffic); the counts beside it stay those of
+            every sweep.
         has_root_cause: ``"true"`` keeps only diagnosed issues, ``"false"`` only
             undiagnosed ones; empty (the default) returns both.
         page_token: opaque token from a previous call's ``next_page_token``;
@@ -267,11 +371,34 @@ async def list_insights(
         query: keep only issues whose label contains this text or whose id
             starts with it, ignoring case; empty (the default) for no text
             filter. Searches every stored issue, not one page.
+        daily_days: also return per-day figures for this many UTC days, 1 to
+            92, counted back from today, today included; 0 (the default)
+            returns none. Each issue then carries ``daily``: for each day a
+            sweep with a result saw it, the reviewed conversations that show
+            it (``trajectory_count``), the conversations of all traffic those
+            stand for (``estimated_trajectory_count``, null without an
+            estimate) and the number of sweeps that saw it; a day it was not
+            seen on is absent. ``daily_totals.days`` lists every day of the
+            range that has a sweep with a result, with ``trajectories_scanned``,
+            the conversations in the windows of the sweeps a share can be
+            estimated from. The share of an issue over some days is the sum
+            of its ``estimated_trajectory_count`` over the sum of
+            ``trajectories_scanned`` of the same days; a day in the totals
+            without a point for the issue counts as zero.
+        daily_trigger: which sweeps the per-day figures count: ``ambient``
+            for the automatic ones, ``non_ambient`` for the ones a person
+            started on demand, or empty (the default) for all. An on-demand
+            sweep can read conversations an automatic one already read, so
+            use ``ambient`` for a share over time. It never filters the list
+            of issues, and is ignored without ``daily_days``.
 
     Returns ``{"insights": [...], "total": N, "conversations": M,
-    "next_page_token": str | None}``; each insight carries its label, status,
-    timestamps, occurrence stats and ``has_root_cause``, but not the finding
-    examples (use `get_insight` for that).
+    "next_page_token": str | None, "daily_totals": {...} | None}``; each
+    insight carries its label, status, timestamps, occurrence stats,
+    ``first_seen_at`` and
+    ``first_investigation_id`` (the window end and the id of the first sweep
+    that saw it) and ``has_root_cause``, but not the finding examples (use
+    `get_insight` for that).
 
     Investigations may review risky conversations more often than others, so
     an insight's ``trajectory_count`` counts reviewed conversations, not its
@@ -302,12 +429,11 @@ async def list_insights(
     changed_on, error = _parse_day(day, statuses)
     if error:
         return {"error": error}
+    daily_range, error = _parse_daily_range(daily_days, daily_trigger)
+    if error:
+        return {"error": error}
     limit = _resolve_page_size(page_size)
-    offset = (
-        decode_page_token(page_token)
-        if page_token
-        else max(0, page - 1) * limit
-    )
+    offset = resolve_page_offset(page_token, page, limit)
     state = tool_context.state
     filters: dict[str, Any] = {
         "statuses": statuses,
@@ -334,6 +460,18 @@ async def list_insights(
                 **filters
             )
         )
+        daily_totals = None
+        if daily_range is not None:
+            daily_totals, days = await _read_daily(
+                await asyncio.to_thread(reader_factory, state),
+                [s.insight_id for s in summaries],
+                daily_range,
+                daily_trigger,
+            )
+            summaries = [
+                s.model_copy(update={"daily": days.get(s.insight_id, [])})
+                for s in summaries
+            ]
     except Exception as exc:
         logger.warning("insights: list_insights failed: %s", exc)
         return {"error": f"failed to list insights: {exc}"}
@@ -345,6 +483,7 @@ async def list_insights(
         "next_page_token": (
             encode_page_token(next_offset) if next_offset < total else None
         ),
+        "daily_totals": daily_totals,
     }
 
 
@@ -357,6 +496,8 @@ async def get_insight(
     include_trajectories: bool | None = None,
     include_edits: bool = True,
     page_token: str = "",
+    daily_days: int = 0,
+    daily_trigger: str = "",
 ) -> dict[str, Any]:
     """Get one insight with its occurrences, finding examples, and root causes.
 
@@ -382,21 +523,33 @@ async def get_insight(
             reduce token consumption.
         page_token: opaque token from a previous call's ``next_page_token``; omit
             for the first page.
+        daily_days: also return per-day figures for this many UTC days, 1 to
+            92, counted back from today, today included; 0 (the default)
+            returns none. The insight then carries ``daily`` and the answer
+            ``daily_totals``, as `list_insights` describes them: how often
+            the issue was seen day by day.
+        daily_trigger: which sweeps the per-day figures count: ``ambient``,
+            ``non_ambient``, or empty (the default) for all, as
+            `list_insights` takes it. Ignored without ``daily_days``.
 
     Returns ``{"insight": {...}, "occurrences": [...], "root_causes": [...],
-    "next_page_token": ...}``, or ``{"error": ...}`` when ``insight_id`` is
-    missing or unknown.
+    "next_page_token": ..., "daily_totals": {...} | None}``, or
+    ``{"error": ...}`` when ``insight_id`` is missing or unknown.
     """
     if not insight_id:
         return {"error": "insight_id is required"}
+    daily_range, error = _parse_daily_range(daily_days, daily_trigger)
+    if error:
+        return {"error": error}
     offset = decode_page_token(page_token)
     state = tool_context.state
     try:
         # Reuse a single reader to share the BigQuery client and cached table
         # existence probe across queries.
-        reader = reader_factory(state)
-        # Offload synchronous BigQuery calls to a worker thread to keep the
-        # asyncio event loop unblocked.
+        # Offload the factory and the synchronous BigQuery calls to a worker
+        # thread to keep the asyncio event loop unblocked: a deployed factory
+        # loads the agent's configuration, which can be a blocking GCS read.
+        reader = await asyncio.to_thread(reader_factory, state)
         detail = await asyncio.to_thread(
             lambda: reader.get_insight_with_occurrences(
                 insight_id=insight_id,
@@ -413,6 +566,16 @@ async def get_insight(
             "error": f"{ERROR_NO_INSIGHT_FOUND_PREFIX} with id {insight_id!r}."
         }
     view, occurrences, total = detail
+    daily_totals = None
+    if daily_range is not None:
+        try:
+            daily_totals, days = await _read_daily(
+                reader, [insight_id], daily_range, daily_trigger
+            )
+        except Exception as exc:
+            logger.warning("insights: get_insight failed: %s", exc)
+            return {"error": f"failed to get insight: {exc}"}
+        view = view.model_copy(update={"daily": days.get(insight_id, [])})
     resolve = (
         include_traces if include_trajectories is None else include_trajectories
     )
@@ -447,7 +610,57 @@ async def get_insight(
         "next_page_token": (
             encode_page_token(next_offset) if next_offset < total else None
         ),
+        "daily_totals": daily_totals,
     }
+
+
+MAX_UNSEEN_PAIRS = 200
+"""Pairs one `count_unseen_insights` call counts: more than a page of the
+investigations table holds."""
+
+
+async def count_unseen_insights(
+    tool_context: LaunchContext, *, pairs: Sequence[Sequence[str]] = ()
+) -> dict[str, Any]:
+    """Counts the insights an earlier investigation saw and a later one did not.
+
+    The dashboard asks for the investigations of one table page, each with
+    the investigation it compares it with.
+
+    Args:
+        tool_context: Execution context providing session and agent state.
+        pairs: Pairs of (investigation ID, earlier investigation ID). A pair
+            that does not hold two IDs is left out.
+
+    Returns:
+        Dictionary with "unseen_insights": the count of each counted pair by
+        its investigation ID, without an entry for a pair the backend does
+        not count; or {"error": ...} for too many pairs or a failed read.
+    """
+    wanted = [
+        (str(pair[0]), str(pair[1]))
+        for pair in pairs
+        if isinstance(pair, (list, tuple))
+        and len(pair) == 2
+        and all(isinstance(part, str) and part for part in pair)
+    ]
+    if len(wanted) > MAX_UNSEEN_PAIRS:
+        return {
+            "error": (
+                f"too many pairs: {len(wanted)}; at most {MAX_UNSEEN_PAIRS}."
+            )
+        }
+    if not wanted:
+        return {"unseen_insights": {}}
+    state = tool_context.state
+    try:
+        counts = await asyncio.to_thread(
+            lambda: reader_factory(state).count_unseen_insights(wanted)
+        )
+    except Exception as exc:
+        logger.warning("insights: count_unseen_insights failed: %s", exc)
+        return {"error": f"failed to count unseen insights: {exc}"}
+    return {"unseen_insights": counts}
 
 
 async def dismiss_insight(
@@ -527,7 +740,7 @@ async def merge_insight(
         return {
             "error": (
                 f"Could not merge {insight_id!r} into {target_insight_id!r}: "
-                "one of them does not exist, or the target is itself a duplicate."
+                "one of them does not exist, or one of them is already merged."
             )
         }
     return {"merged": True}

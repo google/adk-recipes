@@ -367,6 +367,14 @@ _TOOL_ERROR_FLAGS = (
     ("success", "false"),
 )
 
+# The same flags one level down. A tool framework that wraps the answer of
+# a tool (`{"success": true, "result": {"content": [...], "isError": true}}`)
+# reports the failure in the `result` of the result.
+_NESTED_TOOL_ERROR_FLAGS = (
+    ("result.is_error", "true"),
+    ("result.isError", "true"),
+)
+
 
 def _build_non_empty_json_sql(value: str) -> str:
     """Builds the test for a JSON value that holds something.
@@ -398,8 +406,8 @@ def _build_tool_reported_error_sql() -> str:
 
     Returns:
         A BOOL expression over one row: true for a result with a non-empty
-        `_TOOL_ERROR_FIELDS` field, or a `_TOOL_ERROR_FLAGS` field holding its
-        boolean; false otherwise.
+        `_TOOL_ERROR_FIELDS` field, or a `_TOOL_ERROR_FLAGS` or
+        `_NESTED_TOOL_ERROR_FLAGS` field holding its boolean; false otherwise.
     """
     tests = [
         _build_non_empty_json_sql(f"JSON_QUERY(content, '$.result.{field}')")
@@ -407,7 +415,7 @@ def _build_tool_reported_error_sql() -> str:
     ] + [
         f"(JSON_TYPE(JSON_QUERY(content, '$.result.{field}')) = 'boolean'"
         f" AND JSON_VALUE(content, '$.result.{field}') = '{value}')"
-        for field, value in _TOOL_ERROR_FLAGS
+        for field, value in (*_TOOL_ERROR_FLAGS, *_NESTED_TOOL_ERROR_FLAGS)
     ]
     # A flag test on a missing field is NULL, which would make the whole test
     # NULL for a result that reports no failure.

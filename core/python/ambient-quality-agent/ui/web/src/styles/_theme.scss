@@ -1,0 +1,65 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+@use "@angular/material" as mat;
+@use "./accessibility";
+@use "./charts";
+@use "./tokens";
+@use "./material-overrides";
+@use "./motion";
+@use "./rail";
+@use "./toolbar";
+
+// Material 3 theme configured from the canonical design contract (ui/web/DESIGN.md).
+// Light/dark adapts automatically to OS preference via `color-scheme: light dark`,
+// while `html[data-theme="light" | "dark"]` honors explicit user selection.
+html {
+  color-scheme: light dark;
+
+  @include mat.theme(
+    (
+      color: (
+        primary: mat.$azure-palette,
+        tertiary: mat.$blue-palette,
+      ),
+      typography: (
+        plain-family: "'Google Sans Flex Variable', 'Google Sans Flex', system-ui, -apple-system, sans-serif",
+        brand-family: "'Google Sans Flex Display', 'Google Sans Flex Variable', 'Google Sans Flex', system-ui, -apple-system, sans-serif",
+        bold-weight: 540,
+        medium-weight: 470,
+        regular-weight: 400,
+      ),
+      density: -1,
+    )
+  );
+
+  @include tokens.app-tokens();
+  @include material-overrides.material-system-overrides();
+  @include material-overrides.material-component-overrides();
+}
+
+html[data-theme="light"] {
+  color-scheme: light;
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+@include material-overrides.material-global-overrides();
+@include motion.motion-overrides();
+@include rail.rail-rows();
+@include charts.chart-parts();
+@include toolbar.toolbar-parts();
+@include accessibility.accessibility-modes();

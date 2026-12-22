@@ -128,7 +128,7 @@ def review_node(ctx: Context) -> Event:
     budget = int(state.get("budget_per_metric", 0) or 0)
     if budget <= 0:
         logger.warning("%s: zero budget; skipping.", NODE_NAME)
-        return WorkflowState.record_progress_event(
+        return WorkflowState.record_warning_event(
             state,
             "**Session review:** _Skipped (zero budget)._\n",
             NODE_NAME,
@@ -184,6 +184,8 @@ def review_node(ctx: Context) -> Event:
         )
     finally:
         review_evaluation.close()
+    if warning.strip():
+        WorkflowState.store_warning_event(state, warning.strip(), NODE_NAME)
     if atif and warning:
         # The last summary line can be the coverage line, so the metrics note
         # gets a line of its own.

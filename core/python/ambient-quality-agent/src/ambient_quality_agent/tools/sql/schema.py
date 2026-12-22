@@ -142,8 +142,10 @@ Index(
     investigations.c.updated_at,
     postgresql_where=text("status = 'pending'"),
 )
-# Partial unique index deduplicates trigger deliveries atomically while allowing
-# manual sweeps (NULL key) and skipped audit rows.
+# Partial unique index: one investigation per trigger key, ignoring manual sweeps
+# (NULL key) and skipped audit rows. Deliveries are deduplicated by the
+# investigation ID they share (`SqlInvestigationStore.create_if_new`), so this
+# index is a safety net rather than the mechanism.
 Index(
     "uq_investigations_idempotency_key",
     investigations.c.idempotency_key,

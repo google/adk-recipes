@@ -151,9 +151,10 @@ class Insight(BaseModel):
 VERIFICATION_ANALYSIS_KEY = "verification"
 """Key in `InsightOccurrence.analyses` for the cluster verification result.
 
-Shared by the verification pass and the dashboard server (`ui/app.py`), which
-projects the verification explanation as `diagnosis`. Because the UI container
-ships without the agent package, `ui/app.py` defines its own copy and
+Shared by the verification pass and the dashboard server
+(`ui/routers/insights.py`), which projects the verification explanation as
+`diagnosis`. Because the UI container ships without the agent package,
+`ui/routers/insights.py` defines its own copy, `VERIFICATION_STEP`, and
 `tests/test_ui_investigations.py` verifies they match.
 """
 
@@ -253,6 +254,69 @@ class InsightOccurrence(BaseModel):
     ``rubrics`` column."""
 
 
+class InsightDay(BaseModel):
+    """What the counted investigations of one UTC day saw of an insight
+    (`reader.is_counted_investigation`). The day is that of the
+    investigations' window end."""
+
+    day: dt.date
+    """The UTC day."""
+
+    trajectory_count: int = 0
+    """Sum of `InsightOccurrence.trajectory_count` across the insight's
+    occurrences in the day's counted investigations."""
+
+    estimated_trajectory_count: float | None = None
+    """Sum of `InsightOccurrence.estimated_trajectory_count` across the
+    insight's occurrences in the day's share investigations
+    (`reader.is_share_investigation`): the numerator of the insight's share
+    of the day, over `DailyShareTotal.trajectories_scanned`. ``None`` when no
+    such occurrence has an estimate."""
+
+    investigations: int = 0
+    """Counted investigations of the day that saw the insight."""
+
+
+class DailyShareTotal(BaseModel):
+    """The counted investigations of one UTC day
+    (`reader.is_counted_investigation`), whatever they saw."""
+
+    day: dt.date
+    """The UTC day."""
+
+    investigations: int = 0
+    """Counted investigations whose window ended on the day."""
+
+    share_investigations: int = 0
+    """Those of them a share can be estimated from
+    (`reader.is_share_investigation`)."""
+
+    trajectories_scanned: int = 0
+    """Trajectories in the windows of the share investigations: the
+    denominator of a share of the day."""
+
+
+class InvestigationSighting(BaseModel):
+    """What one investigation saw of an insight, over the occurrences the
+    insight owns in that investigation."""
+
+    occurrence_count: int = 0
+    """Occurrences of the insight in the investigation."""
+
+    trajectory_count: int = 0
+    """Distinct trajectories of the investigation that show the insight: the
+    distinct `InsightOccurrence.trajectory_ids` of those occurrences, or the
+    sum of their `trajectory_count` when one of them lists no ID for the
+    trajectories it counts."""
+
+    finding_count: int = 0
+    """Sum of `InsightOccurrence.finding_count` across those occurrences."""
+
+    estimated_trajectory_count: float | None = None
+    """Sum of `InsightOccurrence.estimated_trajectory_count` across the
+    occurrences that have one. ``None`` when none has one."""
+
+
 # Subclasses Insight to inherit core fields while adding read-view aggregation metrics.
 class InsightView(Insight):
     """Read view of an `Insight` with aggregated occurrence and root-cause stats."""
@@ -287,6 +351,25 @@ class InsightView(Insight):
     last_investigation_at: dt.datetime | None = None
     """`created_at` of the most recent occurrence, or ``None`` if it has no
     occurrences."""
+
+    first_seen_at: dt.datetime | None = None
+    """When the insight was first seen: the window end of the investigation of
+    its oldest occurrence, whatever that investigation's trigger or status, or
+    the occurrence's `created_at` when the investigation has no record or no
+    window. ``None`` if it has no occurrences."""
+
+    first_investigation_id: str | None = None
+    """`investigation_id` of the oldest occurrence."""
+
+    in_investigation: InvestigationSighting | None = None
+    """What one investigation saw of the insight. Set only by a list filtered
+    to that investigation; the counts beside it stay those of every
+    investigation."""
+
+    daily: list[InsightDay] | None = None
+    """The days of a requested range on which a counted investigation saw the
+    insight, oldest first (`InsightReader.get_insight_daily`). ``None`` when
+    no range was requested."""
 
     has_root_cause: bool = False
     """Whether any `RootCause` record exists for this insight, computed at read

@@ -19,8 +19,8 @@ The agent writes chat transcripts to ``gs://<jobs bucket>/tasks/<id>.json``
 dashboard's conversation list.
 
 **Deliberately a second implementation rather than an import.** The UI image
-ships only ``app.py``, this package and ``ambient_quality_shared`` -- its
-Dockerfile asserts exactly that -- so importing the agent's `GcsTaskStore`
+ships only ``app.py``, ``routers/``, this module, ``attachment_reader.py`` and
+``ambient_quality_shared``, so importing the agent's `GcsTaskStore`
 would work under a local `make dev`, where the whole repository is on the path,
 and fail with `ModuleNotFoundError` in the deployed service. It would also pull
 in `a2a-sdk`, which the UI image does not install.
@@ -30,9 +30,11 @@ the agent's, duplicated here. `tests/test_ui_lha.py` pins them by having the
 agent's own writer produce the bytes this parses, so the two cannot drift
 silently.
 
-Six fields are read from each task: its id, its conversation, when it last
-changed, and the text, agent key, and insight id of its first user message (the
-``role``, ``parts`` and ``metadata`` of each ``history`` entry). The transcript itself is passed through untouched.
+Seven fields are read from each task: its id, its conversation, when it last
+changed, the text, agent key, and insight id of its first user message (the
+``role``, ``parts`` and ``metadata`` of each ``history`` entry), and whether a
+``record_root_cause`` response among its ``history`` parts says it recorded a
+diagnosis. The transcript itself is passed through untouched.
 
 Saved chat names belong to the UI service and are never read by the agent.
 They live under ``chat-titles/<context_id>.json`` rather than ``tasks/``
@@ -45,20 +47,19 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
 from collections.abc import Iterable, Iterator
 from typing import Any
 
+from ambient_quality_shared.rca_prompt import parse_insight_id_from_prompt
 from google.api_core.exceptions import NotFound
 
 TASKS_PREFIX = "tasks/"
 TITLES_PREFIX = "chat-titles/"
 
-# Bounds the `/lha/contexts` payload. The dashboard truncates the first message
+# Bounds the `/api/chats` payload. The dashboard truncates the first message
 # to a shorter title, so this limit is never visible in the UI.
 FIRST_MESSAGE_MAX_LENGTH = 200
 
-_RCA_PROMPT_PREFIX = re.compile(r'^Diagnose insight (\S+) \("')
 
 logger = logging.getLogger(__name__)
 
@@ -173,8 +174,8 @@ def _extract_first_message(task: dict[str, Any]) -> str | None:
     return None
 
 
-def _extract_agent_key(task: dict[str, Any]) -> str | None:
-    """Extracts the agent a task's user messages say the conversation is about.
+def _extract_user_metadata(task: dict[str, Any], key: str) -> str | None:
+    """Extracts a value the dashboard set in the metadata of a user message.
 
     The dashboard sends the agent key in each message's metadata as well as in
     the request's, because only the message is kept in the transcript: the
@@ -182,9 +183,10 @@ def _extract_agent_key(task: dict[str, Any]) -> str | None:
 
     Args:
         task: Deserialized task dictionary.
+        key: Metadata key, such as `agent_key` or `insight_id`.
 
     Returns:
-        The `agent_key` of the first user message that carries one, or None.
+        The value of the first user message that carries one, or None.
     """
     history = task.get("history")
     if not isinstance(history, list):
@@ -195,52 +197,47 @@ def _extract_agent_key(task: dict[str, Any]) -> str | None:
         metadata = message.get("metadata")
         if not isinstance(metadata, dict):
             continue
-        agent_key = metadata.get("agent_key")
-        if isinstance(agent_key, str) and agent_key.strip():
-            return agent_key.strip()
+        value = metadata.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
     return None
 
 
-def _extract_insight_id(task: dict[str, Any]) -> str | None:
-    """Extracts the insight ID a task's user messages associate with the chat.
+def _has_recorded_root_cause(task: dict[str, Any]) -> bool:
+    """Checks whether a task holds a diagnosis that `record_root_cause` stored.
+
+    The agent keeps the answer of a tool as a data part marked
+    ``adk_type: function_response``. The tool answers ``recorded: true`` only
+    when it stored the record, so a rejected diagnosis does not count.
 
     Args:
         task: Deserialized task dictionary.
 
     Returns:
-        The `insight_id` of the first user message that carries one, or None.
+        True when a `record_root_cause` response of the task says it recorded.
     """
     history = task.get("history")
     if not isinstance(history, list):
-        return None
+        return False
     for message in history:
-        if not isinstance(message, dict) or message.get("role") != "ROLE_USER":
+        parts = message.get("parts") if isinstance(message, dict) else None
+        if not isinstance(parts, list):
             continue
-        metadata = message.get("metadata")
-        if not isinstance(metadata, dict):
-            continue
-        insight_id = metadata.get("insight_id")
-        if isinstance(insight_id, str) and insight_id.strip():
-            return insight_id.strip()
-    return None
-
-
-def _parse_insight_id_from_prompt(text: str | None) -> str | None:
-    """Parses the insight ID from an opening RCA diagnosis prompt.
-
-    Matches conversations started from an insight card when message metadata is
-    absent.
-
-    Args:
-        text: First user message text, or None.
-
-    Returns:
-        Extracted insight ID, or None if the text is not an RCA prompt.
-    """
-    if not text:
-        return None
-    match = _RCA_PROMPT_PREFIX.match(text.strip())
-    return match.group(1) if match else None
+        for part in parts:
+            if not isinstance(part, dict):
+                continue
+            metadata = part.get("metadata")
+            data = part.get("data")
+            if not isinstance(metadata, dict) or not isinstance(data, dict):
+                continue
+            if metadata.get("adk_type") != "function_response":
+                continue
+            if data.get("name") != "record_root_cause":
+                continue
+            response = data.get("response")
+            if isinstance(response, dict) and response.get("recorded") is True:
+                return True
+    return False
 
 
 def _build_title_blob_name(context_id: str) -> str:
@@ -311,8 +308,9 @@ async def list_contexts(bucket: str) -> list[dict[str, Any]]:
         Each carries ``title``, the saved name or None,
         ``first_message``, the first user text in replay order or None,
         ``agent_key``, the agent the conversation is about or None when its
-        messages name none, and ``insight_id``, the insight the conversation
-        was started to diagnose or None.
+        messages name none, ``insight_id``, the insight the conversation
+        was started to diagnose or None, and ``has_root_cause``, whether the
+        conversation recorded a diagnosis.
     """
     tasks = await asyncio.to_thread(_load_all, bucket)
     grouped: dict[str, dict[str, Any]] = {}
@@ -328,6 +326,7 @@ async def list_contexts(bucket: str) -> list[dict[str, Any]]:
                 "first_message": None,
                 "agent_key": None,
                 "insight_id": None,
+                "has_root_cause": False,
             },
         )
         if task_id := task.get("id"):
@@ -337,12 +336,14 @@ async def list_contexts(bucket: str) -> list[dict[str, Any]]:
         if entry["first_message"] is None:
             entry["first_message"] = _extract_first_message(task)
         if entry["agent_key"] is None:
-            entry["agent_key"] = _extract_agent_key(task)
+            entry["agent_key"] = _extract_user_metadata(task, "agent_key")
         if entry["insight_id"] is None:
-            entry["insight_id"] = _extract_insight_id(task)
+            entry["insight_id"] = _extract_user_metadata(task, "insight_id")
+        if not entry["has_root_cause"]:
+            entry["has_root_cause"] = _has_recorded_root_cause(task)
     for entry in grouped.values():
         if entry["insight_id"] is None:
-            entry["insight_id"] = _parse_insight_id_from_prompt(
+            entry["insight_id"] = parse_insight_id_from_prompt(
                 entry["first_message"]
             )
     titles = await asyncio.to_thread(_get_context_titles, bucket, grouped)

@@ -26,6 +26,7 @@ and `InsightStore` send.
 from __future__ import annotations
 
 import datetime as dt
+import itertools
 import json
 import pathlib
 import re
@@ -100,9 +101,24 @@ _ALIASED_TABLES: dict[str, str] = {
 # Read like an alias but name no table: the UNNEST(@renames) struct; the
 # `owned` CTE, whose columns are checked against the two tables where it selects
 # them rather than where it is read; the CTEs behind an insight's estimated
-# share, likewise; and the SAFE prefix of a function call.
+# share, likewise; the CTEs holding what one investigation saw of an insight,
+# and the element `listed` of the trajectory ids they unnest; the CTE of the
+# investigations the per-day figures count; and the SAFE prefix of a function
+# call.
 _NON_TABLE_QUALIFIERS = frozenset(
-    {"r", "owned", "latest_runs", "runs", "sighted", "shares", "SAFE"}
+    {
+        "r",
+        "owned",
+        "latest_runs",
+        "runs",
+        "sighted",
+        "shares",
+        "in_run",
+        "in_run_ids",
+        "listed",
+        "counted",
+        "SAFE",
+    }
 )
 
 _QUALIFIED_COLUMN = re.compile(r"\b(\w+)\.(\w+)\b")
@@ -242,6 +258,11 @@ def _executed_statements() -> list[tuple[str, str]]:
         List of `(sender_class_name, sql_string)` tuples.
     """
     reader_client = mock.MagicMock()
+    # The list counts first and reads a page only when it can hold a row, so
+    # the count has to find one or the page statement would go unchecked.
+    reader_client.query.return_value.result.side_effect = itertools.chain(
+        [[{"total": 1}]], itertools.repeat([])
+    )
     reader = BigQueryInsightReader(
         client=reader_client,
         project_id="test-project",
@@ -261,6 +282,21 @@ def _executed_statements() -> list[tuple[str, str]]:
     )
     reader.list_root_causes("ins-1")
     reader.list_root_causes("ins-1", history=True)
+    assert any(
+        "LIMIT @limit OFFSET @offset" in call.args[0]
+        and "FROM `test-project.aqua_insights.insights` i" in call.args[0]
+        for call in reader_client.query.call_args_list
+    ), "the page statement of the insight list was not issued"
+    for ambient in (True, False, None):
+        reader.list_daily_totals(
+            start_day=_NOW.date(), end_day=_NOW.date(), ambient=ambient
+        )
+        reader.get_insight_daily(
+            ["ins-1"],
+            start_day=_NOW.date(),
+            end_day=_NOW.date(),
+            ambient=ambient,
+        )
 
     store_client = mock.MagicMock()
     store = BigQueryInsightStore(

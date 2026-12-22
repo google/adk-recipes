@@ -60,7 +60,7 @@
 #   ADK_APP     app name the agent server is expected to serve
 #               (default ambient_quality_agent)
 #   UI_PORT     port for the dashboard         (default 8080)
-#   The dashboard is the React app in ui/web; build it first with
+#   The dashboard is the Angular app in ui/web; build it first with
 #   `npm --prefix ui/web ci && npm --prefix ui/web run build`, or `/` will say
 #   so instead of rendering.
 #   GOOGLE_CLOUD_PROJECT / GOOGLE_CLOUD_LOCATION  needed to auto-start the

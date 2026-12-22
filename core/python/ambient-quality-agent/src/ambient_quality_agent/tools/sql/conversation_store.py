@@ -53,9 +53,7 @@ def _extract_task_updated_at(task: a2a_pb2.Task) -> dt.datetime:
         Timezone-aware UTC datetime.
     """
     if task.HasField("status") and task.status.HasField("timestamp"):
-        ts = task.status.timestamp
-        if ts.seconds or ts.nanos:
-            return ts.ToDatetime(tzinfo=dt.UTC)
+        return task.status.timestamp.ToDatetime(tzinfo=dt.UTC)
     return dt.datetime.now(dt.UTC)
 
 
@@ -270,8 +268,8 @@ class SqlConversationTaskStore(TaskStore):
         `updated_at` are broken by `task_id` so pages never overlap.
 
         Args:
-            params: Request with optional `context_id`, `status`, `page_size`
-                and `page_token`.
+            params: Request with optional `context_id`, `status`,
+                `status_timestamp_after`, `page_size`, and `page_token`.
             context: A2A server call context.
 
         Returns:
@@ -298,6 +296,14 @@ class SqlConversationTaskStore(TaskStore):
                     agent_conversation_tasks.c.state
                     == a2a_pb2.TaskState.Name(params.status)
                 )
+            if params.HasField("status_timestamp_after"):
+                after = params.status_timestamp_after.ToDatetime(tzinfo=dt.UTC)
+                filters.append(
+                    agent_conversation_tasks.c.task["status"][
+                        "timestamp"
+                    ].astext.is_not(None)
+                )
+                filters.append(agent_conversation_tasks.c.updated_at >= after)
             with self._engine.connect() as conn:
                 total = conn.execute(
                     select(func.count())
@@ -397,3 +403,83 @@ class SqlConversationTaskStore(TaskStore):
                 ]
 
         return await asyncio.to_thread(_query)
+
+    async def list_context_summaries(self) -> Sequence[dict[str, Any]]:
+        """Build `/lha/contexts` summary dicts in one query joined with titles.
+
+        Returns:
+            Sequence of `/lha/contexts` summary dictionaries ordered newest first.
+        """
+        from ambient_quality_agent.app_utils.task_store import (
+            build_context_summaries,
+        )
+
+        def _query() -> list[dict[str, Any]]:
+            stmt = select(
+                agent_conversation_tasks.c.conversation_id,
+                agent_conversation_tasks.c.task,
+                agent_conversations.c.title,
+            ).select_from(
+                agent_conversation_tasks.outerjoin(
+                    agent_conversations,
+                    agent_conversation_tasks.c.conversation_id
+                    == agent_conversations.c.conversation_id,
+                )
+            )
+            payloads: list[dict[str, Any]] = []
+            titles: dict[str, str] = {}
+            with self._engine.connect() as conn:
+                for row in conn.execute(stmt):
+                    payloads.append(row.task)
+                    if row.title:
+                        titles[row.conversation_id] = row.title
+            return list(build_context_summaries(payloads, titles))
+
+        return await asyncio.to_thread(_query)
+
+    async def list_context_tasks(
+        self, context_id: str
+    ) -> Sequence[dict[str, Any]]:
+        """List raw serialized tasks for one conversation ordered chronologically.
+
+        Args:
+            context_id: Conversation context identifier.
+
+        Returns:
+            Sequence of serialized task dictionaries.
+        """
+        from ambient_quality_agent.app_utils.task_store import (
+            list_tasks_for_context,
+        )
+
+        def _query() -> list[dict[str, Any]]:
+            stmt = select(agent_conversation_tasks.c.task).where(
+                agent_conversation_tasks.c.conversation_id == context_id
+            )
+            with self._engine.connect() as conn:
+                payloads = [row.task for row in conn.execute(stmt)]
+            return list(list_tasks_for_context(payloads, context_id))
+
+        return await asyncio.to_thread(_query)
+
+    async def delete_context(self, context_id: str) -> int:
+        """Delete every task row belonging to `context_id`.
+
+        Args:
+            context_id: Conversation context identifier.
+
+        Returns:
+            Number of deleted task rows.
+        """
+        if not context_id:
+            return 0
+
+        def _delete() -> int:
+            stmt = delete(agent_conversation_tasks).where(
+                agent_conversation_tasks.c.conversation_id == context_id
+            )
+            with self._engine.begin() as conn:
+                res = conn.execute(stmt)
+            return int(res.rowcount or 0)
+
+        return await asyncio.to_thread(_delete)

@@ -58,6 +58,7 @@ on:
       - "plugins/**/manifest.yaml"
       - "plugins/**/tsconfig*.json"
       - ".github/workflows/typescript-tests.yml"
+      - ".github/scripts/typescript_test_targets.py"
   workflow_dispatch:
     inputs:
       run_all:
@@ -103,49 +104,15 @@ jobs:
         run: |
           set -euo pipefail
 
-          MANIFEST_FILENAME="manifest.yaml"
-
           # pipefail matters here: without it, a transient `git fetch` failure
-          # would produce an empty diff → 0 recipes → skipped matrix →
+          # would produce an empty diff → 0 targets → skipped matrix →
           # skipped gate → branch protection sees the required check as
           # passing without ever running a test.
-
-          # Robust "is this a TypeScript recipe" check: tolerates single/double/no
-          # quotes around the value, case-insensitive on the value, and a
-          # trailing YAML comment.
-          is_typescript_recipe() {
-            grep -qiE "^[[:space:]]*language:[[:space:]]*[\"']?typescript[\"']?[[:space:]]*(#.*)?$" "$1"
-          }
-
-          # Helper: collect all TypeScript recipe dirs under core/, contrib/, and plugins/.
-          # A recipe dir is any directory that contains a manifest.yaml
-          # declaring language: typescript.
-          all_typescript_recipes() {
-            for root in core contrib plugins; do
-              [ -d "$root" ] || continue
-              while IFS= read -r manifest; do
-                if is_typescript_recipe "$manifest"; then
-                  dirname "$manifest"
-                fi
-              done < <(find "$root" -name "$MANIFEST_FILENAME")
-            done
-          }
-
-          # Helper: given a changed file path, return the recipe dir that
-          # owns it by walking up until we find a directory containing
-          # manifest.yaml.
-          find_recipe_dir() {
-            local path="$1"
-            local dir
-            dir="$(dirname "$path")"
-            while [ "$dir" != "." ] && [ "$dir" != "/" ]; do
-              if [ -f "$dir/$MANIFEST_FILENAME" ]; then
-                echo "$dir"
-                return
-              fi
-              dir="$(dirname "$dir")"
-            done
-          }
+          #
+          # Target discovery covers both standalone TypeScript recipes
+          # (`language: typescript`) and nested JS/TS sub-packages (`web/`,
+          # `ui/web/`, `frontend/`, ...) under non-TypeScript recipes whose
+          # package.json defines a `test` or `test:unit` script.
 
           # These env vars can be null (workflow_dispatch has no PR;
           # pull_request has no inputs). set -u would otherwise error.
@@ -162,8 +129,10 @@ jobs:
               echo "::error::workflow_dispatch requires run_all=true. PR-diff mode is only available on pull_request events."
               exit 1
             fi
-            echo "workflow_dispatch with run_all=true — testing all TypeScript recipes."
-            RECIPES=$(all_typescript_recipes)
+            echo "workflow_dispatch with run_all=true — testing all TypeScript recipes and web test suites."
+            python3 .github/scripts/typescript_test_targets.py \
+              --all \
+              --github-output "$GITHUB_OUTPUT" > /dev/null
           else
             # PR mode: diff against the base branch.
             if [ -z "$BASE_REF" ]; then
@@ -176,42 +145,10 @@ jobs:
             echo "Changed files:"
             echo "$CHANGED_FILES"
 
-            # Map each changed file to its recipe dir (nearest ancestor with
-            # manifest.yaml) and keep only unique TypeScript recipe dirs.
-            RECIPES=""
-            while IFS= read -r file; do
-              [ -z "$file" ] && continue
-              case "$file" in
-                core/*|contrib/*|plugins/*) ;;
-                *) continue ;;
-              esac
-              recipe_dir="$(find_recipe_dir "$file")"
-              [ -z "$recipe_dir" ] && continue
-              if is_typescript_recipe "$recipe_dir/$MANIFEST_FILENAME"; then
-                RECIPES="${RECIPES}${recipe_dir}"$'\n'
-              else
-                echo "[SKIP] $recipe_dir — not a TypeScript recipe."
-              fi
-            done <<< "$CHANGED_FILES"
-
-            # Deduplicate and strip blank lines produced by trailing newlines
-            RECIPES=$(echo "$RECIPES" | sort -u | sed '/^[[:space:]]*$/d')
+            printf '%s\n' "$CHANGED_FILES" | python3 .github/scripts/typescript_test_targets.py \
+              --changed-files-stdin \
+              --github-output "$GITHUB_OUTPUT" > /dev/null
           fi
-
-          if [ -z "$RECIPES" ]; then
-            echo "No TypeScript recipes to test."
-            echo "recipes=[]" >> "$GITHUB_OUTPUT"
-            echo "count=0" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          echo "TypeScript recipes to test:"
-          echo "$RECIPES"
-
-          # Emit as a JSON array for the matrix
-          JSON=$(echo "$RECIPES" | jq -R . | jq -sc .)
-          echo "recipes=$JSON" >> "$GITHUB_OUTPUT"
-          echo "count=$(echo "$RECIPES" | wc -l | tr -d ' ')" >> "$GITHUB_OUTPUT"
 
   run-tests:
     name: "test — ${{ matrix.recipe }}"
@@ -253,20 +190,23 @@ jobs:
         run: |
           set -euo pipefail
 
+          TEST_SCRIPT=$(python3 "${GITHUB_WORKSPACE}/.github/scripts/typescript_test_targets.py" --script-for "${RECIPE}")
+          echo "Running script '${TEST_SCRIPT}' in ${RECIPE}"
+
           if [ -f "package-lock.json" ]; then
+            PM=npm
             npm ci
-            npm test
           elif [ -f "pnpm-lock.yaml" ]; then
+            PM=pnpm
             corepack enable
             pnpm install --frozen-lockfile
-            pnpm test
           elif [ -f "yarn.lock" ]; then
+            PM=yarn
             yarn install --frozen-lockfile
-            yarn test
           elif [ -f "bun.lockb" ] || [ -f "bun.lock" ]; then
             if command -v bun >/dev/null 2>&1; then
+              PM=bun
               bun install --frozen-lockfile
-              bun test
             else
               echo "::error file=${RECIPE}::bun is required for ${RECIPE} (found bun.lock/bun.lockb) but bun is not available on this runner."
               exit 1
@@ -277,6 +217,12 @@ jobs:
           else
             echo "::error file=${RECIPE}::No package.json found in ${RECIPE}."
             exit 1
+          fi
+
+          if [ "$TEST_SCRIPT" = "test" ]; then
+            "$PM" test
+          else
+            "$PM" run "$TEST_SCRIPT"
           fi
 
   type-check:

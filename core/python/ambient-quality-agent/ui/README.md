@@ -21,7 +21,7 @@ ui/
 ├── .dockerignore
 ├── .gcloudignore              the build context, which is this directory
 ├── deploy_ui_cloud_run.sh     the deploy without agents-cli; not in the image
-└── web/                       the front end: React + Vite + Tailwind + shadcn
+└── web/                       the front end: Angular 22 + Angular Material 22
 ```
 
 `npm run build` writes the bundle to `../static_v2` — beside this file, not
@@ -60,8 +60,3 @@ producing an image that starts and immediately dies.
   It is not obviously right — the service's environment references the AQuA
   engine, which lives in the other root — so it waits on the ownership question
   above.
-- **Two dead exports survive in `web/`** — `useScheduledSessions`, and
-  `setChatWindow` behind a guard nothing populates. Both have tests, so removing
-  them is a code change with its own review rather than a documentation one.
-
-The full proposal is in the tracking bug (comment #7).

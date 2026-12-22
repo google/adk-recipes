@@ -28,6 +28,10 @@ import json
 from typing import Any
 
 import httpx
+import pytest
+from ambient_quality_shared import ui_schemas
+from routers.insights import VERIFICATION_STEP
+from routers.runtime import NOT_DEPLOYED
 
 # The UI is not a package -- it is flattened to the image root -- so `app` is
 # a top-level module. `pythonpath` in pyproject.toml puts both roots in place.
@@ -83,6 +87,8 @@ class FakeClient:
         self.runs_result: dict[str, Any] | None = None
         """Whole `list_investigations` payload, when a test needs one carrying an
         ``error`` alongside its (empty) ``runs``; otherwise built from `runs`."""
+        self.trajectories_result: dict[str, Any] = {}
+        """Payload of `investigation_trajectories/list`."""
 
     async def post_command(
         self, path: str, payload: dict[str, Any] | None = None
@@ -139,6 +145,8 @@ class FakeClient:
             return self.insight_actions.get(path, {"dismissed": True})
         if path == "insights/merge":
             return self.insight_actions.get(path, {"merged": True})
+        if path == "insights/unseen":
+            return self.insight_actions.get(path, {"unseen_insights": {}})
         if path == "investigations/stats":
             return self.stats if self.stats is not None else {}
         if path == "config":
@@ -155,6 +163,8 @@ class FakeClient:
                 if self.trajectory_bundle is not None
                 else {}
             )
+        if path == "investigation_trajectories/list":
+            return self.trajectories_result
         raise AssertionError(f"unexpected command path {path!r}")
 
     def args_for(self, path: str) -> dict[str, Any]:
@@ -298,6 +308,159 @@ def test_list_insights_forwards_a_period(monkeypatch) -> None:
     }
 
 
+def test_list_investigations_forwards_the_page_and_the_status(
+    monkeypatch,
+) -> None:
+    fake = FakeClient(runs=_RUNS)
+    _inject(monkeypatch, fake)
+    r = _get(
+        "/api/investigations?status=pending,running&pageSize=25&pageToken=tok"
+        "&page=4&windowEnd=2026-08-08"
+    )
+    assert r.status_code == 200
+    assert fake.args_for("investigations/list") == {
+        "window_end": "2026-08-08",
+        "status": "pending,running",
+        "page_size": 25,
+        "page_token": "tok",
+        "page": 4,
+    }
+
+
+def test_list_investigations_leaves_out_an_unreadable_page_size(
+    monkeypatch,
+) -> None:
+    """Unreadable is no preference, so the tool applies its default size."""
+    fake = FakeClient(runs=_RUNS)
+    _inject(monkeypatch, fake)
+    _get("/api/investigations?pageSize=many&status=&pageToken=&page=")
+    _get("/api/investigations?pageSize=-5&page=-1")
+    assert fake.calls == [
+        ("investigations/list", None),
+        ("investigations/list", None),
+    ]
+
+
+def test_list_investigations_passes_the_total_and_the_token_back(
+    monkeypatch,
+) -> None:
+    fake = FakeClient()
+    fake.runs_result = {
+        "investigations": _RUNS,
+        "total": 120,
+        "next_page_token": "tok-2",
+    }
+    _inject(monkeypatch, fake)
+    body = _get("/api/investigations").json()
+    assert body["total"] == 120
+    assert body["next_page_token"] == "tok-2"
+    assert len(body["investigations"]) == 2
+
+    # The last page says so with a null token, which is passed on as it is.
+    fake.runs_result = {
+        "investigations": [],
+        "total": 120,
+        "next_page_token": None,
+    }
+    assert _get("/api/investigations").json() == {
+        "investigations": [],
+        "total": 120,
+        "next_page_token": None,
+    }
+
+
+# --------------------------------------------------------------------------- #
+# GET /api/trajectories                                                        #
+# --------------------------------------------------------------------------- #
+
+_TRAJECTORY_ROWS: list[dict[str, Any]] = [
+    {
+        "investigation_id": "aaa11111",
+        "trajectory_id": "case-1",
+        "created_at": "2026-07-03T10:00:00+00:00",
+        "ingest_status": "ingested",
+        "outcome": "in_an_insight",
+        "console_url": "",
+    },
+    {
+        "investigation_id": "aaa11111",
+        "trajectory_id": "case-2",
+        "created_at": "2026-07-03T10:00:00+00:00",
+        "ingest_status": "ingested",
+        "outcome": "no_insight",
+        "console_url": "",
+    },
+]
+
+
+def test_list_trajectories_forwards_the_filters_and_the_page(
+    monkeypatch,
+) -> None:
+    fake = FakeClient()
+    fake.trajectories_result = {
+        "investigation_trajectories": _TRAJECTORY_ROWS,
+        "total": 120,
+        "next_page_token": "tok-2",
+    }
+    _inject(monkeypatch, fake)
+    body = _get(
+        "/api/trajectories?investigationId=aaa11111&outcome=no_insight"
+        "&windowStart=2026-07-01T00:00:00Z&windowEnd=2026-07-04T00:00:00Z"
+        "&pageToken=tok-1&agent_key=poem_agent"
+    ).json()
+    assert [
+        row["trajectory_id"] for row in body["investigation_trajectories"]
+    ] == [
+        "case-1",
+        "case-2",
+    ]
+    assert body["total"] == 120
+    assert body["next_page_token"] == "tok-2"
+    assert fake.args_for("investigation_trajectories/list") == {
+        "agent_key": "poem_agent",
+        "investigation_id": "aaa11111",
+        "outcome": "no_insight",
+        "window_start": "2026-07-01T00:00:00Z",
+        "window_end": "2026-07-04T00:00:00Z",
+        "page_token": "tok-1",
+    }
+
+
+def test_list_trajectories_without_filters_sends_none(monkeypatch) -> None:
+    fake = FakeClient()
+    fake.trajectories_result = {
+        "investigation_trajectories": [],
+        "total": 0,
+        "next_page_token": None,
+    }
+    _inject(monkeypatch, fake)
+    assert _get("/api/trajectories").json() == {
+        "investigation_trajectories": [],
+        "total": 0,
+        "next_page_token": None,
+    }
+    assert fake.calls[0] == ("investigation_trajectories/list", None)
+
+
+def test_list_trajectories_error_degrades(monkeypatch) -> None:
+    _inject(monkeypatch, BoomClient())
+    body = _get("/api/trajectories?investigationId=aaa11111").json()
+    assert body["investigation_trajectories"] == []
+    # The text of the exception stays in the log.
+    assert body["error"] == "The request to AQuA failed."
+
+
+def test_list_trajectories_forwards_tool_error(monkeypatch) -> None:
+    fake = FakeClient()
+    fake.trajectories_result = {"error": "invalid outcome 'x'"}
+    _inject(monkeypatch, fake)
+    body = _get("/api/trajectories?outcome=x").json()
+    assert body == {
+        "investigation_trajectories": [],
+        "error": "invalid outcome 'x'",
+    }
+
+
 def test_list_investigations_empty(monkeypatch) -> None:
     _inject(monkeypatch, FakeClient(runs=[]))
     r = _get("/api/investigations")
@@ -311,7 +474,8 @@ def test_list_investigations_error_degrades(monkeypatch) -> None:
     assert r.status_code == 200
     body = r.json()
     assert body["investigations"] == []
-    assert "backend exploded" in body["error"]
+    assert body["error"] == "The request to AQuA failed."
+    assert "RuntimeError" not in body["error"]
 
 
 def test_list_investigations_forwards_tool_error(monkeypatch) -> None:
@@ -355,8 +519,8 @@ def test_start_investigation_returns_run(monkeypatch) -> None:
 def test_start_investigation_error_degrades(monkeypatch) -> None:
     _inject(monkeypatch, BoomClient())
     r = _post("/api/investigations")
-    assert r.status_code == 200
-    assert "backend exploded" in r.json()["error"]
+    assert r.status_code == 502
+    assert r.json()["error"] == "The request to AQuA failed."
 
 
 def test_start_investigation_error_wins_over_run_id(monkeypatch) -> None:
@@ -370,10 +534,17 @@ def test_start_investigation_error_wins_over_run_id(monkeypatch) -> None:
     }
     _inject(monkeypatch, FakeClient(schedule_run=failed))
     r = _post("/api/investigations")
-    assert r.status_code == 200
+    assert r.status_code == 409
     body = r.json()
     assert "quota exceeded" in body["error"]
     assert "run" not in body
+
+
+def test_cancel_investigation_unknown_id_is_not_found(monkeypatch) -> None:
+    _inject(monkeypatch, FakeClient(runs=_RUNS))
+    r = _post("/api/investigations/missing-id/cancel")
+    assert r.status_code == 404
+    assert "No investigation found" in r.json()["error"]
 
 
 # --------------------------------------------------------------------------- #
@@ -407,7 +578,7 @@ def test_cancel_investigation_unreachable_agent_is_a_bad_gateway(
     _inject(monkeypatch, BoomClient())
     r = _post("/api/investigations/bbb22222/cancel")
     assert r.status_code == 502
-    assert "backend exploded" in r.json()["error"]
+    assert r.json()["error"] == "The request to AQuA failed."
 
 
 # --------------------------------------------------------------------------- #
@@ -460,7 +631,7 @@ def test_an_empty_record_is_reported_by_its_investigation_id(
     _inject(monkeypatch, EmptyRecordClient())
     r = _get("/api/investigations/aaa11111")
     assert r.json() == {
-        "error": "No record returned for investigation 'aaa11111'."
+        "error": "No investigation with ID aaa11111 exists for this agent."
     }
 
 
@@ -523,6 +694,42 @@ def test_daily_returns_the_buckets(monkeypatch) -> None:
     assert fake.args_for("investigations/daily") == {
         "window_start": "2026-08-01T00:00:00+00:00"
     }
+
+
+def test_daily_forwards_the_trigger(monkeypatch) -> None:
+    """The class is resolved by the agent, so the dashboard holds no list of
+    trigger names and passes the word on."""
+    fake = FakeClient(daily={"days": []})
+    _inject(monkeypatch, fake)
+    r = _get(
+        "/api/daily?windowStart=2026-08-01T00:00:00%2B00:00&trigger=ambient"
+    )
+    assert r.status_code == 200
+    assert fake.args_for("investigations/daily") == {
+        "window_start": "2026-08-01T00:00:00+00:00",
+        "trigger": "ambient",
+    }
+
+
+def test_stats_forwards_the_trigger(monkeypatch) -> None:
+    fake = FakeClient(stats={"stats": _STATS})
+    _inject(monkeypatch, fake)
+    r = _get("/api/stats?trigger=non_ambient")
+    assert r.status_code == 200
+    assert fake.args_for("investigations/stats") == {"trigger": "non_ambient"}
+
+
+def test_stats_without_a_trigger_sends_none(monkeypatch) -> None:
+    """An absent or empty filter is left out of the body, so the tool applies
+    its default: every investigation."""
+    fake = FakeClient(stats={"stats": _STATS}, daily={"days": []})
+    _inject(monkeypatch, fake)
+    _get("/api/stats?trigger=")
+    _get("/api/daily?windowEnd=2026-08-08")
+    assert fake.calls == [
+        ("investigations/stats", None),
+        ("investigations/daily", {"window_end": "2026-08-08"}),
+    ]
 
 
 def test_daily_forwards_a_read_failure(monkeypatch) -> None:
@@ -681,14 +888,14 @@ def test_config_error_degrades(monkeypatch) -> None:
     _inject(monkeypatch, BoomClient())
     r = _get("/api/config")
     assert r.status_code == 200
-    assert "backend exploded" in r.json()["error"]
+    assert r.json()["error"] == "The request to AQuA failed."
 
 
 # --------------------------------------------------------------------------- #
 # GET /api/insights                                                            #
 # --------------------------------------------------------------------------- #
 
-_INSIGHTS = {
+_INSIGHTS: dict[str, Any] = {
     "insights": [
         {
             "insight_id": "ins-1",
@@ -713,6 +920,138 @@ def test_list_insights_returns_page(monkeypatch) -> None:
     assert body["total"] == 1
     # No filters -> none sent, so the tool applies its own defaults.
     assert fake.args_for("insights/list") == {}
+
+
+def test_list_insights_passes_the_counts_of_an_investigation_through(
+    monkeypatch,
+) -> None:
+    sighting = {
+        "occurrence_count": 1,
+        "trajectory_count": 41,
+        "finding_count": 58,
+        "estimated_trajectory_count": 137.2,
+    }
+    fake = FakeClient(
+        insights={
+            "insights": [
+                {
+                    **_INSIGHTS["insights"][0],
+                    "first_seen_at": "2026-11-05T06:00:00+00:00",
+                    "first_investigation_id": "aaa11111",
+                    "in_investigation": sighting,
+                }
+            ],
+            "total": 1,
+        }
+    )
+    _inject(monkeypatch, fake)
+    r = _get("/api/insights?investigationId=aaa11111")
+    assert r.status_code == 200
+    (insight,) = r.json()["insights"]
+    assert insight["in_investigation"] == sighting
+    assert insight["first_seen_at"] == "2026-11-05T06:00:00+00:00"
+    assert insight["first_investigation_id"] == "aaa11111"
+    assert fake.args_for("insights/list") == {"investigation_id": "aaa11111"}
+
+
+_DAILY_TOTALS = {
+    "start_day": "2026-11-05",
+    "end_day": "2026-12-05",
+    "trigger": "ambient",
+    "days": [
+        {
+            "day": "2026-12-03",
+            "investigations": 4,
+            "share_investigations": 4,
+            "trajectories_scanned": 2044,
+        }
+    ],
+}
+_DAILY_POINTS = [
+    {
+        "day": "2026-12-03",
+        "trajectory_count": 67,
+        "estimated_trajectory_count": 73.2,
+        "investigations": 4,
+    }
+]
+
+
+def test_list_insights_forwards_the_daily_arguments(monkeypatch) -> None:
+    fake = FakeClient(insights=_INSIGHTS)
+    _inject(monkeypatch, fake)
+    r = _get("/api/insights?dailyDays=31&dailyTrigger=ambient&status=NEW")
+    assert r.status_code == 200
+    assert fake.args_for("insights/list") == {
+        "status": "NEW",
+        "daily_days": 31,
+        "daily_trigger": "ambient",
+    }
+
+
+@pytest.mark.parametrize("days", ["0", "-3", "many", ""])
+def test_list_insights_leaves_out_daily_days_that_ask_for_none(
+    monkeypatch, days: str
+) -> None:
+    """Not positive is no request, so the tool makes no per-day read."""
+    fake = FakeClient(insights=_INSIGHTS, insight_detail=_INSIGHT_DETAIL)
+    _inject(monkeypatch, fake)
+    _get(f"/api/insights?dailyDays={days}")
+    _get(f"/api/insights/ins-1?dailyDays={days}")
+    assert fake.args_for("insights/list") == {}
+    assert "daily_days" not in fake.args_for("insights/get")
+
+
+def test_list_insights_passes_the_daily_totals_through(monkeypatch) -> None:
+    fake = FakeClient(
+        insights={
+            "insights": [
+                {**_INSIGHTS["insights"][0], "daily": _DAILY_POINTS},
+            ],
+            "total": 1,
+            "daily_totals": _DAILY_TOTALS,
+        }
+    )
+    _inject(monkeypatch, fake)
+    body = _get("/api/insights?dailyDays=31").json()
+    assert body["daily_totals"] == _DAILY_TOTALS
+    assert body["insights"][0]["daily"] == _DAILY_POINTS
+
+
+def test_list_insights_without_daily_days_has_null_totals(monkeypatch) -> None:
+    """Null, not an empty object: nothing was asked for."""
+    _inject(monkeypatch, FakeClient(insights=_INSIGHTS))
+    assert _get("/api/insights").json()["daily_totals"] is None
+
+
+def test_get_insight_forwards_the_daily_arguments_and_passes_the_days_back(
+    monkeypatch,
+) -> None:
+    fake = FakeClient(
+        insight_detail={
+            **_INSIGHT_DETAIL,
+            "insight": {**_INSIGHT_DETAIL["insight"], "daily": _DAILY_POINTS},
+            "daily_totals": _DAILY_TOTALS,
+        }
+    )
+    _inject(monkeypatch, fake)
+    body = _get("/api/insights/ins-1?dailyDays=31&dailyTrigger=ambient").json()
+    assert fake.args_for("insights/get") == {
+        "insight_id": "ins-1",
+        "investigation_id": "",
+        "page_token": "",
+        "include_traces": False,
+        "include_trajectories": True,
+        "daily_days": 31,
+        "daily_trigger": "ambient",
+    }
+    assert body["daily_totals"] == _DAILY_TOTALS
+    assert body["insight"]["daily"] == _DAILY_POINTS
+
+
+def test_get_insight_without_daily_days_has_null_totals(monkeypatch) -> None:
+    _inject(monkeypatch, FakeClient(insight_detail=_INSIGHT_DETAIL))
+    assert _get("/api/insights/ins-1").json()["daily_totals"] is None
 
 
 def test_list_insights_forwards_status_filter(monkeypatch) -> None:
@@ -797,7 +1136,7 @@ def test_list_insights_error_degrades(monkeypatch) -> None:
     assert r.status_code == 200
     body = r.json()
     assert body["insights"] == []
-    assert "backend exploded" in body["error"]
+    assert body["error"] == "The request to AQuA failed."
 
 
 def test_list_insights_passes_the_conversation_count_through(
@@ -827,7 +1166,7 @@ def test_list_insights_without_a_count_reads_as_absent_not_zero(
 # GET /api/insights/{insight_id}                                               #
 # --------------------------------------------------------------------------- #
 
-_INSIGHT_DETAIL = {
+_INSIGHT_DETAIL: dict[str, Any] = {
     "insight": {
         "insight_id": "ins-1",
         "label": "stopped early",
@@ -1264,7 +1603,7 @@ def test_the_verification_step_key_matches_the_agent(monkeypatch) -> None:
         ClusterVerification,
     )
 
-    assert ui_app.VERIFICATION_STEP == VERIFICATION_ANALYSIS_KEY
+    assert VERIFICATION_STEP == VERIFICATION_ANALYSIS_KEY
     # And the field the projection reads off it.
     assert "explanation" in ClusterVerification.model_fields
 
@@ -1628,7 +1967,7 @@ def test_health_is_relayed_from_the_agent(monkeypatch) -> None:
 def test_an_unreachable_health_check_is_an_error_not_a_verdict(
     monkeypatch,
 ) -> None:
-    """`stat-bar.tsx` draws "Health unavailable" for an `error`. A verdict here
+    """The dashboard draws "Health unavailable" for an `error`. A verdict here
     would be the badge asserting the loop is fine because we could not look."""
     _inject(monkeypatch, BoomClient())
 
@@ -1648,8 +1987,8 @@ def test_an_empty_health_payload_is_reported_too(monkeypatch) -> None:
 
 
 def test_the_source_card_is_told_why_it_is_empty(monkeypatch) -> None:
-    """`source-card.tsx` renders `reason` verbatim in amber, so the agent's
-    wording is the UI copy and has to survive the relay unchanged."""
+    """The source configuration card renders `reason` verbatim in amber, so the
+    agent's wording is the UI copy and has to survive the relay unchanged."""
     payload = {
         "available": False,
         "reason": "No source snapshot has been published.",
@@ -1702,7 +2041,41 @@ def test_the_trajectory_bundle_route_forwards_both_ids(monkeypatch) -> None:
     assert client.args_for("trajectories/bundle") == {
         "trajectory_id": "case-7",
         "investigation_id": "run-42",
+        "include_findings": True,
     }
+
+
+def test_the_bundle_route_asks_for_findings(monkeypatch) -> None:
+    """The page shows the findings beside the transcript, so it gets them with
+    the trajectory instead of walking the insights of the investigation."""
+    findings = [
+        {
+            "insight_id": "ins-1",
+            "insight_label": "files a wrong category",
+            "occurrence_id": "occ-1",
+            "investigation_id": "run-42",
+            "created_at": "2026-12-04T12:00:31+00:00",
+            "expected_behavior": "use an accepted category",
+            "actual_behavior": "filed under 'misc'",
+            "agent_id": "expense_agent",
+        }
+    ]
+    client = FakeClient(
+        trajectory_bundle={
+            "trajectory_bundle": {
+                "trajectory_id": "case-7",
+                "findings": findings,
+            }
+        }
+    )
+    _inject(monkeypatch, client)
+
+    body = _get("/api/investigations/run-42/trajectories/case-7").json()
+
+    assert client.args_for("trajectories/bundle")["include_findings"] is True
+    assert body["trajectory_bundle"]["findings"] == findings
+    parsed = ui_schemas.TrajectoryBundleResponse.model_validate(body)
+    assert parsed.trajectory_bundle.findings[0].insight_id == "ins-1"
 
 
 def test_an_unreachable_trajectory_bundle_read_is_an_error(monkeypatch) -> None:
@@ -1720,9 +2093,10 @@ def test_an_empty_trajectory_bundle_payload_is_reported_too(
 ) -> None:
     _inject(monkeypatch, FakeClient(trajectory_bundle={}))
 
-    assert (
-        "error" in _get("/api/investigations/run-1/trajectories/case-1").json()
-    )
+    # Shown on the trajectory page, so it says "trajectory".
+    assert _get("/api/investigations/run-1/trajectories/case-1").json() == {
+        "error": "No trajectory with ID case-1 exists in this investigation."
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -1771,7 +2145,34 @@ def test_dismiss_degrades_when_the_agent_is_unreachable(monkeypatch) -> None:
     r = _post("/api/insights/ins-1/dismiss")
 
     assert r.status_code == 502
-    assert "backend exploded" in r.json()["error"]
+    assert r.json()["error"] == "The request to AQuA failed."
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "payload"),
+    [
+        ("POST", "/api/insights/ins-1/merge", [1, 2]),
+        ("POST", "/api/insights/ins-1/merge", {"target_insight_id": 5}),
+        ("PUT", "/api/goal", [1, 2]),
+        ("PUT", "/api/goal", {}),
+        ("PUT", "/api/goal", {"goal": 5}),
+    ],
+)
+def test_mutation_routes_reject_malformed_json_bodies_with_400(
+    monkeypatch, method: str, path: str, payload: Any
+) -> None:
+    fake = FakeClient()
+    _inject(monkeypatch, fake)
+
+    resp = (
+        _post(path, json=payload)
+        if method == "POST"
+        else _put(path, json=payload)
+    )
+
+    assert resp.status_code == 400
+    assert resp.json()["error"]
+    assert fake.calls == []
 
 
 def test_merge_forwards_the_path_id_and_the_target_from_the_body(
@@ -1866,7 +2267,7 @@ def test_a_placeholder_engine_is_reported_as_a_deployment_not_a_parser_error(
     body = _get("/api/daily").json()
 
     assert body["days"] == []
-    assert body["error"] == ui_app._NOT_DEPLOYED
+    assert body["error"] == NOT_DEPLOYED
     assert "JSONDecodeError" not in body["error"]
 
 
@@ -1875,14 +2276,14 @@ def test_every_panel_says_the_same_thing_about_it(monkeypatch) -> None:
     must not read as several unrelated failures."""
     _inject(monkeypatch, PlaceholderClient())
 
-    assert _get("/api/config").json()["error"] == ui_app._NOT_DEPLOYED
-    assert _get("/api/health").json()["error"] == ui_app._NOT_DEPLOYED
-    assert _get("/api/stats").json()["error"] == ui_app._NOT_DEPLOYED
-    assert _get("/api/investigations").json()["error"] == ui_app._NOT_DEPLOYED
-    assert _get("/api/insights").json()["error"] == ui_app._NOT_DEPLOYED
-    assert _get("/api/source").json()["reason"] == ui_app._NOT_DEPLOYED
-    assert _get("/api/goal").json()["reason"] == ui_app._NOT_DEPLOYED
-    assert _get("/api/memories").json()["reason"] == ui_app._NOT_DEPLOYED
+    assert _get("/api/config").json()["error"] == NOT_DEPLOYED
+    assert _get("/api/health").json()["error"] == NOT_DEPLOYED
+    assert _get("/api/stats").json()["error"] == NOT_DEPLOYED
+    assert _get("/api/investigations").json()["error"] == NOT_DEPLOYED
+    assert _get("/api/insights").json()["error"] == NOT_DEPLOYED
+    assert _get("/api/source").json()["reason"] == NOT_DEPLOYED
+    assert _get("/api/goal").json()["reason"] == NOT_DEPLOYED
+    assert _get("/api/memories").json()["reason"] == NOT_DEPLOYED
 
 
 def test_a_gateway_status_while_a_revision_swaps_reads_the_same_way(
@@ -1894,38 +2295,41 @@ def test_a_gateway_status_while_a_revision_swaps_reads_the_same_way(
     for status in (502, 503, 504):
         _inject(monkeypatch, UnavailableClient(status))
 
-        assert _get("/api/daily").json()["error"] == ui_app._NOT_DEPLOYED
+        assert _get("/api/daily").json()["error"] == NOT_DEPLOYED
 
 
-def test_a_404_is_still_reported_verbatim(monkeypatch) -> None:
+def test_a_404_is_reported_as_status_without_leaking_url(monkeypatch) -> None:
     """The agent's own FastAPI answers 404 for a route it does not carry. That
-    is a version skew between this image and the engine's, and calling it a
-    rollout in progress sends the reader off to wait for one that finished."""
+    is a version skew between this image and the engine's, so it must not be
+    reported as a rollout, nor leak the internal upstream URL."""
     _inject(monkeypatch, UnavailableClient(404))
 
     error = _get("/api/daily").json()["error"]
 
-    assert error.startswith("HTTPStatusError:")
-    assert error != ui_app._NOT_DEPLOYED
+    assert error == "AQuA returned HTTP 404."
+    assert "http://engine" not in error
+    assert "HTTPStatusError" not in error
+    assert error != NOT_DEPLOYED
 
 
-def test_an_ordinary_backend_failure_is_untouched(monkeypatch) -> None:
+def test_an_ordinary_backend_failure_is_sanitized(monkeypatch) -> None:
     _inject(monkeypatch, BoomClient())
 
-    assert (
-        _get("/api/daily").json()["error"] == "RuntimeError: backend exploded"
-    )
+    error = _get("/api/daily").json()["error"]
+    assert error == "The request to AQuA failed."
+    assert "RuntimeError" not in error
+    assert "backend exploded" not in error
 
 
 def test_the_message_is_the_one_the_dashboard_draws_amber() -> None:
-    """Pins the wording to `NOT_DEPLOYED_RE` in `ui/web/lib/failure.ts`.
+    """Pins the wording to `NOT_DEPLOYED_RE` in `ui/web/src/app/lib/failure.ts`.
 
     The dashboard tells an unfinished deployment from a broken one by matching
     this text, and shows the first sentence alone where a pane has no room for
     the rest. Reworded here, the banner silently goes back to red.
     """
-    assert "is not serving its API yet" in ui_app._NOT_DEPLOYED
-    first, _, rest = ui_app._NOT_DEPLOYED.partition(". ")
+    assert "is not serving its API yet" in NOT_DEPLOYED
+    first, _, rest = NOT_DEPLOYED.partition(". ")
     assert first.endswith("yet") and rest
 
 
@@ -1946,3 +2350,117 @@ def test_list_insights_sends_no_blank_search(monkeypatch) -> None:
     _get("/api/insights?q=%20%20")
 
     assert "query" not in fake.args_for("insights/list")
+
+
+# --------------------------------------------------------------------------- #
+# GET /api/unseen-insights                                                     #
+# --------------------------------------------------------------------------- #
+
+
+def test_unseen_insights_forwards_the_pairs_and_answers_the_counts(
+    monkeypatch,
+) -> None:
+    fake = FakeClient(
+        insight_actions={
+            "insights/unseen": {"unseen_insights": {"aaa11111": 2, "ccc3": 0}}
+        }
+    )
+    _inject(monkeypatch, fake)
+
+    body = _get(
+        "/api/unseen-insights?pairs=aaa11111:bbb22222,ccc3:aaa11111"
+        "&agent_key=poem_agent"
+    ).json()
+
+    assert body == {"unseen_insights": {"aaa11111": 2, "ccc3": 0}}
+    assert fake.args_for("insights/unseen") == {
+        "agent_key": "poem_agent",
+        "pairs": [["aaa11111", "bbb22222"], ["ccc3", "aaa11111"]],
+    }
+
+
+def test_unseen_insights_leaves_out_a_pair_that_is_not_two_ids(
+    monkeypatch,
+) -> None:
+    fake = FakeClient()
+    _inject(monkeypatch, fake)
+
+    assert _get("/api/unseen-insights?pairs=a:b:c,alone,:x,ok:fine").json() == {
+        "unseen_insights": {}
+    }
+    assert fake.args_for("insights/unseen") == {"pairs": [["ok", "fine"]]}
+
+
+def test_unseen_insights_without_a_pair_asks_the_agent_nothing(
+    monkeypatch,
+) -> None:
+    fake = FakeClient()
+    _inject(monkeypatch, fake)
+
+    assert _get("/api/unseen-insights").json() == {"unseen_insights": {}}
+    assert _get("/api/unseen-insights?pairs=,").json() == {
+        "unseen_insights": {}
+    }
+    assert fake.calls == []
+
+
+def test_unseen_insights_degrades_and_forwards_a_tool_error(
+    monkeypatch,
+) -> None:
+    _inject(monkeypatch, BoomClient())
+    assert _get("/api/unseen-insights?pairs=a:b").json() == {
+        "unseen_insights": {},
+        # The text of the exception stays in the log.
+        "error": "The request to AQuA failed.",
+    }
+
+    fake = FakeClient(
+        insight_actions={"insights/unseen": {"error": "too many pairs: 201"}}
+    )
+    _inject(monkeypatch, fake)
+    assert _get("/api/unseen-insights?pairs=a:b").json() == {
+        "unseen_insights": {},
+        "error": "too many pairs: 201",
+    }
+
+
+class _SilentClient:
+    """Stub whose ``post_command()`` answers with no content."""
+
+    async def post_command(
+        self, path: str, payload: dict[str, Any] | None = None
+    ) -> None:
+        return None
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        ("POST", "/api/insights/ins-1/dismiss", None),
+        ("POST", "/api/insights/ins-1/merge", {"target_insight_id": "ins-2"}),
+        ("PUT", "/api/goal", {"goal": "New goal."}),
+        ("DELETE", "/api/memories/abc123", None),
+    ],
+)
+def test_a_write_the_backend_answers_with_nothing_is_a_502(
+    monkeypatch, method: str, path: str, body: dict[str, Any] | None
+) -> None:
+    """An answer with no content is a 502 with the error envelope, as for
+    every other write, and not an unhandled 500."""
+    _inject(monkeypatch, _SilentClient())
+
+    response = asyncio.run(_request(method, path, json=body))
+
+    assert response.status_code == 502
+    assert response.json() == {"error": "AQuA did not confirm the change."}
+
+
+def test_a_negative_page_or_page_size_is_not_forwarded(monkeypatch) -> None:
+    fake = FakeClient(insights={"insights": []})
+    _inject(monkeypatch, fake)
+
+    assert _get("/api/insights?page=-5&pageSize=-1").status_code == 200
+
+    sent = fake.args_for("insights/list")
+    assert "page" not in sent
+    assert "page_size" not in sent

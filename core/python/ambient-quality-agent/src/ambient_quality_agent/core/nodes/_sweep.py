@@ -22,10 +22,19 @@ Wiring::
     BaseFetcher ◄── _common.refuse_unvalidated_selector(), _common.count_scanned()
         │ submit_query(), then fetch_page() until Page.is_exhausted
         ▼
+    _create_sweep_feedback_reader() ──► _common.feedback_source_reader_factory()
+        │ once before the first page
+        ▼
+    _collect_page_feedback() ──► FeedbackSourceReader.list_trajectory_feedback()
+        │
+        ▼
     Page ── evaluate() ──► every Evaluation (Protocol) in the list
         │ SweepProgress ──► _stage.StageReporter
         │   once before the first page, after each page, once every
         │   evaluation finishes, while one reports, and kept alive between
+        ▼
+    _record_sweep_feedback_snapshots() ──► _common.feedback_snapshot_store_factory()
+                                           └─► FeedbackSnapshotWriter.record_feedback_snapshots()
         ▼
     _common.add_ingestion_counts()
         │ compute_trajectories_represented() ◄── Page.sampling
@@ -79,7 +88,10 @@ from ambient_quality_agent.tools.evaluation.results import (
     PASSED,
 )
 from ambient_quality_agent.tools.ingestion import selector
-from ambient_quality_agent.tools.ingestion.base import AGENT_COUNT_LIMIT
+from ambient_quality_agent.tools.ingestion.base import (
+    AGENT_COUNT_LIMIT,
+    JOIN_BACK_MARGIN_DAYS,
+)
 from ambient_quality_agent.tools.investigations.models import StageProgress
 
 if TYPE_CHECKING:
@@ -87,6 +99,8 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
     from ambient_quality_agent.core.state import ADKStateLike
+    from ambient_quality_agent.tools.feedback.models import TrajectoryFeedback
+    from ambient_quality_agent.tools.feedback.store import FeedbackSourceReader
     from ambient_quality_agent.tools.ingestion.models import (
         Page,
         SamplingRecord,
@@ -329,6 +343,13 @@ def run_sweep(
     truncated = False
     samplings: dict[str, SamplingRecord] = {}
     unestimated = 0
+    feedback_reader = _create_sweep_feedback_reader(
+        ctx, metric_type=metric_type, node_name=node_name
+    )
+    # A sampled session's rows are read from up to the join-back margin before
+    # the window, and a rating can follow any of its turns.
+    feedback_start = start - dt.timedelta(days=JOIN_BACK_MARGIN_DAYS)
+    sweep_feedback_snapshots: list[TrajectoryFeedback] = []
     page = fetcher.fetch_page(
         execution_id=execution_id, metric_type=metric_type
     )
@@ -348,9 +369,20 @@ def run_sweep(
                     unestimated += 1
                 else:
                     samplings[item.trajectory_id] = record
-            # The eval service judges a page in one call, and a custom metric
-            # may run long after the review: neither reports as it goes.
+            # The feedback read is one query, the eval service judges a page
+            # in one call, and a custom metric may run long after the review:
+            # none of them reports as it goes.
             with progress.keep_alive():
+                if feedback_reader is not None:
+                    sweep_feedback_snapshots.extend(
+                        _collect_page_feedback(
+                            feedback_reader,
+                            page,
+                            node_name=node_name,
+                            agent_name=agent_name,
+                            start=feedback_start,
+                        )
+                    )
                 for evaluation in evaluations:
                     evaluation.evaluate(state, page)
             progress.finish_page(
@@ -366,6 +398,10 @@ def run_sweep(
             metric_type=metric_type,
             page_token=page.next_page_token,
         )
+
+    _record_sweep_feedback_snapshots(
+        ctx, sweep_feedback_snapshots, node_name=node_name
+    )
 
     # Once for the sweep, not once per evaluation: the tallies belong to the
     # ingestion, which happened a single time however many evaluations read it.
@@ -495,6 +531,130 @@ def run_sweep(
     return [evaluation.render_summary() + suffix for evaluation in evaluations]
 
 
+def _create_sweep_feedback_reader(
+    ctx: Context, *, metric_type: MetricType, node_name: str
+) -> FeedbackSourceReader | None:
+    """Creates the feedback reader a sweep shares across its pages.
+
+    Only multi-turn sweeps of an agent with a ``feedback_table`` read feedback:
+    feedback rates whole sessions. A reader that cannot be created is logged
+    and skipped, so customer feedback problems never block session evaluation.
+
+    Args:
+        ctx: Workflow context supplying state and provider bindings.
+        metric_type: Scope of the sweep.
+        node_name: Current workflow node name for diagnostics.
+
+    Returns:
+        The sweep's `FeedbackSourceReader`, or ``None`` when the sweep reads
+        no feedback or the reader could not be created.
+    """
+    if metric_type is not MetricType.MULTI_TURN or not ctx.state.get(
+        "feedback_table"
+    ):
+        return None
+    try:
+        return _common.feedback_source_reader_factory(ctx)
+    except Exception as exc:
+        logger.warning(
+            "%s: could not create the feedback reader: %s",
+            node_name,
+            exc,
+            exc_info=True,
+        )
+        return None
+
+
+def _collect_page_feedback(
+    feedback_reader: FeedbackSourceReader,
+    page: Page,
+    *,
+    node_name: str,
+    agent_name: str,
+    start: dt.datetime,
+) -> list[TrajectoryFeedback]:
+    """Reads the source feedback for the trajectories on one sweep page.
+
+    A failed read is logged and yields no feedback, so customer feedback
+    problems never block session evaluation.
+
+    Args:
+        feedback_reader: The sweep's `FeedbackSourceReader`.
+        page: Ingested page of trajectories.
+        node_name: Current workflow node name for diagnostics.
+        agent_name: Observed agent's telemetry name.
+        start: Inclusive lower bound on feedback ``created_at``, which also
+            prunes the feedback table's partitions.
+
+    Returns:
+        The page's feedback records, or an empty list when the page has no
+        trajectories or the read failed.
+    """
+    trajectory_ids = list(
+        dict.fromkeys(
+            [
+                *(
+                    str(case.eval_case_id)
+                    for case in (page.dataset.eval_cases or ())
+                    if getattr(case, "eval_case_id", None)
+                ),
+                *(
+                    item.trajectory_id
+                    for item in page.trajectories
+                    if item.trajectory_id
+                ),
+            ]
+        )
+    )
+    if not trajectory_ids:
+        return []
+    try:
+        by_trajectory = feedback_reader.list_trajectory_feedback(
+            agent_name, trajectory_ids, start
+        )
+    except Exception as exc:
+        logger.warning(
+            "%s: could not collect feedback for page: %s",
+            node_name,
+            exc,
+            exc_info=True,
+        )
+        return []
+    return [record for items in by_trajectory.values() for record in items]
+
+
+def _record_sweep_feedback_snapshots(
+    ctx: Context,
+    snapshots: list[TrajectoryFeedback],
+    *,
+    node_name: str,
+) -> None:
+    """Archives all feedback collected across a sweep in one batch write.
+
+    Batching snapshots once per sweep keeps BigQuery load jobs well below the
+    daily per-table quota when multi-page sweeps run across many agents.
+    Failures are logged without aborting the sweep.
+
+    Args:
+        ctx: Workflow context supplying state and provider bindings.
+        snapshots: Feedback records collected across sweep pages.
+        node_name: Current workflow node name for diagnostics.
+    """
+    if not snapshots:
+        return
+    try:
+        snapshot_store = _common.feedback_snapshot_store_factory(ctx)
+        snapshot_store.record_feedback_snapshots(snapshots)
+    except Exception as exc:
+        logger.warning(
+            "%s: could not record %d feedback snapshot(s) for sweep: %s",
+            node_name,
+            len(snapshots),
+            exc,
+            exc_info=True,
+        )
+
+
 def render_nothing_evaluated_line(
     state: ADKStateLike,
     scanned: int | None,
@@ -541,7 +701,7 @@ def render_nothing_evaluated_line(
         )
     source = state.get("telemetry_ingestion_source") or "the telemetry source"
     return (
-        "_Skipped: the window held no traces at all._ Nothing in "
+        "_Skipped: the window held no trajectories at all._ Nothing in "
         f"`{source}` matched agent `{agent_name}` between {_format_window_bound(start)} and "
         f"{_format_window_bound(end)}. Either the agent served no traffic in that window, or "
         "it is attached under a name its telemetry does not record; "
@@ -593,7 +753,7 @@ def render_empty_window_error(
     )
     where = f"{source} ({table})" if table else source
     head = (
-        f"No traces for agent '{agent_name}' in {where} between "
+        f"No trajectories for agent '{agent_name}' in {where} between "
         f"{_format_window_bound(start)} and {_format_window_bound(end)}."
     )
     if present is None:
@@ -604,9 +764,9 @@ def render_empty_window_error(
         )
     if not present:
         return (
-            f"{head} No agent recorded any traces there. Either the agent served "
-            "no traffic in that window, or the telemetry source, dataset and "
-            "table are not where it exports to."
+            f"{head} No agent recorded any trajectories there. Either the agent "
+            "served no traffic in that window, or the telemetry source, "
+            "dataset and table are not where it exports to."
         )
     names = ", ".join(f"'{name}' ({count})" for name, count in present.items())
     busiest = (
@@ -615,7 +775,8 @@ def render_empty_window_error(
         else ""
     )
     return (
-        f"{head} Agents with traces there{busiest}: {names}. Attach the one "
+        f"{head} Agents with traces there{busiest}, by trace count: {names}. "
+        "Attach the one "
         "to watch with `agents-cli aqua attach <agent name>`."
     )
 

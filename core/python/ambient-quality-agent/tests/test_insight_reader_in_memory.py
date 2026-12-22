@@ -45,6 +45,10 @@ from ambient_quality_agent.tools.insights.models import (
     RootCause,
 )
 from ambient_quality_agent.tools.insights.reader import InsightOrder
+from ambient_quality_agent.tools.investigations.models import (
+    Investigation,
+    InvestigationStatus,
+)
 
 _AGENT = "watched-agent"
 _OTHER = "somebody-else"
@@ -907,3 +911,371 @@ def test_a_query_narrows_the_conversation_count_too(
     )
 
     assert reader.count_affected_conversations(query="hotel") == 2
+
+
+@pytest.mark.parametrize("limit", [0, -1, -5])
+def test_a_limit_of_zero_or_less_is_a_page_of_no_rows(
+    backing: InMemoryStore, reader: InMemoryInsightReader, limit: int
+) -> None:
+    """A negative limit sliced from the end and returned rows."""
+    _seed(backing, [_insight("a"), _insight("b"), _insight("c")])
+
+    assert reader.list_insights(limit=limit, offset=0) == ([], 3)
+    assert reader.list_insights(limit=limit, offset=1) == ([], 3)
+
+
+# --- what one investigation saw -------------------------------------------- #
+
+
+def _list_in(reader: InMemoryInsightReader, investigation_id: str) -> Any:
+    """Lists the insights of one investigation.
+
+    Args:
+        reader: The reader under test.
+        investigation_id: The investigation to filter to.
+
+    Returns:
+        The views of its insights, by insight id.
+    """
+    views, _ = reader.list_insights(
+        investigation_id=investigation_id, limit=10, offset=0
+    )
+    return {view.insight_id: view for view in views}
+
+
+def test_the_counts_in_one_investigation_leave_the_other_investigations_out(
+    backing: InMemoryStore, reader: InMemoryInsightReader
+) -> None:
+    """The counts beside them stay those of every investigation, which is why
+    the two are told apart by a nested object and not by a second name."""
+    _seed(
+        backing,
+        [_insight("a")],
+        [
+            _occurrence(
+                "o1",
+                "a",
+                investigation_id="run-1",
+                trajectory_ids=["t1", "t2"],
+                trajectory_count=2,
+                finding_count=5,
+                estimated_trajectory_count=20.5,
+            ),
+            _occurrence(
+                "o2",
+                "a",
+                investigation_id="run-2",
+                trajectory_ids=["t3", "t4", "t5"],
+                trajectory_count=3,
+                finding_count=4,
+                estimated_trajectory_count=9.0,
+            ),
+        ],
+    )
+
+    view = _list_in(reader, "run-2")["a"]
+
+    assert view.in_investigation is not None
+    assert view.in_investigation.model_dump() == {
+        "occurrence_count": 1,
+        "trajectory_count": 3,
+        "finding_count": 4,
+        "estimated_trajectory_count": 9.0,
+    }
+    assert view.occurrence_count == 2
+    assert view.trajectory_count == 5
+
+
+def test_two_occurrences_in_one_investigation_count_a_shared_conversation_once(
+    backing: InMemoryStore, reader: InMemoryInsightReader
+) -> None:
+    _seed(
+        backing,
+        [_insight("a")],
+        [
+            _occurrence(
+                "o1",
+                "a",
+                trajectory_ids=["a", "b"],
+                trajectory_count=2,
+                finding_count=2,
+                estimated_trajectory_count=4.0,
+            ),
+            _occurrence(
+                "o2",
+                "a",
+                trajectory_ids=["b", "c"],
+                trajectory_count=2,
+                finding_count=3,
+            ),
+        ],
+    )
+
+    sighting = _list_in(reader, "run-1")["a"].in_investigation
+
+    assert sighting.occurrence_count == 2
+    assert sighting.trajectory_count == 3
+    assert sighting.finding_count == 5
+    # Summed over the occurrences that have an estimate.
+    assert sighting.estimated_trajectory_count == 4.0
+
+
+def test_an_occurrence_without_ids_falls_back_to_its_count(
+    backing: InMemoryStore, reader: InMemoryInsightReader
+) -> None:
+    """History stored before the ids were kept has the count and no list; a
+    distinct count over the lists alone would lose those conversations."""
+    _seed(
+        backing,
+        [_insight("a")],
+        [
+            _occurrence("o1", "a", trajectory_ids=[], trajectory_count=6),
+            _occurrence(
+                "o2", "a", trajectory_ids=["t1", "t2"], trajectory_count=2
+            ),
+        ],
+    )
+
+    sighting = _list_in(reader, "run-1")["a"].in_investigation
+
+    assert sighting.trajectory_count == 8
+    assert sighting.estimated_trajectory_count is None
+
+
+def test_without_the_filter_there_is_no_in_investigation(
+    backing: InMemoryStore, reader: InMemoryInsightReader
+) -> None:
+    _seed(backing, [_insight("a")], [_occurrence("o1", "a")])
+
+    views, _ = reader.list_insights(limit=10, offset=0)
+
+    assert views[0].in_investigation is None
+    assert reader.get_insight("a").in_investigation is None
+
+
+def test_the_counts_in_an_investigation_follow_a_merge(
+    backing: InMemoryStore,
+    reader: InMemoryInsightReader,
+    writer: InMemoryInsightStore,
+) -> None:
+    _seed(
+        backing,
+        [_insight("kept"), _insight("duplicate")],
+        [
+            _occurrence("o1", "kept", trajectory_ids=["t1"]),
+            _occurrence("o2", "duplicate", trajectory_ids=["t2"]),
+        ],
+    )
+    writer.merge_insight(insight_id="duplicate", target_insight_id="kept")
+
+    views = _list_in(reader, "run-1")
+
+    assert set(views) == {"kept"}
+    assert views["kept"].in_investigation.occurrence_count == 2
+    assert views["kept"].in_investigation.trajectory_count == 2
+
+
+# --- the first sighting ----------------------------------------------------- #
+
+
+def _build_investigation(investigation_id: str, **fields: Any) -> Investigation:
+    defaults: dict[str, Any] = {
+        "observed_agent_key": _AGENT,
+        "status": InvestigationStatus.DONE,
+        "trigger_type": "scheduled",
+    }
+    return Investigation(
+        investigation_id=investigation_id, **{**defaults, **fields}
+    )
+
+
+def test_first_seen_is_the_window_end_of_the_first_investigation_whatever_its_trigger(
+    backing: InMemoryStore, reader: InMemoryInsightReader
+) -> None:
+    """The window the conversations came from, not the time the investigation
+    wrote its result; and an on-demand or failed investigation saw it too."""
+    backing.save_investigation(
+        _build_investigation(
+            "asked",
+            trigger_type="manual",
+            status=InvestigationStatus.FAILED,
+            window_end="2026-05-20T06:00:00+00:00",
+        )
+    )
+    backing.save_investigation(
+        _build_investigation("later", window_end="2026-05-28T06:00:00+00:00")
+    )
+    _seed(
+        backing,
+        [_insight("a")],
+        [
+            _occurrence(
+                "o-late",
+                "a",
+                investigation_id="later",
+                created_at=_NOW,
+            ),
+            _occurrence(
+                "o-first",
+                "a",
+                investigation_id="asked",
+                created_at=_NOW - dt.timedelta(days=9),
+            ),
+        ],
+    )
+
+    view = reader.get_insight("a")
+    (listed,), _ = reader.list_insights(limit=10, offset=0)
+
+    assert view.first_seen_at == dt.datetime(2026, 5, 20, 6, tzinfo=dt.UTC)
+    assert view.first_investigation_id == "asked"
+    assert view.last_investigation_id == "later"
+    assert (listed.first_seen_at, listed.first_investigation_id) == (
+        view.first_seen_at,
+        "asked",
+    )
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        None,
+        {"window_end": None},
+        {"observed_agent_key": _OTHER, "window_end": "2026-01-01T00:00:00Z"},
+    ],
+    ids=["no record", "no window", "another agent's record"],
+)
+def test_first_seen_falls_back_to_the_time_of_the_occurrence(
+    backing: InMemoryStore,
+    reader: InMemoryInsightReader,
+    stored: dict[str, Any] | None,
+) -> None:
+    if stored is not None:
+        backing.save_investigation(_build_investigation("run-1", **stored))
+    seen = _NOW - dt.timedelta(days=2)
+    _seed(backing, [_insight("a")], [_occurrence("o1", "a", created_at=seen)])
+
+    view = reader.get_insight("a")
+
+    assert view.first_seen_at == seen
+    assert view.first_investigation_id == "run-1"
+
+
+@pytest.mark.parametrize("with_window", [True, False])
+def test_first_seen_is_in_utc_whatever_offset_was_stored(
+    backing: InMemoryStore, reader: InMemoryInsightReader, with_window: bool
+) -> None:
+    """A reader takes the day off it, so it has to be the UTC day, as the
+    timestamp BigQuery answers is."""
+    if with_window:
+        backing.save_investigation(
+            _build_investigation(
+                "run-1", window_end="2026-05-21T01:30:00+05:00"
+            )
+        )
+    evening = dt.datetime(
+        2026, 5, 21, 1, 30, tzinfo=dt.timezone(dt.timedelta(hours=5))
+    )
+    _seed(
+        backing, [_insight("a")], [_occurrence("o1", "a", created_at=evening)]
+    )
+
+    seen = reader.get_insight("a").first_seen_at
+
+    assert seen.utcoffset() == dt.timedelta(0)
+    assert seen.isoformat() == "2026-05-20T20:30:00+00:00"
+
+
+def test_a_first_sighting_stored_without_a_zone_is_read_as_utc(
+    backing: InMemoryStore,
+    reader: InMemoryInsightReader,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Not as the local time of the machine, which would move it by the
+    machine's offset."""
+    import time
+
+    monkeypatch.setenv("TZ", "Asia/Kolkata")
+    time.tzset()
+    try:
+        naive = dt.datetime(2026, 5, 20, 20, 30)
+        _seed(
+            backing, [_insight("a")], [_occurrence("o1", "a", created_at=naive)]
+        )
+
+        seen = reader.get_insight("a").first_seen_at
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+    assert seen.isoformat() == "2026-05-20T20:30:00+00:00"
+
+
+def test_an_insight_nothing_has_seen_has_no_first_sighting(
+    backing: InMemoryStore, reader: InMemoryInsightReader
+) -> None:
+    _seed(backing, [_insight("a")])
+
+    view = reader.get_insight("a")
+
+    assert view.first_seen_at is None
+    assert view.first_investigation_id is None
+
+
+def test_equal_times_pick_the_first_sighting_by_occurrence_id(
+    backing: InMemoryStore, reader: InMemoryInsightReader
+) -> None:
+    _seed(
+        backing,
+        [_insight("a")],
+        [
+            _occurrence("o2", "a", investigation_id="run-2"),
+            _occurrence("o1", "a", investigation_id="run-1"),
+        ],
+    )
+
+    assert reader.get_insight("a").first_investigation_id == "run-1"
+
+
+def test_unseen_insights_are_the_ones_the_earlier_investigation_saw_alone(
+    reader: InMemoryInsightReader,
+    writer: InMemoryInsightStore,
+    backing: InMemoryStore,
+) -> None:
+    _seed(
+        backing,
+        [
+            _insight("kept"),
+            _insight("gone"),
+            _insight("dismissed", dismissed_at=_NOW),
+            _insight("duplicate"),
+            _insight("fresh"),
+        ],
+        [
+            # The earlier investigation saw four insights.
+            _occurrence("o1", "kept", investigation_id="earlier"),
+            _occurrence("o2", "gone", investigation_id="earlier"),
+            _occurrence("o3", "dismissed", investigation_id="earlier"),
+            _occurrence("o4", "duplicate", investigation_id="earlier"),
+            # The later one saw one of them again, and a new one.
+            _occurrence("o5", "kept", investigation_id="later"),
+            _occurrence("o6", "fresh", investigation_id="later"),
+            # A candidate that became no insight counts for nothing.
+            _occurrence("o7", None, investigation_id="earlier"),
+        ],
+    )
+    # A duplicate counts as the insight it was merged into.
+    writer.merge_insight(insight_id="duplicate", target_insight_id="kept")
+
+    assert reader.count_unseen_insights(
+        [("later", "earlier"), ("earlier", "later")]
+    ) == {
+        # "gone" alone: "kept" was seen again, also through its duplicate,
+        # and a dismissed insight is not counted.
+        "later": 1,
+        # The other way round: "fresh" alone.
+        "earlier": 1,
+    }
+    # An investigation that is not known saw nothing.
+    assert reader.count_unseen_insights([("later", "unknown")]) == {"later": 0}
+    assert reader.count_unseen_insights([]) == {}

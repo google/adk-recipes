@@ -19,8 +19,8 @@ durable investigation snapshots, ambient trigger revision delay checks, and the
 sessionless `/config` route read by UI and CLI.
 
 The configuration combines AQuA's own settings, from the environment, with the
-observed agent's configuration stored via `agents-cli aqua attach` (`store`) in
-the jobs store (`objects.store.jobs_store_factory`).
+observed agent's configuration stored via `agents-cli aqua attach` and read
+through `store.agent_config_store_factory`.
 
 A request selects its agent by the state key `AGENT_KEY_STATE`, holding what
 the agent is stored under: its agent key (`ambient_quality_shared.agent_key`),
@@ -137,7 +137,7 @@ def list_agent_keys() -> list[str]:
             failed listing would skip every agent without a trace.
     """
     try:
-        return store.list_agents(objects.jobs_store_factory())
+        return store.agent_config_store_factory().list_agents()
     except objects.StorageNotConfiguredError:
         return []
 
@@ -162,11 +162,11 @@ def resolve_engine_agent_key(engine_id: str) -> str | None:
         Exception: Whatever listing or reading the attachments raised, so that
             the update is delivered again rather than given to another agent.
     """
-    jobs = objects.jobs_store_factory()
+    agent_store = store.agent_config_store_factory()
     recorded_engines: dict[str, str] = {}
     for agent_key in list_agent_keys():
         try:
-            record = store.get_agent_record(jobs, agent_key)
+            record = agent_store.get_agent_record(agent_key)
         except objects.StorageNotConfiguredError:
             record = None
         recorded_engines[agent_key] = (
@@ -174,7 +174,7 @@ def resolve_engine_agent_key(engine_id: str) -> str | None:
         )
     default_key = ""
     try:
-        default_key = store.resolve_default(jobs) or ""
+        default_key = agent_store.resolve_default() or ""
     except objects.StorageNotConfiguredError:
         pass
     return (
@@ -240,7 +240,7 @@ def load_fresh_agent_config(agent_key: str) -> Config:
     """
     record = None
     try:
-        record = store.get_agent_record(objects.jobs_store_factory(), agent_key)
+        record = store.agent_config_store_factory().get_agent_record(agent_key)
     except objects.StorageNotConfiguredError:
         pass
     _cache[agent_key] = (time.monotonic() + CACHE_TTL_SECONDS, record)
@@ -293,15 +293,20 @@ def resolve_default_agent_key() -> str | None:
         return cached[0][1]
 
     key = None
-    jobs = objects.jobs_store_factory()
+    agent_store = store.agent_config_store_factory()
     try:
-        key = store.resolve_default(jobs)
+        key = agent_store.resolve_default()
     except objects.StorageNotConfiguredError:
         pass
     except Exception:
+        location = (
+            agent_store._store.uri(store.AGENTS_PREFIX)
+            if isinstance(agent_store, store.ObjectAgentConfigStore)
+            else type(agent_store).__name__
+        )
         logger.warning(
             "could not resolve the default attached agent from %s.",
-            jobs.uri(store.AGENTS_PREFIX),
+            location,
             exc_info=True,
         )
     _default_cache[:] = [(now + CACHE_TTL_SECONDS, key)]
@@ -376,7 +381,7 @@ def load_selected_agent_record(state: ADKStateLike) -> store.AgentRecord | None:
     if not agent_key:
         return None
     try:
-        return store.get_agent_record(objects.jobs_store_factory(), agent_key)
+        return store.agent_config_store_factory().get_agent_record(agent_key)
     except objects.StorageNotConfiguredError:
         return None
 
@@ -400,16 +405,21 @@ def _get_attached_agent_record(agent_key: str) -> store.AgentRecord | None:
         return cached[1]
 
     record = None
-    jobs = objects.jobs_store_factory()
+    agent_store = store.agent_config_store_factory()
     try:
-        record = store.get_agent_record(jobs, agent_key)
+        record = agent_store.get_agent_record(agent_key)
     except objects.StorageNotConfiguredError:
         pass
     except Exception:
+        location = (
+            agent_store._store.uri(store.build_object_name(agent_key))
+            if isinstance(agent_store, store.ObjectAgentConfigStore)
+            else type(agent_store).__name__
+        )
         logger.warning(
             "could not read the stored configuration for %s from %s.",
             agent_key,
-            jobs.uri(store.build_object_name(agent_key)),
+            location,
             exc_info=True,
         )
     _cache[agent_key] = (now + CACHE_TTL_SECONDS, record)
@@ -465,7 +475,7 @@ def resolve_ambient_status(
     """
     if standalone:
         return dict(_UNATTACHED_AMBIENT)
-    jobs = objects.jobs_store_factory()
+    agent_store = store.agent_config_store_factory()
     try:
         key = (
             agent_key
@@ -480,7 +490,7 @@ def resolve_ambient_status(
             if not existing:
                 return dict(_UNATTACHED_AMBIENT)
             key = existing[0]
-        record = store.get_agent_record(jobs, key)
+        record = agent_store.get_agent_record(key)
     except objects.StorageNotConfiguredError:
         return dict(_UNATTACHED_AMBIENT)
     except Exception as exc:
