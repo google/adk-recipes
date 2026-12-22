@@ -1,0 +1,2065 @@
+{
+  "note": "Generated design-system values for every Angular Material token: one value, or [light, dark]. Do not edit by hand.",
+  "tokens": {
+    "--mat-autocomplete-background-color": [
+      "rgb(255, 255, 255)",
+      "rgb(34, 34, 34)"
+    ],
+    "--mat-autocomplete-container-elevation-shadow": [
+      "rgba(0, 0, 0, 0.04) 0px 0px 20px 0px",
+      "rgba(0, 0, 0, 0.28) 0px 0px 20px 0px"
+    ],
+    "--mat-autocomplete-container-shape": "28px",
+    "--mat-badge-background-color": "rgb(49, 134, 255)",
+    "--mat-badge-container-offset": "rgb(1, 2, 3) -12px 0px 0px 0px",
+    "--mat-badge-container-overlap-offset": "-12px",
+    "--mat-badge-container-padding": "0px 4px",
+    "--mat-badge-container-shape": "9999px",
+    "--mat-badge-container-size": "16px",
+    "--mat-badge-disabled-state-background-color": [
+      "rgb(241, 240, 239)",
+      "rgb(42, 42, 42)"
+    ],
+    "--mat-badge-disabled-state-text-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-badge-large-size-container-offset": "rgb(1, 2, 3) -12px 0px 0px 0px",
+    "--mat-badge-large-size-container-overlap-offset": "-12px",
+    "--mat-badge-large-size-container-padding": "0px 4px",
+    "--mat-badge-large-size-container-size": "16px",
+    "--mat-badge-large-size-line-height": "16px",
+    "--mat-badge-large-size-text-size": "13px",
+    "--mat-badge-legacy-container-size": "",
+    "--mat-badge-legacy-large-size-container-size": "",
+    "--mat-badge-legacy-small-size-container-size": "",
+    "--mat-badge-line-height": "16px",
+    "--mat-badge-small-size-container-offset": "rgb(1, 2, 3) -6px 0px 0px 0px",
+    "--mat-badge-small-size-container-overlap-offset": "-6px",
+    "--mat-badge-small-size-container-padding": "0px",
+    "--mat-badge-small-size-container-size": "6px",
+    "--mat-badge-small-size-line-height": "6px",
+    "--mat-badge-small-size-text-size": "0px",
+    "--mat-badge-text-color": "rgb(255, 255, 255)",
+    "--mat-badge-text-font": "Google Sans Flex",
+    "--mat-badge-text-size": "13px",
+    "--mat-badge-text-weight": "400",
+    "--mat-bottom-sheet-container-background-color": [
+      "rgb(252, 251, 250)",
+      "rgb(17, 17, 17)"
+    ],
+    "--mat-bottom-sheet-container-shape": "28px",
+    "--mat-bottom-sheet-container-text-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-bottom-sheet-container-text-font": "Google Sans Flex",
+    "--mat-bottom-sheet-container-text-line-height": "24px",
+    "--mat-bottom-sheet-container-text-size": "17px",
+    "--mat-bottom-sheet-container-text-tracking": "0px",
+    "--mat-bottom-sheet-container-text-weight": "400",
+    "--mat-button-filled-container-color": [
+      "rgb(157, 210, 255)",
+      "rgb(31, 59, 155)"
+    ],
+    "--mat-button-filled-container-height": "36px",
+    "--mat-button-filled-container-shape": "9999px",
+    "--mat-button-filled-disabled-container-color": [
+      "rgba(0, 0, 0, 0.12)",
+      "rgba(230, 230, 230, 0.12)"
+    ],
+    "--mat-button-filled-disabled-label-text-color": [
+      "rgba(0, 0, 0, 0.38)",
+      "rgba(230, 230, 230, 0.38)"
+    ],
+    "--mat-button-filled-disabled-state-layer-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-button-filled-focus-state-layer-opacity": "0.08",
+    "--mat-button-filled-horizontal-padding": "12px",
+    "--mat-button-filled-hover-state-layer-opacity": "0.08",
+    "--mat-button-filled-icon-offset": "-4px",
+    "--mat-button-filled-icon-spacing": "8px",
+    "--mat-button-filled-label-text-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-button-filled-label-text-font": "Google Sans Flex",
+    "--mat-button-filled-label-text-size": "15px",
+    "--mat-button-filled-label-text-tracking": "0px",
+    "--mat-button-filled-label-text-weight": "400",
+    "--mat-button-filled-pressed-state-layer-opacity": "0.12",
+    "--mat-button-filled-progress-active-indicator-color": "rgb(255, 255, 255)",
+    "--mat-button-filled-ripple-color": "rgba(0, 0, 0, 0)",
+    "--mat-button-filled-state-layer-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-button-filled-touch-target-size": "48px",
+    "--mat-button-outlined-container-height": "36px",
+    "--mat-button-outlined-container-shape": "9999px",
+    "--mat-button-outlined-disabled-label-text-color": [
+      "rgba(0, 0, 0, 0.38)",
+      "rgba(230, 230, 230, 0.38)"
+    ],
+    "--mat-button-outlined-disabled-outline-color": [
+      "rgba(0, 0, 0, 0.12)",
+      "rgba(230, 230, 230, 0.12)"
+    ],
+    "--mat-button-outlined-disabled-state-layer-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-button-outlined-focus-state-layer-opacity": "0.08",
+    "--mat-button-outlined-horizontal-padding": "12px",
+    "--mat-button-outlined-hover-state-layer-opacity": "0.08",
+    "--mat-button-outlined-icon-offset": "-4px",
+    "--mat-button-outlined-icon-spacing": "8px",
+    "--mat-button-outlined-label-text-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-button-outlined-label-text-font": "Google Sans Flex",
+    "--mat-button-outlined-label-text-size": "15px",
+    "--mat-button-outlined-label-text-tracking": "0px",
+    "--mat-button-outlined-label-text-weight": "400",
+    "--mat-button-outlined-outline-color": [
+      "rgba(18, 18, 18, 0.08)",
+      "rgba(234, 234, 234, 0.12)"
+    ],
+    "--mat-button-outlined-outline-width": "1px",
+    "--mat-button-outlined-pressed-state-layer-opacity": "0.12",
+    "--mat-button-outlined-ripple-color": "rgba(0, 0, 0, 0)",
+    "--mat-button-outlined-state-layer-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-button-outlined-touch-target-size": "48px",
+    "--mat-button-protected-container-color": [
+      "rgb(255, 255, 255)",
+      "rgb(34, 34, 34)"
+    ],
+    "--mat-button-protected-container-elevation-shadow": [
+      "rgba(0, 0, 0, 0.04) 0px 0px 20px 0px",
+      "rgba(0, 0, 0, 0.28) 0px 0px 20px 0px"
+    ],
+    "--mat-button-protected-container-height": "36px",
+    "--mat-button-protected-container-shape": "9999px",
+    "--mat-button-protected-disabled-container-color": [
+      "rgba(18, 18, 18, 0.12)",
+      "rgba(234, 234, 234, 0.12)"
+    ],
+    "--mat-button-protected-disabled-container-elevation-shadow": "rgba(0, 0, 0, 0.2) 0px 0px 0px 0px, rgba(0, 0, 0, 0.14) 0px 0px 0px 0px, rgba(0, 0, 0, 0.12) 0px 0px 0px 0px",
+    "--mat-button-protected-disabled-label-text-color": [
+      "rgba(18, 18, 18, 0.38)",
+      "rgba(234, 234, 234, 0.38)"
+    ],
+    "--mat-button-protected-disabled-state-layer-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-button-protected-focus-container-elevation-shadow": [
+      "rgba(0, 0, 0, 0.04) 0px 0px 20px 0px",
+      "rgba(0, 0, 0, 0.28) 0px 0px 20px 0px"
+    ],
+    "--mat-button-protected-focus-state-layer-opacity": "0.08",
+    "--mat-button-protected-horizontal-padding": "12px",
+    "--mat-button-protected-hover-container-elevation-shadow": [
+      "rgba(0, 0, 0, 0.11) 0px 0px 20px 0px",
+      "rgba(0, 0, 0, 0.4) 0px 0px 20px 0px"
+    ],
+    "--mat-button-protected-hover-state-layer-opacity": "0.08",
+    "--mat-button-protected-icon-offset": "-4px",
+    "--mat-button-protected-icon-spacing": "8px",
+    "--mat-button-protected-label-text-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-button-protected-label-text-font": "Google Sans Flex",
+    "--mat-button-protected-label-text-size": "15px",
+    "--mat-button-protected-label-text-tracking": "0px",
+    "--mat-button-protected-label-text-weight": "400",
+    "--mat-button-protected-pressed-container-elevation-shadow": [
+      "rgba(0, 0, 0, 0.04) 0px 0px 20px 0px",
+      "rgba(0, 0, 0, 0.28) 0px 0px 20px 0px"
+    ],
+    "--mat-button-protected-pressed-state-layer-opacity": "0.12",
+    "--mat-button-protected-ripple-color": "rgba(0, 0, 0, 0)",
+    "--mat-button-protected-state-layer-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-button-protected-touch-target-size": "48px",
+    "--mat-button-text-container-height": "36px",
+    "--mat-button-text-container-shape": "9999px",
+    "--mat-button-text-disabled-label-text-color": [
+      "rgba(0, 0, 0, 0.38)",
+      "rgba(230, 230, 230, 0.38)"
+    ],
+    "--mat-button-text-disabled-state-layer-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-button-text-focus-state-layer-opacity": "0.08",
+    "--mat-button-text-horizontal-padding": "12px",
+    "--mat-button-text-hover-state-layer-opacity": "0.08",
+    "--mat-button-text-icon-offset": "-4px",
+    "--mat-button-text-icon-spacing": "8px",
+    "--mat-button-text-label-text-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-button-text-label-text-font": "Google Sans Flex",
+    "--mat-button-text-label-text-size": "15px",
+    "--mat-button-text-label-text-tracking": "0px",
+    "--mat-button-text-label-text-weight": "400",
+    "--mat-button-text-pressed-state-layer-opacity": "0.12",
+    "--mat-button-text-ripple-color": "rgba(0, 0, 0, 0)",
+    "--mat-button-text-state-layer-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-button-text-touch-target-size": "48px",
+    "--mat-button-text-with-icon-horizontal-padding": "12px",
+    "--mat-button-toggle-background-color": [
+      "rgb(241, 240, 239)",
+      "rgb(17, 17, 17)"
+    ],
+    "--mat-button-toggle-disabled-selected-state-background-color": [
+      "rgba(18, 18, 18, 0.12)",
+      "rgba(234, 234, 234, 0.12)"
+    ],
+    "--mat-button-toggle-disabled-selected-state-text-color": [
+      "rgba(18, 18, 18, 0.38)",
+      "rgba(234, 234, 234, 0.38)"
+    ],
+    "--mat-button-toggle-disabled-state-background-color": "rgba(0, 0, 0, 0)",
+    "--mat-button-toggle-disabled-state-text-color": [
+      "rgba(18, 18, 18, 0.38)",
+      "rgba(234, 234, 234, 0.38)"
+    ],
+    "--mat-button-toggle-divider-color": [
+      "rgb(241, 240, 239)",
+      "rgb(17, 17, 17)"
+    ],
+    "--mat-button-toggle-focus-state-layer-opacity": "0.08",
+    "--mat-button-toggle-height": "26px",
+    "--mat-button-toggle-hover-state-layer-opacity": "0.08",
+    "--mat-button-toggle-label-text-font": "Google Sans Flex",
+    "--mat-button-toggle-label-text-line-height": "17px",
+    "--mat-button-toggle-label-text-size": "13px",
+    "--mat-button-toggle-label-text-tracking": "0px",
+    "--mat-button-toggle-label-text-weight": "400",
+    "--mat-button-toggle-selected-state-background-color": [
+      "rgb(255, 255, 255)",
+      "rgb(34, 34, 34)"
+    ],
+    "--mat-button-toggle-selected-state-text-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-button-toggle-shape": "28px",
+    "--mat-button-toggle-state-layer-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-button-toggle-text-color": ["rgb(18, 18, 18)", "rgb(234, 234, 234)"],
+    "--mat-button-tonal-container-color": [
+      "rgb(241, 240, 239)",
+      "rgb(42, 42, 42)"
+    ],
+    "--mat-button-tonal-container-height": "36px",
+    "--mat-button-tonal-container-shape": "9999px",
+    "--mat-button-tonal-disabled-container-color": [
+      "rgba(0, 0, 0, 0.12)",
+      "rgba(230, 230, 230, 0.12)"
+    ],
+    "--mat-button-tonal-disabled-label-text-color": [
+      "rgba(0, 0, 0, 0.38)",
+      "rgba(230, 230, 230, 0.38)"
+    ],
+    "--mat-button-tonal-disabled-state-layer-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-button-tonal-focus-state-layer-opacity": "0.08",
+    "--mat-button-tonal-horizontal-padding": "12px",
+    "--mat-button-tonal-hover-state-layer-opacity": "0.08",
+    "--mat-button-tonal-icon-offset": "-4px",
+    "--mat-button-tonal-icon-spacing": "8px",
+    "--mat-button-tonal-label-text-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-button-tonal-label-text-font": "Google Sans Flex",
+    "--mat-button-tonal-label-text-size": "15px",
+    "--mat-button-tonal-label-text-tracking": "0px",
+    "--mat-button-tonal-label-text-weight": "400",
+    "--mat-button-tonal-pressed-state-layer-opacity": "0.12",
+    "--mat-button-tonal-ripple-color": "rgba(0, 0, 0, 0)",
+    "--mat-button-tonal-state-layer-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-button-tonal-touch-target-size": "48px",
+    "--mat-card-elevated-container-color": [
+      "rgb(255, 255, 255)",
+      "rgb(34, 34, 34)"
+    ],
+    "--mat-card-elevated-container-elevation": [
+      "rgba(18, 18, 18, 0.06) 0px 0px 0px 1px inset",
+      "rgba(234, 234, 234, 0.06) 0px 0px 0px 1px inset"
+    ],
+    "--mat-card-elevated-container-shape": "16px",
+    "--mat-card-filled-container-color": [
+      "rgb(241, 240, 239)",
+      "rgb(42, 42, 42)"
+    ],
+    "--mat-card-filled-container-elevation": "rgba(0, 0, 0, 0.2) 0px 0px 0px 0px, rgba(0, 0, 0, 0.14) 0px 0px 0px 0px, rgba(0, 0, 0, 0.12) 0px 0px 0px 0px",
+    "--mat-card-filled-container-shape": "16px",
+    "--mat-card-outlined-container-color": [
+      "rgb(255, 255, 255)",
+      "rgb(34, 34, 34)"
+    ],
+    "--mat-card-outlined-container-elevation": "rgba(0, 0, 0, 0.2) 0px 0px 0px 0px, rgba(0, 0, 0, 0.14) 0px 0px 0px 0px, rgba(0, 0, 0, 0.12) 0px 0px 0px 0px",
+    "--mat-card-outlined-container-shape": "16px",
+    "--mat-card-outlined-outline-color": [
+      "rgba(18, 18, 18, 0.08)",
+      "rgba(234, 234, 234, 0.12)"
+    ],
+    "--mat-card-outlined-outline-width": "1px",
+    "--mat-card-subtitle-text-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-card-subtitle-text-font": "Google Sans Flex",
+    "--mat-card-subtitle-text-line-height": "24px",
+    "--mat-card-subtitle-text-size": "17px",
+    "--mat-card-subtitle-text-tracking": "0px",
+    "--mat-card-subtitle-text-weight": "540",
+    "--mat-card-title-text-font": "Google Sans Flex",
+    "--mat-card-title-text-line-height": "24px",
+    "--mat-card-title-text-size": "20px",
+    "--mat-card-title-text-tracking": "0px",
+    "--mat-card-title-text-weight": "470",
+    "--mat-checkbox-disabled-label-color": [
+      "rgba(0, 0, 0, 0.38)",
+      "rgba(230, 230, 230, 0.38)"
+    ],
+    "--mat-checkbox-disabled-selected-checkmark-color": [
+      "rgb(252, 251, 250)",
+      "rgb(17, 17, 17)"
+    ],
+    "--mat-checkbox-disabled-selected-icon-color": [
+      "rgba(0, 0, 0, 0.38)",
+      "rgba(230, 230, 230, 0.38)"
+    ],
+    "--mat-checkbox-disabled-unselected-icon-color": [
+      "rgba(0, 0, 0, 0.38)",
+      "rgba(230, 230, 230, 0.38)"
+    ],
+    "--mat-checkbox-label-text-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-checkbox-label-text-font": "Google Sans Flex",
+    "--mat-checkbox-label-text-line-height": "20px",
+    "--mat-checkbox-label-text-size": "15px",
+    "--mat-checkbox-label-text-tracking": "0px",
+    "--mat-checkbox-label-text-weight": "400",
+    "--mat-checkbox-selected-checkmark-color": [
+      "rgb(252, 251, 250)",
+      "rgb(17, 17, 17)"
+    ],
+    "--mat-checkbox-selected-focus-icon-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-checkbox-selected-focus-state-layer-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-checkbox-selected-focus-state-layer-opacity": "0.12",
+    "--mat-checkbox-selected-hover-icon-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-checkbox-selected-hover-state-layer-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-checkbox-selected-hover-state-layer-opacity": "0.08",
+    "--mat-checkbox-selected-icon-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-checkbox-selected-pressed-state-layer-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-checkbox-selected-pressed-state-layer-opacity": "0.12",
+    "--mat-checkbox-touch-target-size": "48px",
+    "--mat-checkbox-unselected-focus-icon-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-checkbox-unselected-focus-state-layer-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-checkbox-unselected-focus-state-layer-opacity": "0.12",
+    "--mat-checkbox-unselected-hover-icon-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-checkbox-unselected-hover-state-layer-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-checkbox-unselected-hover-state-layer-opacity": "0.08",
+    "--mat-checkbox-unselected-icon-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-checkbox-unselected-pressed-state-layer-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-checkbox-unselected-pressed-state-layer-opacity": "0.12",
+    "--mat-chip-container-height": "36px",
+    "--mat-chip-container-shape-radius": "9999px",
+    "--mat-chip-disabled-container-opacity": "1",
+    "--mat-chip-disabled-label-text-color": [
+      "rgba(0, 0, 0, 0.38)",
+      "rgba(230, 230, 230, 0.38)"
+    ],
+    "--mat-chip-disabled-outline-color": [
+      "rgba(0, 0, 0, 0.12)",
+      "rgba(230, 230, 230, 0.12)"
+    ],
+    "--mat-chip-elevated-container-color": "rgba(0, 0, 0, 0)",
+    "--mat-chip-elevated-selected-container-color": [
+      "rgb(241, 240, 239)",
+      "rgb(42, 42, 42)"
+    ],
+    "--mat-chip-flat-disabled-selected-container-color": [
+      "rgba(0, 0, 0, 0.12)",
+      "rgba(230, 230, 230, 0.12)"
+    ],
+    "--mat-chip-flat-selected-outline-width": "0px",
+    "--mat-chip-focus-outline-color": [
+      "rgba(18, 18, 18, 0.08)",
+      "rgba(234, 234, 234, 0.12)"
+    ],
+    "--mat-chip-focus-state-layer-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-chip-focus-state-layer-opacity": "0.08",
+    "--mat-chip-hover-state-layer-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-chip-hover-state-layer-opacity": "0.08",
+    "--mat-chip-label-text-color": ["rgb(18, 18, 18)", "rgb(234, 234, 234)"],
+    "--mat-chip-label-text-font": "Google Sans Flex",
+    "--mat-chip-label-text-line-height": "20px",
+    "--mat-chip-label-text-size": "15px",
+    "--mat-chip-label-text-tracking": "0px",
+    "--mat-chip-label-text-weight": "400",
+    "--mat-chip-outline-color": [
+      "rgba(18, 18, 18, 0.08)",
+      "rgba(234, 234, 234, 0.12)"
+    ],
+    "--mat-chip-outline-width": "1px",
+    "--mat-chip-selected-disabled-trailing-icon-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-chip-selected-focus-state-layer-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-chip-selected-focus-state-layer-opacity": "0.08",
+    "--mat-chip-selected-hover-state-layer-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-chip-selected-hover-state-layer-opacity": "0.08",
+    "--mat-chip-selected-label-text-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-chip-selected-trailing-action-state-layer-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-chip-selected-trailing-icon-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-chip-trailing-action-focus-opacity": "1",
+    "--mat-chip-trailing-action-focus-state-layer-opacity": "0.12",
+    "--mat-chip-trailing-action-hover-state-layer-opacity": "0.08",
+    "--mat-chip-trailing-action-opacity": "1",
+    "--mat-chip-trailing-action-state-layer-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-chip-with-avatar-avatar-shape-radius": "24px",
+    "--mat-chip-with-avatar-avatar-size": "24px",
+    "--mat-chip-with-avatar-disabled-avatar-opacity": "0.38",
+    "--mat-chip-with-icon-disabled-icon-color": [
+      "rgba(0, 0, 0, 0.38)",
+      "rgba(230, 230, 230, 0.38)"
+    ],
+    "--mat-chip-with-icon-disabled-icon-opacity": "1",
+    "--mat-chip-with-icon-icon-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-chip-with-icon-icon-size": "24px",
+    "--mat-chip-with-icon-selected-icon-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-chip-with-trailing-icon-disabled-trailing-icon-color": [
+      "rgba(0, 0, 0, 0.38)",
+      "rgba(230, 230, 230, 0.38)"
+    ],
+    "--mat-chip-with-trailing-icon-disabled-trailing-icon-opacity": "1",
+    "--mat-chip-with-trailing-icon-trailing-icon-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-datepicker-calendar-body-label-text-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-datepicker-calendar-body-label-text-size": "15px",
+    "--mat-datepicker-calendar-body-label-text-weight": "540",
+    "--mat-datepicker-calendar-container-background-color": [
+      "rgb(255, 255, 255)",
+      "rgb(34, 34, 34)"
+    ],
+    "--mat-datepicker-calendar-container-elevation-shadow": [
+      "rgba(0, 0, 0, 0.04) 0px 0px 20px 0px",
+      "rgba(0, 0, 0, 0.28) 0px 0px 20px 0px"
+    ],
+    "--mat-datepicker-calendar-container-shape": "12px",
+    "--mat-datepicker-calendar-container-text-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-datepicker-calendar-container-touch-elevation-shadow": "rgba(0, 0, 0, 0.2) 0px 0px 0px 0px, rgba(0, 0, 0, 0.14) 0px 0px 0px 0px, rgba(0, 0, 0, 0.12) 0px 0px 0px 0px",
+    "--mat-datepicker-calendar-container-touch-shape": "28px",
+    "--mat-datepicker-calendar-date-disabled-state-text-color": [
+      "rgba(18, 18, 18, 0.38)",
+      "rgba(234, 234, 234, 0.38)"
+    ],
+    "--mat-datepicker-calendar-date-focus-state-background-color": [
+      "rgba(18, 18, 18, 0.12)",
+      "rgba(234, 234, 234, 0.12)"
+    ],
+    "--mat-datepicker-calendar-date-hover-state-background-color": [
+      "rgba(18, 18, 18, 0.08)",
+      "rgba(234, 234, 234, 0.08)"
+    ],
+    "--mat-datepicker-calendar-date-in-comparison-range-state-background-color": [
+      "rgb(220, 241, 255)",
+      "rgb(25, 41, 103)"
+    ],
+    "--mat-datepicker-calendar-date-in-overlap-range-selected-state-background-color": [
+      "rgb(157, 210, 255)",
+      "rgb(31, 59, 155)"
+    ],
+    "--mat-datepicker-calendar-date-in-overlap-range-state-background-color": [
+      "rgb(220, 241, 255)",
+      "rgb(25, 41, 103)"
+    ],
+    "--mat-datepicker-calendar-date-in-range-state-background-color": [
+      "rgb(220, 241, 255)",
+      "rgb(25, 41, 103)"
+    ],
+    "--mat-datepicker-calendar-date-outline-color": "rgba(0, 0, 0, 0)",
+    "--mat-datepicker-calendar-date-preview-state-outline-color": "rgb(49, 134, 255)",
+    "--mat-datepicker-calendar-date-selected-disabled-state-background-color": [
+      "rgba(18, 18, 18, 0.38)",
+      "rgba(234, 234, 234, 0.38)"
+    ],
+    "--mat-datepicker-calendar-date-selected-state-background-color": "rgb(49, 134, 255)",
+    "--mat-datepicker-calendar-date-selected-state-text-color": "rgb(255, 255, 255)",
+    "--mat-datepicker-calendar-date-text-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-datepicker-calendar-date-today-disabled-state-outline-color": [
+      "rgba(18, 18, 18, 0.38)",
+      "rgba(234, 234, 234, 0.38)"
+    ],
+    "--mat-datepicker-calendar-date-today-outline-color": "rgb(49, 134, 255)",
+    "--mat-datepicker-calendar-date-today-selected-state-outline-color": "rgb(49, 134, 255)",
+    "--mat-datepicker-calendar-header-divider-color": "rgba(0, 0, 0, 0)",
+    "--mat-datepicker-calendar-header-text-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-datepicker-calendar-header-text-size": "13px",
+    "--mat-datepicker-calendar-header-text-weight": "400",
+    "--mat-datepicker-calendar-navigation-button-icon-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-datepicker-calendar-period-button-icon-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-datepicker-calendar-period-button-text-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-datepicker-calendar-period-button-text-size": "20px",
+    "--mat-datepicker-calendar-period-button-text-weight": "470",
+    "--mat-datepicker-calendar-text-font": "Google Sans Flex",
+    "--mat-datepicker-calendar-text-size": "17px",
+    "--mat-datepicker-range-input-disabled-state-separator-color": [
+      "rgba(18, 18, 18, 0.38)",
+      "rgba(234, 234, 234, 0.38)"
+    ],
+    "--mat-datepicker-range-input-disabled-state-text-color": [
+      "rgba(18, 18, 18, 0.38)",
+      "rgba(234, 234, 234, 0.38)"
+    ],
+    "--mat-datepicker-range-input-separator-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-datepicker-toggle-active-state-icon-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-datepicker-toggle-icon-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-dialog-actions-alignment": "flex-end",
+    "--mat-dialog-actions-padding": "16px 24px",
+    "--mat-dialog-container-color": ["rgb(255, 255, 255)", "rgb(34, 34, 34)"],
+    "--mat-dialog-container-elevation-shadow": [
+      "rgba(18, 18, 18, 0.08) 0px 0px 0px 1px, rgba(0, 0, 0, 0.04) 0px 0px 20px 0px",
+      "rgba(234, 234, 234, 0.12) 0px 0px 0px 1px, rgba(0, 0, 0, 0.28) 0px 0px 20px 0px"
+    ],
+    "--mat-dialog-container-max-width": "560px",
+    "--mat-dialog-container-min-width": "280px",
+    "--mat-dialog-container-shape": "28px",
+    "--mat-dialog-container-small-max-width": "1408px",
+    "--mat-dialog-content-padding": "20px 24px",
+    "--mat-dialog-headline-padding": "6px 24px 13px",
+    "--mat-dialog-subhead-color": ["rgb(18, 18, 18)", "rgb(234, 234, 234)"],
+    "--mat-dialog-subhead-font": "Google Sans Flex",
+    "--mat-dialog-subhead-line-height": "24px",
+    "--mat-dialog-subhead-size": "20px",
+    "--mat-dialog-subhead-tracking": "0px",
+    "--mat-dialog-subhead-weight": "470",
+    "--mat-dialog-supporting-text-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-dialog-supporting-text-font": "Google Sans Flex",
+    "--mat-dialog-supporting-text-line-height": "20px",
+    "--mat-dialog-supporting-text-size": "15px",
+    "--mat-dialog-supporting-text-tracking": "0px",
+    "--mat-dialog-supporting-text-weight": "400",
+    "--mat-dialog-with-actions-content-padding": "20px 24px 0px",
+    "--mat-divider-color": [
+      "rgba(18, 18, 18, 0.08)",
+      "rgba(234, 234, 234, 0.12)"
+    ],
+    "--mat-divider-width": "1px",
+    "--mat-expansion-actions-divider-color": [
+      "rgba(18, 18, 18, 0.08)",
+      "rgba(234, 234, 234, 0.12)"
+    ],
+    "--mat-expansion-container-background-color": [
+      "rgb(255, 255, 255)",
+      "rgb(34, 34, 34)"
+    ],
+    "--mat-expansion-container-elevation-shadow": "rgba(0, 0, 0, 0.2) 0px 0px 0px 0px, rgba(0, 0, 0, 0.14) 0px 0px 0px 0px, rgba(0, 0, 0, 0.12) 0px 0px 0px 0px",
+    "--mat-expansion-container-shape": "16px",
+    "--mat-expansion-container-text-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-expansion-container-text-font": "Google Sans Flex",
+    "--mat-expansion-container-text-line-height": "20px",
+    "--mat-expansion-container-text-size": "15px",
+    "--mat-expansion-container-text-tracking": "0px",
+    "--mat-expansion-container-text-weight": "400",
+    "--mat-expansion-header-collapsed-state-height": "40px",
+    "--mat-expansion-header-description-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-expansion-header-disabled-state-text-color": [
+      "rgba(0, 0, 0, 0.38)",
+      "rgba(230, 230, 230, 0.38)"
+    ],
+    "--mat-expansion-header-expanded-state-height": "40px",
+    "--mat-expansion-header-focus-state-layer-color": [
+      "rgba(0, 0, 0, 0.08)",
+      "rgba(230, 230, 230, 0.08)"
+    ],
+    "--mat-expansion-header-hover-state-layer-color": [
+      "rgba(0, 0, 0, 0.08)",
+      "rgba(230, 230, 230, 0.08)"
+    ],
+    "--mat-expansion-header-indicator-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-expansion-header-indicator-display": "inline-block",
+    "--mat-expansion-header-text-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-expansion-header-text-font": "Google Sans Flex",
+    "--mat-expansion-header-text-line-height": "20px",
+    "--mat-expansion-header-text-size": "15px",
+    "--mat-expansion-header-text-tracking": "0px",
+    "--mat-expansion-header-text-weight": "540",
+    "--mat-expansion-legacy-header-indicator-display": "none",
+    "--mat-fab-container-color": ["rgb(157, 210, 255)", "rgb(31, 59, 155)"],
+    "--mat-fab-container-elevation-shadow": [
+      "rgba(0, 0, 0, 0.11) 0px 0px 20px 0px",
+      "rgba(0, 0, 0, 0.4) 0px 0px 20px 0px"
+    ],
+    "--mat-fab-container-shape": "16px",
+    "--mat-fab-disabled-state-container-color": [
+      "rgba(18, 18, 18, 0.12)",
+      "rgba(234, 234, 234, 0.12)"
+    ],
+    "--mat-fab-disabled-state-foreground-color": [
+      "rgba(18, 18, 18, 0.38)",
+      "rgba(234, 234, 234, 0.38)"
+    ],
+    "--mat-fab-extended-container-elevation-shadow": [
+      "rgba(0, 0, 0, 0.11) 0px 0px 20px 0px",
+      "rgba(0, 0, 0, 0.4) 0px 0px 20px 0px"
+    ],
+    "--mat-fab-extended-container-height": "56px",
+    "--mat-fab-extended-container-shape": "16px",
+    "--mat-fab-extended-focus-container-elevation-shadow": [
+      "rgba(0, 0, 0, 0.11) 0px 0px 20px 0px",
+      "rgba(0, 0, 0, 0.4) 0px 0px 20px 0px"
+    ],
+    "--mat-fab-extended-hover-container-elevation-shadow": [
+      "rgba(0, 0, 0, 0.11) 0px 0px 20px 0px",
+      "rgba(0, 0, 0, 0.4) 0px 0px 20px 0px"
+    ],
+    "--mat-fab-extended-label-text-font": "Google Sans Flex",
+    "--mat-fab-extended-label-text-size": "15px",
+    "--mat-fab-extended-label-text-tracking": "0px",
+    "--mat-fab-extended-label-text-weight": "400",
+    "--mat-fab-extended-pressed-container-elevation-shadow": [
+      "rgba(0, 0, 0, 0.11) 0px 0px 20px 0px",
+      "rgba(0, 0, 0, 0.4) 0px 0px 20px 0px"
+    ],
+    "--mat-fab-focus-container-elevation-shadow": [
+      "rgba(0, 0, 0, 0.11) 0px 0px 20px 0px",
+      "rgba(0, 0, 0, 0.4) 0px 0px 20px 0px"
+    ],
+    "--mat-fab-focus-state-layer-opacity": "0.08",
+    "--mat-fab-foreground-color": ["rgb(18, 18, 18)", "rgb(234, 234, 234)"],
+    "--mat-fab-hover-container-elevation-shadow": [
+      "rgba(0, 0, 0, 0.11) 0px 0px 20px 0px",
+      "rgba(0, 0, 0, 0.4) 0px 0px 20px 0px"
+    ],
+    "--mat-fab-hover-state-layer-opacity": "0.08",
+    "--mat-fab-pressed-container-elevation-shadow": [
+      "rgba(0, 0, 0, 0.11) 0px 0px 20px 0px",
+      "rgba(0, 0, 0, 0.4) 0px 0px 20px 0px"
+    ],
+    "--mat-fab-pressed-state-layer-opacity": "0.12",
+    "--mat-fab-ripple-color": "rgba(0, 0, 0, 0)",
+    "--mat-fab-small-container-color": [
+      "rgb(157, 210, 255)",
+      "rgb(31, 59, 155)"
+    ],
+    "--mat-fab-small-container-elevation-shadow": [
+      "rgba(0, 0, 0, 0.11) 0px 0px 20px 0px",
+      "rgba(0, 0, 0, 0.4) 0px 0px 20px 0px"
+    ],
+    "--mat-fab-small-container-shape": "12px",
+    "--mat-fab-small-disabled-state-container-color": [
+      "rgba(18, 18, 18, 0.12)",
+      "rgba(234, 234, 234, 0.12)"
+    ],
+    "--mat-fab-small-disabled-state-foreground-color": [
+      "rgba(18, 18, 18, 0.38)",
+      "rgba(234, 234, 234, 0.38)"
+    ],
+    "--mat-fab-small-focus-container-elevation-shadow": [
+      "rgba(0, 0, 0, 0.11) 0px 0px 20px 0px",
+      "rgba(0, 0, 0, 0.4) 0px 0px 20px 0px"
+    ],
+    "--mat-fab-small-focus-state-layer-opacity": "0.08",
+    "--mat-fab-small-foreground-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-fab-small-hover-container-elevation-shadow": [
+      "rgba(0, 0, 0, 0.11) 0px 0px 20px 0px",
+      "rgba(0, 0, 0, 0.4) 0px 0px 20px 0px"
+    ],
+    "--mat-fab-small-hover-state-layer-opacity": "0.08",
+    "--mat-fab-small-pressed-container-elevation-shadow": [
+      "rgba(0, 0, 0, 0.11) 0px 0px 20px 0px",
+      "rgba(0, 0, 0, 0.4) 0px 0px 20px 0px"
+    ],
+    "--mat-fab-small-pressed-state-layer-opacity": "0.12",
+    "--mat-fab-small-ripple-color": "rgba(0, 0, 0, 0)",
+    "--mat-fab-small-state-layer-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-fab-small-touch-target-size": "48px",
+    "--mat-fab-state-layer-color": ["rgb(18, 18, 18)", "rgb(234, 234, 234)"],
+    "--mat-fab-touch-target-size": "48px",
+    "--mat-focus-indicator-border-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-focus-indicator-display": "block",
+    "--mat-focus-indicator-fallback-border-style": "none",
+    "--mat-form-field-container-text-font": "Google Sans Flex",
+    "--mat-form-field-container-text-line-height": "24px",
+    "--mat-form-field-container-text-size": "17px",
+    "--mat-form-field-container-text-tracking": "0px",
+    "--mat-form-field-container-text-weight": "400",
+    "--mat-form-field-disabled-input-text-placeholder-color": [
+      "rgba(18, 18, 18, 0.38)",
+      "rgba(234, 234, 234, 0.38)"
+    ],
+    "--mat-form-field-disabled-leading-icon-color": [
+      "rgba(18, 18, 18, 0.38)",
+      "rgba(234, 234, 234, 0.38)"
+    ],
+    "--mat-form-field-disabled-select-arrow-color": [
+      "rgba(18, 18, 18, 0.38)",
+      "rgba(234, 234, 234, 0.38)"
+    ],
+    "--mat-form-field-disabled-trailing-icon-color": [
+      "rgba(18, 18, 18, 0.38)",
+      "rgba(234, 234, 234, 0.38)"
+    ],
+    "--mat-form-field-enabled-select-arrow-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-form-field-error-focus-trailing-icon-color": [
+      "rgb(222, 45, 41)",
+      "rgb(255, 76, 69)"
+    ],
+    "--mat-form-field-error-hover-trailing-icon-color": [
+      "rgb(222, 45, 41)",
+      "rgb(255, 76, 69)"
+    ],
+    "--mat-form-field-error-text-color": [
+      "rgb(222, 45, 41)",
+      "rgb(255, 76, 69)"
+    ],
+    "--mat-form-field-error-trailing-icon-color": [
+      "rgb(222, 45, 41)",
+      "rgb(255, 76, 69)"
+    ],
+    "--mat-form-field-filled-active-indicator-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-form-field-filled-active-indicator-height": "1px",
+    "--mat-form-field-filled-caret-color": "rgb(49, 134, 255)",
+    "--mat-form-field-filled-container-color": [
+      "rgb(241, 240, 239)",
+      "rgb(42, 42, 42)"
+    ],
+    "--mat-form-field-filled-container-shape": "16px",
+    "--mat-form-field-filled-disabled-active-indicator-color": [
+      "rgba(18, 18, 18, 0.38)",
+      "rgba(234, 234, 234, 0.38)"
+    ],
+    "--mat-form-field-filled-disabled-container-color": [
+      "rgba(18, 18, 18, 0.04)",
+      "rgba(234, 234, 234, 0.04)"
+    ],
+    "--mat-form-field-filled-disabled-input-text-color": [
+      "rgba(18, 18, 18, 0.38)",
+      "rgba(234, 234, 234, 0.38)"
+    ],
+    "--mat-form-field-filled-disabled-label-text-color": [
+      "rgba(18, 18, 18, 0.38)",
+      "rgba(234, 234, 234, 0.38)"
+    ],
+    "--mat-form-field-filled-error-active-indicator-color": [
+      "rgb(222, 45, 41)",
+      "rgb(255, 76, 69)"
+    ],
+    "--mat-form-field-filled-error-caret-color": [
+      "rgb(222, 45, 41)",
+      "rgb(255, 76, 69)"
+    ],
+    "--mat-form-field-filled-error-focus-active-indicator-color": [
+      "rgb(222, 45, 41)",
+      "rgb(255, 76, 69)"
+    ],
+    "--mat-form-field-filled-error-focus-label-text-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-form-field-filled-error-hover-active-indicator-color": [
+      "rgb(222, 45, 41)",
+      "rgb(255, 76, 69)"
+    ],
+    "--mat-form-field-filled-error-hover-label-text-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-form-field-filled-error-label-text-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-form-field-filled-focus-active-indicator-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-form-field-filled-focus-active-indicator-height": "2px",
+    "--mat-form-field-filled-focus-label-text-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-form-field-filled-hover-active-indicator-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-form-field-filled-hover-label-text-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-form-field-filled-input-text-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-form-field-filled-input-text-placeholder-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-form-field-filled-label-text-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-form-field-filled-label-text-font": "Google Sans Flex",
+    "--mat-form-field-filled-label-text-size": "17px",
+    "--mat-form-field-filled-label-text-tracking": "0px",
+    "--mat-form-field-filled-label-text-weight": "400",
+    "--mat-form-field-focus-select-arrow-color": "rgb(49, 134, 255)",
+    "--mat-form-field-focus-state-layer-opacity": "0px",
+    "--mat-form-field-hover-state-layer-opacity": "0.08",
+    "--mat-form-field-leading-icon-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-form-field-outlined-caret-color": "rgb(49, 134, 255)",
+    "--mat-form-field-outlined-container-shape": "16px",
+    "--mat-form-field-outlined-disabled-input-text-color": [
+      "rgba(18, 18, 18, 0.38)",
+      "rgba(234, 234, 234, 0.38)"
+    ],
+    "--mat-form-field-outlined-disabled-label-text-color": [
+      "rgba(18, 18, 18, 0.38)",
+      "rgba(234, 234, 234, 0.38)"
+    ],
+    "--mat-form-field-outlined-disabled-outline-color": [
+      "rgba(18, 18, 18, 0.12)",
+      "rgba(234, 234, 234, 0.12)"
+    ],
+    "--mat-form-field-outlined-error-caret-color": [
+      "rgb(222, 45, 41)",
+      "rgb(255, 76, 69)"
+    ],
+    "--mat-form-field-outlined-error-focus-label-text-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-form-field-outlined-error-focus-outline-color": [
+      "rgb(222, 45, 41)",
+      "rgb(255, 76, 69)"
+    ],
+    "--mat-form-field-outlined-error-hover-label-text-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-form-field-outlined-error-hover-outline-color": [
+      "rgb(222, 45, 41)",
+      "rgb(255, 76, 69)"
+    ],
+    "--mat-form-field-outlined-error-label-text-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-form-field-outlined-error-outline-color": [
+      "rgb(222, 45, 41)",
+      "rgb(255, 76, 69)"
+    ],
+    "--mat-form-field-outlined-focus-label-text-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-form-field-outlined-focus-outline-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-form-field-outlined-focus-outline-width": "1px",
+    "--mat-form-field-outlined-hover-label-text-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-form-field-outlined-hover-outline-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-form-field-outlined-input-text-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-form-field-outlined-input-text-placeholder-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-form-field-outlined-label-text-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-form-field-outlined-label-text-font": "Google Sans Flex",
+    "--mat-form-field-outlined-label-text-size": "17px",
+    "--mat-form-field-outlined-label-text-tracking": "0px",
+    "--mat-form-field-outlined-label-text-weight": "400",
+    "--mat-form-field-outlined-outline-color": [
+      "rgba(18, 18, 18, 0.08)",
+      "rgba(234, 234, 234, 0.12)"
+    ],
+    "--mat-form-field-outlined-outline-width": "1px",
+    "--mat-form-field-select-disabled-option-text-color": "rgba(31, 31, 31, 0.38)",
+    "--mat-form-field-select-option-text-color": "rgb(31, 31, 31)",
+    "--mat-form-field-state-layer-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-form-field-subscript-text-font": "Google Sans Flex",
+    "--mat-form-field-subscript-text-line-height": "17px",
+    "--mat-form-field-subscript-text-size": "13px",
+    "--mat-form-field-subscript-text-tracking": "0px",
+    "--mat-form-field-subscript-text-weight": "400",
+    "--mat-form-field-trailing-icon-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-grid-list-tile-footer-primary-text-size": "400 | 17px | 24px | Google Sans Flex",
+    "--mat-grid-list-tile-footer-secondary-text-size": "400 | 15px | 20px | Google Sans Flex",
+    "--mat-grid-list-tile-header-primary-text-size": "400 | 17px | 24px | Google Sans Flex",
+    "--mat-grid-list-tile-header-secondary-text-size": "400 | 15px | 20px | Google Sans Flex",
+    "--mat-icon-button-container-shape": "9999px",
+    "--mat-icon-button-disabled-icon-color": [
+      "rgba(0, 0, 0, 0.38)",
+      "rgba(230, 230, 230, 0.38)"
+    ],
+    "--mat-icon-button-disabled-state-layer-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-icon-button-focus-state-layer-opacity": "0.08",
+    "--mat-icon-button-hover-state-layer-opacity": "0.08",
+    "--mat-icon-button-icon-color": ["rgb(18, 18, 18)", "rgb(234, 234, 234)"],
+    "--mat-icon-button-icon-size": "20px",
+    "--mat-icon-button-pressed-state-layer-opacity": "0.12",
+    "--mat-icon-button-ripple-color": "rgba(0, 0, 0, 0)",
+    "--mat-icon-button-state-layer-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-icon-button-state-layer-size": "36px",
+    "--mat-icon-button-touch-target-size": "48px",
+    "--mat-icon-color": "",
+    "--mat-list-active-indicator-color": [
+      "rgb(220, 241, 255)",
+      "rgb(25, 41, 103)"
+    ],
+    "--mat-list-active-indicator-shape": "9999px",
+    "--mat-list-list-item-container-color": "rgba(0, 0, 0, 0)",
+    "--mat-list-list-item-container-shape": "0px",
+    "--mat-list-list-item-disabled-label-text-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-list-list-item-disabled-label-text-opacity": "0.38",
+    "--mat-list-list-item-disabled-leading-icon-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-list-list-item-disabled-leading-icon-opacity": "0.38",
+    "--mat-list-list-item-disabled-state-layer-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-list-list-item-disabled-state-layer-opacity": "0.12",
+    "--mat-list-list-item-disabled-trailing-icon-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-list-list-item-disabled-trailing-icon-opacity": "0.38",
+    "--mat-list-list-item-focus-label-text-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-list-list-item-focus-state-layer-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-list-list-item-focus-state-layer-opacity": "0.12",
+    "--mat-list-list-item-hover-label-text-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-list-list-item-hover-state-layer-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-list-list-item-hover-state-layer-opacity": "0.08",
+    "--mat-list-list-item-label-text-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-list-list-item-label-text-font": "Google Sans Flex",
+    "--mat-list-list-item-label-text-line-height": "20px",
+    "--mat-list-list-item-label-text-size": "15px",
+    "--mat-list-list-item-label-text-tracking": "0px",
+    "--mat-list-list-item-label-text-weight": "400",
+    "--mat-list-list-item-leading-avatar-color": [
+      "rgb(220, 241, 255)",
+      "rgb(25, 41, 103)"
+    ],
+    "--mat-list-list-item-leading-avatar-shape": "9999px",
+    "--mat-list-list-item-leading-avatar-size": "40px",
+    "--mat-list-list-item-leading-icon-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-list-list-item-leading-icon-size": "24px",
+    "--mat-list-list-item-selected-trailing-icon-color": "rgb(49, 134, 255)",
+    "--mat-list-list-item-supporting-text-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-list-list-item-supporting-text-font": "Google Sans Flex",
+    "--mat-list-list-item-supporting-text-line-height": "17px",
+    "--mat-list-list-item-supporting-text-size": "13px",
+    "--mat-list-list-item-supporting-text-tracking": "0px",
+    "--mat-list-list-item-supporting-text-weight": "400",
+    "--mat-list-list-item-trailing-icon-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-list-list-item-trailing-icon-size": "24px",
+    "--mat-list-list-item-trailing-supporting-text-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-list-list-item-trailing-supporting-text-font": "Google Sans Flex",
+    "--mat-list-list-item-trailing-supporting-text-line-height": "17px",
+    "--mat-list-list-item-trailing-supporting-text-size": "13px",
+    "--mat-list-list-item-trailing-supporting-text-tracking": "0px",
+    "--mat-list-list-item-trailing-supporting-text-weight": "400",
+    "--mat-menu-container-color": ["rgb(255, 255, 255)", "rgb(34, 34, 34)"],
+    "--mat-menu-container-elevation-shadow": [
+      "rgba(18, 18, 18, 0.08) 0px 0px 0px 1px, rgba(0, 0, 0, 0.04) 0px 0px 20px 0px",
+      "rgba(234, 234, 234, 0.12) 0px 0px 0px 1px, rgba(0, 0, 0, 0.28) 0px 0px 20px 0px"
+    ],
+    "--mat-menu-container-shape": "8px",
+    "--mat-menu-divider-bottom-spacing": "8px",
+    "--mat-menu-divider-color": ["rgb(241, 240, 239)", "rgb(42, 42, 42)"],
+    "--mat-menu-divider-top-spacing": "8px",
+    "--mat-menu-item-focus-state-layer-color": [
+      "rgba(0, 0, 0, 0.08)",
+      "rgba(230, 230, 230, 0.08)"
+    ],
+    "--mat-menu-item-hover-state-layer-color": [
+      "rgba(0, 0, 0, 0.08)",
+      "rgba(230, 230, 230, 0.08)"
+    ],
+    "--mat-menu-item-icon-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-menu-item-icon-size": "24px",
+    "--mat-menu-item-label-text-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-menu-item-label-text-font": "Google Sans Flex",
+    "--mat-menu-item-label-text-line-height": "17px",
+    "--mat-menu-item-label-text-size": "13px",
+    "--mat-menu-item-label-text-tracking": "0px",
+    "--mat-menu-item-label-text-weight": "400",
+    "--mat-menu-item-leading-spacing": "12px",
+    "--mat-menu-item-spacing": "12px",
+    "--mat-menu-item-trailing-spacing": "12px",
+    "--mat-menu-item-with-icon-leading-spacing": "12px",
+    "--mat-menu-item-with-icon-trailing-spacing": "12px",
+    "--mat-optgroup-label-text-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-optgroup-label-text-font": "Google Sans Flex",
+    "--mat-optgroup-label-text-line-height": "20px",
+    "--mat-optgroup-label-text-size": "15px",
+    "--mat-optgroup-label-text-tracking": "0px",
+    "--mat-optgroup-label-text-weight": "540",
+    "--mat-option-focus-state-layer-color": [
+      "rgba(0, 0, 0, 0.08)",
+      "rgba(230, 230, 230, 0.08)"
+    ],
+    "--mat-option-hover-state-layer-color": [
+      "rgba(0, 0, 0, 0.08)",
+      "rgba(230, 230, 230, 0.08)"
+    ],
+    "--mat-option-label-text-color": ["rgb(18, 18, 18)", "rgb(234, 234, 234)"],
+    "--mat-option-label-text-font": "Google Sans Flex",
+    "--mat-option-label-text-line-height": "17px",
+    "--mat-option-label-text-size": "13px",
+    "--mat-option-label-text-tracking": "0px",
+    "--mat-option-label-text-weight": "400",
+    "--mat-option-selected-state-label-text-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-option-selected-state-layer-color": [
+      "rgb(241, 240, 239)",
+      "rgba(230, 230, 230, 0.08)"
+    ],
+    "--mat-paginator-container-background-color": "rgba(0, 0, 0, 0)",
+    "--mat-paginator-container-text-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-paginator-container-text-font": "Google Sans Flex",
+    "--mat-paginator-container-text-line-height": "17px",
+    "--mat-paginator-container-text-size": "13px",
+    "--mat-paginator-container-text-tracking": "0px",
+    "--mat-paginator-container-text-weight": "400",
+    "--mat-paginator-disabled-icon-color": [
+      "rgba(0, 0, 0, 0.38)",
+      "rgba(230, 230, 230, 0.38)"
+    ],
+    "--mat-paginator-enabled-icon-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-paginator-page-size-select-touch-target-height": "36px",
+    "--mat-paginator-page-size-select-width": "76px",
+    "--mat-paginator-select-trigger-text-size": "13px",
+    "--mat-progress-bar-active-indicator-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-progress-bar-active-indicator-height": "4px",
+    "--mat-progress-bar-track-color": [
+      "rgba(18, 18, 18, 0.08)",
+      "rgba(234, 234, 234, 0.12)"
+    ],
+    "--mat-progress-bar-track-height": "4px",
+    "--mat-progress-bar-track-shape": "9999px",
+    "--mat-progress-spinner-active-indicator-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-progress-spinner-active-indicator-width": "4px",
+    "--mat-pseudo-checkbox-full-disabled-selected-checkmark-color": [
+      "rgb(252, 251, 250)",
+      "rgb(17, 17, 17)"
+    ],
+    "--mat-pseudo-checkbox-full-disabled-selected-icon-color": [
+      "rgba(18, 18, 18, 0.38)",
+      "rgba(234, 234, 234, 0.38)"
+    ],
+    "--mat-pseudo-checkbox-full-disabled-unselected-icon-color": [
+      "rgba(18, 18, 18, 0.38)",
+      "rgba(234, 234, 234, 0.38)"
+    ],
+    "--mat-pseudo-checkbox-full-selected-checkmark-color": [
+      "rgb(252, 251, 250)",
+      "rgb(17, 17, 17)"
+    ],
+    "--mat-pseudo-checkbox-full-selected-icon-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-pseudo-checkbox-full-unselected-icon-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-pseudo-checkbox-minimal-disabled-selected-checkmark-color": [
+      "rgba(18, 18, 18, 0.38)",
+      "rgba(234, 234, 234, 0.38)"
+    ],
+    "--mat-pseudo-checkbox-minimal-selected-checkmark-color": "rgb(49, 134, 255)",
+    "--mat-radio-checked-ripple-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-radio-disabled-label-color": [
+      "rgba(18, 18, 18, 0.38)",
+      "rgba(234, 234, 234, 0.38)"
+    ],
+    "--mat-radio-disabled-selected-icon-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-radio-disabled-selected-icon-opacity": "0.38",
+    "--mat-radio-disabled-unselected-icon-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-radio-disabled-unselected-icon-opacity": "0.38",
+    "--mat-radio-label-text-color": ["rgb(18, 18, 18)", "rgb(234, 234, 234)"],
+    "--mat-radio-label-text-font": "Google Sans Flex",
+    "--mat-radio-label-text-line-height": "20px",
+    "--mat-radio-label-text-size": "15px",
+    "--mat-radio-label-text-tracking": "0px",
+    "--mat-radio-label-text-weight": "400",
+    "--mat-radio-ripple-color": ["rgb(18, 18, 18)", "rgb(234, 234, 234)"],
+    "--mat-radio-selected-focus-icon-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-radio-selected-hover-icon-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-radio-selected-icon-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-radio-selected-pressed-icon-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-radio-touch-target-size": "48px",
+    "--mat-radio-unselected-focus-icon-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-radio-unselected-hover-icon-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-radio-unselected-icon-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-radio-unselected-pressed-icon-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-ripple-color": ["rgba(18, 18, 18, 0.1)", "rgba(234, 234, 234, 0.1)"],
+    "--mat-select-container-elevation-shadow": [
+      "rgba(18, 18, 18, 0.08) 0px 0px 0px 1px, rgba(0, 0, 0, 0.04) 0px 0px 20px 0px",
+      "rgba(234, 234, 234, 0.12) 0px 0px 0px 1px, rgba(0, 0, 0, 0.28) 0px 0px 20px 0px"
+    ],
+    "--mat-select-disabled-arrow-color": [
+      "rgba(18, 18, 18, 0.38)",
+      "rgba(234, 234, 234, 0.38)"
+    ],
+    "--mat-select-disabled-trigger-text-color": [
+      "rgba(18, 18, 18, 0.38)",
+      "rgba(234, 234, 234, 0.38)"
+    ],
+    "--mat-select-enabled-arrow-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-select-enabled-trigger-text-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-select-focused-arrow-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-select-invalid-arrow-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-select-panel-background-color": [
+      "rgb(255, 255, 255)",
+      "rgb(34, 34, 34)"
+    ],
+    "--mat-select-placeholder-text-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-select-trigger-text-font": "Google Sans Flex",
+    "--mat-select-trigger-text-line-height": "24px",
+    "--mat-select-trigger-text-size": "17px",
+    "--mat-select-trigger-text-tracking": "0px",
+    "--mat-select-trigger-text-weight": "400",
+    "--mat-sidenav-container-background-color": [
+      "rgb(252, 251, 250)",
+      "rgb(17, 17, 17)"
+    ],
+    "--mat-sidenav-container-divider-color": "rgba(0, 0, 0, 0)",
+    "--mat-sidenav-container-elevation-shadow": "none",
+    "--mat-sidenav-container-shape": "16px",
+    "--mat-sidenav-container-text-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-sidenav-container-width": "360px",
+    "--mat-sidenav-content-background-color": [
+      "rgb(252, 251, 250)",
+      "rgb(17, 17, 17)"
+    ],
+    "--mat-sidenav-content-text-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-sidenav-scrim-color": "rgba(45, 49, 47, 0.4)",
+    "--mat-slide-toggle-disabled-label-text-color": [
+      "rgba(0, 0, 0, 0.38)",
+      "rgba(230, 230, 230, 0.38)"
+    ],
+    "--mat-slide-toggle-disabled-selected-handle-color": [
+      "rgb(252, 251, 250)",
+      "rgb(17, 17, 17)"
+    ],
+    "--mat-slide-toggle-disabled-selected-handle-opacity": "1",
+    "--mat-slide-toggle-disabled-selected-icon-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-slide-toggle-disabled-selected-icon-opacity": "0.38",
+    "--mat-slide-toggle-disabled-selected-track-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-slide-toggle-disabled-track-opacity": "0.12",
+    "--mat-slide-toggle-disabled-unselected-handle-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-slide-toggle-disabled-unselected-handle-opacity": "0.38",
+    "--mat-slide-toggle-disabled-unselected-icon-color": [
+      "rgb(241, 240, 239)",
+      "rgb(42, 42, 42)"
+    ],
+    "--mat-slide-toggle-disabled-unselected-icon-opacity": "0.38",
+    "--mat-slide-toggle-disabled-unselected-track-color": [
+      "rgb(241, 240, 239)",
+      "rgb(42, 42, 42)"
+    ],
+    "--mat-slide-toggle-disabled-unselected-track-outline-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-slide-toggle-disabled-unselected-track-outline-width": "2px",
+    "--mat-slide-toggle-handle-shape": "9999px",
+    "--mat-slide-toggle-hidden-track-opacity": "0px",
+    "--mat-slide-toggle-hidden-track-transition": "opacity 75ms",
+    "--mat-slide-toggle-label-text-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-slide-toggle-label-text-font": "Google Sans Flex",
+    "--mat-slide-toggle-label-text-line-height": "20px",
+    "--mat-slide-toggle-label-text-size": "15px",
+    "--mat-slide-toggle-label-text-tracking": "0px",
+    "--mat-slide-toggle-label-text-weight": "400",
+    "--mat-slide-toggle-pressed-handle-size": "28px",
+    "--mat-slide-toggle-selected-focus-handle-color": "rgb(255, 255, 255)",
+    "--mat-slide-toggle-selected-focus-state-layer-color": "rgb(49, 134, 255)",
+    "--mat-slide-toggle-selected-focus-state-layer-opacity": "0.12",
+    "--mat-slide-toggle-selected-focus-track-color": "rgb(49, 134, 255)",
+    "--mat-slide-toggle-selected-handle-color": "rgb(255, 255, 255)",
+    "--mat-slide-toggle-selected-handle-horizontal-margin": "0px 24px",
+    "--mat-slide-toggle-selected-handle-size": "24px",
+    "--mat-slide-toggle-selected-hover-handle-color": "rgb(255, 255, 255)",
+    "--mat-slide-toggle-selected-hover-state-layer-color": "rgb(49, 134, 255)",
+    "--mat-slide-toggle-selected-hover-state-layer-opacity": "0.08",
+    "--mat-slide-toggle-selected-hover-track-color": "rgb(49, 134, 255)",
+    "--mat-slide-toggle-selected-icon-color": "rgb(0, 0, 0)",
+    "--mat-slide-toggle-selected-icon-size": "16px",
+    "--mat-slide-toggle-selected-pressed-handle-color": "rgb(255, 255, 255)",
+    "--mat-slide-toggle-selected-pressed-handle-horizontal-margin": "0px 22px",
+    "--mat-slide-toggle-selected-pressed-state-layer-color": "rgb(49, 134, 255)",
+    "--mat-slide-toggle-selected-pressed-state-layer-opacity": "0.12",
+    "--mat-slide-toggle-selected-pressed-track-color": "rgb(49, 134, 255)",
+    "--mat-slide-toggle-selected-track-color": "rgb(49, 134, 255)",
+    "--mat-slide-toggle-selected-track-outline-color": "rgba(0, 0, 0, 0)",
+    "--mat-slide-toggle-selected-track-outline-width": "2px",
+    "--mat-slide-toggle-selected-with-icon-handle-horizontal-margin": "0px 24px",
+    "--mat-slide-toggle-state-layer-size": "40px",
+    "--mat-slide-toggle-touch-target-size": "48px",
+    "--mat-slide-toggle-track-height": "32px",
+    "--mat-slide-toggle-track-outline-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-slide-toggle-track-outline-width": "2px",
+    "--mat-slide-toggle-track-shape": "9999px",
+    "--mat-slide-toggle-track-width": "52px",
+    "--mat-slide-toggle-unselected-focus-handle-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-slide-toggle-unselected-focus-state-layer-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-slide-toggle-unselected-focus-state-layer-opacity": "0.12",
+    "--mat-slide-toggle-unselected-focus-track-color": [
+      "rgb(241, 240, 239)",
+      "rgb(42, 42, 42)"
+    ],
+    "--mat-slide-toggle-unselected-handle-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-slide-toggle-unselected-handle-horizontal-margin": "0px 8px",
+    "--mat-slide-toggle-unselected-handle-size": "16px",
+    "--mat-slide-toggle-unselected-hover-handle-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-slide-toggle-unselected-hover-state-layer-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-slide-toggle-unselected-hover-state-layer-opacity": "0.08",
+    "--mat-slide-toggle-unselected-hover-track-color": [
+      "rgb(241, 240, 239)",
+      "rgb(42, 42, 42)"
+    ],
+    "--mat-slide-toggle-unselected-icon-color": [
+      "rgb(252, 251, 250)",
+      "rgb(17, 17, 17)"
+    ],
+    "--mat-slide-toggle-unselected-icon-size": "16px",
+    "--mat-slide-toggle-unselected-pressed-handle-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-slide-toggle-unselected-pressed-handle-horizontal-margin": "0px 2px",
+    "--mat-slide-toggle-unselected-pressed-state-layer-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-slide-toggle-unselected-pressed-state-layer-opacity": "0.12",
+    "--mat-slide-toggle-unselected-pressed-track-color": [
+      "rgb(241, 240, 239)",
+      "rgb(42, 42, 42)"
+    ],
+    "--mat-slide-toggle-unselected-track-color": [
+      "rgb(241, 240, 239)",
+      "rgb(42, 42, 42)"
+    ],
+    "--mat-slide-toggle-unselected-with-icon-handle-horizontal-margin": "0px 4px",
+    "--mat-slide-toggle-visible-track-opacity": "1",
+    "--mat-slide-toggle-visible-track-transition": "opacity 75ms",
+    "--mat-slide-toggle-with-icon-handle-size": "24px",
+    "--mat-slider-active-track-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-slider-active-track-height": "4px",
+    "--mat-slider-active-track-shape": "9999px",
+    "--mat-slider-disabled-active-track-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-slider-disabled-handle-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-slider-disabled-inactive-track-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-slider-focus-handle-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-slider-focus-state-layer-color": [
+      "rgba(0, 0, 0, 0.12)",
+      "rgba(230, 230, 230, 0.12)"
+    ],
+    "--mat-slider-handle-color": ["rgb(18, 18, 18)", "rgb(234, 234, 234)"],
+    "--mat-slider-handle-elevation": "rgba(0, 0, 0, 0.2) 0px 0px 0px 0px, rgba(0, 0, 0, 0.14) 0px 0px 0px 0px, rgba(0, 0, 0, 0.12) 0px 0px 0px 0px",
+    "--mat-slider-handle-height": "20px",
+    "--mat-slider-handle-shape": "9999px",
+    "--mat-slider-handle-width": "20px",
+    "--mat-slider-hover-handle-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-slider-hover-state-layer-color": [
+      "rgba(0, 0, 0, 0.08)",
+      "rgba(230, 230, 230, 0.08)"
+    ],
+    "--mat-slider-inactive-track-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-slider-inactive-track-height": "4px",
+    "--mat-slider-inactive-track-shape": "9999px",
+    "--mat-slider-label-container-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-slider-label-label-text-color": [
+      "rgb(252, 251, 250)",
+      "rgb(17, 17, 17)"
+    ],
+    "--mat-slider-label-label-text-font": "Google Sans Flex",
+    "--mat-slider-label-label-text-line-height": "20px",
+    "--mat-slider-label-label-text-size": "15px",
+    "--mat-slider-label-label-text-tracking": "0px",
+    "--mat-slider-label-label-text-weight": "370",
+    "--mat-slider-ripple-color": "rgb(49, 134, 255)",
+    "--mat-slider-value-indicator-border-radius": "50% 50% 50% 0px",
+    "--mat-slider-value-indicator-caret-display": "none",
+    "--mat-slider-value-indicator-container-transform": "translateX(-50%) rotate(-45deg)",
+    "--mat-slider-value-indicator-height": "28px",
+    "--mat-slider-value-indicator-opacity": "1",
+    "--mat-slider-value-indicator-padding": "0px",
+    "--mat-slider-value-indicator-text-transform": "rotate(45deg)",
+    "--mat-slider-value-indicator-transform-origin": "0px 28px",
+    "--mat-slider-value-indicator-width": "28px",
+    "--mat-slider-with-overlap-handle-outline-color": "rgb(255, 255, 255)",
+    "--mat-slider-with-overlap-handle-outline-width": "1px",
+    "--mat-slider-with-tick-marks-active-container-color": [
+      "rgb(252, 251, 250)",
+      "rgb(17, 17, 17)"
+    ],
+    "--mat-slider-with-tick-marks-active-container-opacity": "0.38",
+    "--mat-slider-with-tick-marks-container-shape": "9999px",
+    "--mat-slider-with-tick-marks-container-size": "2px",
+    "--mat-slider-with-tick-marks-disabled-container-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-slider-with-tick-marks-inactive-container-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-slider-with-tick-marks-inactive-container-opacity": "0.38",
+    "--mat-snack-bar-button-color": ["rgb(18, 18, 18)", "rgb(234, 234, 234)"],
+    "--mat-snack-bar-container-color": [
+      "rgb(255, 255, 255)",
+      "rgb(34, 34, 34)"
+    ],
+    "--mat-snack-bar-container-shape": "24px",
+    "--mat-snack-bar-supporting-text-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-snack-bar-supporting-text-font": "Google Sans Flex",
+    "--mat-snack-bar-supporting-text-line-height": "20px",
+    "--mat-snack-bar-supporting-text-size": "15px",
+    "--mat-snack-bar-supporting-text-weight": "400",
+    "--mat-sort-arrow-color": ["rgb(18, 18, 18)", "rgb(234, 234, 234)"],
+    "--mat-stepper-container-color": ["rgb(252, 251, 250)", "rgb(17, 17, 17)"],
+    "--mat-stepper-container-text-font": "Google Sans Flex",
+    "--mat-stepper-header-done-state-icon-background-color": "rgb(49, 134, 255)",
+    "--mat-stepper-header-done-state-icon-foreground-color": "rgb(255, 255, 255)",
+    "--mat-stepper-header-edit-state-icon-background-color": "rgb(49, 134, 255)",
+    "--mat-stepper-header-edit-state-icon-foreground-color": "rgb(255, 255, 255)",
+    "--mat-stepper-header-error-state-icon-background-color": "rgba(0, 0, 0, 0)",
+    "--mat-stepper-header-error-state-icon-foreground-color": [
+      "rgb(222, 45, 41)",
+      "rgb(255, 76, 69)"
+    ],
+    "--mat-stepper-header-error-state-label-text-color": [
+      "rgb(222, 45, 41)",
+      "rgb(255, 76, 69)"
+    ],
+    "--mat-stepper-header-error-state-label-text-size": "15px",
+    "--mat-stepper-header-focus-state-layer-color": [
+      "rgba(18, 18, 18, 0.12)",
+      "rgba(234, 234, 234, 0.12)"
+    ],
+    "--mat-stepper-header-focus-state-layer-shape": "12px",
+    "--mat-stepper-header-hover-state-layer-color": [
+      "rgba(18, 18, 18, 0.08)",
+      "rgba(234, 234, 234, 0.08)"
+    ],
+    "--mat-stepper-header-hover-state-layer-shape": "12px",
+    "--mat-stepper-header-icon-background-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-stepper-header-icon-foreground-color": [
+      "rgb(252, 251, 250)",
+      "rgb(17, 17, 17)"
+    ],
+    "--mat-stepper-header-icon-shape": "9999px",
+    "--mat-stepper-header-label-text-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-stepper-header-label-text-font": "Google Sans Flex",
+    "--mat-stepper-header-label-text-size": "15px",
+    "--mat-stepper-header-label-text-weight": "540",
+    "--mat-stepper-header-optional-label-text-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-stepper-header-selected-state-icon-background-color": "rgb(49, 134, 255)",
+    "--mat-stepper-header-selected-state-icon-foreground-color": "rgb(255, 255, 255)",
+    "--mat-stepper-header-selected-state-label-text-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-stepper-header-selected-state-label-text-size": "15px",
+    "--mat-stepper-header-selected-state-label-text-weight": "540",
+    "--mat-stepper-line-color": [
+      "rgba(18, 18, 18, 0.08)",
+      "rgba(234, 234, 234, 0.12)"
+    ],
+    "--mat-sys-background": ["rgb(252, 251, 250)", "rgb(17, 17, 17)"],
+    "--mat-sys-body-large": "400 | 17px | 24px | Google Sans Flex",
+    "--mat-sys-body-large-font": "Google Sans Flex",
+    "--mat-sys-body-large-line-height": "24px",
+    "--mat-sys-body-large-size": "17px",
+    "--mat-sys-body-large-tracking": "0px",
+    "--mat-sys-body-large-weight": "400",
+    "--mat-sys-body-medium": "400 | 15px | 20px | Google Sans Flex",
+    "--mat-sys-body-medium-font": "Google Sans Flex",
+    "--mat-sys-body-medium-line-height": "20px",
+    "--mat-sys-body-medium-size": "15px",
+    "--mat-sys-body-medium-tracking": "0px",
+    "--mat-sys-body-medium-weight": "400",
+    "--mat-sys-body-small": "400 | 13px | 17px | Google Sans Flex",
+    "--mat-sys-body-small-font": "Google Sans Flex",
+    "--mat-sys-body-small-line-height": "17px",
+    "--mat-sys-body-small-size": "13px",
+    "--mat-sys-body-small-tracking": "0px",
+    "--mat-sys-body-small-weight": "400",
+    "--mat-sys-corner-extra-large": "28px",
+    "--mat-sys-corner-extra-large-top": "28px 28px 0px 0px",
+    "--mat-sys-corner-extra-small": "4px",
+    "--mat-sys-corner-extra-small-top": "4px 4px 0px 0px",
+    "--mat-sys-corner-full": "9999px",
+    "--mat-sys-corner-large": "16px",
+    "--mat-sys-corner-large-end": "0px 16px 16px 0px",
+    "--mat-sys-corner-large-start": "16px 0px 0px 16px",
+    "--mat-sys-corner-large-top": "16px 16px 0px 0px",
+    "--mat-sys-corner-medium": "12px",
+    "--mat-sys-corner-none": "0px",
+    "--mat-sys-corner-small": "8px",
+    "--mat-sys-display-large": "280 | 42px | 48px | Google Sans Flex",
+    "--mat-sys-display-large-font": "Google Sans Flex",
+    "--mat-sys-display-large-line-height": "48px",
+    "--mat-sys-display-large-size": "42px",
+    "--mat-sys-display-large-tracking": "0px",
+    "--mat-sys-display-large-weight": "280",
+    "--mat-sys-display-medium": "320 | 36px | 44px | Google Sans Flex",
+    "--mat-sys-display-medium-font": "Google Sans Flex",
+    "--mat-sys-display-medium-line-height": "44px",
+    "--mat-sys-display-medium-size": "36px",
+    "--mat-sys-display-medium-tracking": "0px",
+    "--mat-sys-display-medium-weight": "320",
+    "--mat-sys-display-small": "360 | 32px | 38px | Google Sans Flex",
+    "--mat-sys-display-small-font": "Google Sans Flex",
+    "--mat-sys-display-small-line-height": "38px",
+    "--mat-sys-display-small-size": "32px",
+    "--mat-sys-display-small-tracking": "0px",
+    "--mat-sys-display-small-weight": "360",
+    "--mat-sys-dragged-state-layer-opacity": "0.16",
+    "--mat-sys-error": ["rgb(222, 45, 41)", "rgb(255, 76, 69)"],
+    "--mat-sys-error-container": ["rgb(255, 222, 236)", "rgb(60, 2, 2)"],
+    "--mat-sys-focus-state-layer-opacity": "0.12",
+    "--mat-sys-headline-large": "350 | 28px | 36px | Google Sans Flex",
+    "--mat-sys-headline-large-font": "Google Sans Flex",
+    "--mat-sys-headline-large-line-height": "36px",
+    "--mat-sys-headline-large-size": "28px",
+    "--mat-sys-headline-large-tracking": "0px",
+    "--mat-sys-headline-large-weight": "350",
+    "--mat-sys-headline-medium": "380 | 24px | 28px | Google Sans Flex",
+    "--mat-sys-headline-medium-font": "Google Sans Flex",
+    "--mat-sys-headline-medium-line-height": "28px",
+    "--mat-sys-headline-medium-size": "24px",
+    "--mat-sys-headline-medium-tracking": "0px",
+    "--mat-sys-headline-medium-weight": "380",
+    "--mat-sys-headline-small": "470 | 20px | 24px | Google Sans Flex",
+    "--mat-sys-headline-small-font": "Google Sans Flex",
+    "--mat-sys-headline-small-line-height": "24px",
+    "--mat-sys-headline-small-size": "20px",
+    "--mat-sys-headline-small-tracking": "0px",
+    "--mat-sys-headline-small-weight": "470",
+    "--mat-sys-hover-state-layer-opacity": "0.08",
+    "--mat-sys-inverse-on-surface": ["rgb(252, 251, 250)", "rgb(17, 17, 17)"],
+    "--mat-sys-inverse-primary": ["rgb(220, 241, 255)", "rgb(25, 41, 103)"],
+    "--mat-sys-inverse-surface": ["rgb(18, 18, 18)", "rgb(234, 234, 234)"],
+    "--mat-sys-label-large": "400 | 15px | 20px | Google Sans Flex",
+    "--mat-sys-label-large-font": "Google Sans Flex",
+    "--mat-sys-label-large-line-height": "20px",
+    "--mat-sys-label-large-size": "15px",
+    "--mat-sys-label-large-tracking": "0px",
+    "--mat-sys-label-large-weight": "400",
+    "--mat-sys-label-large-weight-prominent": "540",
+    "--mat-sys-label-medium": "370 | 15px | 20px | Google Sans Flex",
+    "--mat-sys-label-medium-font": "Google Sans Flex",
+    "--mat-sys-label-medium-line-height": "20px",
+    "--mat-sys-label-medium-size": "15px",
+    "--mat-sys-label-medium-tracking": "0px",
+    "--mat-sys-label-medium-weight": "370",
+    "--mat-sys-label-medium-weight-prominent": "540",
+    "--mat-sys-label-small": "400 | 13px | 17px | Google Sans Flex",
+    "--mat-sys-label-small-font": "Google Sans Flex",
+    "--mat-sys-label-small-line-height": "17px",
+    "--mat-sys-label-small-size": "13px",
+    "--mat-sys-label-small-tracking": "0px",
+    "--mat-sys-label-small-weight": "400",
+    "--mat-sys-level0": "rgba(0, 0, 0, 0.2) 0px 0px 0px 0px, rgba(0, 0, 0, 0.14) 0px 0px 0px 0px, rgba(0, 0, 0, 0.12) 0px 0px 0px 0px",
+    "--mat-sys-level1": [
+      "rgba(0, 0, 0, 0.04) 0px 0px 20px 0px",
+      "rgba(0, 0, 0, 0.28) 0px 0px 20px 0px"
+    ],
+    "--mat-sys-level2": [
+      "rgba(0, 0, 0, 0.11) 0px 0px 20px 0px",
+      "rgba(0, 0, 0, 0.4) 0px 0px 20px 0px"
+    ],
+    "--mat-sys-level3": [
+      "rgba(0, 0, 0, 0.11) 0px 0px 20px 0px",
+      "rgba(0, 0, 0, 0.4) 0px 0px 20px 0px"
+    ],
+    "--mat-sys-level4": [
+      "rgba(0, 0, 0, 0.11) 0px 0px 20px 0px",
+      "rgba(0, 0, 0, 0.4) 0px 0px 20px 0px"
+    ],
+    "--mat-sys-level5": [
+      "rgba(0, 0, 0, 0.11) 0px 0px 20px 0px",
+      "rgba(0, 0, 0, 0.4) 0px 0px 20px 0px"
+    ],
+    "--mat-sys-neutral-variant20": "rgb(45, 49, 47)",
+    "--mat-sys-neutral10": "rgb(31, 31, 31)",
+    "--mat-sys-on-background": ["rgb(18, 18, 18)", "rgb(234, 234, 234)"],
+    "--mat-sys-on-error": "rgb(255, 255, 255)",
+    "--mat-sys-on-error-container": ["rgb(222, 45, 41)", "rgb(255, 76, 69)"],
+    "--mat-sys-on-primary": "rgb(255, 255, 255)",
+    "--mat-sys-on-primary-container": ["rgb(18, 18, 18)", "rgb(234, 234, 234)"],
+    "--mat-sys-on-secondary": ["rgb(18, 18, 18)", "rgb(234, 234, 234)"],
+    "--mat-sys-on-secondary-container": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-sys-on-surface": ["rgb(18, 18, 18)", "rgb(234, 234, 234)"],
+    "--mat-sys-on-surface-variant": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-sys-on-tertiary": ["rgb(18, 18, 18)", "rgb(234, 234, 234)"],
+    "--mat-sys-on-tertiary-container": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-sys-outline": [
+      "rgba(18, 18, 18, 0.08)",
+      "rgba(234, 234, 234, 0.12)"
+    ],
+    "--mat-sys-outline-variant": [
+      "rgba(18, 18, 18, 0.08)",
+      "rgba(234, 234, 234, 0.12)"
+    ],
+    "--mat-sys-pressed-state-layer-opacity": "0.12",
+    "--mat-sys-primary": "rgb(49, 134, 255)",
+    "--mat-sys-primary-container": ["rgb(220, 241, 255)", "rgb(25, 41, 103)"],
+    "--mat-sys-scrim": "rgb(0, 0, 0)",
+    "--mat-sys-secondary": ["rgb(157, 210, 255)", "rgb(31, 59, 155)"],
+    "--mat-sys-secondary-container": ["rgb(220, 241, 255)", "rgb(25, 41, 103)"],
+    "--mat-sys-shadow": "rgb(0, 0, 0)",
+    "--mat-sys-surface": ["rgb(252, 251, 250)", "rgb(17, 17, 17)"],
+    "--mat-sys-surface-bright": ["rgb(255, 255, 255)", "rgb(34, 34, 34)"],
+    "--mat-sys-surface-container": ["rgb(241, 240, 239)", "rgb(42, 42, 42)"],
+    "--mat-sys-surface-container-high": [
+      "rgb(241, 240, 239)",
+      "rgb(42, 42, 42)"
+    ],
+    "--mat-sys-surface-container-highest": [
+      "rgb(241, 240, 239)",
+      "rgb(42, 42, 42)"
+    ],
+    "--mat-sys-surface-container-low": [
+      "rgb(252, 251, 250)",
+      "rgb(17, 17, 17)"
+    ],
+    "--mat-sys-surface-container-lowest": [
+      "rgb(252, 251, 250)",
+      "rgb(17, 17, 17)"
+    ],
+    "--mat-sys-surface-dim": ["rgb(241, 240, 239)", "rgb(42, 42, 42)"],
+    "--mat-sys-surface-tint": "rgba(0, 0, 0, 0)",
+    "--mat-sys-surface-variant": ["rgb(241, 240, 239)", "rgb(42, 42, 42)"],
+    "--mat-sys-tertiary": ["rgb(157, 210, 255)", "rgb(31, 59, 155)"],
+    "--mat-sys-tertiary-container": ["rgb(220, 241, 255)", "rgb(25, 41, 103)"],
+    "--mat-sys-title-large": "470 | 20px | 24px | Google Sans Flex",
+    "--mat-sys-title-large-font": "Google Sans Flex",
+    "--mat-sys-title-large-line-height": "24px",
+    "--mat-sys-title-large-size": "20px",
+    "--mat-sys-title-large-tracking": "0px",
+    "--mat-sys-title-large-weight": "470",
+    "--mat-sys-title-medium": "540 | 17px | 24px | Google Sans Flex",
+    "--mat-sys-title-medium-font": "Google Sans Flex",
+    "--mat-sys-title-medium-line-height": "24px",
+    "--mat-sys-title-medium-size": "17px",
+    "--mat-sys-title-medium-tracking": "0px",
+    "--mat-sys-title-medium-weight": "540",
+    "--mat-sys-title-small": "540 | 15px | 20px | Google Sans Flex",
+    "--mat-sys-title-small-font": "Google Sans Flex",
+    "--mat-sys-title-small-line-height": "20px",
+    "--mat-sys-title-small-size": "15px",
+    "--mat-sys-title-small-tracking": "0px",
+    "--mat-sys-title-small-weight": "540",
+    "--mat-tab-active-focus-indicator-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-tab-active-focus-label-text-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-tab-active-hover-indicator-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-tab-active-hover-label-text-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-tab-active-indicator-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-tab-active-indicator-height": "2px",
+    "--mat-tab-active-indicator-shape": "0px",
+    "--mat-tab-active-label-text-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-tab-active-ripple-color": ["rgb(18, 18, 18)", "rgb(234, 234, 234)"],
+    "--mat-tab-disabled-ripple-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-tab-divider-color": [
+      "rgba(18, 18, 18, 0.08)",
+      "rgba(234, 234, 234, 0.12)"
+    ],
+    "--mat-tab-divider-height": "1px",
+    "--mat-tab-inactive-focus-label-text-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-tab-inactive-hover-label-text-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-tab-inactive-label-text-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-tab-inactive-ripple-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-tab-label-text-font": "Google Sans Flex",
+    "--mat-tab-label-text-line-height": "24px",
+    "--mat-tab-label-text-size": "17px",
+    "--mat-tab-label-text-tracking": "0px",
+    "--mat-tab-label-text-weight": "400",
+    "--mat-tab-pagination-icon-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-table-background-color": ["rgb(252, 251, 250)", "rgb(17, 17, 17)"],
+    "--mat-table-footer-supporting-text-font": "Google Sans Flex",
+    "--mat-table-footer-supporting-text-line-height": "20px",
+    "--mat-table-footer-supporting-text-size": "15px",
+    "--mat-table-footer-supporting-text-tracking": "0px",
+    "--mat-table-footer-supporting-text-weight": "400",
+    "--mat-table-header-headline-color": [
+      "rgba(18, 18, 18, 0.6)",
+      "rgba(234, 234, 234, 0.6)"
+    ],
+    "--mat-table-header-headline-font": "Google Sans Flex",
+    "--mat-table-header-headline-line-height": "17px",
+    "--mat-table-header-headline-size": "13px",
+    "--mat-table-header-headline-tracking": "0px",
+    "--mat-table-header-headline-weight": "540",
+    "--mat-table-row-item-label-text-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-table-row-item-label-text-font": "Google Sans Flex",
+    "--mat-table-row-item-label-text-line-height": "20px",
+    "--mat-table-row-item-label-text-size": "15px",
+    "--mat-table-row-item-label-text-tracking": "0px",
+    "--mat-table-row-item-label-text-weight": "400",
+    "--mat-table-row-item-outline-color": [
+      "rgba(18, 18, 18, 0.08)",
+      "rgba(234, 234, 234, 0.12)"
+    ],
+    "--mat-table-row-item-outline-width": "1px",
+    "--mat-timepicker-container-background-color": [
+      "rgb(255, 255, 255)",
+      "rgb(34, 34, 34)"
+    ],
+    "--mat-timepicker-container-elevation-shadow": [
+      "rgba(0, 0, 0, 0.04) 0px 0px 20px 0px",
+      "rgba(0, 0, 0, 0.28) 0px 0px 20px 0px"
+    ],
+    "--mat-timepicker-container-shape": "28px",
+    "--mat-toolbar-container-background-color": [
+      "rgb(252, 251, 250)",
+      "rgb(17, 17, 17)"
+    ],
+    "--mat-toolbar-container-text-color": [
+      "rgb(18, 18, 18)",
+      "rgb(234, 234, 234)"
+    ],
+    "--mat-toolbar-mobile-height": "64px",
+    "--mat-toolbar-standard-height": "52px",
+    "--mat-toolbar-title-text-font": "Google Sans Flex",
+    "--mat-toolbar-title-text-line-height": "24px",
+    "--mat-toolbar-title-text-size": "20px",
+    "--mat-toolbar-title-text-tracking": "0px",
+    "--mat-toolbar-title-text-weight": "470",
+    "--mat-tooltip-container-color": ["rgb(18, 18, 18)", "rgb(234, 234, 234)"],
+    "--mat-tooltip-container-shape": "12px",
+    "--mat-tooltip-supporting-text-color": [
+      "rgb(252, 251, 250)",
+      "rgb(17, 17, 17)"
+    ],
+    "--mat-tooltip-supporting-text-font": "Google Sans Flex",
+    "--mat-tooltip-supporting-text-line-height": "17px",
+    "--mat-tooltip-supporting-text-size": "13px",
+    "--mat-tooltip-supporting-text-tracking": "0px",
+    "--mat-tooltip-supporting-text-weight": "400",
+    "--mat-tree-container-background-color": [
+      "rgb(252, 251, 250)",
+      "rgb(17, 17, 17)"
+    ],
+    "--mat-tree-node-text-color": ["rgb(18, 18, 18)", "rgb(234, 234, 234)"],
+    "--mat-tree-node-text-font": "Google Sans Flex",
+    "--mat-tree-node-text-size": "17px",
+    "--mat-tree-node-text-weight": "400"
+  }
+}

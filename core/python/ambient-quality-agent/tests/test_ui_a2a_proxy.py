@@ -26,10 +26,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from typing import Any, ClassVar
 
 import httpx
 import pytest
+from routers.chat import is_final_frame, is_streaming_send, stream_a2a
+from routers.runtime import NOT_DEPLOYED
 
 # The UI is not a package -- it is flattened to the image root -- so `app` is
 # a top-level module. `pythonpath` in pyproject.toml puts both roots in place.
@@ -255,7 +258,7 @@ def test_a_placeholder_engine_answers_503_rather_than_a_page_the_client_cannot_r
     resp = asyncio.run(_request("GET", "/.well-known/agent-card.json"))
 
     assert resp.status_code == 503
-    assert resp.json()["error"] == ui_app._NOT_DEPLOYED
+    assert resp.json()["error"] == NOT_DEPLOYED
 
 
 def test_an_empty_success_is_read_the_same_way(
@@ -273,7 +276,7 @@ def test_an_empty_success_is_read_the_same_way(
     )
 
     assert resp.status_code == 503
-    assert resp.json()["error"] == ui_app._NOT_DEPLOYED
+    assert resp.json()["error"] == NOT_DEPLOYED
 
 
 def test_a_card_that_fails_upstream_is_passed_through_unrewritten(
@@ -298,20 +301,20 @@ def test_a_card_that_fails_upstream_is_passed_through_unrewritten(
 def test_streaming_methods_are_relayed_and_others_are_not() -> None:
     """Cancelling a turn needs the task id while the turn is still running, so
     a streaming call must not be buffered into one reply at the end."""
-    assert ui_app._is_streaming_send(b'{"method": "message/stream"}')
-    assert ui_app._is_streaming_send(b'{"method": "SendStreamingMessage"}')
-    assert not ui_app._is_streaming_send(b'{"method": "GetTask"}')
-    assert not ui_app._is_streaming_send(b'{"method": "message/send"}')
-    assert not ui_app._is_streaming_send(b"not json")
-    assert not ui_app._is_streaming_send(b"")
+    assert is_streaming_send(b'{"method": "message/stream"}')
+    assert is_streaming_send(b'{"method": "SendStreamingMessage"}')
+    assert not is_streaming_send(b'{"method": "GetTask"}')
+    assert not is_streaming_send(b'{"method": "message/send"}')
+    assert not is_streaming_send(b"not json")
+    assert not is_streaming_send(b"")
 
 
 def test_resubscribe_streams_too() -> None:
     """Their version listed only the two send methods, so a resubscribe took
     the buffered branch and arrived as one blob at the end of the turn. It has
     not bitten them because nothing calls resubscribe yet."""
-    assert ui_app._is_streaming_send(b'{"method": "tasks/resubscribe"}')
-    assert ui_app._is_streaming_send(b'{"method": "TaskSubscription"}')
+    assert is_streaming_send(b'{"method": "tasks/resubscribe"}')
+    assert is_streaming_send(b'{"method": "TaskSubscription"}')
 
 
 # --- the relay ------------------------------------------------------------- #
@@ -374,7 +377,9 @@ def _relay(body: bytes = b"{}") -> list[str]:
     async def collect() -> list[str]:
         return [
             chunk.decode()
-            async for chunk in ui_app._stream_a2a("http://up/a2a/x", {}, body)
+            async for chunk in stream_a2a(
+                ui_app._runtime, "http://up/a2a/x", {}, body
+            )
         ]
 
     return asyncio.run(collect())
@@ -479,16 +484,240 @@ def test_a_failed_repair_still_delivers_the_turn(
 
 def test_an_upstream_failure_becomes_one_error_frame_not_silence(
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Iterating a non-200 body for `data:` lines yields nothing, and an empty
-    stream renders as a reply that never arrives."""
-    _fake_stream(monkeypatch, 500, ['{"error":"engine exploded"}'])
+    stream renders as a reply that never arrives. The body can hold a traceback
+    or the user's message, so the browser gets a fixed sentence and the log
+    gets the text only at DEBUG, on one line."""
+    _fake_stream(
+        monkeypatch,
+        500,
+        ['{"error":"engine exploded"}', "forged=line"],
+        content_type="text/plain",
+    )
+
+    with caplog.at_level(logging.DEBUG, logger="routers.chat"):
+        frames = _relay()
+
+    assert len(frames) == 1
+    assert json.loads(frames[0][len("data: ") :])["error"] == {
+        "code": 500,
+        "message": "AQuA returned HTTP 500.",
+    }
+    by_level = {
+        record.levelno: record.getMessage() for record in caplog.records
+    }
+    assert by_level[logging.WARNING] == (
+        "Failed A2A stream answer: status=500 content_type=text/plain "
+        "body_bytes=39 upstream_error=replaced"
+    )
+    assert by_level[logging.DEBUG] == (
+        'Failed A2A stream answer body: {"error":"engine exploded"} forged=line'
+    )
+
+
+@pytest.mark.parametrize(
+    ("status", "upstream_body", "expected"),
+    [
+        pytest.param(
+            429,
+            '{"error":{"code":429,"message":"Quota exceeded.","status":"RESOURCE_EXHAUSTED"}}',
+            {"code": 429, "message": "Quota exceeded."},
+            id="google-api-error",
+        ),
+        pytest.param(
+            500,
+            '{"error":{"code":-32603,"message":"Internal error.",'
+            '"data":{"trace":"File x.py"},"details":[{"stack":"y.py"}]}}',
+            {"code": -32603, "message": "Internal error."},
+            id="data-and-details-are-dropped",
+        ),
+        pytest.param(
+            429,
+            '{"error":{"code":"RESOURCE_EXHAUSTED","message":"Quota exceeded."}}',
+            {"code": 429, "message": "Quota exceeded."},
+            id="code-that-is-no-integer",
+        ),
+        pytest.param(
+            500,
+            '{"error":{"code":true,"message":" Internal error. "}}',
+            {"code": 500, "message": "Internal error."},
+            id="code-that-is-a-boolean",
+        ),
+        pytest.param(
+            500,
+            '{"error":{"code":-32001,"message":" "}}',
+            {"code": -32001, "message": "AQuA returned HTTP 500."},
+            id="blank-message-keeps-the-code",
+        ),
+        pytest.param(
+            500,
+            '{"error":{"code":413,"message":"Internal error."}}',
+            {"code": 500, "message": "Internal error."},
+            id="code-413-without-the-status-413",
+        ),
+        pytest.param(
+            413,
+            '{"error":{"code":-32600,"message":"Request rejected."}}',
+            {"code": 413, "message": "AQuA returned HTTP 413."},
+            id="too-large-keeps-the-status-in-the-text",
+        ),
+        pytest.param(
+            500,
+            '{"error":{"code":NaN,"message":"Internal error.",'
+            '"data":{"score":NaN}}}',
+            {"code": 500, "message": "Internal error."},
+            id="nan-is-a-code-that-is-no-integer",
+        ),
+        pytest.param(
+            500,
+            "[" * 200_000,
+            {"code": 500, "message": "AQuA returned HTTP 500."},
+            id="nesting-too-deep-to-parse",
+        ),
+        pytest.param(
+            400,
+            '{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"'
+            + "x" * 600
+            + '"}}',
+            {"code": -32602, "message": "x" * 500},
+            id="long-message-is-cut",
+        ),
+        pytest.param(
+            403,
+            '{"error":{"message":"Permission denied."}}',
+            {"code": 403, "message": "Permission denied."},
+            id="status-fills-a-missing-code",
+        ),
+        pytest.param(
+            500,
+            '{"error":{"code":500,"message":["not", "text"]}}',
+            {"code": 500, "message": "AQuA returned HTTP 500."},
+            id="message-that-is-not-text",
+        ),
+        pytest.param(
+            502,
+            '{"detail":"Bad Gateway"}',
+            {"code": 502, "message": "AQuA returned HTTP 502."},
+            id="json-without-error-object",
+        ),
+    ],
+)
+def test_an_upstream_failure_relays_the_code_and_message_of_a_structured_error(
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    upstream_body: str,
+    expected: dict[str, Any],
+) -> None:
+    """A quota or a missing permission arrives as a JSON `error` object; its
+    message is the reason the user needs. Its other keys can hold a traceback,
+    so they stay behind. An answer without a usable message gets the fixed
+    sentence, with the code of its `error` object when that is an integer."""
+    _fake_stream(
+        monkeypatch, status, [upstream_body], content_type="application/json"
+    )
 
     frames = _relay()
 
     assert len(frames) == 1
-    assert "engine exploded" in frames[0]
-    assert json.loads(frames[0][len("data: ") :])["error"]["code"] == 500
+    assert json.loads(frames[0][len("data: ") :])["error"] == expected
+
+
+def test_a_relayed_upstream_failure_is_logged_without_its_message(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The stream route answers 200 whatever the upstream said, so this line
+    is the only server-side trace of the failure. The message can echo what
+    the user wrote, and the content type is upstream text that must not add a
+    field to the line."""
+    _fake_stream(
+        monkeypatch,
+        429,
+        ['{"error":{"code":429,"message":"Quota exceeded."}}'],
+        content_type="application/json; status=200 " + "x" * 200,
+    )
+
+    with caplog.at_level(logging.DEBUG, logger="routers.chat"):
+        _relay()
+
+    assert [record.levelno for record in caplog.records] == [logging.WARNING]
+    assert caplog.records[0].getMessage() == (
+        "Failed A2A stream answer: status=429 "
+        "content_type=application/json;%20status%3D200%20"
+        + "x" * 99
+        + " body_bytes=50 upstream_error=relayed"
+    )
+    assert "Quota" not in caplog.text
+
+
+def test_the_text_of_a_failed_answer_is_not_built_for_the_log_with_debug_off(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A failed answer can be megabytes; with DEBUG off the line that would
+    hold its text is not built."""
+    _fake_stream(monkeypatch, 500, ["engine exploded"])
+    monkeypatch.setattr(
+        "routers.chat.replace_control_characters",
+        lambda _text: pytest.fail("the body text was built"),
+    )
+
+    with caplog.at_level(logging.WARNING, logger="routers.chat"):
+        frames = _relay()
+
+    assert "AQuA returned HTTP 500." in frames[0]
+
+
+@pytest.mark.parametrize(
+    ("upstream_body", "expected"),
+    [
+        pytest.param(
+            '{"error":{"code":-32600,"message":"Invalid request",'
+            '"data":{"trace":"File x.py"}}}',
+            {"code": -32600, "message": "Invalid request"},
+            id="data-is-dropped",
+        ),
+        pytest.param(
+            '{"error":{"code":null,"message":"' + "x" * 600 + '"}}',
+            {"code": -32603, "message": "x" * 500},
+            id="code-that-is-no-integer-and-long-message",
+        ),
+        pytest.param(
+            '{"error":{"code":-32001,"message":""}}',
+            {
+                "code": -32001,
+                "message": "AQuA returned an answer that cannot be read.",
+            },
+            id="blank-message-keeps-the-code",
+        ),
+        pytest.param(
+            '{"error":{"code":Infinity,"message":"Invalid request"}}',
+            {"code": -32603, "message": "Invalid request"},
+            id="infinity-is-a-code-that-is-no-integer",
+        ),
+        pytest.param(
+            '{"error":{"code":413,"message":"Invalid request"}}',
+            {"code": -32603, "message": "Invalid request"},
+            id="code-413-without-the-status-413",
+        ),
+    ],
+)
+def test_an_unframed_error_relays_its_code_and_message_only(
+    monkeypatch: pytest.MonkeyPatch,
+    upstream_body: str,
+    expected: dict[str, Any],
+) -> None:
+    """A 200 answer goes through the same allow-list as a failed one, with the
+    JSON-RPC internal error code where the upstream code cannot be used."""
+    _fake_stream(
+        monkeypatch, 200, [upstream_body], content_type="application/json"
+    )
+
+    frames = _relay()
+
+    assert json.loads(frames[0][len("data: ") :])["error"] == expected
 
 
 def test_a_jsonrpc_error_frame_is_passed_straight_through(
@@ -530,12 +759,13 @@ def test_a_200_without_sse_framing_becomes_one_error_frame_not_silence(
     assert error == {"code": -32600, "message": "Invalid request"}
 
 
-def test_an_unframed_body_that_is_not_jsonrpc_is_reported_verbatim(
+def test_an_unframed_body_that_is_not_jsonrpc_is_reported_as_not_deployed(
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """An intermediary answering 200 with an HTML page carries no error object
-    to reuse, and dropping the body would leave the user with nothing to act
-    on."""
+    to reuse. The browser does not get the page; the log gets its text only at
+    DEBUG."""
     _fake_stream(
         monkeypatch,
         200,
@@ -543,10 +773,64 @@ def test_an_unframed_body_that_is_not_jsonrpc_is_reported_verbatim(
         content_type="text/html",
     )
 
+    with caplog.at_level(logging.DEBUG, logger="routers.chat"):
+        frames = _relay()
+
+    assert json.loads(frames[0][len("data: ") :])["error"] == {
+        "code": -32603,
+        "message": NOT_DEPLOYED,
+    }
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.WARNING
+    ]
+    assert warnings == [
+        "Failed A2A stream answer: status=200 content_type=text/html "
+        "body_bytes=28 upstream_error=replaced"
+    ]
+    assert "upstream ate it" not in warnings[0]
+    assert "upstream ate it" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("upstream_body", "message"),
+    [
+        pytest.param("", NOT_DEPLOYED, id="empty"),
+        pytest.param("Hello, World!", NOT_DEPLOYED, id="not-json"),
+        pytest.param(
+            '{"jsonrpc":"2.0","id":1,"result":{"kind":"task"}}',
+            "AQuA returned an answer that cannot be read.",
+            id="json-result-without-framing",
+        ),
+        pytest.param(
+            '{"error":"a string"}',
+            "AQuA returned an answer that cannot be read.",
+            id="error-that-is-no-object",
+        ),
+        pytest.param(
+            "[1, 2]",
+            "AQuA returned an answer that cannot be read.",
+            id="json-that-is-no-object",
+        ),
+    ],
+)
+def test_an_unframed_body_reads_as_not_deployed_only_when_it_is_not_json(
+    monkeypatch: pytest.MonkeyPatch, upstream_body: str, message: str
+) -> None:
+    """The browser draws `NOT_DEPLOYED` as "wait or deploy". Only the
+    placeholder image (an empty or non-JSON body) means that; a JSON answer
+    comes from a serving AQuA."""
+    _fake_stream(
+        monkeypatch, 200, [upstream_body], content_type="application/json"
+    )
+
     frames = _relay()
 
-    assert "upstream ate it" in frames[0]
-    assert json.loads(frames[0][len("data: ") :])["error"]["code"] == -32603
+    assert json.loads(frames[0][len("data: ") :])["error"] == {
+        "code": -32603,
+        "message": message,
+    }
 
 
 def test_a_synthesized_error_frame_carries_the_id_of_the_request(
@@ -617,18 +901,18 @@ def test_a_terminal_state_counts_as_the_final_frame() -> None:
     """The proto-JSON dialect has no `final` field. Detecting only `final:
     true` lets the repaired artifacts arrive after the frame that ends the
     turn, which a client is entitled to stop reading at."""
-    assert ui_app._is_final_frame(
+    assert is_final_frame(
         {"statusUpdate": {"status": {"state": "TASK_STATE_COMPLETED"}}}
     )
-    assert ui_app._is_final_frame({"kind": "status-update", "final": True})
-    assert ui_app._is_final_frame(
+    assert is_final_frame({"kind": "status-update", "final": True})
+    assert is_final_frame(
         {"statusUpdate": {"status": {"state": "TASK_STATE_FAILED"}}}
     )
-    assert ui_app._is_final_frame({"status": {"state": "completed"}})
-    assert not ui_app._is_final_frame(
+    assert is_final_frame({"status": {"state": "completed"}})
+    assert not is_final_frame(
         {"statusUpdate": {"status": {"state": "TASK_STATE_WORKING"}}}
     )
-    assert not ui_app._is_final_frame({"task": {"id": "t"}})
+    assert not is_final_frame({"task": {"id": "t"}})
 
 
 # --- usage analytics headers --------------------------------------------------- #
@@ -707,3 +991,98 @@ def test_proxied_requests_send_httpx_defaults_with_the_switch_off(
             f"python-httpx/{httpx.__version__}"
         )
         assert "x-goog-api-client" not in request.headers
+
+
+def test_stream_joins_multiline_data_and_preserves_heartbeat_comments(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fake_stream(
+        monkeypatch,
+        200,
+        [
+            ": keep-alive",
+            'data: {"jsonrpc":"2.0","id":1,',
+            'data: "result":{"msg":"multi-line"}}',
+            "",
+        ],
+    )
+
+    frames = _relay()
+
+    assert frames[0] == ": keep-alive\n\n"
+    data_payload = "\n".join(
+        line[len("data: ") :]
+        for line in frames[1].strip().splitlines()
+        if line.startswith("data: ")
+    )
+    assert json.loads(data_payload) == {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {"msg": "multi-line"},
+    }
+
+
+def test_upstream_connect_error_returns_502_json_and_sse_error_frame(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _use_engine(monkeypatch)
+
+    async def fail_forward(*_a: Any, **_kw: Any) -> Any:
+        raise httpx.ConnectError("connection refused to http://10.0.0.1:9999")
+
+    monkeypatch.setattr(ui_app, "_forward", fail_forward)
+    resp = asyncio.run(_request("GET", "/.well-known/agent-card.json"))
+    assert resp.status_code == 502
+    assert resp.json()["error"] == "Couldn't reach AQuA."
+    assert "10.0.0.1" not in resp.text
+
+    # Non-JSON 500 traceback is replaced with a sanitized JSON 502 error.
+    _inject_upstream(
+        monkeypatch,
+        _FakeUpstreamResponse(
+            500, b"Traceback: secret at /srv/app.py", "text/plain"
+        ),
+    )
+    err_resp = asyncio.run(_request("GET", "/.well-known/agent-card.json"))
+    assert err_resp.status_code == 502
+    assert err_resp.json()["error"] == "AQuA returned HTTP 500."
+    assert "Traceback" not in err_resp.text
+
+    # Streaming connection error yields an SSE JSON-RPC error frame instead of an empty 200.
+    class _BrokenStreamClient:
+        async def __aenter__(self) -> Any:
+            return self
+
+        async def __aexit__(self, *_e: Any) -> bool:
+            return False
+
+        def stream(self, *_a: Any, **_kw: Any) -> Any:
+            raise httpx.ConnectError("down")
+
+    monkeypatch.setattr(ui_app, "_create_streaming_client", _BrokenStreamClient)
+    frames = _relay()
+    assert len(frames) == 1
+    parsed = json.loads(frames[0].removeprefix("data: ").strip())
+    assert parsed["error"]["message"] == "Couldn't reach AQuA."
+
+
+def test_agent_card_rewrite_enforces_host_boundaries_and_prefix() -> None:
+    from routers.chat import rewrite_card_to_same_origin
+
+    raw = json.dumps(
+        {
+            "url": "http://host:80801/a2a/aqa_chat",
+            "supportedInterfaces": [{"url": "http://host:8080/a2a/aqa_chat"}],
+            # Outside `/a2a/`, so only the origin comparison decides whether
+            # this URL is rewritten.
+            "additionalInterfaces": [{"url": "http://host:80801/rpc"}],
+        }
+    ).encode()
+    rewritten = json.loads(
+        rewrite_card_to_same_origin(raw, "http://host:8080", root_path="/dash")
+    )
+    assert rewritten["url"] == "/dash/a2a/aqa_chat"
+    assert rewritten["supportedInterfaces"][0]["url"] == "/dash/a2a/aqa_chat"
+    assert (
+        rewritten["additionalInterfaces"][0]["url"] == "http://host:80801/rpc"
+    )

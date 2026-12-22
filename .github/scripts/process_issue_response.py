@@ -9,19 +9,19 @@ selected, determines whether to close the issue when a complete solution is
 provided, and prepares the response comment.
 
 Routing rules for Option 4:
-  Catch-all (docs, root configs, unmatched): @tommywagz, @rohityan, @ymodak
+  Catch-all (docs, root configs, unmatched): @rohityan, @ymodak
   /.github/**          -> @rohityan
   /core/python/**      -> @eliasecchig
   /core/go/**          -> @ToniCorinne
   /core/java/**        -> @eliasecchig
-  /core/typescript/**  -> @tommywagz
-  /core/kotlin/**      -> @tommywagz
-  /contrib/python/**   -> @tommywagz
+  /core/typescript/**  -> @ymodak
+  /core/kotlin/**      -> @ymodak
+  /contrib/python/**   -> @ymodak
   /contrib/go/**       -> @ToniCorinne
-  /contrib/java/**     -> @tommywagz
-  /contrib/typescript/** -> @tommywagz
-  /contrib/kotlin/**   -> @tommywagz
-  /plugins/**          -> @tommywagz
+  /contrib/java/**     -> @ymodak
+  /contrib/typescript/** -> @ymodak
+  /contrib/kotlin/**   -> @ymodak
+  /plugins/**          -> @ymodak
 
 Usage:
   python3 process_issue_response.py \\
@@ -74,28 +74,27 @@ ROUTING_RULES: list[tuple[str, str]] = [
     ("core/python", "eliasecchig"),
     ("core/go", "ToniCorinne"),
     ("core/java", "eliasecchig"),
-    ("core/typescript", "tommywagz"),
-    ("core/kotlin", "tommywagz"),
+    ("core/typescript", "ymodak"),
+    ("core/kotlin", "ymodak"),
     # Recipes owned by their authors
     ("core/python/ambient-quality-agent", "maxgasztych"),
     ("core/python/genmedia-for-commerce", "lspataroG"),
     # Contrib directory assignments
-    ("contrib/python", "tommywagz"),
+    ("contrib/python", "ymodak"),
     ("contrib/go", "ToniCorinne"),
-    ("contrib/java", "tommywagz"),
-    ("contrib/typescript", "tommywagz"),
-    ("contrib/kotlin", "tommywagz"),
+    ("contrib/java", "ymodak"),
+    ("contrib/typescript", "ymodak"),
+    ("contrib/kotlin", "ymodak"),
     # Plugins directory assignments
-    ("plugins", "tommywagz"),
+    ("plugins", "ymodak"),
 ]
 
-DEFAULT_ASSIGNEE = "tommywagz,rohityan,ymodak"
+DEFAULT_ASSIGNEE = "rohityan,ymodak"
 
 # Known developer usernames (without @ prefix)
 VALID_ASSIGNEES = {
     "eliasecchig",
     "ToniCorinne",
-    "tommywagz",
     "rohityan",
     "ymodak",
     "pierpaolo28",

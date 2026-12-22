@@ -40,6 +40,7 @@ from ambient_quality_agent import clients
 from ambient_quality_agent import config as config_module
 from ambient_quality_agent.core.session_state import ADKStateLike
 from ambient_quality_agent.tools.investigations.models import (
+    DEPLOYMENT_TRIGGER_TYPES,
     EVENTS_FIELD,
     IN_FLIGHT_STATUSES,
     NON_AMBIENT_TRIGGER_TYPES,
@@ -66,6 +67,9 @@ if TYPE_CHECKING:
     from ambient_quality_agent.config import Config
 
 logger = logging.getLogger(__name__)
+
+_TAKEOVER_STATUSES = (InvestigationStatus.SCHEDULED, InvestigationStatus.FAILED)
+"""Statuses of an existing investigation a new delivery of its trigger may take over."""
 
 INVESTIGATIONS_TABLE = "investigations"
 EVENTS_TABLE = "investigation_events"
@@ -139,6 +143,68 @@ def _build_window_conditions(
             bigquery.ScalarQueryParameter("window_end", "TIMESTAMP", window_end)
         )
     return conditions, params
+
+
+def _build_page_filter(
+    statuses: Sequence[InvestigationStatus] | None,
+    window_start: str | None,
+    window_end: str | None,
+) -> tuple[str, list[Any]]:
+    """Builds the WHERE clause and query parameters of a page of investigations.
+
+    Args:
+        statuses: Optional investigation statuses to keep.
+        window_start: Optional ISO timestamp lower bound for telemetry window end.
+        window_end: Optional ISO timestamp upper bound for telemetry window end.
+
+    Returns:
+        Tuple of (the clause, empty when nothing is filtered, and its query
+        parameter objects).
+    """
+    conditions: list[str] = []
+    params: list[Any] = []
+    if statuses:
+        conditions.append("status IN UNNEST(@statuses)")
+        params.append(
+            bigquery.ArrayQueryParameter(
+                "statuses", "STRING", [s.value for s in statuses]
+            )
+        )
+    window_conditions, window_params = _build_window_conditions(
+        window_start, window_end
+    )
+    conditions += window_conditions
+    params += window_params
+    where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+    return where, params
+
+
+def _build_trigger_conditions(
+    ambient: bool | None,
+) -> tuple[list[str], list[Any]]:
+    """Builds SQL WHERE conditions and query parameters for a trigger class filter.
+
+    A NULL ``trigger_type`` fails both ``IN`` and ``NOT IN``, so it is read as
+    an empty string, which is ambient, as `matches_trigger_class` reads it.
+
+    Args:
+        ambient: True to keep ambient investigations only, False to keep those
+            of `NON_AMBIENT_TRIGGER_TYPES` only, None for no filter.
+
+    Returns:
+        Tuple of (SQL condition strings list, query parameter objects list).
+    """
+    if ambient is None:
+        return [], []
+    negation = "NOT " if ambient else ""
+    return (
+        [f"COALESCE(trigger_type, '') {negation}IN UNNEST(@non_ambient)"],
+        [
+            bigquery.ArrayQueryParameter(
+                "non_ambient", "STRING", sorted(NON_AMBIENT_TRIGGER_TYPES)
+            )
+        ],
+    )
 
 
 class BigQueryInvestigationStore:
@@ -228,6 +294,27 @@ class BigQueryInvestigationStore:
         )
         return stored
 
+    def create_if_new(self, record: Investigation) -> bool:
+        """Stores a new investigation, unless its trigger already created it.
+
+        Snapshots are appended, so the check and the write are two steps; two
+        copies racing between them are stopped by the GCS marker the job
+        claims (`job_execution._claim_marker_and_run`).
+
+        Args:
+            record: The new investigation, with its final ID.
+
+        Returns:
+            True when `record` was stored; False when an investigation with its
+            ID exists and is neither ``scheduled`` nor ``failed``, so this is a
+            repeated delivery of its trigger.
+        """
+        current = self.get(record.investigation_id, include_events=False)
+        if current is not None and current.status not in _TAKEOVER_STATUSES:
+            return False
+        self.append(record)
+        return True
+
     def append_event(
         self, investigation_id: str, text: str, *, source: str = ""
     ) -> None:
@@ -246,6 +333,31 @@ class BigQueryInvestigationStore:
             [_record_to_row(event)],
             timeout=EVENT_WRITE_TIMEOUT_SECONDS,
         )
+
+    def save_progress(
+        self, investigation_id: str, progress: dict[str, Any]
+    ) -> None:
+        """Records the latest stage progress as a stage event row in BigQuery.
+
+        Args:
+            investigation_id: Investigation identifier.
+            progress: Stage progress payload dict.
+        """
+        self.append_event(
+            investigation_id, json.dumps(progress), source=STAGE_EVENT_SOURCE
+        )
+
+    def append_warning(
+        self, investigation_id: str, text: str, *, source: str = ""
+    ) -> None:
+        """Records a warning or cancellation notice as an event row in BigQuery.
+
+        Args:
+            investigation_id: Investigation identifier.
+            text: Warning or cancellation text.
+            source: Identifier of the emitting node or component.
+        """
+        self.append_event(investigation_id, text, source=source)
 
     # --- Reads --------------------------------------------------------------#
 
@@ -332,6 +444,73 @@ LIMIT @limit
             for row in reversed(rows)
         ]
 
+    def list_recent_page(
+        self,
+        *,
+        statuses: Sequence[InvestigationStatus] | None = None,
+        limit: int = DEFAULT_LIST_LIMIT,
+        offset: int = 0,
+        window_start: str | None = None,
+        window_end: str | None = None,
+    ) -> tuple[list[Investigation], int]:
+        """Queries the count of matching investigations, then one page of them.
+
+        Two statements, as `BigQueryInsightReader.list_insights` reads a page:
+        a narrow one counts every match, and the page statement is issued only
+        when it can return a row, so a limit of zero or an offset past the last
+        match costs one statement and still answers the count.
+
+        Args:
+            statuses: Optional investigation statuses to keep.
+            limit: Maximum number of investigations to return.
+            offset: Number of matching investigations to skip, newest first.
+            window_start: Optional ISO timestamp lower bound for telemetry window end.
+            window_end: Optional ISO timestamp upper bound for telemetry window end.
+
+        Returns:
+            Tuple of (the page ordered chronologically, the number of
+            investigations matching the filters across all pages).
+        """
+        agent, agent_params = self._build_agent_filter()
+        where, filter_params = _build_page_filter(
+            statuses, window_start, window_end
+        )
+        counted = self._run(
+            f"""
+SELECT COUNT(*) AS total FROM (
+  SELECT run_id, status, window_end
+  FROM `{self._build_table_ref(INVESTIGATIONS_TABLE)}`{agent}
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY run_id ORDER BY updated_at DESC) = 1)
+{where}
+""",  # noqa: S608 - trusted identifiers and fixed SQL; values are parameterized
+            [*agent_params, *filter_params],
+        )
+        total = int(counted[0]["total"] or 0) if counted else 0
+        if limit <= 0 or offset >= total:
+            return [], total
+        fields = [f for f in list_snapshot_fields() if f not in _LIST_SKIPS]
+        rows = self._run(
+            f"""
+SELECT * FROM (
+  SELECT {_build_select_list(fields)}
+  FROM `{self._build_table_ref(INVESTIGATIONS_TABLE)}`{agent}
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY run_id ORDER BY updated_at DESC) = 1)
+{where}
+ORDER BY created_at DESC, investigation_id DESC
+LIMIT @limit OFFSET @offset
+""",  # noqa: S608 - trusted identifiers and fixed SQL; values are parameterized
+            [
+                *agent_params,
+                *filter_params,
+                bigquery.ScalarQueryParameter("limit", "INT64", limit),
+                bigquery.ScalarQueryParameter("offset", "INT64", offset),
+            ],
+        )
+        return [
+            Investigation.model_validate(_drop_null_columns(row))
+            for row in reversed(rows)
+        ], total
+
     def list_latest_stage_events(
         self, investigation_ids: Sequence[str]
     ) -> list[InvestigationEvent]:
@@ -367,13 +546,19 @@ LIMIT @limit
         ]
 
     def sum_counters(
-        self, *, window_start: str | None = None, window_end: str | None = None
+        self,
+        *,
+        window_start: str | None = None,
+        window_end: str | None = None,
+        ambient: bool | None = None,
     ) -> tuple[dict[str, int], dict[str, str | None]]:
         """Aggregates all counters across investigations in BigQuery.
 
         Args:
             window_start: Optional ISO timestamp lower bound for telemetry window end.
             window_end: Optional ISO timestamp upper bound for telemetry window end.
+            ambient: True to sum ambient investigations only, False to sum
+                those of `NON_AMBIENT_TRIGGER_TYPES` only, None to sum all.
 
         Returns:
             Tuple of (counter name to total mapping, covered window bounds dict).
@@ -383,6 +568,9 @@ LIMIT @limit
             for name in list_counter_names()
         )
         conditions, params = _build_window_conditions(window_start, window_end)
+        trigger_conditions, trigger_params = _build_trigger_conditions(ambient)
+        conditions += trigger_conditions
+        params += trigger_params
         where = f"\nWHERE {' AND '.join(conditions)}" if conditions else ""
         agent, agent_params = self._build_agent_filter()
         params += agent_params
@@ -394,7 +582,7 @@ SELECT
   MAX(window_end) AS covered_end,
   {sums}
 FROM (
-  SELECT run_id, window_end, {_UNWRAPPED_COUNTERS} AS counters
+  SELECT run_id, window_end, trigger_type, {_UNWRAPPED_COUNTERS} AS counters
   FROM `{self._build_table_ref(INVESTIGATIONS_TABLE)}`{agent}
   QUALIFY ROW_NUMBER() OVER (PARTITION BY run_id ORDER BY updated_at DESC) = 1){where}
 """,  # noqa: S608 - trusted identifiers and fixed SQL; values are parameterized
@@ -574,17 +762,25 @@ WHERE observed_agent_name = @agent
         return int(rows[0]["in_flight"] or 0) if rows else 0
 
     def sum_counters_by_day(
-        self, *, window_start: str | None = None, window_end: str | None = None
+        self,
+        *,
+        window_start: str | None = None,
+        window_end: str | None = None,
+        ambient: bool | None = None,
     ) -> list[dict[str, int | str]]:
         """Aggregates counter totals grouped by calendar day of telemetry window end.
 
         Aggregates in SQL over the specified time range so the results reflect the full
         window rather than a paginated subset. Days with no investigations are omitted.
-        Includes an `unmeasured` count for investigations where all counters are zero.
+        Includes an `unmeasured` count for investigations where all counters are zero,
+        and `investigations_done` and `investigations_failed`, the investigations
+        whose latest status is ``done`` or ``failed``.
 
         Args:
             window_start: Optional ISO timestamp lower bound for telemetry window end.
             window_end: Optional ISO timestamp upper bound for telemetry window end.
+            ambient: True to count ambient investigations only, False to count
+                those of `NON_AMBIENT_TRIGGER_TYPES` only, None to count all.
 
         Returns:
             List of daily summary dictionaries ordered chronologically.
@@ -602,17 +798,31 @@ WHERE observed_agent_name = @agent
         # Exclude investigations without a `window_end` so they are not bucketed
         # under an arbitrary day.
         conditions.insert(0, "window_end IS NOT NULL")
+        trigger_conditions, trigger_params = _build_trigger_conditions(ambient)
+        conditions += trigger_conditions
+        params += trigger_params
         agent, agent_params = self._build_agent_filter()
         params += agent_params
+        params += [
+            bigquery.ScalarQueryParameter(
+                "done", "STRING", InvestigationStatus.DONE.value
+            ),
+            bigquery.ScalarQueryParameter(
+                "failed", "STRING", InvestigationStatus.FAILED.value
+            ),
+        ]
         rows = self._run(
             f"""
 SELECT
   FORMAT_DATE('%Y-%m-%d', DATE(window_end)) AS day,
   COUNT(*) AS investigations,
   SUM(CASE WHEN ({measured}) = 0 THEN 1 ELSE 0 END) AS unmeasured,
+  COUNTIF(status = @done) AS investigations_done,
+  COUNTIF(status = @failed) AS investigations_failed,
   {sums}
 FROM (
-  SELECT run_id, window_end, {_UNWRAPPED_COUNTERS} AS counters
+  SELECT run_id, window_end, status, trigger_type,
+    {_UNWRAPPED_COUNTERS} AS counters
   FROM `{self._build_table_ref(INVESTIGATIONS_TABLE)}`{agent}
   QUALIFY ROW_NUMBER() OVER (PARTITION BY run_id ORDER BY updated_at DESC) = 1)
 WHERE {" AND ".join(conditions)}
@@ -626,10 +836,78 @@ ORDER BY day
                 "day": str(row["day"]),
                 **{
                     name: int(row[name] or 0)
-                    for name in ("investigations", "unmeasured", *names)
+                    for name in (
+                        "investigations",
+                        "unmeasured",
+                        "investigations_done",
+                        "investigations_failed",
+                        *names,
+                    )
                 },
             }
             for row in rows
+        ]
+
+    def list_deployment_timestamps(
+        self,
+        *,
+        window_start: str | None = None,
+        window_end: str | None = None,
+    ) -> list[str]:
+        """Queries deployment timestamps recorded by update-triggered checks.
+
+        Args:
+            window_start: Optional ISO timestamp lower bound on `created_at`.
+            window_end: Optional ISO timestamp upper bound on `created_at`.
+
+        Returns:
+            Chronologically sorted list of UTC ISO 8601 deployment timestamps.
+        """
+        conditions = [
+            "LOWER(COALESCE(trigger_type, '')) IN UNNEST(@deploy_triggers)",
+            "status != @skipped",
+            "created_at IS NOT NULL",
+        ]
+        params: list[Any] = [
+            bigquery.ArrayQueryParameter(
+                "deploy_triggers", "STRING", sorted(DEPLOYMENT_TRIGGER_TYPES)
+            ),
+            bigquery.ScalarQueryParameter(
+                "skipped", "STRING", InvestigationStatus.SKIPPED.value
+            ),
+        ]
+        if window_start is not None:
+            conditions.append("created_at >= @window_start")
+            params.append(
+                bigquery.ScalarQueryParameter(
+                    "window_start", "TIMESTAMP", window_start
+                )
+            )
+        if window_end is not None:
+            conditions.append("created_at <= @window_end")
+            params.append(
+                bigquery.ScalarQueryParameter(
+                    "window_end", "TIMESTAMP", window_end
+                )
+            )
+        agent, agent_params = self._build_agent_filter()
+        params += agent_params
+        rows = self._run(
+            f"""
+SELECT created_at
+FROM (
+  SELECT run_id, created_at, status, trigger_type
+  FROM `{self._build_table_ref(INVESTIGATIONS_TABLE)}`{agent}
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY run_id ORDER BY updated_at DESC) = 1)
+WHERE {" AND ".join(conditions)}
+ORDER BY created_at ASC
+""",  # noqa: S608 - trusted identifiers and fixed SQL; values are parameterized
+            params,
+        )
+        return [
+            stamp
+            for row in rows
+            if (stamp := _to_iso(row.get("created_at"))) is not None
         ]
 
     def _list_events(self, investigation_id: str) -> list[InvestigationEvent]:

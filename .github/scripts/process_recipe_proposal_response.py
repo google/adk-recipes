@@ -62,7 +62,6 @@ ALLOWED_MENTIONS = {
     "pierpaolo28",
     "kgu-here",
     "eliasecchig",
-    "tommywagz",
     "rohityan",
     "ymodak",
     "tonicorinne",

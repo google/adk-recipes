@@ -168,6 +168,6 @@ def _render_model_cost_note(
     return (
         f" **{len(costly)} metric(s) import a model client** and cost a model "
         f"call per session, on this engine's credentials, over and above the "
-        f"session reviewer: {named}. {cases} session(s) went through them this "
-        f"sweep."
+        f"session reviewer: {named}. {cases} session(s) went through them in "
+        f"this investigation."
     )

@@ -185,7 +185,7 @@ def assess(
     ):
         return Health(
             verdict=FAILING,
-            reason="The most recent sweep failed.",
+            reason="The most recent investigation failed.",
             **common,
         )
 
@@ -198,16 +198,26 @@ def assess(
 
     if not finished:
         if in_flight:
-            reason = f"{len(in_flight)} sweep(s) are running, but none has finished yet."
+            reason = (
+                f"{_render_count(len(in_flight))} "
+                f"{_render_verb(len(in_flight))} running, but none has "
+                "finished yet."
+            )
         elif queued:
-            reason = f"{len(queued)} sweep(s) are scheduled, and none has finished yet."
+            reason = (
+                f"{_render_count(len(queued))} {_render_verb(len(queued))} "
+                "scheduled, and none has finished yet."
+            )
         elif standalone:
             reason = (
-                "No sweep has ever finished. A standalone run has no scheduler: "
-                "select Run investigation to start one."
+                "No investigation has ever finished. A standalone run has no "
+                "scheduler: select Run investigation to start one."
             )
         else:
-            reason = "No sweep has ever finished. The scheduler may never have fired."
+            reason = (
+                "No investigation has ever finished. The scheduler may never "
+                "have fired."
+            )
         return Health(verdict=NEVER, reason=reason, **common)
 
     if ongoing_records:
@@ -217,12 +227,13 @@ def assess(
             **common,
         )
 
-    if max_age is None:
+    if expected_hours is None or max_age is None:
         return Health(
             verdict=WATCHING,
             reason=(
-                "Sweeps are finishing. Too few scheduled runs so far to know "
-                "how often to expect them, so lateness is not being judged yet."
+                "Investigations are finishing. Too few scheduled "
+                "investigations so far to know how often to expect them, so "
+                "lateness is not being judged yet."
             ),
             **common,
         )
@@ -236,14 +247,18 @@ def assess(
         return Health(
             verdict=OVERDUE,
             reason=(
-                f"The last scheduled sweep finished {age_hours:.0f}h ago, and "
-                f"they usually arrive every {expected_hours:.0f}h."
+                "The last scheduled investigation finished "
+                f"{_render_duration(age_hours)} ago, and they usually arrive "
+                f"every {_render_duration(expected_hours)}."
             ),
             **common,
         )
     return Health(
         verdict=WATCHING,
-        reason=f"Scheduled sweeps are arriving about every {expected_hours:.0f}h.",
+        reason=(
+            "Scheduled investigations are arriving about every "
+            f"{_render_duration(expected_hours)}."
+        ),
         **common,
     )
 
@@ -262,12 +277,55 @@ def _render_ongoing_reason(
     """
     if in_flight and queued:
         return (
-            f"{len(in_flight)} sweep(s) running now, and "
+            f"{_render_count(len(in_flight))} running now, and "
             f"{len(queued)} scheduled."
         )
     if in_flight:
-        return f"{len(in_flight)} sweep(s) running now."
-    return f"{len(queued)} sweep(s) scheduled to run."
+        return f"{_render_count(len(in_flight))} running now."
+    return f"{_render_count(len(queued))} scheduled to run."
+
+
+def _render_count(count: int) -> str:
+    """Renders a number of investigations with the noun in the right number.
+
+    Args:
+        count: How many investigations.
+
+    Returns:
+        ``1 investigation`` or ``N investigations``.
+    """
+    return f"{count} investigation{'' if count == 1 else 's'}"
+
+
+def _render_duration(hours: float) -> str:
+    """Renders a duration in whole hours, or in minutes under one hour.
+
+    A schedule of every 15 minutes would otherwise read "every 0h". The
+    minutes are rounded first, so 59.6 minutes read "1h" and not "60 min",
+    and less than a minute reads "1 min" and not "0 min".
+
+    Args:
+        hours: The duration in hours.
+
+    Returns:
+        ``15 min`` under one hour, else ``6h``.
+    """
+    minutes = round(hours * 60)
+    if minutes < 60:
+        return f"{max(minutes, 1)} min"
+    return f"{hours:.0f}h"
+
+
+def _render_verb(count: int) -> str:
+    """Renders the verb "to be" for a number of investigations.
+
+    Args:
+        count: How many investigations.
+
+    Returns:
+        ``is`` for one, else ``are``.
+    """
+    return "is" if count == 1 else "are"
 
 
 def _list_finished_investigations(

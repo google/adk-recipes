@@ -187,7 +187,9 @@ def test_a_running_investigation_takes_its_events(
         investigation_store, record.investigation_id, "page 1", source="stage"
     )
 
-    assert [r["text"] for r in investigation_store.event_rows] == ["page 1"]
+    assert [r["text"] for r in investigation_store.event_rows] == [
+        '{"text": "page 1"}'
+    ]
 
 
 def _write_events_with(monkeypatch: pytest.MonkeyPatch, error: Exception):
@@ -204,22 +206,24 @@ def _write_events_with(monkeypatch: pytest.MonkeyPatch, error: Exception):
     monkeypatch.setattr(state_module, "event_writer", failing)
 
 
-def test_progress_and_stage_writes_let_the_cancel_through(
+def test_warning_and_stage_writes_let_the_cancel_through(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Both are best-effort, except that a cancel must stop the investigation."""
+    """Warning and stage writes propagate cancel; narrative progress logs only."""
     state = {"investigation_id": "r1"}
     _write_events_with(
         monkeypatch, runs.InvestigationCancelledError("r1 was cancelled")
     )
+    # Narrative progress goes to Cloud Logging and chat stream, not the store.
+    WorkflowState.record_progress_event(state, "done", "review")
     with pytest.raises(runs.InvestigationCancelledError):
-        WorkflowState.record_progress_event(state, "done", "review")
+        WorkflowState.record_warning_event(state, "zero budget", "review")
     with pytest.raises(runs.InvestigationCancelledError):
         WorkflowState.record_stage_event(state, StageProgress(stage="Review"))
 
     # A lost row is not worth failing the investigation over.
     _write_events_with(monkeypatch, RuntimeError("BigQuery unavailable"))
-    WorkflowState.record_progress_event(state, "done", "review")
+    WorkflowState.record_warning_event(state, "zero budget", "review")
     WorkflowState.record_stage_event(state, StageProgress(stage="Review"))
 
 

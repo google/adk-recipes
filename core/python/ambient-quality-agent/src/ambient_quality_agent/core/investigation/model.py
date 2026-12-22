@@ -41,8 +41,9 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 from urllib.parse import urlparse
 
@@ -59,8 +60,18 @@ from ambient_quality_agent.tools.investigations.models import (
     InvestigationStatus,
     StageProgress,
     list_snapshot_fields,
+    parse_trigger_class,
 )
-from ambient_quality_agent.tools.investigations.store import InvestigationStore
+from ambient_quality_agent.tools.investigations.store import (
+    DEFAULT_LIST_LIMIT,
+    InvestigationStore,
+)
+from ambient_quality_agent.tools.orchestrator.paging import (
+    encode_page_token,
+    resolve_page_offset,
+)
+from ambient_quality_agent.tools.source_code import reader as source_reader
+from ambient_quality_shared import alerts
 from ambient_quality_shared.protocol import ERROR_NO_INVESTIGATION_FOUND_PREFIX
 from pydantic import ValidationError
 
@@ -76,8 +87,10 @@ __all__ = [
     "InvestigationEvent",
     "InvestigationStatus",
     "append_investigation_event",
+    "build_deployments",
     "cancel_investigation",
     "create_investigation",
+    "create_investigation_if_new",
     "fail_overdue_scheduled_investigations",
     "fail_stale_pending_investigations",
     "format_investigation",
@@ -85,6 +98,7 @@ __all__ = [
     "get_investigation_stats",
     "get_stored_investigation",
     "list_investigations",
+    "list_stored_investigation_page",
     "list_stored_investigations",
     "store_factory",
     "update_investigation",
@@ -96,6 +110,13 @@ ended."""
 
 _GCS_CONSOLE_BASE = "https://console.cloud.google.com/storage/browser/_details"
 """Base URL for the Cloud console object-details page (see `_build_gcs_console_url`)."""
+
+MAX_INVESTIGATIONS_PAGE_SIZE = 100
+"""Maximum page size allowed for `list_investigations`.
+
+A larger request is cut to it; a caller reads further with
+``next_page_token``.
+"""
 
 
 store_factory: Callable[[ADKStateLike], InvestigationStore] = (
@@ -123,6 +144,23 @@ async def create_investigation(
     """
     await asyncio.to_thread(lambda: store_factory(state).append(record))
     return record
+
+
+async def create_investigation_if_new(
+    state: ADKStateLike, record: Investigation
+) -> bool:
+    """Persists a new investigation, unless its trigger already created it.
+
+    Args:
+        state: State dictionary to access the investigation store.
+        record: Investigation record to insert, with its final ID.
+
+    Returns:
+        True when stored; False for a repeated delivery of its trigger.
+    """
+    return await asyncio.to_thread(
+        lambda: store_factory(state).create_if_new(record)
+    )
 
 
 async def get_stored_investigation(
@@ -165,6 +203,42 @@ async def list_stored_investigations(
     return await asyncio.to_thread(
         lambda: store_factory(state).list_recent(
             status=status, window_start=window_start, window_end=window_end
+        )
+    )
+
+
+async def list_stored_investigation_page(
+    state: ADKStateLike,
+    statuses: Sequence[InvestigationStatus] | None = None,
+    *,
+    limit: int = DEFAULT_LIST_LIMIT,
+    offset: int = 0,
+    window_start: str | None = None,
+    window_end: str | None = None,
+) -> tuple[list[Investigation], int]:
+    """Returns one page of investigations, excluding events, and the count of all that match.
+
+    Args:
+        state: State dictionary to access the investigation store.
+        statuses: Optional investigation statuses to keep.
+        limit: Maximum number of investigations to return.
+        offset: Number of matching investigations to skip, newest first.
+        window_start: Optional ISO instant filtering investigations whose window
+            closed at or after it.
+        window_end: Optional ISO instant filtering investigations whose window
+            closed at or before it.
+
+    Returns:
+        Tuple of (the page of `Investigation` records ordered oldest first,
+        the number of investigations matching the criteria across all pages).
+    """
+    return await asyncio.to_thread(
+        lambda: store_factory(state).list_recent_page(
+            statuses=statuses,
+            limit=limit,
+            offset=offset,
+            window_start=window_start,
+            window_end=window_end,
         )
     )
 
@@ -363,7 +437,17 @@ def append_investigation_event(
     record = store.get(investigation_id, include_events=False)
     if record is not None:
         _raise_if_cancelled(record)
-    store.append_event(investigation_id, text, source=source)
+    if source == STAGE_EVENT_SOURCE:
+        try:
+            payload = json.loads(text)
+        except ValueError:
+            payload = None
+        store.save_progress(
+            investigation_id,
+            payload if isinstance(payload, dict) else {"text": text},
+        )
+        return
+    store.append_warning(investigation_id, text, source=source)
 
 
 def _raise_if_cancelled(record: Investigation) -> None:
@@ -382,6 +466,30 @@ def _raise_if_cancelled(record: Investigation) -> None:
         raise InvestigationCancelledError(
             f"investigation {record.investigation_id} was cancelled"
         )
+
+
+def _format_alert(record: Investigation) -> dict[str, Any] | None:
+    """Builds the alert an investigation raised, as the dashboard shows it.
+
+    The decision is the one the engine logs when the investigation finishes
+    (`alerts.resolve_alert`), read from the record: whether an email follows
+    depends on the alert policy of the deployment, which the record does not
+    know.
+
+    Args:
+        record: Source investigation record.
+
+    Returns:
+        Dictionary with the "reason" and the "count" it is about, or None for
+        an investigation that raises no alert or has not finished.
+    """
+    counters = InvestigationCounters.model_validate(
+        record.counters
+    ).model_dump()
+    reason, count = alerts.resolve_alert(
+        record.status, counters, record.trigger_type or ""
+    )
+    return {"reason": reason, "count": count} if reason else None
 
 
 def format_investigation(
@@ -439,11 +547,13 @@ def format_investigation(
             record.counters
         ).model_dump(),
         "events": [e.model_dump(mode="json") for e in events],
+        "warnings": [e.model_dump(mode="json") for e in events],
         "progress": _format_progress(stage_event, record.investigation_id)
         if stage_event is not None and record.status in IN_FLIGHT_STATUSES
         else None,
         "summary": _format_summary(record, events),
         "error": record.error,
+        "alert": _format_alert(record),
         "idempotency_key": record.idempotency_key,
     }
 
@@ -524,16 +634,67 @@ def _build_gcs_console_url(gcs_uri: str) -> str:
 # --------------------------------------------------------------------------- #
 
 
+def _parse_statuses(
+    status: str,
+) -> tuple[list[InvestigationStatus] | None, str | None]:
+    """Parses a status filter string into InvestigationStatus values.
+
+    An empty string or "all" applies no filter. Several status names are
+    separated by commas and accepted case-insensitively. Unrecognized values
+    return an error to prevent serving an unfiltered list for a misspelled
+    filter.
+
+    Args:
+        status: Status names to filter by, "all", or an empty string.
+
+    Returns:
+        A tuple of (statuses, error_message). On success, error_message is
+        None. When filtering is disabled, statuses is None.
+    """
+    names = [name.strip().lower() for name in (status or "").split(",")]
+    names = [name for name in names if name]
+    if names in ([], ["all"]):
+        return None, None
+    try:
+        return list(dict.fromkeys(InvestigationStatus(n) for n in names)), None
+    except ValueError:
+        allowed = ", ".join(s.value for s in InvestigationStatus)
+        return None, f"invalid status {status!r}; expected one of: {allowed}."
+
+
+def _resolve_page_size(requested: int) -> int:
+    """Resolves the page size for an investigation list.
+
+    Values less than or equal to zero use `DEFAULT_LIST_LIMIT`. Values
+    exceeding `MAX_INVESTIGATIONS_PAGE_SIZE` are clamped to that maximum.
+
+    Args:
+        requested: Requested number of investigations per page.
+
+    Returns:
+        The resolved page size integer.
+    """
+    if requested <= 0:
+        return DEFAULT_LIST_LIMIT
+    return min(requested, MAX_INVESTIGATIONS_PAGE_SIZE)
+
+
 async def list_investigations(
     tool_context: LaunchContext,
     *,
     window_start: str = "",
     window_end: str = "",
+    status: str = "",
+    page_size: int = 0,
+    page_token: str = "",
+    page: int = 0,
 ) -> dict[str, Any]:
-    """Returns recent investigations with their summaries and without events.
+    """Returns one page of investigations with their summaries and without events.
 
-    The page limit applies after window filtering, so a wide period returns its
-    most recent page; use `get_investigation_stats` to aggregate across an
+    Pages run from the newest investigation to the oldest; inside a page the
+    investigations are ordered oldest first. The filters apply before the
+    page, so a wide period returns its most recent page first, and ``total``
+    counts every match; use `get_investigation_stats` to aggregate across an
     entire period.
 
     An investigation still pending or running carries `progress` once it has
@@ -548,13 +709,38 @@ async def list_investigations(
             lower bound.
         window_end: ISO instant upper bound on `window_end`; empty for no upper
             bound.
+        status: Keep only investigations whose current status is this one:
+            ``scheduled``, ``pending``, ``running``, ``done``, ``failed``,
+            ``skipped`` or ``cancelled``. Several statuses are separated by
+            commas: ``pending,running,scheduled`` returns every investigation
+            still in flight. Empty (the default) or ``all`` returns every
+            status.
+        page_size: Investigations per page, 1 to 100; 0 (the default) returns
+            50.
+        page_token: Opaque token from a previous call's ``next_page_token``;
+            omit for the first page, which holds the newest investigations.
+        page: A 1-based page number of ``page_size`` investigations, for a
+            caller that addresses a page directly, such as a dashboard URL
+            that names one. Ignored when ``page_token`` is set; 0 (the
+            default) is the first page.
 
     Returns:
-        Dictionary with ``investigations`` list, or ``error`` if the read fails.
+        Dictionary with the ``investigations`` list, ``total`` (the number of
+        investigations matching the filters across all pages) and
+        ``next_page_token`` (null on the last page); or with ``error`` if
+        `status` names an unknown status or the read fails.
     """
+    wanted, error = _parse_statuses(status)
+    if error:
+        return {"investigations": [], "error": error}
+    limit = _resolve_page_size(page_size)
+    offset = resolve_page_offset(page_token, page, limit)
     try:
-        records = await list_stored_investigations(
+        records, total = await list_stored_investigation_page(
             tool_context.state,
+            wanted,
+            limit=limit,
+            offset=offset,
             window_start=window_start or None,
             window_end=window_end or None,
         )
@@ -584,11 +770,16 @@ async def list_investigations(
         )
         stages = []
     by_id = {e.investigation_id: e for e in stages}
+    next_offset = offset + len(records)
     return {
         "investigations": [
             format_investigation(r, by_id.get(r.investigation_id))
             for r in records
-        ]
+        ],
+        "total": total,
+        "next_page_token": (
+            encode_page_token(next_offset) if next_offset < total else None
+        ),
     }
 
 
@@ -597,6 +788,7 @@ async def get_investigation_stats(
     *,
     window_start: str = "",
     window_end: str = "",
+    trigger: str = "",
 ) -> dict[str, Any]:
     """Returns counter totals summed across all matching investigations.
 
@@ -618,10 +810,17 @@ async def get_investigation_stats(
             lower bound.
         window_end: ISO instant upper bound on `window_end`; empty for no upper
             bound.
+        trigger: Which investigations to total, by how they were started:
+            ``ambient`` for the automatic ones (scheduled, or started by an
+            update of the observed agent), ``non_ambient`` for the ones a
+            person started on demand (manual or custom), or empty for all.
+            An on-demand investigation can read conversations an automatic
+            one already read, so totals of all count those twice.
 
     Returns:
         Dictionary with ``stats`` (one entry per `InvestigationCounters` field
-        plus ``investigations``) and ``window``.
+        plus ``investigations``) and ``window``, or with ``error`` if
+        `trigger` is not one of its values or the read fails.
     """
     window: dict[str, Any] = {
         "start": window_start or None,
@@ -629,10 +828,15 @@ async def get_investigation_stats(
         "covered_start": None,
         "covered_end": None,
     }
+    ambient, error = parse_trigger_class(trigger)
+    if error:
+        return {"stats": {}, "window": window, "error": error}
     try:
         stats, covered = await asyncio.to_thread(
             lambda: store_factory(tool_context.state).sum_counters(
-                window_start=window_start or None, window_end=window_end or None
+                window_start=window_start or None,
+                window_end=window_end or None,
+                ambient=ambient,
             )
         )
     except Exception as exc:
@@ -646,40 +850,222 @@ async def get_investigation_stats(
     return {"stats": stats, "window": window}
 
 
+_DEPLOYMENT_MATCH_WINDOW = dt.timedelta(minutes=15)
+"""Maximum gap between an update trigger and a published source snapshot for
+both to be treated as the same deployment."""
+
+
+def _parse_utc_instant(stamp: str | None) -> dt.datetime | None:
+    """Parses an ISO 8601 timestamp into a UTC-aware datetime.
+
+    Args:
+        stamp: ISO 8601 timestamp string or None.
+
+    Returns:
+        UTC-aware datetime, or None if absent or unparseable.
+    """
+    if not stamp:
+        return None
+    try:
+        moment = dt.datetime.fromisoformat(stamp)
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        return moment.replace(tzinfo=dt.UTC)
+    return moment.astimezone(dt.UTC)
+
+
+def build_deployments(
+    update_timestamps: Sequence[str],
+    snapshot_deployments: Sequence[dict[str, str | None]],
+) -> list[dict[str, str | None]]:
+    """Merges update-trigger timestamps with published source snapshot metadata.
+
+    Each update trigger (`task_fire` / `update`) is matched to the closest
+    unmatched source snapshot within `_DEPLOYMENT_MATCH_WINDOW` so one
+    deployment carries both its exact trigger instant and its revision ID.
+    Unmatched update triggers keep a `None` revision; unmatched snapshots keep
+    their own `created_at` and `revision`.
+
+    Args:
+        update_timestamps: Chronological UTC ISO timestamps from update
+            triggers.
+        snapshot_deployments: Snapshot entries with `deployed_at` and
+            `revision`.
+
+    Returns:
+        Chronologically ordered deployment dicts with `deployed_at` and
+        `revision`.
+    """
+    parsed_snapshots: list[tuple[dt.datetime, str, str | None]] = []
+    for entry in snapshot_deployments:
+        moment = _parse_utc_instant(entry.get("deployed_at"))
+        if moment is None:
+            continue
+        revision = str(entry.get("revision") or "").strip() or None
+        parsed_snapshots.append((moment, moment.isoformat(), revision))
+
+    matched_indices: set[int] = set()
+    merged: list[tuple[dt.datetime, dict[str, str | None]]] = []
+    for stamp in update_timestamps:
+        moment = _parse_utc_instant(stamp)
+        if moment is None:
+            continue
+        best_index: int | None = None
+        best_delta: dt.timedelta | None = None
+        for index, (snap_moment, _, _) in enumerate(parsed_snapshots):
+            if index in matched_indices:
+                continue
+            delta = abs(moment - snap_moment)
+            if delta <= _DEPLOYMENT_MATCH_WINDOW and (
+                best_delta is None or delta < best_delta
+            ):
+                best_index = index
+                best_delta = delta
+        matched_revision: str | None = None
+        if best_index is not None:
+            matched_indices.add(best_index)
+            matched_revision = parsed_snapshots[best_index][2]
+        merged.append(
+            (
+                moment,
+                {
+                    "deployed_at": moment.isoformat(),
+                    "revision": matched_revision,
+                },
+            )
+        )
+
+    for index, (snap_moment, iso, revision) in enumerate(parsed_snapshots):
+        if index not in matched_indices:
+            merged.append(
+                (snap_moment, {"deployed_at": iso, "revision": revision})
+            )
+
+    merged.sort(key=lambda item: (item[0], item[1].get("revision") or ""))
+    return [item[1] for item in merged]
+
+
+def _list_snapshot_deployments(
+    state: ADKStateLike,
+    *,
+    window_start: str | None = None,
+    window_end: str | None = None,
+) -> list[dict[str, str | None]]:
+    """Lists deployment timestamps and revision IDs from retained source snapshots.
+
+    Args:
+        state: Execution state selecting the observed agent.
+        window_start: Optional ISO timestamp lower bound on manifest `created_at`.
+        window_end: Optional ISO timestamp upper bound on manifest `created_at`.
+
+    Returns:
+        Deployment dicts with `deployed_at` and `revision` inside the window,
+        or an empty list when snapshots are unconfigured or unreadable.
+    """
+    reader = source_reader.reader_factory(state)
+    if reader is None:
+        return []
+    start = _parse_utc_instant(window_start)
+    end = _parse_utc_instant(window_end)
+    found: list[dict[str, str | None]] = []
+    try:
+        for revision in reader.list_revisions():
+            manifest = reader.load_manifest(revision)
+            if manifest is None or not manifest.created_at:
+                continue
+            moment = _parse_utc_instant(manifest.created_at)
+            if moment is None:
+                continue
+            if start is not None and moment < start:
+                continue
+            if end is not None and moment > end:
+                continue
+            found.append(
+                {
+                    "deployed_at": moment.isoformat(),
+                    "revision": manifest.revision or revision,
+                }
+            )
+    except source_reader.READ_ERRORS as exc:
+        logger.warning("daily trends: could not read source snapshots: %s", exc)
+        return []
+    return found
+
+
 async def get_daily_trends(
     tool_context: LaunchContext,
     *,
     window_start: str = "",
     window_end: str = "",
+    trigger: str = "",
 ) -> dict[str, Any]:
-    """Returns daily aggregated counter totals for a telemetry window.
+    """Returns daily aggregated counter totals and deployment events for a window.
 
     Aggregates across all matching investigations without pagination limits.
     Days with no investigations are omitted so callers can distinguish inactive
     days from days with zero findings; each returned day includes an
-    `unmeasured` count of investigations that recorded all-zero counters.
+    `unmeasured` count of investigations that recorded all-zero counters, and
+    `investigations_done` and `investigations_failed`, the investigations
+    whose status is ``done`` or ``failed``.
 
     As in `get_investigation_stats`, the ``trajectories_*`` sums count the
     reviewed samples and the ``estimated_trajectories_*`` sums estimate all
-    traffic over the investigations that recorded estimates.
+    traffic over the investigations that recorded estimates. When `trigger` is
+    not ``non_ambient``, also returns observed agent `deployments` merged from
+    update-triggered investigations and retained source snapshots.
 
     Args:
         tool_context: Launch context providing access to execution state.
         window_start: Optional ISO instant lower bound on `window_end`.
         window_end: Optional ISO instant upper bound on `window_end`.
+        trigger: Which investigations to count: ``ambient``, ``non_ambient``,
+            or empty for all, as `get_investigation_stats` takes it. A day
+            with no investigation of the class is omitted.
 
     Returns:
-        Dictionary containing ``days`` list of daily aggregated counter dicts.
+        Dictionary containing ``days`` list of daily aggregated counter dicts
+        and ``deployments`` list of observed agent deployments, or with
+        ``error`` if `trigger` is not one of its values or the read fails.
     """
+    ambient, error = parse_trigger_class(trigger)
+    if error:
+        return {"days": [], "deployments": [], "error": error}
+    start_bound = window_start or None
+    end_bound = window_end or None
     try:
-        days = await asyncio.to_thread(
-            lambda: store_factory(tool_context.state).sum_counters_by_day(
-                window_start=window_start or None, window_end=window_end or None
+
+        def _read_daily() -> tuple[
+            list[dict[str, int | str]], list[dict[str, str | None]]
+        ]:
+            # The factory runs on the worker thread too: a deployed one loads
+            # the agent's configuration, which can be a blocking GCS read.
+            store = store_factory(tool_context.state)
+            days = store.sum_counters_by_day(
+                window_start=start_bound,
+                window_end=end_bound,
+                ambient=ambient,
             )
-        )
+            if ambient is False:
+                return days, []
+            updates = store.list_deployment_timestamps(
+                window_start=start_bound, window_end=end_bound
+            )
+            snapshots = _list_snapshot_deployments(
+                tool_context.state,
+                window_start=start_bound,
+                window_end=end_bound,
+            )
+            return days, build_deployments(updates, snapshots)
+
+        days, deployments = await asyncio.to_thread(_read_daily)
     except Exception as exc:
-        return {"days": [], "error": f"failed to read the daily trends: {exc}"}
-    return {"days": days}
+        return {
+            "days": [],
+            "deployments": [],
+            "error": f"failed to read the daily trends: {exc}",
+        }
+    return {"days": days, "deployments": deployments}
 
 
 async def get_investigation(
@@ -765,7 +1151,7 @@ async def cancel_investigation(
         # investigation's own event path, refuses writes for a cancelled
         # investigation, which this one now is.
         await asyncio.to_thread(
-            lambda: store_factory(state).append_event(
+            lambda: store_factory(state).append_warning(
                 investigation_id, CANCELLED_EVENT_TEXT, source="cancel"
             )
         )

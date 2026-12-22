@@ -82,6 +82,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+TRAJECTORY_FINDINGS_OCCURRENCES = 50
+"""Most insight occurrences `get_trajectory_bundle` reads the findings of one
+trajectory from, newest first."""
+
 TRAJECTORIES_PAGE_SIZE = 100
 """Number of trajectories returned per `list_investigation_trajectories` page.
 
@@ -278,6 +282,7 @@ async def get_trajectory_bundle(
     *,
     trajectory_id: str = "",
     investigation_id: str = "",
+    include_findings: bool = False,
 ) -> dict[str, Any]:
     """Retrieves a trajectory bundle for the dashboard's trajectory view.
 
@@ -288,12 +293,18 @@ async def get_trajectory_bundle(
         investigation_id: Optional investigation ID used to attach trace links and
             investigation metadata. Omitted from the bundle lookup because
             trajectory bundles are stored independently of investigations.
+        include_findings: Whether to read the stored findings about the
+            trajectory, of every investigation, into the bundle's
+            "findings", at the cost of one more query.
 
     Returns:
         Dictionary mapping "trajectory_bundle" to the bundle, or
         {"error": ...} on failure. The bundle includes "status", "step_count", and
         "steps_returned" to distinguish unarchived, expired, and empty
-        conversations.
+        conversations. With `include_findings` it includes "findings": a
+        list, or None when that read failed; an empty list does not mean the
+        conversation passed, since findings are kept only where they were
+        clustered into an insight.
     """
     if not trajectory_id:
         return {"error": "trajectory_id is required"}
@@ -310,12 +321,50 @@ async def get_trajectory_bundle(
         return {"error": f"failed to read the conversation: {exc}"}
 
     bundle = bundles.format_bundle(trajectory_id, found.get(trajectory_id))
-    trajectory = await _get_linked_trajectory(
-        state, investigation_id, trajectory_id
-    )
+    if include_findings:
+        trajectory, bundle["findings"] = await asyncio.gather(
+            _get_linked_trajectory(state, investigation_id, trajectory_id),
+            _list_trajectory_findings(state, trajectory_id),
+        )
+    else:
+        trajectory = await _get_linked_trajectory(
+            state, investigation_id, trajectory_id
+        )
     if trajectory is not None:
         bundle["trajectory"] = trajectory
     return {"trajectory_bundle": bundle}
+
+
+async def _list_trajectory_findings(
+    state: ADKStateLike, trajectory_id: str
+) -> list[dict[str, Any]] | None:
+    """Reads the stored findings about a conversation.
+
+    Best-effort and non-fatal, as `_get_linked_trajectory` is: the
+    conversation remains readable without its findings.
+
+    Args:
+        state: Session state used to initialize the trajectory reader.
+        trajectory_id: Target trajectory ID.
+
+    Returns:
+        The findings as JSON-safe dictionaries, newest occurrence first, or
+        None if the read fails.
+    """
+    try:
+        findings = await asyncio.to_thread(
+            lambda: reader_factory(state).list_trajectory_findings(
+                trajectory_id, limit=TRAJECTORY_FINDINGS_OCCURRENCES
+            )
+        )
+    except Exception as exc:
+        logger.warning(
+            "trajectories: reading the findings of %s failed: %s",
+            trajectory_id,
+            exc,
+        )
+        return None
+    return [finding.model_dump(mode="json") for finding in findings]
 
 
 async def _get_linked_trajectory(

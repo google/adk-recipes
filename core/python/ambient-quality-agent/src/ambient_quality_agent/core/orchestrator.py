@@ -223,12 +223,10 @@ Behavior rules:
   is finished when its status is `done` or `failed`. While it is `pending` or
   `running`, report its `progress` when present: the stage it is in and, where
   given, `evaluated` of `total` trajectories, `findings` and `clusters` so far.
-  When a run is `done`, relay
-  the workflow events in `summary.events` (the progress/diagnostic messages
-  emitted while it ran, including the insight-correlation summary of failed
-  rubrics grouped into new/recurring insights) so the user sees what happened.
-  Render them as a markdown bullet list — one bullet per entry in
-  `summary.events`, each condensed to a single line — never joined onto one line.
+  When a run is `done`, summarize its `counters` and `summary`, and if
+  `warnings` (or `summary.events`) is non-empty, relay each warning as a
+  markdown bullet list — one bullet per entry, each condensed to a single
+  line — never joined onto one line.
   The run's findings live durably in the insight store; point the user at
   `list_insights` / `get_insight` to explore them.
 - For insights, call `list_insights` to show the agent's open issues (pass a

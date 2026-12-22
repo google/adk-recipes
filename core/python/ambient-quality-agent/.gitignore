@@ -222,17 +222,21 @@ deployment_metadata.json
 # The dashboard front end in ui/web/ governs its own ignores in
 # ui/web/.gitignore. The Python packaging patterns near the top of this file are
 # unanchored, so they match at every level and silently swallow directories of
-# it: `lib/` alone hides ui/web/lib/, 87 checked-in TypeScript files that
+# it: `lib/` alone hides ui/web/src/app/lib/, checked-in TypeScript files that
 # `git add` says nothing about. Re-included here rather than anchoring those
 # patterns, which would change what is ignored everywhere else.
-!ui/web/lib/
+!ui/web/src/app/lib/
 
-# Vite's build output. `outDir: "../static_v2"` in ui/web/vite.config.ts puts it
-# beside the front end rather than inside it, so ui/web/.gitignore cannot cover
-# it. The image builds it in a Node stage; a copy committed from a laptop would
-# shadow that.
+# Angular's build output. `outputPath.base: "../static_v2"` in ui/web/angular.json
+# puts it beside the front end rather than inside it, so ui/web/.gitignore cannot
+# cover it. The image builds it in a Node stage; a copy committed from a laptop
+# would shadow that.
 /ui/static_v2/
 
 # `tsc`'s incremental state, written by `npm run check`. It is machine-local
 # build state.
 *.tsbuildinfo
+
+# Playwright failure artifacts and HTML reports if run outside ui/web/.
+test-results/
+playwright-report/

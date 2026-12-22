@@ -1,0 +1,148 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Rows of the navigation rail (ui/web/DESIGN.md Section 6). A destination is
+// a link and an action is a Material text button; both take this one row
+// style, so the rail reads as a single list. The row is the design system's
+// navigation rail list item: 32px high, 8px padding and gap, a 20px icon and
+// a body-small label, and a 32px circle while the rail is collapsed.
+@mixin rail-rows() {
+  // The element selectors outrank the Material button's own size and padding
+  // rules, which carry up to two classes.
+  a.aqua-rail-row,
+  button.aqua-rail-row.aqua-rail-row {
+    position: relative;
+    box-sizing: border-box;
+    // A column that stretches its one child lets the label truncate inside a
+    // Material button, whose label wrapper is otherwise as wide as its text.
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: center;
+    width: 100%;
+    min-width: 0;
+    height: 32px;
+    flex-shrink: 0;
+    padding: 0 var(--app-space-s);
+    border-radius: var(--mat-sys-corner-large);
+    color: var(--mat-sys-on-surface);
+    text-align: start;
+    text-decoration: none;
+    letter-spacing: 0;
+    overflow: hidden;
+  }
+
+  a.aqua-rail-row {
+    background-color: transparent;
+    transition: background-color var(--app-duration-fast)
+      var(--app-easing-standard);
+  }
+
+  a.aqua-rail-row-active,
+  button.aqua-rail-row.aqua-rail-row-active {
+    background-color: var(--mat-sys-surface-dim);
+  }
+
+  a.aqua-rail-row:hover {
+    background-color: var(--app-state-hover);
+  }
+
+  // The focus layer of the button row beside it; the open page keeps its
+  // own fill.
+  a.aqua-rail-row:focus-visible:not(.aqua-rail-row-active) {
+    background-color: var(--app-state-focus);
+  }
+
+  a.aqua-rail-row:active {
+    background-color: var(--app-state-pressed);
+  }
+
+  // The focus ring is inside the row: the rail's scroll area would clip a
+  // ring around it. A Material button's own indicator is outside, so it is
+  // switched off for the row.
+  a.aqua-rail-row:focus-visible,
+  button.aqua-rail-row:focus-visible {
+    outline: 3px solid var(--mat-sys-on-surface);
+    outline-offset: -3px;
+  }
+
+  button.aqua-rail-row {
+    --mat-focus-indicator-display: none;
+  }
+
+  a.aqua-rail-row-collapsed,
+  button.aqua-rail-row.aqua-rail-row-collapsed {
+    width: 32px;
+    padding: 0;
+    border-radius: var(--mat-sys-corner-full);
+  }
+
+  .aqua-rail-row-inner {
+    display: flex;
+    align-items: center;
+    gap: var(--app-space-s);
+    width: 100%;
+    min-width: 0;
+  }
+
+  .aqua-rail-row-collapsed .aqua-rail-row-inner {
+    justify-content: center;
+  }
+
+  // Two classes, to outrank the Material icon's own 24px size.
+  .aqua-rail-row-inner > .aqua-rail-row-icon {
+    flex-shrink: 0;
+    width: var(--app-icon-m-size);
+    height: var(--app-icon-m-size);
+  }
+
+  .aqua-rail-row-label {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: var(--mat-sys-body-small-size);
+    line-height: var(--mat-sys-body-small-line-height);
+    font-weight: var(--mat-sys-body-small-weight);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .aqua-rail-row-active .aqua-rail-row-label {
+    font-weight: var(--mat-sys-title-small-weight);
+  }
+
+  // A keyboard shortcut after the label, shown while the row is hovered or
+  // focused.
+  .aqua-rail-row-hint {
+    flex-shrink: 0;
+    color: var(--mat-sys-on-surface-variant);
+    font-size: var(--mat-sys-body-small-size);
+    line-height: var(--mat-sys-body-small-line-height);
+    font-weight: var(--mat-sys-body-small-weight);
+    opacity: 0;
+    transition: opacity var(--app-duration-fast) var(--app-easing-standard);
+  }
+
+  .aqua-rail-row:hover .aqua-rail-row-hint,
+  .aqua-rail-row:focus-visible .aqua-rail-row-hint {
+    opacity: 1;
+  }
+
+  @media (forced-colors: active) {
+    a.aqua-rail-row-active,
+    button.aqua-rail-row.aqua-rail-row-active {
+      border: 2px solid Highlight;
+    }
+  }
+}

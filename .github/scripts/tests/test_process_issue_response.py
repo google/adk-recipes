@@ -73,36 +73,36 @@ def test_normalize_path():
         ("/core/go/tool-calling", "ToniCorinne"),
         ("core/java/spring-ai", "eliasecchig"),
         ("/core/java/sample", "eliasecchig"),
-        ("core/typescript/express-agent", "tommywagz"),
-        ("/core/typescript/sample", "tommywagz"),
-        ("core/kotlin/android-gemini", "tommywagz"),
-        ("/core/kotlin/sample", "tommywagz"),
+        ("core/typescript/express-agent", "ymodak"),
+        ("/core/typescript/sample", "ymodak"),
+        ("core/kotlin/android-gemini", "ymodak"),
+        ("/core/kotlin/sample", "ymodak"),
         # A recipe owner beats its language folder
         ("core/python/ambient-quality-agent", "maxgasztych"),
         ("/core/python/ambient-quality-agent/agent.py", "maxgasztych"),
         ("core/python/ambient-quality-agent-v2", "eliasecchig"),
         # Contrib directory assignments
-        ("contrib/python/custom-tool", "tommywagz"),
-        ("/contrib/python/recipe", "tommywagz"),
+        ("contrib/python/custom-tool", "ymodak"),
+        ("/contrib/python/recipe", "ymodak"),
         ("contrib/go/rag-search", "ToniCorinne"),
         ("/contrib/go/sample", "ToniCorinne"),
-        ("contrib/java/micronaut", "tommywagz"),
-        ("/contrib/java/sample", "tommywagz"),
-        ("contrib/typescript/nextjs", "tommywagz"),
-        ("/contrib/typescript/sample", "tommywagz"),
-        ("contrib/kotlin/kmp-recipe", "tommywagz"),
-        ("/contrib/kotlin/sample", "tommywagz"),
+        ("contrib/java/micronaut", "ymodak"),
+        ("/contrib/java/sample", "ymodak"),
+        ("contrib/typescript/nextjs", "ymodak"),
+        ("/contrib/typescript/sample", "ymodak"),
+        ("contrib/kotlin/kmp-recipe", "ymodak"),
+        ("/contrib/kotlin/sample", "ymodak"),
         # Plugins directory assignments
-        ("plugins/retail/store-ops", "tommywagz"),
-        ("/plugins/finance/analyst", "tommywagz"),
-        ("plugins/customer-service", "tommywagz"),
+        ("plugins/retail/store-ops", "ymodak"),
+        ("/plugins/finance/analyst", "ymodak"),
+        ("plugins/customer-service", "ymodak"),
         # Catch-all
-        ("docs/recipe-handbook/README.md", "tommywagz,rohityan,ymodak"),
-        ("pyproject.toml", "tommywagz,rohityan,ymodak"),
+        ("docs/recipe-handbook/README.md", "rohityan,ymodak"),
+        ("pyproject.toml", "rohityan,ymodak"),
         # Repository governance
         (".github/workflows/ci.yml", "rohityan"),
-        ("", "tommywagz,rohityan,ymodak"),
-        (None, "tommywagz,rohityan,ymodak"),
+        ("", "rohityan,ymodak"),
+        (None, "rohityan,ymodak"),
     ],
 )
 def test_resolve_assignee_from_path(path, expected_assignee):
@@ -484,7 +484,7 @@ def test_process_response_option_4_with_path():
     }
     opt, _resp, assignee, close_issue = process_response(d4_plugins)
     assert opt == Option.ACKNOWLEDGE_AND_ASSIGN
-    assert assignee == "tommywagz"
+    assert assignee == "ymodak"
     assert close_issue is False
 
 
@@ -508,7 +508,7 @@ def test_process_response_option_4_fallback():
     }
     opt, _resp, assignee, close_issue = process_response(d4_unknown)
     assert opt == Option.ACKNOWLEDGE_AND_ASSIGN
-    assert assignee == "tommywagz,rohityan,ymodak"
+    assert assignee == "rohityan,ymodak"
     assert close_issue is False
 
 

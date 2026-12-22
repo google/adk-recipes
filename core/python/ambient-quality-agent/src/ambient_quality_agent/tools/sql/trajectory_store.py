@@ -21,8 +21,15 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any
 
+from ambient_quality_agent.tools.insights.findings import Finding
+from ambient_quality_agent.tools.insights.models import (
+    FindingExample,
+    OccurrenceState,
+)
+from ambient_quality_agent.tools.sql.schema import findings as findings_table
 from ambient_quality_agent.tools.sql.schema import (
     insight_occurrences,
+    insights,
     trajectories,
 )
 from ambient_quality_agent.tools.sql.schema import (
@@ -40,14 +47,21 @@ from ambient_quality_agent.tools.trajectories.models import (
     InvestigationTrajectoryView,
     SamplingSignals,
     TrajectoryAttachment,
+    TrajectoryFinding,
     TrajectoryProcessingState,
     TrajectoryStatus,
+)
+from ambient_quality_agent.tools.trajectories.reader import (
+    build_trajectory_findings,
 )
 from ambient_quality_agent.tools.trajectories.store import (
     compute_manifest_rank,
 )
 from sqlalchemy import (
+    ARRAY,
+    Text,
     and_,
+    bindparam,
     case,
     delete,
     exists,
@@ -756,3 +770,111 @@ class SqlTrajectoryReader:
             ]
             for row in rows
         }
+
+    def list_trajectory_findings(
+        self, trajectory_id: str, *, limit: int
+    ) -> list[TrajectoryFinding]:
+        """List the stored findings about a trajectory, across investigations.
+
+        Reads the agent's tracked occurrences that list the trajectory, so a
+        rejected or unjudged candidate gives nothing. An occurrence of a merged
+        duplicate counts for the insight it was merged into, as the insight
+        reads resolve it.
+
+        Args:
+            trajectory_id: The trajectory to look up.
+            limit: Maximum occurrences to read, newest first.
+
+        Returns:
+            The findings of each such occurrence (`build_trajectory_findings`),
+            newest occurrence first and then by occurrence ID.
+        """
+        named = insights.alias("named")
+        owner = insights.alias("owner")
+        owner_id = func.coalesce(
+            named.c.merged_into_insight_id, insight_occurrences.c.insight_id
+        )
+        stmt = (
+            select(
+                insight_occurrences.c.occurrence_id,
+                insight_occurrences.c.investigation_id,
+                insight_occurrences.c.created_at,
+                owner_id.label("owner_id"),
+                owner.c.label.label("owner_label"),
+            )
+            .select_from(
+                insight_occurrences.outerjoin(
+                    named,
+                    and_(
+                        named.c.insight_id == insight_occurrences.c.insight_id,
+                        named.c.observed_agent_key
+                        == insight_occurrences.c.observed_agent_key,
+                    ),
+                ).outerjoin(
+                    owner,
+                    and_(
+                        owner.c.insight_id == owner_id,
+                        owner.c.observed_agent_key
+                        == insight_occurrences.c.observed_agent_key,
+                    ),
+                )
+            )
+            .where(
+                insight_occurrences.c.observed_agent_key == self._agent_key,
+                insight_occurrences.c.occurrence_state
+                == OccurrenceState.TRACKED.value,
+                insight_occurrences.c.insight_id.is_not(None),
+                # `@>` lets the GIN index on `trajectory_ids` serve the lookup.
+                insight_occurrences.c.trajectory_ids.op("@>")(
+                    bindparam(
+                        "trajectory_id_array",
+                        [trajectory_id],
+                        type_=ARRAY(Text),
+                    )
+                ),
+            )
+            .order_by(
+                insight_occurrences.c.created_at.desc(),
+                insight_occurrences.c.occurrence_id.asc(),
+            )
+            .limit(max(limit, 0))
+        )
+        with self._engine.connect() as conn:
+            rows = conn.execute(stmt).all()
+            examples: dict[str, list[FindingExample]] = {}
+            if rows:
+                finding_rows = conn.execute(
+                    select(findings_table)
+                    .where(
+                        findings_table.c.occurrence_id.in_(
+                            [row.occurrence_id for row in rows]
+                        ),
+                        findings_table.c.trajectory_id == trajectory_id,
+                    )
+                    .order_by(findings_table.c.finding_id.asc())
+                ).all()
+                for frow in finding_rows:
+                    examples.setdefault(frow.occurrence_id, []).append(
+                        FindingExample(
+                            finding=Finding(
+                                expected_behavior=frow.expected_behavior,
+                                actual_behavior=frow.actual_behavior,
+                                trajectory_id=frow.trajectory_id,
+                                agent_id=frow.attributed_agent_id or "",
+                                agent_revision=frow.agent_revision or "",
+                            ),
+                            trajectory_id=frow.trajectory_id,
+                        )
+                    )
+        found: list[TrajectoryFinding] = []
+        for row in rows:
+            found += build_trajectory_findings(
+                trajectory_id,
+                insight_id=row.owner_id,
+                insight_label=row.owner_label or "",
+                occurrence_id=row.occurrence_id,
+                investigation_id=row.investigation_id,
+                created_at=row.created_at,
+                examples=examples.get(row.occurrence_id, []),
+            )
+        return found

@@ -21,6 +21,7 @@ test: what it binds, what it gives back, and what it leaves behind.
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import json
 import threading
 from typing import TYPE_CHECKING, Any
@@ -37,7 +38,9 @@ from ambient_quality_agent.core.nodes import (
     review_node,
 )
 from ambient_quality_agent.core.workflow import investigation_workflow
+from ambient_quality_agent.standalone.store import InMemoryStore
 from ambient_quality_agent.tools.documents.goal import InvestigationGoal
+from ambient_quality_agent.tools.feedback.models import TrajectoryFeedback
 from ambient_quality_agent.tools.insights.findings import (
     Finding,
     merge_finding_sets,
@@ -362,6 +365,45 @@ def test_a_run_records_no_trajectory_and_writes_no_event(
     assert reached == []
     # The progress the event writer would have persisted stays in the state.
     assert run.state["progress_log"]
+
+
+def test_a_run_reads_and_archives_feedback_in_its_own_store(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An attached feedback table never reaches the outer feedback bindings."""
+    reached: list[str] = []
+    monkeypatch.setattr(
+        _common,
+        "feedback_source_reader_factory",
+        lambda ctx: reached.append("feedback_source_reader"),
+    )
+    monkeypatch.setattr(
+        _common,
+        "feedback_snapshot_store_factory",
+        lambda ctx: reached.append("feedback_snapshot_store"),
+    )
+
+    seeded = InMemoryStore()
+    seeded.append_source_feedback(
+        [
+            TrajectoryFeedback(
+                feedback_id="fb-1",
+                trajectory_id="s1",
+                agent_name="root_agent",
+                created_at=dt.datetime.now(dt.UTC) - dt.timedelta(hours=1),
+                score=0.0,
+                producer_type="user",
+                provider="static",
+            )
+        ]
+    )
+    monkeypatch.setattr(offline, "InMemoryStore", lambda: seeded)
+
+    run = _run(state_overrides={"feedback_table": "cust-proj.ds.feedback"})
+
+    assert reached == []
+    assert len(run.store.feedback_snapshots) == 1
+    assert run.store.feedback_snapshots[0].trajectory_id == "s1"
 
 
 def test_state_overrides_reach_the_workflow_state() -> None:

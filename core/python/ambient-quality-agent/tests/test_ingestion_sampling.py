@@ -676,6 +676,27 @@ def test_bigquery_counts_every_response_of_a_turn_without_a_final_one() -> None:
     assert "SUM(IF(event_type = 'LLM_RESPONSE'," in " ".join(sql.split())
 
 
+def test_a_tool_reports_a_failure_also_inside_a_wrapped_result() -> None:
+    """A tool framework that wraps the answer of a tool puts the flag one
+    level down: `{"success": true, "result": {"isError": true}}`."""
+    sql = _build_fetcher(BigQueryFetcher)._build_measures_sql(
+        MetricType.SINGLE_TURN
+    )
+
+    for path in (
+        "$.result.isError",
+        "$.result.is_error",
+        "$.result.success",
+        "$.result.result.isError",
+        "$.result.result.is_error",
+    ):
+        assert f"JSON_TYPE(JSON_QUERY(content, '{path}')) = 'boolean'" in sql
+    # Only the two error flags are read one level down: a wrapped result
+    # with its own `success` or `error` field is the answer of the tool.
+    assert "$.result.result.success" not in sql
+    assert "$.result.result.error'" not in sql
+
+
 def test_cloud_trace_tells_a_raised_tool_error_from_a_reported_one() -> None:
     """ADK records an `exception` event on a tool span only when the tool
     raised; a result reporting a failure fails the span without one."""

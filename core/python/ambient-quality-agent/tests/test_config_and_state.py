@@ -215,7 +215,7 @@ def test_insights_model_location_from_env(
     )
 
 
-def test_review_model_defaults_to_hydrogen_global(
+def test_review_model_defaults_to_helium_global(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _set_required(monkeypatch)
@@ -223,14 +223,14 @@ def test_review_model_defaults_to_hydrogen_global(
     cfg = config_module.load()
 
     assert cfg.review_model == config_module.Model(
-        model="gemini-4-hydrogen", location="global"
+        model="gemini-helium", location="global"
     )
     assert cfg.insights_model == config_module.Model(
         model="gemini-3.1-pro-preview", location="global"
     )
 
 
-def test_attachment_model_defaults_to_hydrogen_global(
+def test_attachment_model_defaults_to_helium_global(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _set_required(monkeypatch)
@@ -238,7 +238,7 @@ def test_attachment_model_defaults_to_hydrogen_global(
     cfg = config_module.load()
 
     assert cfg.attachment_model == config_module.Model(
-        model="gemini-4-hydrogen", location="global"
+        model="gemini-helium", location="global"
     )
 
 

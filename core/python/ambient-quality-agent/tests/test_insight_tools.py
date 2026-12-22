@@ -29,7 +29,9 @@ from typing import Any
 import pytest
 from ambient_quality_agent.tools.insights.findings import Finding
 from ambient_quality_agent.tools.insights.models import (
+    DailyShareTotal,
     FindingExample,
+    InsightDay,
     InsightOccurrence,
     InsightStatus,
     InsightView,
@@ -148,6 +150,44 @@ class _FakeReader:
         self.conversation_calls: list[dict[str, Any]] = []
         self.occ_calls: list[dict[str, Any]] = []
         self.root_cause_calls: list[dict[str, Any]] = []
+        self.daily_totals_calls: list[dict[str, Any]] = []
+        self.daily_calls: list[dict[str, Any]] = []
+        self.daily_error: Exception | None = None
+
+    def list_daily_totals(self, *, start_day, end_day, ambient):
+        self.daily_totals_calls.append(
+            {"start_day": start_day, "end_day": end_day, "ambient": ambient}
+        )
+        if self.daily_error is not None:
+            raise self.daily_error
+        return [
+            DailyShareTotal(
+                day=end_day,
+                investigations=4,
+                share_investigations=3,
+                trajectories_scanned=2044,
+            )
+        ]
+
+    def get_insight_daily(self, insight_ids, *, start_day, end_day, ambient):
+        self.daily_calls.append(
+            {
+                "insight_ids": list(insight_ids),
+                "start_day": start_day,
+                "end_day": end_day,
+                "ambient": ambient,
+            }
+        )
+        return {
+            "ins-1": [
+                InsightDay(
+                    day=end_day,
+                    trajectory_count=67,
+                    estimated_trajectory_count=73.2,
+                    investigations=4,
+                )
+            ]
+        }
 
     def list_insights(
         self,
@@ -393,6 +433,40 @@ def test_list_insights_page_number_counts_pages_of_the_page_size(
     assert reader.list_calls[0]["offset"] == offset
 
 
+@pytest.mark.parametrize(
+    "past_the_end",
+    [
+        {"page": 10**20},
+        {"page_size": 100, "page": 2**62},
+        {"page_token": paging.encode_page_token(10**30)},
+    ],
+    ids=["huge page", "product overflows", "forged token"],
+)
+def test_list_insights_bounds_a_page_far_past_the_end(
+    use_reader, past_the_end: dict
+) -> None:
+    """An offset the database cannot hold would be its error, not an empty
+    page; the list of investigations bounds its offset the same way."""
+    reader = use_reader(_FakeReader(summaries=[], total=7))
+
+    out = _call_list(StateContext(), **past_the_end)
+
+    assert reader.list_calls[0]["offset"] == paging.MAX_PAGE_OFFSET == 2**63 - 1
+    assert out["insights"] == []
+    assert out["total"] == 7
+    assert out["next_page_token"] is None
+
+
+def test_a_page_offset_is_resolved_from_the_token_before_the_number() -> None:
+    token = paging.encode_page_token(40)
+
+    assert paging.resolve_page_offset(token, 9, 10) == 40
+    assert paging.resolve_page_offset("", 3, 10) == 20
+    assert paging.resolve_page_offset("", 0, 10) == 0
+    assert paging.resolve_page_offset("", -4, 10) == 0
+    assert paging.resolve_page_offset("not a token", 3, 10) == 0
+
+
 def test_list_insights_page_token_wins_over_a_page_number(use_reader) -> None:
     reader = use_reader(_FakeReader(summaries=[_summary()], total=100))
 
@@ -521,6 +595,238 @@ def test_list_insights_next_token_follows_the_page_size(use_reader) -> None:
     _call_list(StateContext(), page_size=10, page_token=out["next_page_token"])
 
     assert reader.list_calls[1]["offset"] == 10
+
+
+# --- per-day figures ----------------------------------------------------------
+
+_TODAY = dt.date(2026, 12, 5)
+
+
+@pytest.fixture
+def pin_today(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pins the UTC day the range of per-day figures ends on."""
+    monkeypatch.setattr(insight_tools, "_read_utc_today", lambda: _TODAY)
+
+
+def _has_running_loop() -> bool:
+    """Says whether the calling thread runs an asyncio event loop.
+
+    Returns:
+        True on the event loop's thread, False on a worker thread.
+    """
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+def test_the_reader_is_built_off_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch, pin_today
+) -> None:
+    """A deployed factory loads the agent's configuration, a blocking read
+    that would stall every other request if it ran on the loop."""
+    reader = _FakeReader(
+        summaries=[_summary("ins-1")],
+        total=1,
+        insight=_summary("ins-1"),
+    )
+    built_on_loop: list[bool] = []
+
+    def _build_reader(state: Any) -> _FakeReader:
+        built_on_loop.append(_has_running_loop())
+        return reader
+
+    monkeypatch.setattr(insight_tools, "reader_factory", _build_reader)
+
+    listed = _call_list(StateContext(), daily_days=7)
+    got = _call_get(
+        StateContext(), insight_id="ins-1", include_traces=False, daily_days=7
+    )
+
+    assert "error" not in listed and "error" not in got
+    assert built_on_loop and not any(built_on_loop)
+
+
+def test_the_range_ends_on_the_utc_day_of_the_call(
+    use_reader, pin_today
+) -> None:
+    """Today included, so the range describes the days a caller's own clock
+    asks the daily counters for."""
+    reader = use_reader(
+        _FakeReader(summaries=[_summary("ins-1"), _summary("ins-2")], total=2)
+    )
+
+    out = _call_list(StateContext(), daily_days=31, daily_trigger=" Ambient")
+
+    expected = {
+        "start_day": dt.date(2026, 11, 5),
+        "end_day": _TODAY,
+        "ambient": True,
+    }
+    assert reader.daily_totals_calls == [expected]
+    # One read for the ids of the page, not one per insight.
+    assert reader.daily_calls == [
+        {"insight_ids": ["ins-1", "ins-2"], **expected}
+    ]
+    assert out["daily_totals"] == {
+        "start_day": "2026-11-05",
+        "end_day": "2026-12-05",
+        "trigger": "ambient",
+        "days": [
+            {
+                "day": "2026-12-05",
+                "investigations": 4,
+                "share_investigations": 3,
+                "trajectories_scanned": 2044,
+            }
+        ],
+    }
+    first, second = out["insights"]
+    assert first["daily"] == [
+        {
+            "day": "2026-12-05",
+            "trajectory_count": 67,
+            "estimated_trajectory_count": 73.2,
+            "investigations": 4,
+        }
+    ]
+    assert second["daily"] == []
+
+
+def test_the_seam_reads_the_utc_date() -> None:
+    before = dt.datetime.now(tz=dt.UTC).date()
+    today = insight_tools._read_utc_today()
+    after = dt.datetime.now(tz=dt.UTC).date()
+
+    assert before <= today <= after
+
+
+def test_one_day_is_today_alone(use_reader, pin_today) -> None:
+    reader = use_reader(_FakeReader(summaries=[_summary()], total=1))
+
+    _call_list(StateContext(), daily_days=1)
+
+    assert reader.daily_totals_calls == [
+        {"start_day": _TODAY, "end_day": _TODAY, "ambient": None}
+    ]
+
+
+def test_daily_days_above_the_cap_are_cut(use_reader, pin_today) -> None:
+    reader = use_reader(_FakeReader(summaries=[_summary()], total=1))
+
+    out = _call_list(StateContext(), daily_days=5000)
+
+    assert insight_tools.MAX_DAILY_DAYS == 92
+    assert reader.daily_totals_calls[0]["start_day"] == _TODAY - dt.timedelta(
+        days=91
+    )
+    assert out["daily_totals"]["start_day"] == "2026-09-05"
+
+
+@pytest.mark.parametrize("daily_days", [0, -5])
+def test_without_daily_days_no_daily_read_is_made(
+    use_reader, pin_today, daily_days: int
+) -> None:
+    """The list costs what it cost before, and its answer has no days. A
+    trigger named without days is not read, so it cannot be refused."""
+    reader = use_reader(_FakeReader(summaries=[_summary()], total=1))
+
+    out = _call_list(
+        StateContext(), daily_days=daily_days, daily_trigger="not a class"
+    )
+
+    assert "error" not in out
+    assert reader.daily_totals_calls == []
+    assert reader.daily_calls == []
+    assert out["daily_totals"] is None
+    assert out["insights"][0]["daily"] is None
+
+
+def test_an_unknown_daily_trigger_is_refused(use_reader, pin_today) -> None:
+    """Refused rather than ignored: figures of every investigation, served
+    for a filter that was misspelled, would read as the filtered ones."""
+    reader = use_reader(
+        _FakeReader(summaries=[_summary()], total=1, insight=_summary())
+    )
+
+    listed = _call_list(StateContext(), daily_days=31, daily_trigger="manual")
+    detail = _call_get(
+        StateContext(),
+        insight_id="ins-1",
+        daily_days=31,
+        daily_trigger="manual",
+    )
+
+    for out in (listed, detail):
+        assert out == {
+            "error": (
+                "invalid daily_trigger 'manual'; expected one of: ambient, "
+                "non_ambient."
+            )
+        }
+    assert reader.list_calls == []
+    assert reader.occ_calls == []
+
+
+def test_the_daily_trigger_never_filters_the_list(
+    use_reader, pin_today
+) -> None:
+    reader = use_reader(_FakeReader(summaries=[_summary()], total=1))
+
+    _call_list(StateContext(), daily_days=31, daily_trigger="non_ambient")
+    _call_list(StateContext())
+
+    assert reader.list_calls[0] == reader.list_calls[1]
+    assert reader.daily_calls[0]["ambient"] is False
+
+
+def test_a_failed_daily_read_fails_the_list(use_reader, pin_today) -> None:
+    """Days served without their totals would read as a share of nothing."""
+    reader = use_reader(
+        _FakeReader(summaries=[_summary()], total=1, insight=_summary())
+    )
+    reader.daily_error = RuntimeError("no such table")
+
+    listed = _call_list(StateContext(), daily_days=7)
+    detail = _call_get(
+        StateContext(), insight_id="ins-1", include_traces=False, daily_days=7
+    )
+
+    assert listed == {"error": "failed to list insights: no such table"}
+    assert detail == {"error": "failed to get insight: no such table"}
+
+
+def test_get_insight_carries_the_days_of_its_insight(
+    use_reader, pin_today
+) -> None:
+    reader = use_reader(
+        _FakeReader(insight=_summary(), occurrences=[_occurrence()])
+    )
+
+    out = _call_get(
+        StateContext(),
+        insight_id="ins-1",
+        include_traces=False,
+        daily_days=31,
+        daily_trigger="ambient",
+    )
+    plain = _call_get(StateContext(), insight_id="ins-1", include_traces=False)
+
+    assert reader.daily_calls == [
+        {
+            "insight_ids": ["ins-1"],
+            "start_day": dt.date(2026, 11, 5),
+            "end_day": _TODAY,
+            "ambient": True,
+        }
+    ]
+    assert out["daily_totals"]["trigger"] == "ambient"
+    assert out["daily_totals"]["days"][0]["trajectories_scanned"] == 2044
+    assert out["insight"]["daily"][0]["estimated_trajectory_count"] == 73.2
+    assert plain["daily_totals"] is None
+    assert plain["insight"]["daily"] is None
+    assert len(reader.daily_calls) == 1
 
 
 # --- get_insight --------------------------------------------------------------
@@ -1262,3 +1568,79 @@ def test_list_insights_sends_no_query_when_none_is_given(use_reader) -> None:
     _call_list(StateContext())
 
     assert reader.list_calls[0]["query"] is None
+
+
+class _UnseenReader:
+    """Reader that counts what it is asked, and records the pairs."""
+
+    def __init__(self, counts: dict[str, int] | None = None) -> None:
+        self.counts = counts or {}
+        self.asked: list[list[tuple[str, str]]] = []
+
+    def count_unseen_insights(
+        self, pairs: list[tuple[str, str]]
+    ) -> dict[str, int]:
+        self.asked.append(list(pairs))
+        return self.counts
+
+
+def _call_count_unseen(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    return asyncio.run(insight_tools.count_unseen_insights(*args, **kwargs))
+
+
+def test_count_unseen_asks_the_reader_for_the_pairs_that_hold_two_ids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reader = _UnseenReader({"later": 2})
+    monkeypatch.setattr(insight_tools, "reader_factory", lambda state: reader)
+
+    out = _call_count_unseen(
+        StateContext(),
+        pairs=[["later", "earlier"], ["alone"], ["", "x"], "text", [1, 2]],
+    )
+
+    assert out == {"unseen_insights": {"later": 2}}
+    assert reader.asked == [[("later", "earlier")]]
+
+
+def test_count_unseen_without_a_pair_never_reaches_the_reader(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reader = _UnseenReader()
+    monkeypatch.setattr(insight_tools, "reader_factory", lambda state: reader)
+
+    assert _call_count_unseen(StateContext()) == {"unseen_insights": {}}
+    assert reader.asked == []
+
+
+def test_count_unseen_refuses_more_pairs_than_a_table_page_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reader = _UnseenReader()
+    monkeypatch.setattr(insight_tools, "reader_factory", lambda state: reader)
+    pairs = [
+        [f"later-{index}", f"earlier-{index}"]
+        for index in range(insight_tools.MAX_UNSEEN_PAIRS + 1)
+    ]
+
+    assert (
+        "too many pairs"
+        in _call_count_unseen(StateContext(), pairs=pairs)["error"]
+    )
+    assert reader.asked == []
+
+
+def test_count_unseen_reports_a_failed_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _Broken:
+        def count_unseen_insights(self, pairs: Any) -> dict[str, int]:
+            raise RuntimeError("warehouse down")
+
+    monkeypatch.setattr(
+        insight_tools, "reader_factory", lambda state: _Broken()
+    )
+
+    out = _call_count_unseen(StateContext(), pairs=[["later", "earlier"]])
+
+    assert "warehouse down" in out["error"]

@@ -40,6 +40,7 @@ from ambient_quality_agent.tools.evaluation.models import (
     MULTI_TURN_METRICS,
     SINGLE_TURN_METRICS,
 )
+from ambient_quality_agent.tools.feedback.store import parse_feedback_table_ref
 from ambient_quality_agent.tools.ingestion.selector import ATIF_FILES_SOURCE
 from ambient_quality_shared.atif_uri import LocalPath, parse_atif_uri
 from ambient_quality_shared.telemetry import (
@@ -135,12 +136,12 @@ DEFAULT_VERIFICATION_MODEL = "gemini-3.7-flash"
 `DEFAULT_INSIGHTS_MODEL`, which clustering and candidate merging are tuned
 against."""
 
-DEFAULT_REVIEW_MODEL = "gemini-4-hydrogen"
+DEFAULT_REVIEW_MODEL = "gemini-helium"
 """Default model for the session reviewer, validated with its HIGH thinking
 level. Separate from `DEFAULT_INSIGHTS_MODEL` so each role can change
 independently."""
 
-DEFAULT_ATTACHMENT_MODEL = "gemini-4-hydrogen"
+DEFAULT_ATTACHMENT_MODEL = "gemini-helium"
 """Default model that answers the session reviewer's questions about one file
 of the reviewed session, at LOW thinking level. Separate from
 `DEFAULT_REVIEW_MODEL` so each role can change independently."""
@@ -378,6 +379,15 @@ class Config:
     """Glob over paths relative to `atif_uri` that selects root trajectory
     files; empty uses the default rule."""
 
+    feedback_table: str = ""
+    """Fully-qualified ``project.dataset.table`` BigQuery table or view holding
+    canonical `trajectory_feedback` rows for the observed agent; empty disables
+    feedback ingestion. Set by `aqua attach`."""
+
+    feedback_location: str = ""
+    """BigQuery location of `feedback_table`, which may differ from
+    `telemetry_location`. Empty means `aqa_dataset_location`. Set by
+    `aqua attach`."""
     data_evaluation_cap: int = 1000
     """Maximum number of trajectories to sample in a single investigation.
     Set by `aqua attach`."""
@@ -651,6 +661,14 @@ class Config:
                 f"{self.data_sampling!r}."
             )
 
+        if self.feedback_table:
+            parse_feedback_table_ref(self.feedback_table)
+            if self.quality_analysis_mode != "session_review":
+                raise ValueError(
+                    "feedback_table requires quality_analysis_mode "
+                    "'session_review', got "
+                    f"{self.quality_analysis_mode!r}."
+                )
         object.__setattr__(
             self,
             "insights_correlation_mode",
@@ -845,6 +863,13 @@ class ObservedAgentConfig:
     """Glob selecting root trajectory files under `atif_uri`; empty uses the
     default rule."""
 
+    feedback_table: str = ""
+    """Fully-qualified BigQuery table or view holding feedback for this agent;
+    empty disables feedback ingestion."""
+
+    feedback_location: str = ""
+    """BigQuery location of `feedback_table`; empty means AQuA's dataset
+    location."""
     quality_analysis_mode: str = DEFAULT_QUALITY_ANALYSIS_MODE
     """How its sessions are scored."""
 
