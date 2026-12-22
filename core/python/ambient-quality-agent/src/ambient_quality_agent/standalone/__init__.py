@@ -27,9 +27,11 @@ Wiring::
     InMemoryInsightReader ───────────────────────► InsightReader (Protocol)
     InMemoryTrajectoryStore ─────────────────────► TrajectoryStore (Protocol)
     InMemoryTrajectoryReader ────────────────────► TrajectoryReader (Protocol)
+    InMemoryFeedbackSourceReader ────────────────► FeedbackSourceReader (Protocol)
+    InMemoryFeedbackSnapshotStore ───────────────► FeedbackSnapshotWriter (Protocol)
     InMemoryRootCauseStore ──────────────────────► RootCauseWriter (Protocol)
         │ save_investigation(), update_insights(), append_root_cause(),
-        │ save_trajectory_bundle()
+        │ save_trajectory_bundle(), append_feedback_snapshots()
         ▼
     InMemoryStore
 
@@ -42,6 +44,7 @@ the storage contracts used by the workflow graph and dashboard:
 - Investigations: `InMemoryInvestigationStore`
 - Insights: `InMemoryInsightStore` and `InMemoryInsightReader`
 - Trajectories: `InMemoryTrajectoryStore` and `InMemoryTrajectoryReader`
+- Feedback: `InMemoryFeedbackSourceReader` and `InMemoryFeedbackSnapshotStore`
 - Diagnoses: `InMemoryRootCauseStore`
 
 `FileObjectStore` keeps what a deployment keeps in its jobs bucket -- the goal,

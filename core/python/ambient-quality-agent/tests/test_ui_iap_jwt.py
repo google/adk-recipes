@@ -16,7 +16,9 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -102,3 +104,87 @@ class TestIapJwtVerificationOff:
     def test_no_jwt_passes_through(self, client_jwt_off: TestClient) -> None:
         response = client_jwt_off.get("/api/config")
         assert response.status_code != 401
+
+
+class _GoalBackend:
+    """Stub agent client that stores any goal."""
+
+    async def post_command(
+        self, path: str, payload: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        return {"goal": (payload or {}).get("goal", "")}
+
+
+def test_refusal_carries_the_security_headers(
+    client_jwt_on: TestClient,
+) -> None:
+    response = client_jwt_on.get("/api/config")
+
+    assert response.status_code == 401
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["cache-control"] == "no-store"
+
+
+def test_refused_write_is_audited(
+    client_jwt_on: TestClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.INFO, logger=ui_app.logger.name):
+        response = client_jwt_on.put("/api/goal", json={"goal": "g"})
+
+    assert response.status_code == 401
+    assert (
+        "ui_write_audit method=PUT path=/api/goal agent_key=default "
+        "actor=local status=401" in caplog.text
+    )
+
+
+def test_verified_email_is_the_actor_of_the_write_audit(
+    client_jwt_on: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The deployment sets `AQA_IAP_VERIFY_JWT` and not `AQA_TRUST_IAP_HEADER`,
+    so the signed claim is the only actor the audit can name."""
+    monkeypatch.delenv("AQA_TRUST_IAP_HEADER", raising=False)
+    monkeypatch.setattr(ui_app, "_get_backend_client", _GoalBackend)
+    with (
+        patch.object(
+            ui_app,
+            "verify_iap_jwt",
+            return_value={"email": "alice@example.com"},
+        ),
+        caplog.at_level(logging.INFO, logger=ui_app.logger.name),
+    ):
+        response = client_jwt_on.put(
+            "/api/goal",
+            json={"goal": "g"},
+            headers={
+                "x-goog-iap-jwt-assertion": "valid.token",
+                "x-goog-authenticated-user-email": "spoofed@evil.example",
+            },
+        )
+
+    assert response.status_code == 200
+    assert "actor=alice@example.com status=200" in caplog.text
+    assert "spoofed" not in caplog.text
+
+
+def test_refused_write_never_takes_its_actor_from_the_unsigned_header(
+    client_jwt_on: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A caller that got around IAP can send any email header. With JWT
+    verification on, a refused request has no verified identity, also when
+    `AQA_TRUST_IAP_HEADER` is set."""
+    monkeypatch.setenv("AQA_TRUST_IAP_HEADER", "1")
+    with caplog.at_level(logging.INFO, logger=ui_app.logger.name):
+        response = client_jwt_on.put(
+            "/api/goal",
+            json={"goal": "g"},
+            headers={"x-goog-authenticated-user-email": "spoofed@evil.example"},
+        )
+
+    assert response.status_code == 401
+    assert "actor=local status=401" in caplog.text
+    assert "spoofed" not in caplog.text

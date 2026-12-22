@@ -39,6 +39,7 @@ from a2a.server.context import ServerCallContext
 from a2a.server.tasks import InMemoryTaskStore, TaskStore
 from a2a.types import a2a_pb2
 from ambient_quality_agent.tools import gcs
+from ambient_quality_shared.rca_prompt import parse_insight_id_from_prompt
 from google.api_core import exceptions as api_exceptions
 from google.protobuf import json_format
 
@@ -260,6 +261,43 @@ def _extract_task_metadata(task: dict[str, Any], key: str) -> str | None:
     return None
 
 
+def _has_recorded_root_cause(task: dict[str, Any]) -> bool:
+    """Checks whether a task holds a diagnosis that `record_root_cause` stored.
+
+    The agent keeps the answer of a tool as a data part marked
+    ``adk_type: function_response``. The tool answers ``recorded: true`` only
+    when it stored the record, so a rejected diagnosis does not count.
+
+    Args:
+        task: Deserialized proto-JSON task dictionary.
+
+    Returns:
+        True when a `record_root_cause` response of the task says it recorded.
+    """
+    history = task.get("history")
+    if not isinstance(history, list):
+        return False
+    for message in history:
+        parts = message.get("parts") if isinstance(message, dict) else None
+        if not isinstance(parts, list):
+            continue
+        for part in parts:
+            if not isinstance(part, dict):
+                continue
+            metadata = part.get("metadata")
+            data = part.get("data")
+            if not isinstance(metadata, dict) or not isinstance(data, dict):
+                continue
+            if metadata.get("adk_type") != "function_response":
+                continue
+            if data.get("name") != "record_root_cause":
+                continue
+            response = data.get("response")
+            if isinstance(response, dict) and response.get("recorded") is True:
+                return True
+    return False
+
+
 def build_context_summaries(
     tasks: Iterable[dict[str, Any]], titles: Mapping[str, str]
 ) -> list[dict[str, Any]]:
@@ -284,6 +322,8 @@ def build_context_summaries(
                 "title": None,
                 "first_message": None,
                 "agent_key": None,
+                "has_root_cause": False,
+                "insight_id": None,
             },
         )
         if task_id := task.get("id"):
@@ -294,6 +334,14 @@ def build_context_summaries(
             entry["first_message"] = _extract_task_first_message(task)
         if entry["agent_key"] is None:
             entry["agent_key"] = _extract_task_metadata(task, "agent_key")
+        if not entry["has_root_cause"]:
+            entry["has_root_cause"] = _has_recorded_root_cause(task)
+        if entry["insight_id"] is None:
+            entry["insight_id"] = _extract_task_metadata(task, "insight_id")
+        if entry["insight_id"] is None:
+            entry["insight_id"] = parse_insight_id_from_prompt(
+                entry["first_message"]
+            )
     for context_id, entry in grouped.items():
         if saved_title := titles.get(context_id, "").strip():
             entry["title"] = saved_title

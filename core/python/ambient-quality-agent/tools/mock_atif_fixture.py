@@ -52,7 +52,9 @@ os.environ.setdefault("GOOGLE_CLOUD_PROJECT", "mock-aqa-project")
 os.environ.setdefault("GOOGLE_CLOUD_LOCATION", "us-central1")
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
-FIXTURE_PATH = REPO_ROOT / "ui/web/lib/__fixtures__/atif-checkout-fixer.json"
+FIXTURE_PATH = (
+    REPO_ROOT / "ui/web/src/app/lib/__fixtures__/atif-checkout-fixer.json"
+)
 
 TRAJECTORY_ID = "run-42"
 AGENT_KEY = "checkout-fixer"

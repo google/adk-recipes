@@ -27,6 +27,7 @@ import json
 from typing import Any
 from unittest import mock
 
+import pytest
 from ambient_quality_agent.tools.investigations.bigquery_store import (
     EVENT_WRITE_TIMEOUT_SECONDS,
     EVENTS_TABLE,
@@ -333,6 +334,132 @@ def test_list_recent_returns_oldest_first() -> None:
     records = _store(client).list_recent()
 
     assert [r.investigation_id for r in records] == ["old", "new"]
+
+
+def _extract_query_calls(
+    client: mock.MagicMock,
+) -> list[tuple[str, dict[str, Any]]]:
+    """Extracts the SQL and the bound parameters of every statement issued.
+
+    Args:
+        client: Mock BigQuery client.
+
+    Returns:
+        One (sql, parameters) tuple per statement, in order.
+    """
+    return [
+        (
+            call.args[0],
+            {
+                p.name: list(p.values) if hasattr(p, "values") else p.value
+                for p in call.kwargs["job_config"].query_parameters
+            },
+        )
+        for call in client.query.call_args_list
+    ]
+
+
+def test_a_page_is_a_narrow_count_and_then_the_page() -> None:
+    """The count reads three columns of each newest snapshot; the page reads
+    the full rows of its own rows only, with no window over all of them."""
+    client = mock.MagicMock()
+    client.query.return_value.result.side_effect = [
+        [{"total": 9}],
+        [
+            _row(
+                investigation_id="new",
+                created_at=dt.datetime(2026, 6, 2, tzinfo=dt.UTC),
+            ),
+            _row(
+                investigation_id="old",
+                created_at=dt.datetime(2026, 6, 1, tzinfo=dt.UTC),
+            ),
+        ],
+    ]
+
+    records, total = _store(client).list_recent_page(
+        statuses=[InvestigationStatus.FAILED, InvestigationStatus.RUNNING],
+        limit=2,
+        offset=4,
+        window_start="2026-08-01T00:00:00+00:00",
+    )
+
+    (count_sql, count_params), (sql, params) = _extract_query_calls(client)
+    filters = {
+        "statuses": ["failed", "running"],
+        "window_start": dt.datetime(2026, 8, 1, tzinfo=dt.UTC),
+    }
+    where = "WHERE status IN UNNEST(@statuses) AND window_end >= @window_start"
+    assert "SELECT COUNT(*) AS total FROM (" in count_sql
+    assert "SELECT run_id, status, window_end\n" in count_sql
+    assert "LIMIT" not in count_sql and "ORDER BY created_at" not in count_sql
+    assert count_sql.index("QUALIFY") < count_sql.index(where)
+    assert count_params == filters
+    assert "COUNT(" not in sql and "OVER ()" not in sql
+    assert "ORDER BY created_at DESC, investigation_id DESC" in sql
+    assert "LIMIT @limit OFFSET @offset" in sql
+    # The filters sit outside the QUALIFY and before the page, so they test
+    # the newest snapshot, in the count and in the page alike.
+    assert sql.index("QUALIFY") < sql.index(where) < sql.index("LIMIT @limit")
+    assert params == {**filters, "limit": 2, "offset": 4}
+    assert "effective_config" not in sql
+    # BigQuery orders newest first; the store flips the page.
+    assert [r.investigation_id for r in records] == ["old", "new"]
+    assert total == 9
+
+
+@pytest.mark.parametrize(
+    ("limit", "offset"),
+    [(3, 30), (3, 7), (0, 0), (0, 3), (-2, 0), (3, 2**63 - 1)],
+    ids=[
+        "past the end",
+        "at the end",
+        "no row asked for",
+        "no row asked for, later page",
+        "negative limit",
+        "largest offset",
+    ],
+)
+def test_a_page_that_can_hold_no_row_costs_one_statement(
+    limit: int, offset: int
+) -> None:
+    """The count answers; the page statement is not issued, so an offset past
+    the end never reaches `LIMIT ... OFFSET`."""
+    client = mock.MagicMock()
+    client.query.return_value.result.side_effect = [[{"total": 7}]]
+
+    records, total = _store(client).list_recent_page(
+        statuses=[InvestigationStatus.DONE], limit=limit, offset=offset
+    )
+
+    assert (records, total) == ([], 7)
+    ((sql, params),) = _extract_query_calls(client)
+    assert "SELECT COUNT(*) AS total FROM (" in sql
+    assert params == {"statuses": ["done"]}
+
+
+def test_a_page_of_no_match_costs_one_statement() -> None:
+    client = mock.MagicMock()
+    client.query.return_value.result.side_effect = [[{"total": 0}]]
+
+    assert _store(client).list_recent_page() == ([], 0)
+    ((sql, params),) = _extract_query_calls(client)
+    assert "WHERE" not in sql
+    assert params == {}
+
+
+def test_the_last_row_is_still_read() -> None:
+    client = mock.MagicMock()
+    client.query.return_value.result.side_effect = [
+        [{"total": 7}],
+        [_row(investigation_id="oldest")],
+    ]
+
+    records, total = _store(client).list_recent_page(limit=3, offset=6)
+
+    assert [r.investigation_id for r in records] == ["oldest"]
+    assert total == 7
+    assert client.query.call_count == 2
 
 
 # --- counters ------------------------------------------------------------------
@@ -778,6 +905,8 @@ def test_counters_by_day_groups_by_the_window_day() -> None:
             "day": "2026-08-20",
             "investigations": 4,
             "unmeasured": 1,
+            "investigations_done": 2,
+            "investigations_failed": 1,
             **dict.fromkeys(InvestigationCounters.model_fields, 7),
         }
     ]
@@ -796,9 +925,88 @@ def test_counters_by_day_groups_by_the_window_day() -> None:
             "day": "2026-08-20",
             "investigations": 4,
             "unmeasured": 1,
+            "investigations_done": 2,
+            "investigations_failed": 1,
             **dict.fromkeys(InvestigationCounters.model_fields, 7),
         }
     ]
+
+
+def test_the_daily_query_counts_by_status() -> None:
+    """Counted in the statement that sums the day, off the newest snapshot, so
+    an investigation that failed after it ran is counted once, as failed."""
+    client = mock.MagicMock()
+    client.query.return_value.result.return_value = [
+        {
+            "day": "2026-08-20",
+            "investigations": 3,
+            "unmeasured": 1,
+            "investigations_done": 2,
+            "investigations_failed": 1,
+            **dict.fromkeys(InvestigationCounters.model_fields, 0),
+        }
+    ]
+
+    days = _store(client).sum_counters_by_day()
+
+    sql, params = _query_call(client)
+    assert "COUNTIF(status = @done) AS investigations_done" in sql
+    assert "COUNTIF(status = @failed) AS investigations_failed" in sql
+    assert "SELECT run_id, window_end, status," in sql
+    assert sql.index("QUALIFY ROW_NUMBER()") < sql.index("GROUP BY day")
+    assert params == {"done": "done", "failed": "failed"}
+    assert days[0]["investigations_done"] == 2
+    assert days[0]["investigations_failed"] == 1
+
+
+@pytest.mark.parametrize(
+    ("ambient", "condition"),
+    [
+        (True, "COALESCE(trigger_type, '') NOT IN UNNEST(@non_ambient)"),
+        (False, "COALESCE(trigger_type, '') IN UNNEST(@non_ambient)"),
+    ],
+)
+def test_the_trigger_class_binds_the_non_ambient_types(
+    ambient: bool, condition: str
+) -> None:
+    """One home for the set of trigger names: the constant the watermark
+    uses. A NULL trigger fails both tests, so it is read as empty, which is
+    ambient."""
+    client = mock.MagicMock()
+    client.query.return_value.result.return_value = []
+    store = _store(client)
+
+    store.sum_counters(ambient=ambient)
+    totals_sql, totals_params = _query_call(client)
+    store.sum_counters_by_day(
+        ambient=ambient, window_start="2026-08-01T00:00:00+00:00"
+    )
+    daily_sql, daily_params = _query_call(client)
+
+    for sql, params in (
+        (totals_sql, totals_params),
+        (daily_sql, daily_params),
+    ):
+        assert condition in sql
+        assert params["non_ambient"] == sorted(NON_AMBIENT_TRIGGER_TYPES)
+        # Outside the QUALIFY, so the class is that of the newest snapshot.
+        assert sql.index("QUALIFY ROW_NUMBER()") < sql.index(condition)
+        assert "trigger_type," in sql[: sql.index("QUALIFY")]
+    assert "window_end >= @window_start AND COALESCE(" in daily_sql
+
+
+def test_without_a_trigger_class_nothing_is_bound_for_it() -> None:
+    client = mock.MagicMock()
+    client.query.return_value.result.return_value = []
+    store = _store(client)
+
+    store.sum_counters()
+    totals_sql, totals_params = _query_call(client)
+    store.sum_counters_by_day()
+    daily_sql, daily_params = _query_call(client)
+
+    assert "@non_ambient" not in totals_sql + daily_sql
+    assert "non_ambient" not in {**totals_params, **daily_params}
 
 
 def test_counters_by_day_excludes_runs_with_no_window() -> None:

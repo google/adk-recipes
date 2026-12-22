@@ -78,8 +78,18 @@ def _field_names(cls: type) -> frozenset[str]:
     return frozenset(f.name for f in dataclasses.fields(cls))
 
 
-def _config() -> Config:
-    """Builds a test Config with all observed-agent fields set to non-default values.
+def _config(
+    quality_analysis_mode: str = "eval_service",
+    feedback_table: str = "",
+    feedback_location: str = "us-central1",
+) -> Config:
+    """Builds a test Config with observed-agent fields set to non-default values.
+
+    Args:
+        quality_analysis_mode: Scoring mode; a `feedback_table` needs
+            ``session_review``.
+        feedback_table: Customer feedback table reference.
+        feedback_location: BigQuery location of `feedback_table`.
 
     Returns:
         Config instance with customized agent settings for projection testing.
@@ -93,7 +103,9 @@ def _config() -> Config:
         telemetry_dataset="custom_dataset",
         telemetry_table="custom_table",
         telemetry_location="US",
-        quality_analysis_mode="eval_service",
+        feedback_table=feedback_table,
+        feedback_location=feedback_location,
+        quality_analysis_mode=quality_analysis_mode,
         multi_turn_metrics=["task_success"],
         single_turn_metrics=["safety"],
         data_lookback_window=30,
@@ -140,8 +152,31 @@ def test_the_projection_mirrors_the_config_field_it_names() -> None:
             ), agent_field.name
 
 
-def test_projecting_and_merging_back_is_the_config_it_started_from() -> None:
-    config = _config()
+_NON_DEFAULT_CONFIGS = [
+    pytest.param(
+        {
+            "quality_analysis_mode": "eval_service",
+            "feedback_table": "",
+            "feedback_location": "EU",
+        },
+        id="eval_service",
+    ),
+    pytest.param(
+        {
+            "quality_analysis_mode": "session_review",
+            "feedback_table": "agent-project.feedback_ds.feedback_view",
+            "feedback_location": "EU",
+        },
+        id="session_review_with_feedback",
+    ),
+]
+
+
+@pytest.mark.parametrize("overrides", _NON_DEFAULT_CONFIGS)
+def test_projecting_and_merging_back_is_the_config_it_started_from(
+    overrides: dict[str, str],
+) -> None:
+    config = _config(**overrides)
 
     assert config.copy_with_agent(extract_agent_config(config)) == config
 
@@ -159,10 +194,13 @@ def test_merging_leaves_every_aqa_field_alone() -> None:
         assert getattr(merged, name) == getattr(config, name), name
 
 
-def test_merging_replaces_every_observed_agent_field() -> None:
+@pytest.mark.parametrize("overrides", _NON_DEFAULT_CONFIGS)
+def test_merging_replaces_every_observed_agent_field(
+    overrides: dict[str, str],
+) -> None:
     """Including the ones left at their default: the agent config is the whole
     answer for its side, not a patch over whatever the environment said."""
-    config = _config()
+    config = _config(**overrides)
     default_agent = ObservedAgentConfig(observed_agent_name="other-agent")
 
     merged = config.copy_with_agent(default_agent)
@@ -171,6 +209,9 @@ def test_merging_replaces_every_observed_agent_field() -> None:
     assert merged.observed_agent_name == "other-agent"
     assert merged.data_lookback_window == 7
     assert merged.telemetry_dataset == "agent_analytics"
+    assert merged.quality_analysis_mode == "session_review"
+    assert merged.feedback_table == ""
+    assert merged.feedback_location == ""
 
 
 def test_a_merged_value_is_validated_like_an_environment_one() -> None:

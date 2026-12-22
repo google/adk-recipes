@@ -149,7 +149,7 @@ class VertexEvaluation:
         )
 
     def render_summary(self) -> str:
-        return f"**{self._metric_type.value} evaluation:** {self._cases} case(s) evaluated."
+        return f"**{self._metric_type.value} evaluation:** {self._cases} trajectory(s) evaluated."
 
     @property
     def findings_count(self) -> int:
@@ -199,7 +199,7 @@ def _build_eval_node(metric_type: MetricType):
             logger.warning(
                 "%s: no metrics or zero budget; skipping.", node_name
             )
-            return WorkflowState.record_progress_event(
+            return WorkflowState.record_warning_event(
                 state,
                 f"**{metric_type.value} evaluation:** "
                 f"_Skipped (no metrics configured or zero budget)._\n",

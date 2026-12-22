@@ -38,6 +38,8 @@ terraform/
 /scratch/
 /skills/
 /extension/
+test-results/
+playwright-report/
 # Keep plugins/adk-otel-aqua/src in the build context; exclude the plugin's
 # non-runtime recorder, tests, and recorded scenario fixtures.
 /plugins/adk-otel-aqua/README.md

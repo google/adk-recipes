@@ -49,7 +49,6 @@ from ambient_quality_agent.standalone import bindings as standalone_bindings
 from ambient_quality_agent.standalone.files import FileObjectStore
 from ambient_quality_agent.standalone.store import InMemoryStore
 from ambient_quality_agent.tools import gcs
-from ambient_quality_agent.tools.documents import memories as memories_doc
 from ambient_quality_agent.tools.objects import store as objects
 from ambient_quality_agent.tools.observed_agent_config import (
     commands,
@@ -606,11 +605,9 @@ def test_the_goal_and_the_memories_are_files_in_standalone(
             document_tools.set_goal(ToolContext(), goal="Refunds first.")
         )
         goal = asyncio.run(document_tools.get_goal(ToolContext()))
-        memories_doc.record_memory(
-            document_tools.resolve_selected_document_store(ToolContext()),
-            "Tickets need a priority.",
-            source="chat-1",
-        )
+        document_tools.resolve_selected_memory_store(
+            ToolContext()
+        ).record_memory("Tickets need a priority.", source="chat-1")
         listed = asyncio.run(document_tools.list_memories(ToolContext()))
         versions = asyncio.run(document_tools.list_goal_versions(ToolContext()))
 

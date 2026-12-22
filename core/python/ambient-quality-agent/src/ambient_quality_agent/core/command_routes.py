@@ -52,6 +52,7 @@ from ambient_quality_shared.protocol import (
     INSIGHTS_GET_ROUTE,
     INSIGHTS_LIST_ROUTE,
     INSIGHTS_MERGE_ROUTE,
+    INSIGHTS_UNSEEN_ROUTE,
     INVESTIGATION_TRAJECTORIES_LIST_ROUTE,
     INVESTIGATION_TRAJECTORIES_OUTCOMES_ROUTE,
     INVESTIGATIONS_CANCEL_ROUTE,
@@ -86,6 +87,10 @@ async def list_investigations(request: Request) -> dict[str, Any]:
         await _build_route_context(window),
         window_start=str(window.get("window_start", "")),
         window_end=str(window.get("window_end", "")),
+        status=str(window.get("status") or ""),
+        page_size=_parse_count(window.get("page_size")),
+        page_token=str(window.get("page_token") or ""),
+        page=_parse_count(window.get("page")),
     )
 
 
@@ -105,6 +110,7 @@ async def get_investigation_stats(request: Request) -> dict[str, Any]:
         await _build_route_context(window),
         window_start=str(window.get("window_start", "")),
         window_end=str(window.get("window_end", "")),
+        trigger=str(window.get("trigger") or ""),
     )
 
 
@@ -115,6 +121,7 @@ async def get_daily_trends(request: Request) -> dict[str, Any]:
         await _build_route_context(window),
         window_start=str(window.get("window_start", "")),
         window_end=str(window.get("window_end", "")),
+        trigger=str(window.get("trigger") or ""),
     )
 
 
@@ -193,6 +200,8 @@ async def list_insights(request: Request) -> dict[str, Any]:
         day=str(filters.get("day", "")),
         page=_parse_count(filters.get("page")),
         query=str(filters.get("query", "")),
+        daily_days=_parse_count(filters.get("daily_days")),
+        daily_trigger=str(filters.get("daily_trigger") or ""),
     )
 
 
@@ -211,6 +220,18 @@ async def get_insight(request: Request) -> dict[str, Any]:
         ),
         include_edits=bool(args.get("include_edits", True)),
         page_token=str(args.get("page_token", "")),
+        daily_days=_parse_count(args.get("daily_days")),
+        daily_trigger=str(args.get("daily_trigger") or ""),
+    )
+
+
+@router.post(f"/{INSIGHTS_UNSEEN_ROUTE}")
+async def count_unseen_insights(request: Request) -> dict[str, Any]:
+    args = await _read_json_body(request)
+    pairs = args.get("pairs")
+    return await insight_tools.count_unseen_insights(
+        await _build_route_context(args),
+        pairs=pairs if isinstance(pairs, list) else [],
     )
 
 
@@ -267,7 +288,8 @@ async def get_trajectory_bundle(request: Request) -> dict[str, Any]:
     """Retrieves one trajectory bundle for the dashboard's trajectory view.
 
     Args:
-        request: FastAPI HTTP request containing trajectory_id and investigation_id.
+        request: FastAPI HTTP request containing trajectory_id and
+            investigation_id, and optionally include_findings.
 
     Returns:
         The trajectory bundle under "trajectory_bundle", or {"error": ...}.
@@ -277,6 +299,7 @@ async def get_trajectory_bundle(request: Request) -> dict[str, Any]:
         await _build_route_context(args),
         trajectory_id=_extract_required_field(args, "trajectory_id"),
         investigation_id=str(args.get("investigation_id", "")),
+        include_findings=args.get("include_findings") is True,
     )
 
 
@@ -893,10 +916,9 @@ def _encode_tri_state(value: Any) -> str:
 
     Maps ``None`` or empty string to ``""`` (no filter) rather than ``"None"``.
 
-    Duplicated by ``ui.app._encode_tri_state`` and
-    ``tools.orchestrator.insight_tools._parse_tri_state``: the UI image and the
-    agent ship as separate deployables with no shared import path, so each end
-    of the sentinel contract carries its own copy. Change all three together.
+    Duplicated by ``ui.routers.runtime.encode_tri_state`` and
+    ``tools.orchestrator.insight_tools._parse_tri_state``: each end of the
+    sentinel contract carries its own copy. Change all three together.
 
     Args:
         value: Input value (boolean, None, or string).

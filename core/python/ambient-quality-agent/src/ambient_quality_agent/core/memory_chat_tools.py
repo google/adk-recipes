@@ -80,8 +80,9 @@ async def remember(text: str, tool_context: ToolContext) -> dict[str, Any]:
         }
     try:
         memory, created = await asyncio.to_thread(
-            lambda: memories_doc.record_memory(
-                document_tools.resolve_selected_document_store(tool_context),
+            lambda: document_tools.resolve_selected_memory_store(
+                tool_context
+            ).record_memory(
                 text,
                 source=tool_context.session.id,
             )
@@ -112,9 +113,9 @@ async def get_memories(tool_context: ToolContext) -> dict[str, Any]:
     """
     try:
         found = await asyncio.to_thread(
-            lambda: memories_doc.load_memories(
-                document_tools.resolve_selected_document_store(tool_context)
-            )
+            lambda: document_tools.resolve_selected_memory_store(
+                tool_context
+            ).load_memories()
         )
     except Exception as exc:
         logger.warning("memory: reading failed: %s", exc)

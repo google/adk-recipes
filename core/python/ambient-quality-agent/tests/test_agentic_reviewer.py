@@ -1025,6 +1025,7 @@ def test_each_review_gets_its_own_query_tool(
     ("model", "sha256"),
     [
         ("gemini-4-argon", ARGON_INSTRUCTION_SHA256),
+        ("gemini-helium", BASE_INSTRUCTION_SHA256),
         ("gemini-4-hydrogen", BASE_INSTRUCTION_SHA256),
         ("gemini-4-carbon", BASE_INSTRUCTION_SHA256),
         ("gemini-3.1-pro-preview", BASE_INSTRUCTION_SHA256),
@@ -1046,6 +1047,7 @@ def test_unset_argon_rules_follow_the_model_family(
     "model",
     [
         "gemini-4-argon",
+        "gemini-helium",
         "gemini-4-hydrogen",
         "gemini-4-carbon",
         "claude-opus-5-5",

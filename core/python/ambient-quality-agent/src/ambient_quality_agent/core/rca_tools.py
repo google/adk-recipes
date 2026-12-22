@@ -43,6 +43,7 @@ from ambient_quality_agent.tools.trajectories import bundles
 from ambient_quality_shared.protocol import ERROR_NO_INSIGHT_FOUND_PREFIX
 from google.api_core import exceptions as api_exceptions
 from google.auth import exceptions as auth_exceptions
+from sqlalchemy.exc import SQLAlchemyError
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -165,11 +166,12 @@ async def get_full_trajectories(
             insight_id=wanted_insight,
             occurrence_id=wanted_occurrence,
         )
-    # Catch expected BigQuery API and authentication errors; unexpected
+    # Catch expected storage API, authentication, and SQL errors; unexpected
     # exceptions indicate bugs and should propagate.
     except (
         api_exceptions.GoogleAPIError,
         auth_exceptions.GoogleAuthError,
+        SQLAlchemyError,
     ) as exc:
         logger.warning(
             "rca: reading %s failed: %s", wanted_insight, exc, exc_info=True
@@ -216,6 +218,7 @@ async def get_full_trajectories(
     except (
         api_exceptions.GoogleAPIError,
         auth_exceptions.GoogleAuthError,
+        SQLAlchemyError,
     ) as exc:
         logger.warning(
             "rca: reading the conversations of insight %s failed: %s",

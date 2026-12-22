@@ -515,6 +515,26 @@ def test_a_deployment_streams_the_object_from_the_jobs_bucket(
     assert "include_bytes" not in client.calls[0][1]
 
 
+@pytest.mark.usefixtures("client")
+def test_a_download_is_not_compressed_again(
+    engine: Engine, bucket: FakeBucket
+) -> None:
+    # Every type but the four inline images is served as
+    # `application/octet-stream`, whatever compression the file has.
+    data = b"a" * 8192
+    entry = engine.store_copy(data, "application/zip", write=False)
+    engine.store_trajectory(_TRAJECTORY, [entry])
+    bucket.objects[engine.build_copy_name(entry.sha256)] = data
+
+    response = _get_attachment(entry.sha256)
+
+    assert response.status_code == 200
+    assert response.request.headers["accept-encoding"].startswith("gzip")
+    assert response.headers["content-type"] == "application/octet-stream"
+    assert "content-encoding" not in response.headers
+    assert response.content == data
+
+
 def test_a_viewer_asks_its_backend_for_the_bytes_even_with_a_bucket(
     engine: Engine, bucket: FakeBucket
 ) -> None:
@@ -937,6 +957,7 @@ def test_the_bundle_route_takes_an_id_with_url_characters(
             {
                 "trajectory_id": trajectory_id,
                 "investigation_id": _INVESTIGATION,
+                "include_findings": True,
             },
         )
     ]
@@ -1192,9 +1213,7 @@ def test_a_failing_manifest_read_names_no_table_or_principal(
         response = _get_attachment("a" * 64)
 
     assert response.status_code == 502
-    assert response.json() == {
-        "error": "The agent could not read the attachment."
-    }
+    assert response.json() == {"error": "AQuA couldn't read the attachment."}
     _assert_error_headers(response)
     assert secret in caplog.text
 
@@ -1260,7 +1279,7 @@ def test_a_failing_stream_names_no_bucket_or_object(
         response = _get_attachment(entry.sha256)
 
     assert response.status_code == 502
-    assert response.json() == {"error": "The attachment could not be read."}
+    assert response.json() == {"error": "Couldn't read the attachment."}
     _assert_error_headers(response)
     assert secret in caplog.text
 
@@ -1625,7 +1644,7 @@ def test_dashboard_rejects_mismatched_sha256_or_unreadable_bytes(
     )
     mismatch = _get_attachment(digest, "run-1")
     assert mismatch.status_code == 502
-    assert mismatch.json()["error"] == "The agent returned another attachment."
+    assert mismatch.json()["error"] == "AQuA returned another attachment."
 
     for bad_data in (None, "not-valid-base64!!!"):
         monkeypatch.setattr(
@@ -1645,7 +1664,7 @@ def test_dashboard_rejects_mismatched_sha256_or_unreadable_bytes(
         )
         bad = _get_attachment(digest, "run-1")
         assert bad.status_code == 502
-        assert bad.json()["error"] == "The agent returned no readable bytes."
+        assert bad.json()["error"] == "AQuA returned no readable bytes."
 
 
 def test_stream_attachment_closes_reader_when_cancelled_mid_stream(

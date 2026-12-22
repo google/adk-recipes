@@ -15,7 +15,7 @@
 """An investigation's stage rows: what it is doing now, for its live view.
 
 The dashboard calls a running investigation stalled when its newest row is
-older than 30 minutes (`STALE_AFTER_MS` in ui/web/lib/investigation-state.ts).
+older than 30 minutes (`STALE_AFTER_MS` in ui/web/src/app/lib/investigation-state.ts).
 Some steps make one long call that reports nothing until it returns: the eval
 service judging a page, a clustering or merge call, verification. While one
 runs, `StageReporter.keep_alive` re-writes the newest report, so a working

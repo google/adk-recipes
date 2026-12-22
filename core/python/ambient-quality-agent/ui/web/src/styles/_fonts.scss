@@ -1,0 +1,45 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Body & label font: Google Sans Flex variable wght + wdth (118 kB latin woff2).
+@use "@fontsource-variable/google-sans-flex/wdth.css";
+// Code & identifiers font: Google Sans Code variable.
+@use "@fontsource-variable/google-sans-code";
+
+// Display & headline font: Google Sans Flex variable wght + ROND (71 kB latin woff2),
+// registered under a distinct family name so ROND 100/20 and wdth 92 coexist without
+// shipping the 1.4 MB full-axes binary.
+@font-face {
+  font-family: "Google Sans Flex Display";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 1 1000;
+  src: url("@fontsource-variable/google-sans-flex/files/google-sans-flex-latin-ext-rond-normal.woff2")
+    format("woff2-variations");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7,
+    U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF,
+    U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "Google Sans Flex Display";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 1 1000;
+  src: url("@fontsource-variable/google-sans-flex/files/google-sans-flex-latin-rond-normal.woff2")
+    format("woff2-variations");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA,
+    U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193,
+    U+2212, U+2215, U+FEFF, U+FFFD;
+}

@@ -37,13 +37,18 @@ from __future__ import annotations
 import enum
 from typing import TYPE_CHECKING, Protocol
 
-from ambient_quality_agent.tools.investigations.models import CustomOverrides
+from ambient_quality_agent.tools.investigations.models import (
+    CustomOverrides,
+    matches_trigger_class,
+)
 
 if TYPE_CHECKING:
     import datetime as dt
     from collections.abc import Iterable, Mapping, Sequence
 
     from ambient_quality_agent.tools.insights.models import (
+        DailyShareTotal,
+        InsightDay,
         InsightOccurrence,
         InsightStatus,
         InsightView,
@@ -110,6 +115,35 @@ def is_share_investigation(investigation: Investigation) -> bool:
         and investigation.counters.trajectories_scanned > 0
         and investigation.window_end is not None
         and not selector_sql
+    )
+
+
+def is_counted_investigation(
+    investigation: Investigation, ambient: bool | None
+) -> bool:
+    """Checks whether an investigation counts in the per-day figures of insights.
+
+    An investigation counts on the UTC day its window ended once it has a
+    result: it judged at least one conversation. One whose evaluations all
+    errored has none, so its day is not a day with a result. The status is
+    not tested: the counters are written when an investigation finishes.
+
+    Args:
+        investigation: The investigation's latest record.
+        ambient: True to count ambient investigations only, False to count
+            those of `NON_AMBIENT_TRIGGER_TYPES` only, None to count both.
+
+    Returns:
+        True when the investigation has a window end, passed or failed at
+        least one conversation, and its trigger is in the class.
+    """
+    counters = investigation.counters
+    return (
+        investigation.window_end is not None
+        and counters.trajectories_eval_passed
+        + counters.trajectories_eval_failed
+        > 0
+        and matches_trigger_class(investigation.trigger_type, ambient)
     )
 
 
@@ -190,7 +224,8 @@ class InsightReader(Protocol):
         ``updated_at`` (the most recent sighting) so recurring issues remain
         visible throughout the window. ``investigation_id`` filters by resolved
         owner insight so occurrences from merged duplicates still surface their
-        target insight.
+        target insight, and sets each view's `InsightView.in_investigation` to
+        what that investigation saw of it.
 
         When ``day`` (``YYYY-MM-DD`` in UTC) is set, filters to insights first
         created (``created_at``) or resolved (``resolved_at``) on that day,
@@ -246,6 +281,23 @@ class InsightReader(Protocol):
 
         Returns:
             Count of distinct trajectory IDs across all matching insights.
+        """
+
+    def count_unseen_insights(
+        self, pairs: Sequence[tuple[str, str]]
+    ) -> dict[str, int]:
+        """Counts the insights an earlier investigation saw and a later one did not.
+
+        An insight counts as `list_insights` scopes it to an investigation:
+        by its resolved owner, and without dismissed and merged insights.
+
+        Args:
+            pairs: Tuples of ``(investigation_id, earlier_investigation_id)``.
+
+        Returns:
+            Dictionary from the investigation ID of each counted pair to the
+            number of insights its earlier investigation saw and it did not.
+            A pair the reader does not count has no entry.
         """
 
     def get_insight(self, insight_id: str) -> InsightView | None:
@@ -307,6 +359,50 @@ class InsightReader(Protocol):
         Raises:
             ValueError: If neither ``insight_id`` nor ``occurrence_id`` is
                 provided.
+        """
+
+    def list_daily_totals(
+        self, *, start_day: dt.date, end_day: dt.date, ambient: bool | None
+    ) -> list[DailyShareTotal]:
+        """Lists the counted investigations of each UTC day in a range.
+
+        The denominators of the per-day figures `get_insight_daily` returns:
+        a share of several days is the sum of its numerators over the sum of
+        `DailyShareTotal.trajectories_scanned` of the same days.
+
+        Args:
+            start_day: First UTC day of the range.
+            end_day: Last UTC day of the range, included.
+            ambient: The trigger class `is_counted_investigation` counts.
+
+        Returns:
+            One entry per day with at least one counted investigation, oldest
+            first; a day without one is absent.
+        """
+
+    def get_insight_daily(
+        self,
+        insight_ids: Sequence[str],
+        *,
+        start_day: dt.date,
+        end_day: dt.date,
+        ambient: bool | None,
+    ) -> dict[str, list[InsightDay]]:
+        """Loads what the counted investigations of each UTC day saw of each insight.
+
+        Counts the occurrences an insight owns, so a merged duplicate's
+        sightings count for its target.
+
+        Args:
+            insight_ids: Insights to look up; may be empty.
+            start_day: First UTC day of the range.
+            end_day: Last UTC day of the range, included.
+            ambient: The trigger class `is_counted_investigation` counts.
+
+        Returns:
+            For each named insight seen in the range, its days oldest first,
+            keyed by insight ID. A day it was not seen on is absent, and an
+            insight not seen in the range has no entry.
         """
 
     def list_root_causes(

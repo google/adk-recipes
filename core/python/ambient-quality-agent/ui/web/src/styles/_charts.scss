@@ -1,0 +1,293 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+
+// Parts the charts share (ui/web/DESIGN.md Section 7): the head row with the
+// readout line and the table toggle, the legend, the table view, the track of
+// a one-line bar, and the mark colors. The chart components carry only
+// their own geometry, so every chart reads the same.
+@mixin chart-parts() {
+  // The head is as tall as its toggle, so the plot does not move when the
+  // readout changes between the period and one day.
+  .aqua-chart-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--app-space-s);
+    min-height: var(--app-button-height-small);
+  }
+
+  // Plain text: no fill, no border. One line where it fits; it wraps on a
+  // narrow sheet. Vertical padding keeps a 24px readout pill within the 36px
+  // head height so hovering never shifts the plot.
+  .aqua-chart-readout {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 var(--app-space-m);
+    min-width: 0;
+    margin: 0;
+    padding-block: var(--app-space-xs);
+    font-size: var(--mat-sys-body-medium-size);
+    line-height: var(--mat-sys-body-medium-line-height);
+    color: var(--mat-sys-on-surface);
+  }
+
+  // A pill of one line; on a sheet narrower than its words it wraps inside
+  // the readout and is never cut.
+  .aqua-chart-readout-badge {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 var(--app-space-xs);
+    min-width: 0;
+    max-width: 100%;
+    min-height: var(--app-button-height-xsmall);
+    padding: 0 var(--app-space-s);
+    border-radius: var(--mat-sys-corner-medium);
+    background-color: var(--mat-sys-primary-container);
+    color: var(--mat-sys-on-surface);
+    font-size: var(--mat-sys-body-small-size);
+    line-height: var(--mat-sys-body-small-line-height);
+  }
+
+  .aqua-chart-readout-badge-dot {
+    width: calc(var(--app-space-s) - var(--app-space-xxs));
+    height: calc(var(--app-space-s) - var(--app-space-xxs));
+    border-radius: var(--mat-sys-corner-full);
+    background-color: var(--mat-sys-on-surface);
+    flex-shrink: 0;
+  }
+
+  // On a narrow sheet the facts of one day take two lines. The readout keeps
+  // that height at rest too, so the plot does not move when a day becomes
+  // active.
+  @media (max-width: 599px) {
+    .aqua-chart-readout {
+      min-height: calc(
+        2 * var(--mat-sys-body-medium-line-height) + 2 * var(--app-space-xs)
+      );
+    }
+
+    // A chart with deployments keeps the line of their pill too, which
+    // stands under the two lines of text there.
+    .aqua-chart-readout--with-badge {
+      min-height: calc(
+        2 * var(--mat-sys-body-medium-line-height) + 2 * var(--app-space-xs) +
+          var(--app-button-height-xsmall)
+      );
+    }
+  }
+
+  .aqua-chart-fact-label {
+    color: var(--mat-sys-on-surface-variant);
+  }
+
+  .aqua-chart-toggle {
+    flex-shrink: 0;
+    margin-inline-start: auto;
+  }
+
+  .aqua-chart-legend-row,
+  .aqua-chart-legend {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--app-space-xs) var(--app-space-m);
+    font-size: var(--mat-sys-body-small-size);
+    line-height: var(--mat-sys-body-small-line-height);
+    color: var(--mat-sys-on-surface-variant);
+  }
+
+  .aqua-chart-legend-row {
+    margin-top: var(--app-space-m);
+  }
+
+  .aqua-chart-legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--app-space-xs);
+  }
+
+  .aqua-chart-swatch {
+    width: var(--app-space-s);
+    height: var(--app-space-s);
+    border-radius: var(--mat-sys-corner-full);
+    flex-shrink: 0;
+  }
+
+  // The mark colors. A part with a verdict has the color its status has in
+  // a table: passed or finished, partial, failed or lost. A series without a
+  // verdict (a count of trajectories, a rate over time) has the data color.
+  // An event beside the data (a deployment) is drawn in ink. A mark has no
+  // hover or pressed color.
+  .aqua-chart-mark {
+    background-color: var(--app-dataviz-3);
+  }
+
+  .aqua-chart-mark-positive {
+    background-color: var(--app-positive);
+  }
+
+  .aqua-chart-mark-partial {
+    background-color: var(--app-warning);
+  }
+
+  .aqua-chart-mark-failed {
+    background-color: var(--mat-sys-error);
+  }
+
+  .aqua-chart-mark-event {
+    background-color: var(--mat-sys-on-surface);
+  }
+
+  // One 8px bar whose empty part is the track itself.
+  .aqua-chart-track {
+    display: flex;
+    gap: var(--app-space-xxs);
+    width: 100%;
+    height: var(--app-space-s);
+    border-radius: var(--mat-sys-corner-full);
+    background-color: var(--mat-sys-surface-dim);
+    overflow: hidden;
+  }
+
+  // The table view of a chart stands in the padding of its sheet, so the
+  // focus ring of its scroll region is drawn around it. Its cells have no
+  // padding at the start, so the region leaves the reach of the focus ring
+  // of a sort header (7px; the ring of a header label reaches 5px) around
+  // its first and last column.
+  .aqua-chart-table-scroll {
+    --scroll-ring-offset: 2px;
+    --scroll-ring-radius: var(--mat-sys-corner-extra-small);
+    --scroll-ring-room: 7px;
+  }
+
+  // Under a head row the table keeps the distance the plot keeps.
+
+  .aqua-chart-head + .aqua-chart-table-scroll {
+    margin-top: var(--app-space-s);
+  }
+
+  // No fill of its own: the table shows the sheet it sits on. As the tables
+  // inside a padded sheet, its cells have no padding at the start, 16px
+  // between columns and none after the last, and its rows the height of
+  // their text and padding; header text sits on the bottom edge of its row,
+  // the first column is emphasized and stays on one line, and the number
+  // columns are right-aligned. The element selector outranks the Material
+  // table's own fill.
+  table.aqua-chart-table {
+    width: 100%;
+    background-color: transparent;
+
+    tr {
+      height: auto;
+    }
+
+    th:last-child,
+    td:last-child {
+      padding-inline-end: 0;
+    }
+
+    .aqua-chart-table-head {
+      height: auto;
+    }
+
+    th {
+      padding-block: var(--app-space-xs) var(--app-space-s);
+      padding-inline: 0 var(--app-space-l);
+      vertical-align: middle;
+      white-space: nowrap;
+    }
+
+    td {
+      padding-block: calc(var(--app-space-s) + var(--app-space-xxs));
+      padding-inline: 0 var(--app-space-l);
+      vertical-align: middle;
+    }
+
+    td:first-child {
+      font-weight: var(--mat-sys-title-small-weight);
+      white-space: nowrap;
+    }
+
+    // Every column after the first holds numbers: right-aligned, as in the
+    // other tables, so the digits of a column stand under each other.
+    th:not(:first-child),
+    td:not(:first-child) {
+      text-align: right;
+    }
+
+    tr:last-child td {
+      border-bottom-width: 0;
+    }
+  }
+
+  // The line from a deployment dot down through a plot, drawn by the chart
+  // behind its own marks. Stronger for the column that is active.
+  .aqua-chart-deploy-guide {
+    stroke: var(--mat-sys-on-surface-variant);
+    stroke-width: var(--app-border-width);
+    stroke-dasharray: 2 4;
+  }
+
+  .aqua-chart-deploy-guide.active {
+    stroke-width: calc(var(--app-border-width) * 1.5);
+    stroke-dasharray: 3 2;
+  }
+
+  // Forced colors replace every fill, so the marks keep their own: text
+  // color for the first series and for passed, grey text for partial, the
+  // highlight color for failed, lost and events, and an outlined track.
+  @media (forced-colors: active) {
+    .aqua-chart-mark,
+    .aqua-chart-mark-positive,
+    .aqua-chart-mark-partial,
+    .aqua-chart-mark-failed,
+    .aqua-chart-mark-event,
+    .aqua-chart-readout-badge-dot,
+    .aqua-chart-track {
+      forced-color-adjust: none;
+    }
+
+    .aqua-chart-mark,
+    .aqua-chart-mark-positive {
+      background-color: CanvasText;
+    }
+
+    .aqua-chart-mark-partial {
+      background-color: GrayText;
+    }
+
+    .aqua-chart-mark-failed,
+    .aqua-chart-mark-event,
+    .aqua-chart-readout-badge-dot {
+      background-color: Highlight;
+    }
+
+    .aqua-chart-deploy-guide {
+      stroke: Highlight;
+    }
+
+    .aqua-chart-readout-badge {
+      border: var(--app-border-width) solid CanvasText;
+    }
+
+    .aqua-chart-track {
+      box-sizing: border-box;
+      border: var(--app-border-width) solid CanvasText;
+      background-color: Canvas;
+    }
+  }
+}

@@ -26,6 +26,8 @@ Wiring::
     match_call, correlation_call, embedding_call ──► ModelCalls
     insight_writer ──► the caller's writer, or InMemoryInsightStore
     trajectory_recorder ──► NullTrajectoryRecorder
+    feedback_source_reader ──► InMemoryFeedbackSourceReader
+    feedback_snapshot_store ──► InMemoryFeedbackSnapshotStore
     event_writer, metrics_store ──► nothing
                                 │ Runner.run_async(), InMemorySessionService
                                 ▼
@@ -61,6 +63,10 @@ from ambient_quality_agent.config import config
 from ambient_quality_agent.core.nodes import _common, insight_correlation_node
 from ambient_quality_agent.core.state import WorkflowState
 from ambient_quality_agent.core.workflow import investigation_workflow
+from ambient_quality_agent.standalone.feedback import (
+    InMemoryFeedbackSnapshotStore,
+    InMemoryFeedbackSourceReader,
+)
 from ambient_quality_agent.standalone.insights import InMemoryInsightStore
 from ambient_quality_agent.standalone.store import InMemoryStore
 from ambient_quality_agent.tools.documents.goal import InvestigationGoal
@@ -395,7 +401,8 @@ def _build_bindings(
         goal: The goal every review is sent with.
         insight_writer: The caller's insight writer, or `None` for one over
             `store`.
-        store: The store the default insight writer writes to.
+        store: The store the default insight writer, the feedback reader and
+            the feedback snapshot store use.
 
     Returns:
         Bindings for `backends.override_bindings`.
@@ -432,6 +439,13 @@ def _build_bindings(
         },
         "insight_writer": build_insight_writer,
         "trajectory_recorder": lambda ctx: NullTrajectoryRecorder(),
+        "feedback_source_reader": lambda _ctx: InMemoryFeedbackSourceReader(
+            store
+        ),
+        "feedback_snapshot_store": lambda ctx: InMemoryFeedbackSnapshotStore(
+            store,
+            observed_agent_key=config_module.extract_agent_key(ctx.state),
+        ),
         "event_writer": lambda state, text, source: None,
         "metrics_store": lambda: None,
     }

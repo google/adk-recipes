@@ -1,0 +1,19 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": ["src/app/app.routes.ts"],
+  "project": [
+    "src/**/*.ts",
+    "!src/**/*.spec.ts",
+    "!src/**/*.test.ts",
+    "!src/test-setup.ts",
+    "!src/app/lib/__fixtures__/**"
+  ],
+  "ignoreExportsUsedInFile": true,
+  "ignoreDependencies": [
+    "@fontsource-variable/google-sans-code",
+    "@fontsource-variable/google-sans-flex",
+    "@material-symbols/svg-300",
+    "@types/diff",
+    "openapi-typescript"
+  ]
+}

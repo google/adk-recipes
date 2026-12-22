@@ -596,7 +596,7 @@ def test_an_empty_window_explains_itself_in_the_run_event(
     nodes.eval_multi_turn_node._func(_ctx(state))
 
     event = "\n".join(state["progress_log"])
-    assert "no traces at all" in event
+    assert "the window held no trajectories at all" in event
     assert "agents-cli aqua attach" in event
     assert state["counters"]["trajectories_scanned"] == 0
 
@@ -617,7 +617,7 @@ def test_a_window_that_dropped_every_trace_is_not_blamed_on_the_agent_name(
     nodes.eval_multi_turn_node._func(_ctx(state))
 
     event = "\n".join(state["progress_log"])
-    assert "no traces at all" not in event
+    assert "no trajectories at all" not in event
     assert "agents-cli aqua attach" not in event
 
 
@@ -1549,16 +1549,13 @@ def test_investigation_end_to_end(
     assert fetched["status"] == InvestigationStatus.DONE
     assert fetched["summary"]["multi_turn_pages_evaluated"] >= 1
 
-    # 4. Each node that emitted a progress event wrote its own row against the
-    #    run, so the detail view reports who said what. The multi-turn sweep
-    #    also wrote how far it got, before its page and after it: rows the
-    #    view keeps out of the events, and that say nothing once it is done.
-    assert [e["source"] for e in fetched["events"]] == [
-        "init",
-        "eval_multi_turn",
-        "eval_single_turn",
-        "insight_correlation",
-    ]
+    # 4. Only warnings are persisted as events against the run (here, the
+    #    skipped single-turn evaluation); narrative progress stays in logs.
+    #    The multi-turn sweep also wrote how far it got, before its page and
+    #    after it: rows the view keeps out of the events, and that say nothing
+    #    once it is done.
+    assert [e["source"] for e in fetched["events"]] == ["eval_single_turn"]
+    assert fetched["warnings"] == fetched["events"]
     assert fetched["summary"]["events"] == [
         e["text"] for e in fetched["events"]
     ]
@@ -1571,6 +1568,7 @@ def test_investigation_end_to_end(
     listed = asyncio.run(orchestrator.list_investigations(tc))["investigations"]
     assert [r["investigation_id"] for r in listed] == [investigation_id]
     assert listed[0]["events"] == []
+    assert listed[0]["warnings"] == []
     assert "events" not in listed[0]["summary"]
 
 
@@ -1603,11 +1601,8 @@ def test_investigation_end_to_end_on_code_metrics(
 
     fetched = asyncio.run(orchestrator.get_investigation(investigation_id, tc))
     assert fetched["status"] == InvestigationStatus.DONE
-    assert [e["source"] for e in fetched["events"]] == [
-        "init",
-        "review",
-        "insight_correlation",
-    ]
+    assert fetched["events"] == []
+    assert fetched["warnings"] == []
     assert fetched["summary"]["metrics_by_name"] == {
         "always_passes": {"passed": 2, "failed": 0, "errored": 0}
     }

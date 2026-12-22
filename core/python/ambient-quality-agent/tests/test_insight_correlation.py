@@ -303,9 +303,9 @@ def test_unmatched_candidate_mints_one_new_insight(
     assert "insight_clusters" not in state
     assert event.content is not None
     text = event.content.parts[0].text
-    assert "2 failed rubric(s)" in text
-    assert "1 candidate issue(s): 1 new, 0 recurring" in text
-    assert "_made no tool call_ (new): 2 rubric(s)" in text
+    assert "2 finding(s)" in text
+    assert "1 insight(s): 1 new, 0 recurring" in text
+    assert "_made no tool call_ (new): 2 finding(s)" in text
 
 
 def test_insights_are_written_under_the_agent_key(
@@ -348,8 +348,8 @@ def test_matched_candidate_appends_occurrence_not_insight(
     assert [o.insight_id for o in occurrences] == ["ins-existing"]
     assert event.content is not None
     text = event.content.parts[0].text
-    assert "1 candidate issue(s): 0 new, 1 recurring" in text
-    assert "_made no tool call_ (recurring): 1 rubric(s)" in text
+    assert "1 insight(s): 0 new, 1 recurring" in text
+    assert "_made no tool call_ (recurring): 1 finding(s)" in text
 
 
 def test_counts_the_clusters_and_the_insights_they_became(
@@ -445,7 +445,7 @@ def test_an_occurrence_counts_the_traces_behind_its_cluster(
     assert occurrences[0].finding_count == 3
     assert occurrences[0].trajectory_count == 2
     assert event.content is not None
-    assert "3 rubric(s) across 2 trace(s)" in event.content.parts[0].text
+    assert "3 finding(s) across 2 trajectory(s)" in event.content.parts[0].text
 
 
 def test_an_occurrence_names_the_trajectories_behind_its_cluster(
@@ -877,9 +877,9 @@ def test_the_summary_reports_what_the_pass_threw_out(
 
     assert event.content is not None
     text = event.content.parts[0].text
-    assert "1 candidate issue(s): 0 new, 0 recurring" in text
+    assert "1 insight(s): 0 new, 0 recurring" in text
     assert "verification:** 0 verified, 1 rejected" in text
-    assert "_made no tool call_ (rejected): 1 rubric(s)" in text
+    assert "_made no tool call_ (rejected): 1 finding(s)" in text
 
 
 def test_the_summary_omits_the_outcome_line_when_everything_verified(
@@ -1150,7 +1150,7 @@ def test_the_summary_counts_a_sweep_that_mixed_all_three_outcomes(
 
     assert event.content is not None
     text = event.content.parts[0].text
-    assert "3 candidate issue(s): 1 new, 0 recurring" in text
+    assert "3 insight(s): 1 new, 0 recurring" in text
     assert "verification:** 1 verified, 1 rejected, 1 skipped, 0 failed" in text
     assert "_made no tool call_ (new):" in text
     assert "_invented a ticket id_ (rejected):" in text
@@ -1414,7 +1414,7 @@ def test_the_summary_says_nothing_of_a_pass_that_did_not_run(
     text = event.content.parts[0].text
     assert text is not None
     assert "verification:**" not in text
-    assert "1 candidate issue(s): 1 new, 0 recurring" in text
+    assert "1 insight(s): 1 new, 0 recurring" in text
     assert "_made no tool call_ (new):" in text
 
 
@@ -1514,7 +1514,7 @@ def test_the_summary_marks_a_kept_candidate_the_model_doubted(
     assert event.content is not None
     text = event.content.parts[0].text
     assert text is not None
-    assert "1 candidate issue(s): 1 new, 0 recurring" in text
+    assert "1 insight(s): 1 new, 0 recurring" in text
     assert "_made no tool call_ (new, flagged):" in text
     # The header counted this candidate as new, so the outcome line names the
     # same one flagged; "rejected" would read as thrown out and minted at once.
@@ -1539,7 +1539,7 @@ def test_the_summary_still_says_rejected_when_the_verdict_is_enforced(
     assert event.content is not None
     text = event.content.parts[0].text
     assert text is not None
-    assert "1 candidate issue(s): 0 new, 0 recurring" in text
+    assert "1 insight(s): 0 new, 0 recurring" in text
     assert "verification:** 0 verified, 1 rejected, 0 skipped, 0 failed" in text
     assert "only a verified candidate becomes an insight" in text
 
@@ -1597,7 +1597,7 @@ def test_no_failed_rubrics_cleans_and_resolves_without_clustering(
     assert fake_store.calls == ["cleanup", "resolve"]
     assert fake_store.saved == []
     assert event.content is not None
-    assert "no failed rubrics" in event.content.parts[0].text
+    assert "no findings to correlate" in event.content.parts[0].text
 
 
 def test_hallucinated_cluster_is_rejected(
@@ -1621,7 +1621,7 @@ def test_hallucinated_cluster_is_rejected(
     assert (new_insights, matched_ids, occurrences) == ([], [], [])
     assert event.content is not None
     text = event.content.parts[0].text
-    assert "0 candidate issue(s): 0 new, 0 recurring" in text
+    assert "0 insight(s): 0 new, 0 recurring" in text
     assert "made no tool call" not in text
     # The dropped cluster's rubric is surfaced as a clustering skip, not lost.
     assert "skipped finding(s):** 0 errored, 1 unclustered (of 1 total)" in text
@@ -1778,7 +1778,7 @@ def test_each_agents_defect_mints_an_insight_attributed_to_that_agent(
     # The summary names a sub-agent and leaves the observed agent implicit.
     assert event.content is not None
     lines = event.content.parts[0].text.splitlines()
-    assert "- _made no tool call_ (new): 1 rubric(s)" in "\n".join(lines)
+    assert "- _made no tool call_ (new): 1 finding(s)" in "\n".join(lines)
     assert any("(new, agent `sub_agent`)" in line for line in lines)
     assert not any("agent `root_agent`" in line for line in lines)
 
@@ -2143,9 +2143,7 @@ def test_the_loop_mode_groups_and_matches_without_the_batch_stages(
     assert state["counters"]["clusters_created"] == 2
     assert state["counters"]["clusters_verified"] == 2
     assert event.content is not None
-    assert "2 candidate issue(s): 1 new, 1 recurring" in (
-        event.content.parts[0].text
-    )
+    assert "2 insight(s): 1 new, 1 recurring" in (event.content.parts[0].text)
 
 
 def test_a_loop_sweep_whose_every_call_failed_fails_the_sweep(

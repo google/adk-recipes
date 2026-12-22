@@ -110,6 +110,13 @@ _ROUTES: list[tuple[str, str, str, dict[str, Any]]] = [
         "trajectories/attachment",
         {"params": {"trajectory_id": "t1"}},
     ),
+    ("GET", "/api/trajectories", "investigation_trajectories/list", {}),
+    (
+        "GET",
+        "/api/unseen-insights",
+        "insights/unseen",
+        {"params": {"pairs": "aaa11111:bbb22222"}},
+    ),
     ("GET", "/api/insights", "insights/list", {}),
     ("GET", "/api/insights/i1", "insights/get", {}),
     ("POST", "/api/insights/i1/dismiss", "insights/dismiss", {}),
@@ -129,16 +136,22 @@ _ROUTES: list[tuple[str, str, str, dict[str, Any]]] = [
 
 def test_the_routes_cover_every_selectable_endpoint() -> None:
     """A new `/api/*` route must be added here, or to the exceptions."""
-    # `/api/agents` does not select an agent, and test_ui_schedule.py and
+    # `/api/agents` does not select an agent, `/api/chats*` reads chat tasks
+    # directly from storage or the local backend, and test_ui_schedule.py and
     # test_ui_telemetry.py cover how the other routes select the agent.
     exceptions = {
         "/api/agents",
+        "/api/chats",
+        "/api/chats/{context_id}",
+        "/api/chats/{context_id}/tasks",
+        "/api/chats/{context_id}/title",
         "/api/schedule",
         "/api/selector",
         "/api/selector/check",
         "/api/telemetry",
         "/api/telemetry/check",
         "/api/telemetry/grants",
+        "/api/{unknown_path:path}",
     }
     covered = {
         path.replace("r1", "{investigation_id}")
@@ -316,4 +329,4 @@ def test_the_schedule_of_an_agent_that_is_not_attached_is_an_error(
 
     body = _request("GET", "/api/schedule", params={"agent_key": _KEY}).json()
 
-    assert body == {"error": f"Agent {_KEY!r} is not attached."}
+    assert body == {"error": f"No agent with the key {_KEY} is attached."}
