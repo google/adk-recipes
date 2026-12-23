@@ -28,7 +28,7 @@ from google.api_core.client_options import ClientOptions
 from google.cloud import modelarmor_v1
 from google.genai import types
 
-from ..util import parse_model_armor_response
+from ..util import collect_user_text, parse_model_armor_response
 
 Event = event.Event
 InMemoryRunner = runners.InMemoryRunner
@@ -119,9 +119,15 @@ class ModelArmorSafetyFilterPlugin(BasePlugin):
         invocation_context: InvocationContext,
         user_message: types.Content,
     ) -> types.Content | None:
-        if response := self._get_model_armor_response(
-            "sanitizeUserPrompt", user_message.parts[0].text
-        ):
+        text, unreadable = collect_user_text(user_message)
+        response: list[Any] | None
+        if unreadable > 0:
+            response = [f"{unreadable} part(s) that Model Armor cannot inspect"]
+        else:
+            response = self._get_model_armor_response(
+                "sanitizeUserPrompt", text
+            )
+        if response:
             # Set the state to false if the user prompt is unsafe and return a
             # modified user prompt. This will be consumed by the before_run_callback
             # to halt the runner and end the invocation before the user prompt is
