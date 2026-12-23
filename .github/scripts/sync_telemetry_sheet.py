@@ -44,6 +44,7 @@ from zoneinfo import ZoneInfo
 
 PACIFIC_TZ = ZoneInfo("America/Los_Angeles")
 HTTP_TIMEOUT_SECONDS = 30
+BIGQUERY_TIMEOUT_MS = 25000
 GITHUB_API_BASE = "https://api.github.com"
 SKILLS_SH_API_BASE = "https://skills.sh/api/search"
 SHEETS_API_BASE = "https://sheets.googleapis.com/v4/spreadsheets"
@@ -66,6 +67,14 @@ AR_PULLS_HEADER = [
     "container_pulls",
     "unique_deployers",
 ]
+REQUIRED_ENV_VARS = (
+    "TELEMETRY_SHEET_ID",
+    "GOOGLE_ACCESS_TOKEN",
+    "GITHUB_REPOSITORY",
+    "GOOGLE_CLOUD_PROJECT",
+    "BIGQUERY_DATASET",
+    "BIGQUERY_TABLE",
+)
 
 
 def _validate_identifier(value: str, label: str) -> str:
@@ -246,10 +255,16 @@ def fetch_aggregated_ar_pulls(
         f"{BIGQUERY_API_BASE}/{parse.quote(proj, safe='')}/queries",
         method="POST",
         headers={"Authorization": f"Bearer {google_access_token}"},
-        payload={"query": query, "useLegacySql": False, "timeoutMs": 25000},
+        payload={
+            "query": query,
+            "useLegacySql": False,
+            "timeoutMs": BIGQUERY_TIMEOUT_MS,
+        },
     )
     if not resp.get("jobComplete", False):
-        raise RuntimeError("BigQuery query did not complete within 25s timeout")
+        raise RuntimeError(
+            f"BigQuery query did not complete within {BIGQUERY_TIMEOUT_MS}ms timeout"
+        )
 
     rows: list[list[Any]] = []
     for entry in resp.get("rows", []) or []:
@@ -418,30 +433,29 @@ def sync_ar_pulls_tab(sheets: SheetsClient, rows: list[list[Any]]) -> int:
 
 
 def main() -> int:
-    sheet_id = os.environ.get("TELEMETRY_SHEET_ID", "").strip()
-    access_token = os.environ.get("GOOGLE_ACCESS_TOKEN", "").strip()
-    if not sheet_id or not access_token:
+    env_values = {
+        name: os.environ.get(name, "").strip() for name in REQUIRED_ENV_VARS
+    }
+    missing = [name for name, value in env_values.items() if not value]
+    if missing:
         print(
-            "Error: TELEMETRY_SHEET_ID and GOOGLE_ACCESS_TOKEN are required.",
+            "Error: missing required environment variables: "
+            f"{', '.join(missing)}",
             file=sys.stderr,
         )
         return 1
 
-    repo = os.environ.get("GITHUB_REPOSITORY", "google/adk-recipes").strip()
+    sheet_id = env_values["TELEMETRY_SHEET_ID"]
+    access_token = env_values["GOOGLE_ACCESS_TOKEN"]
+    repo = env_values["GITHUB_REPOSITORY"]
+    project_id = env_values["GOOGLE_CLOUD_PROJECT"]
+    dataset_id = env_values["BIGQUERY_DATASET"]
+    table_id = env_values["BIGQUERY_TABLE"]
     github_token = (
         os.environ.get("TELEMETRY_TRAFFIC_TOKEN", "").strip()
         or os.environ.get("GITHUB_TOKEN", "").strip()
         or None
     )
-    project_id = os.environ.get(
-        "GOOGLE_CLOUD_PROJECT", "adk-samples-repo-gcp-support"
-    ).strip()
-    dataset_id = os.environ.get(
-        "BIGQUERY_DATASET", "adk_recipe_telemetry"
-    ).strip()
-    table_id = os.environ.get(
-        "BIGQUERY_TABLE", "cloudaudit_googleapis_com_data_access"
-    ).strip()
 
     today = _pacific_today()
     sheets = SheetsClient(sheet_id, access_token)

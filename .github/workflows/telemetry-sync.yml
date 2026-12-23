@@ -74,6 +74,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GOOGLE_CLOUD_PROJECT: ${{ vars.GOOGLE_CLOUD_PROJECT }}
+          BIGQUERY_DATASET: adk_recipe_telemetry
+          BIGQUERY_TABLE: cloudaudit_googleapis_com_data_access
         run: |
           set -euo pipefail
           python3 .github/scripts/sync_telemetry_sheet.py

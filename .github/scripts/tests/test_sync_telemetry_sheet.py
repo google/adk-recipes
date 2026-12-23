@@ -314,11 +314,23 @@ def test_fetch_skills_sh_metrics_passes_limit_200() -> None:
     assert "&limit=200" in mocked.call_args.args[0]
 
 
+def test_main_requires_env_vars(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in mod.REQUIRED_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+    assert mod.main() == 1
+
+
 def test_main_isolates_per_step_failures(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("TELEMETRY_SHEET_ID", "sheet-123")
     monkeypatch.setenv("GOOGLE_ACCESS_TOKEN", "test-access-token")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "google/adk-recipes")
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "adk-samples-repo-gcp-support")
+    monkeypatch.setenv("BIGQUERY_DATASET", "adk_recipe_telemetry")
+    monkeypatch.setenv(
+        "BIGQUERY_TABLE", "cloudaudit_googleapis_com_data_access"
+    )
 
     fake_sheets = FakeSheetsClient()
     gh_metrics = {
