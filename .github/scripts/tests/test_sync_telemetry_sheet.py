@@ -1,3 +1,16 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
 """Unit tests for .github/scripts/sync_telemetry_sheet.py."""
 
 from __future__ import annotations
@@ -26,6 +39,7 @@ class FakeSheetsClient:
         self.updated: list[tuple[str, list[list[object]]]] = []
         self.batched: list[tuple[str, list[list[object]]]] = []
         self.appended: list[tuple[str, list[list[object]]]] = []
+        self.append_options: list[str] = []
         self.cleared: list[str] = []
 
     def get_values(self, range_a1: str) -> list[list[object]]:
@@ -39,9 +53,16 @@ class FakeSheetsClient:
     ) -> None:
         self.batched.extend(updates)
 
-    def append_values(self, range_a1: str, values: list[list[object]]) -> None:
+    def append_values(
+        self,
+        range_a1: str,
+        values: list[list[object]],
+        *,
+        insert_data_option: str = "INSERT_ROWS",
+    ) -> None:
         if values:
             self.appended.append((range_a1, values))
+            self.append_options.append(insert_data_option)
 
     def clear_values(self, range_a1: str) -> None:
         self.cleared.append(range_a1)
@@ -187,10 +208,11 @@ def test_sync_ar_pulls_tab_replaces_rows_cleanly() -> None:
         sheets, [["2026-12-22", "deep-search", 12, 4]]
     )
     assert count == 1
-    assert sheets.cleared == ["'Artifact Registry Pulls'!A2:D"]
-    assert sheets.updated == [
+    assert sheets.cleared == ["'Artifact Registry Pulls'!A1:D"]
+    assert sheets.append_options == ["OVERWRITE"]
+    assert sheets.appended == [
         (
-            "'Artifact Registry Pulls'!A1:D2",
+            "'Artifact Registry Pulls'!A:D",
             [
                 [
                     "pull_date",
@@ -262,8 +284,77 @@ def test_fetch_aggregated_ar_pulls_parses_bigquery_rows() -> None:
             "test-access-token",
         )
     assert rows == [["2026-12-22", "deep-search", 15, 6]]
-    sent_sql = mocked.call_args.kwargs["payload"]["query"]
+    sent_payload = mocked.call_args.kwargs["payload"]
+    sent_sql = sent_payload["query"]
+    assert sent_payload["timeoutMs"] == 25000
     assert (
         "COUNT(DISTINCT protoPayload.authenticationInfo.principalEmail)"
         in sent_sql
+    )
+    assert "LIKE '%/repositories/adk-recipes-registry/%'" in sent_sql
+    assert "HAVING recipe_name IS NOT NULL" in sent_sql
+
+
+def test_fetch_skills_sh_metrics_passes_limit_200() -> None:
+    payload = {
+        "skills": [
+            {
+                "source": "google/skills",
+                "skillId": "example-skill",
+                "installs": 42,
+            }
+        ]
+    }
+    with mock.patch.object(
+        mod, "_http_json", return_value=(200, payload)
+    ) as mocked:
+        rows = mod.fetch_skills_sh_metrics(("google/skills",))
+
+    assert len(rows) == 1
+    assert "&limit=200" in mocked.call_args.args[0]
+
+
+def test_main_isolates_per_step_failures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TELEMETRY_SHEET_ID", "sheet-123")
+    monkeypatch.setenv("GOOGLE_ACCESS_TOKEN", "test-access-token")
+
+    fake_sheets = FakeSheetsClient()
+    gh_metrics = {
+        "stars": 10,
+        "forks": 2,
+        "watchers": 1,
+        "open_prs": 1,
+        "merged_prs": 2,
+        "open_issues": 3,
+        "closed_issues": 4,
+        "clones_14d": 0,
+        "unique_cloners_14d": 0,
+        "views_14d": 0,
+    }
+    with (
+        mock.patch.object(mod, "SheetsClient", return_value=fake_sheets),
+        mock.patch.object(mod, "fetch_github_metrics", return_value=gh_metrics),
+        mock.patch.object(
+            mod,
+            "fetch_skills_sh_metrics",
+            side_effect=RuntimeError("skills.sh outage"),
+        ),
+        mock.patch.object(
+            mod,
+            "fetch_aggregated_ar_pulls",
+            return_value=[["2026-12-23", "deep-search", 3, 2]],
+        ),
+    ):
+        rc = mod.main()
+
+    assert rc == 1
+    assert any(
+        rng.startswith("'GitHub Historical Log'")
+        for rng, _ in fake_sheets.appended
+    )
+    assert any(
+        rng.startswith("'Artifact Registry Pulls'")
+        for rng, _ in fake_sheets.appended
     )

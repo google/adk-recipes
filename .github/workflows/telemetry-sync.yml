@@ -35,9 +35,10 @@ concurrency:
 jobs:
   sync:
     name: Sync GitHub, skills.sh & Artifact Registry telemetry
-    # Skip on forks or repos without telemetry variables configured.
+    # Skip on forks, non-main dispatches, or repos without telemetry vars.
     if: >-
       github.repository == 'google/adk-recipes' &&
+      github.ref == 'refs/heads/main' &&
       vars.TELEMETRY_WIF_PROVIDER != '' &&
       vars.TELEMETRY_SERVICE_ACCOUNT != ''
     runs-on: ubuntu-latest

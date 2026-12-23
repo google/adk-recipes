@@ -1,3 +1,17 @@
+#!/usr/bin/env python3
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
 """Daily zero-credential telemetry sync for the ADK Recipes Usage Tracker sheet.
 
 Syncs three datasets into the tracker spreadsheet using a dedicated,
@@ -178,7 +192,7 @@ def fetch_skills_sh_metrics(
 
     for repo in repos:
         encoded = parse.quote(repo, safe="")
-        _, data = _http_json(f"{SKILLS_SH_API_BASE}?q={encoded}")
+        _, data = _http_json(f"{SKILLS_SH_API_BASE}?q={encoded}&limit=200")
         items = data.get("skills", []) if isinstance(data, dict) else []
         for item in items:
             source = str(item.get("source", "")).strip()
@@ -222,7 +236,9 @@ def fetch_aggregated_ar_pulls(
         f"FROM `{proj}.{dataset}.{table}` "
         "WHERE protoPayload.serviceName = 'artifactregistry.googleapis.com' "
         "AND protoPayload.methodName IN ('Docker-GetManifest', 'GetDockerImage', 'DownloadFile') "
+        "AND protoPayload.resourceName LIKE '%/repositories/adk-recipes-registry/%' "
         "GROUP BY pull_date, recipe_name "
+        "HAVING recipe_name IS NOT NULL "
         "ORDER BY pull_date DESC, container_pulls DESC "
         "LIMIT 5000"
     )
@@ -230,10 +246,10 @@ def fetch_aggregated_ar_pulls(
         f"{BIGQUERY_API_BASE}/{parse.quote(proj, safe='')}/queries",
         method="POST",
         headers={"Authorization": f"Bearer {google_access_token}"},
-        payload={"query": query, "useLegacySql": False, "timeoutMs": 30000},
+        payload={"query": query, "useLegacySql": False, "timeoutMs": 25000},
     )
     if not resp.get("jobComplete", False):
-        raise RuntimeError("BigQuery query did not complete within 30s timeout")
+        raise RuntimeError("BigQuery query did not complete within 25s timeout")
 
     rows: list[list[Any]] = []
     for entry in resp.get("rows", []) or []:
@@ -292,13 +308,20 @@ class SheetsClient:
             payload={"valueInputOption": "RAW", "data": data},
         )
 
-    def append_values(self, range_a1: str, values: list[list[Any]]) -> None:
+    def append_values(
+        self,
+        range_a1: str,
+        values: list[list[Any]],
+        *,
+        insert_data_option: str = "INSERT_ROWS",
+    ) -> None:
         if not values:
             return
         encoded = parse.quote(range_a1, safe="")
+        option = parse.quote(insert_data_option, safe="")
         _http_json(
             f"{SHEETS_API_BASE}/{self._sheet_id}/values/{encoded}:append"
-            "?valueInputOption=RAW&insertDataOption=INSERT_ROWS",
+            f"?valueInputOption=RAW&insertDataOption={option}",
             method="POST",
             headers=self._headers,
             payload={"values": values},
@@ -386,9 +409,11 @@ def upsert_skills_log(
 
 def sync_ar_pulls_tab(sheets: SheetsClient, rows: list[list[Any]]) -> int:
     """Replace Artifact Registry Pulls tab with aggregated BigQuery output."""
-    sheets.clear_values(f"'{AR_PULLS_TAB}'!A2:D")
+    sheets.clear_values(f"'{AR_PULLS_TAB}'!A1:D")
     all_rows = [AR_PULLS_HEADER, *rows]
-    sheets.update_values(f"'{AR_PULLS_TAB}'!A1:D{len(all_rows)}", all_rows)
+    sheets.append_values(
+        f"'{AR_PULLS_TAB}'!A:D", all_rows, insert_data_option="OVERWRITE"
+    )
     return len(rows)
 
 
@@ -420,28 +445,47 @@ def main() -> int:
 
     today = _pacific_today()
     sheets = SheetsClient(sheet_id, access_token)
+    errors: list[str] = []
 
-    gh_metrics = fetch_github_metrics(repo, github_token)
-    gh_action = upsert_github_log(sheets, today, gh_metrics)
-    print(
-        f"GitHub Historical Log ({today}): {gh_action} "
-        f"(stars={gh_metrics['stars']}, forks={gh_metrics['forks']}, "
-        f"open_prs={gh_metrics['open_prs']}, open_issues={gh_metrics['open_issues']})"
-    )
+    try:
+        gh_metrics = fetch_github_metrics(repo, github_token)
+        gh_action = upsert_github_log(sheets, today, gh_metrics)
+        print(
+            f"GitHub Historical Log ({today}): {gh_action} "
+            f"(stars={gh_metrics['stars']}, forks={gh_metrics['forks']}, "
+            f"open_prs={gh_metrics['open_prs']}, open_issues={gh_metrics['open_issues']})"
+        )
+    except Exception as exc:
+        msg = f"GitHub sync failed: {exc}"
+        print(f"Error: {msg}", file=sys.stderr)
+        errors.append(msg)
 
-    skills = fetch_skills_sh_metrics()
-    updated_skills, appended_skills = upsert_skills_log(sheets, today, skills)
-    print(
-        f"Skills.sh Live Log ({today}): updated={updated_skills}, "
-        f"appended={appended_skills}, total={len(skills)}"
-    )
+    try:
+        skills = fetch_skills_sh_metrics()
+        updated_skills, appended_skills = upsert_skills_log(
+            sheets, today, skills
+        )
+        print(
+            f"Skills.sh Live Log ({today}): updated={updated_skills}, "
+            f"appended={appended_skills}, total={len(skills)}"
+        )
+    except Exception as exc:
+        msg = f"Skills.sh sync failed: {exc}"
+        print(f"Error: {msg}", file=sys.stderr)
+        errors.append(msg)
 
-    ar_rows = fetch_aggregated_ar_pulls(
-        project_id, dataset_id, table_id, access_token
-    )
-    written_ar = sync_ar_pulls_tab(sheets, ar_rows)
-    print(f"Artifact Registry Pulls: synced {written_ar} aggregated rows")
-    return 0
+    try:
+        ar_rows = fetch_aggregated_ar_pulls(
+            project_id, dataset_id, table_id, access_token
+        )
+        written_ar = sync_ar_pulls_tab(sheets, ar_rows)
+        print(f"Artifact Registry Pulls: synced {written_ar} aggregated rows")
+    except Exception as exc:
+        msg = f"Artifact Registry BigQuery sync failed: {exc}"
+        print(f"Error: {msg}", file=sys.stderr)
+        errors.append(msg)
+
+    return 1 if errors else 0
 
 
 if __name__ == "__main__":
