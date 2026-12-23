@@ -16,7 +16,12 @@
 import { useState } from "react";
 import { Folder, FolderPlus, MessageSquarePlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
+import { isImeComposing } from "@/lib/ime";
 
 interface NewConversationMenuProps {
   projects: string[];
@@ -49,7 +54,12 @@ export function NewConversationMenu({
 
   const submitCreate = async () => {
     const trimmed = name.trim();
-    if (!trimmed || trimmed.includes("/") || trimmed === "." || trimmed === "..") {
+    if (
+      !trimmed ||
+      trimmed.includes("/") ||
+      trimmed === "." ||
+      trimmed === ".."
+    ) {
       setError("Enter a valid folder name (no “/”).");
       return;
     }
@@ -78,7 +88,15 @@ export function NewConversationMenu({
           <span className="nc-label truncate">New Conversation</span>
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="start" sideOffset={6} className="w-64 p-1">
+      <PopoverContent
+        align="start"
+        sideOffset={6}
+        className="w-64 p-1"
+        // Escape that cancels IME composition should not close the menu.
+        onEscapeKeyDown={(e) => {
+          if (isImeComposing(e)) e.preventDefault();
+        }}
+      >
         <button
           type="button"
           className={ROW}
@@ -130,10 +148,12 @@ export function NewConversationMenu({
           <div className="flex flex-col gap-1 p-1">
             {/* eslint-disable-next-line jsx-a11y/no-autofocus */}
             <input
+              // biome-ignore lint/a11y/noAutofocus: the user chose to name a new project.
               autoFocus
               value={name}
               onChange={(e) => setName(e.target.value)}
               onKeyDown={(e) => {
+                if (isImeComposing(e)) return;
                 if (e.key === "Enter") {
                   e.preventDefault();
                   void submitCreate();

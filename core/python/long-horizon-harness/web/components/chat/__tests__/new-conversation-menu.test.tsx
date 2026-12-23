@@ -15,6 +15,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { NewConversationMenu } from "@/components/chat/new-conversation-menu";
+import { IME_COMPOSING_KEY_CODE } from "@/lib/ime";
 
 function setup() {
   const onGeneral = vi.fn();
@@ -52,5 +53,17 @@ describe("NewConversationMenu", () => {
     fireEvent.change(input, { target: { value: "projX" } });
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => expect(onCreateProject).toHaveBeenCalledWith("projX"));
+  });
+
+  it("ignores Enter and Escape while an IME is composing the name", () => {
+    const { onCreateProject } = setup();
+    fireEvent.click(screen.getByRole("button", { name: /new project/i }));
+    const input = screen.getByLabelText("Project name");
+    fireEvent.change(input, { target: { value: "프로젝" } });
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: IME_COMPOSING_KEY_CODE });
+    fireEvent.keyDown(input, { key: "Escape", isComposing: true });
+    expect(onCreateProject).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Project name")).toHaveValue("프로젝");
   });
 });
