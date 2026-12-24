@@ -1,0 +1,33 @@
+# Build context exclusions. Keeping .venv/ out is not optional: every recipe
+# in this repo has one in-tree, and copying it into the image both bloats it
+# and can shadow the container's own site-packages.
+.venv/
+venv/
+**/__pycache__/
+**/*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Never bake credentials or local env files into an image. .env.example stays.
+**/.env
+**/.env.*
+!.env.example
+**/*.pem
+**/*.key
+**/*credentials*.json
+
+# Not needed in the image or Cloud Build upload.
+tests/
+deployment/
+
+# Local run storage (snapshots, runs, reports, saved setups).
+.tfa-data/
+
+# Local `adk web` state, at any depth: app/.adk/session.db is the chat history.
+**/.adk/
+
+.git/
+.gitignore
+.DS_Store
