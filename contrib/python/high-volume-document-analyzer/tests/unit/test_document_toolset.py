@@ -14,14 +14,14 @@
 
 """Unit tests for the document pagination logic."""
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
-from google.adk.tools import ToolContext
-
+from app.tools import document_toolset
 from app.tools.document_toolset import (
     analyze_document_next_chunk,
 )
+from google.adk.tools import ToolContext
 
 
 @pytest.fixture
@@ -60,3 +60,42 @@ async def test_analyze_document_reset_search(mock_tool_context):
         assert isinstance(res, dict)
         assert res.get("status") == "finished"
         assert "No documents found" in res.get("content", "")
+
+
+@pytest.mark.asyncio
+async def test_analyze_document_retries_batch_after_model_failure(
+    mock_tool_context: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first_url = "https://example.test/first"
+    mock_tool_context.state["urls_case123_asc"] = [
+        first_url,
+        "https://example.test/second",
+    ]
+    mock_tool_context.state["idx_case123_asc"] = 0
+    download = AsyncMock(return_value=[{"data": "Document text"}])
+    model = MagicMock()
+    model.generate_content_async = AsyncMock(
+        side_effect=[
+            RuntimeError("Temporary model error"),
+            MagicMock(text="Summary"),
+        ]
+    )
+    monkeypatch.setattr(document_toolset, "CHUNK_SIZE", 1)
+    monkeypatch.setattr(document_toolset, "download_batch_async", download)
+    monkeypatch.setattr(document_toolset, "get_model_instance", lambda: model)
+
+    failed = await analyze_document_next_chunk(
+        mock_tool_context, "case123", "Summarize the documents."
+    )
+
+    assert failed["status"] == "error"
+    assert mock_tool_context.state["idx_case123_asc"] == 0
+
+    retried = await analyze_document_next_chunk(
+        mock_tool_context, "case123", "Summarize the documents."
+    )
+
+    assert retried["status"] == "success"
+    assert retried["content"] == "Summary"
+    assert mock_tool_context.state["idx_case123_asc"] == 1
+    assert download.await_args_list == [call([first_url]), call([first_url])]
