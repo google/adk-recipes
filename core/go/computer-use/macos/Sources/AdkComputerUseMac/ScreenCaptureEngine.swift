@@ -2478,7 +2478,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             bOff = 0; gOff = 1; rOff = 2
         }
 
-        grid.withUnsafeMutableBufferPointer { dst in
+        grid.withUnsafeMutableBufferPointer { (dst: inout UnsafeMutableBufferPointer<UInt8>) -> Void in
             guard let dstBase = dst.baseAddress else { return }
             for gy in 0..<gridH {
                 let py = min(height - 1, (gy * height + height / 2) / gridH)
@@ -2491,7 +2491,10 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                     let g = Int(rowPtr[pxOff + gOff])
                     let b = Int(rowPtr[pxOff + bOff])
                     // Fast integer BT.601 luma approximation: (77*R + 150*G + 29*B) >> 8.
-                    dstBase[dstRowOffset + gx] = UInt8((77 * r + 150 * g + 29 * b) >> 8)
+                    let rTerm: Int = 77 * r
+                    let gTerm: Int = 150 * g
+                    let bTerm: Int = 29 * b
+                    dstBase[dstRowOffset + gx] = UInt8((rTerm + gTerm + bTerm) >> 8)
                 }
             }
         }
