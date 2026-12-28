@@ -528,6 +528,7 @@ final class APIKeyPromptController: NSObject, NSWindowDelegate {
     static let aiStudioAPIKeyURL = URL(string: "https://aistudio.google.com/apikey")!
 
     private let apiKeyStore: APIKeyStore
+    private var model: APIKeyPromptModel?
     private var window: NSWindow?
     private var completion: (@MainActor (String?) -> Void)?
 
@@ -553,7 +554,10 @@ final class APIKeyPromptController: NSObject, NSWindowDelegate {
             return
         }
 
+        let promptModel = APIKeyPromptModel()
+        self.model = promptModel
         let view = APIKeyPromptView(
+            model: promptModel,
             onOpenAIStudio: {
                 NSWorkspace.shared.open(Self.aiStudioAPIKeyURL)
             },
@@ -594,6 +598,7 @@ final class APIKeyPromptController: NSObject, NSWindowDelegate {
         window?.delegate = nil
         window?.close()
         window = nil
+        model = nil
     }
 
     private func finish(with key: String?) {
@@ -602,6 +607,7 @@ final class APIKeyPromptController: NSObject, NSWindowDelegate {
         window?.delegate = nil
         window?.close()
         window = nil
+        model = nil
         handler?(key)
     }
 
@@ -610,13 +616,20 @@ final class APIKeyPromptController: NSObject, NSWindowDelegate {
         completion = nil
         window?.delegate = nil
         window = nil
+        model = nil
         handler?(nil)
     }
 }
 
+// Avoids @State (SwiftUIMacros plugin is missing in standalone Command Line Tools on newer macOS SDKs).
+@MainActor
+private final class APIKeyPromptModel: ObservableObject {
+    @Published var apiKey: String = ""
+    @Published var errorMessage: String?
+}
+
 private struct APIKeyPromptView: View {
-    @State private var apiKey: String = ""
-    @State private var errorMessage: String?
+    @ObservedObject var model: APIKeyPromptModel
 
     let onOpenAIStudio: @MainActor () -> Void
     let onSave: @MainActor (String) -> String?
@@ -649,7 +662,7 @@ private struct APIKeyPromptView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Google AI Studio API Key")
                     .font(.system(size: 12, weight: .medium))
-                SecureField("AIza...", text: $apiKey)
+                SecureField("AIza...", text: $model.apiKey)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit { submit() }
                 Text("Saved locally at ~/.config/adk-computer-use/api_key (0600).")
@@ -658,7 +671,7 @@ private struct APIKeyPromptView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if let errorMessage {
+            if let errorMessage = model.errorMessage {
                 Text(errorMessage)
                     .font(.system(size: 11.5))
                     .foregroundStyle(.red)
@@ -677,7 +690,7 @@ private struct APIKeyPromptView: View {
                 }
                 .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
-                .disabled(apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(model.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding(.horizontal, 24)
@@ -687,11 +700,11 @@ private struct APIKeyPromptView: View {
     }
 
     private func submit() {
-        let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = model.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            errorMessage = "Please enter an API key."
+            model.errorMessage = "Please enter an API key."
             return
         }
-        errorMessage = onSave(trimmed)
+        model.errorMessage = onSave(trimmed)
     }
 }

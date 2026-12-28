@@ -51,6 +51,7 @@ Common examples:
 | `--record`, `--record-session` | Turn on session flight recording under `~/.local/share/adk-computer-use/recordings`. |
 | `--quiet` | Suppress `swift build`, `swift test`, and `codesign` output unless a step fails (default). |
 | `--verbose` | Print full `swift build`, `swift test`, and `codesign` output. |
+| `--no-codesign` | Skip `codesign` and keep linker-signed binaries (same as `ADK_COMPUTER_USE_SKIP_CODESIGN=1`). |
 | `--server-bin PATH` | Install a prebuilt Go server binary from `PATH` instead of running `go build`. |
 | `--server URL` | Connect to an external server (non-loopback URLs require `https`). |
 | `--pair` | Force the 6-digit pairing sheet on startup. |
@@ -70,7 +71,7 @@ On first launch, the app walks through four setup steps and polls their status e
 `build-app.sh` keeps Screen Recording and Accessibility grants stable across rebuilds in two ways:
 
 - **Server updates skip `.app` re-signing**: the Go server lives outside the bundle at `~/.local/share/adk-computer-use/adk-computer-use-server`, and the Swift source hash lives at `~/.local/share/adk-computer-use/app-sources.sha256`. When only Go or Web UI files change, `build-app.sh` leaves `adk-computer-use.app` untouched.
-- **Stable signing identity**: when the Swift sources change, `build-app.sh` picks a signing identity in order: `ADK_COMPUTER_USE_CODESIGN_IDENTITY`, an existing `Apple Development:` or `Developer ID Application:` identity in your Keychain, a reusable self-signed certificate named `adk-computer-use-local` created in your login Keychain, or ad-hoc (`-`) if `openssl` or `security` is unavailable.
+- **Stable signing identity**: when the Swift sources change, `build-app.sh` picks a signing identity in order: `ADK_COMPUTER_USE_CODESIGN_IDENTITY`, an existing `Apple Development:` or `Developer ID Application:` identity in your Keychain, a reusable self-signed certificate named `adk-computer-use-local` created in your login Keychain, or ad-hoc (`-`) if `openssl` or `security` is unavailable. If `/usr/bin/codesign` is blocked by endpoint policy (unless `ADK_COMPUTER_USE_CODESIGN_IDENTITY` is explicitly set) or `--no-codesign` is passed, `build-app.sh` warns and continues with linker-signed binaries (macOS permissions may need re-granting after Swift rebuilds).
 
 To force a specific Apple Development or self-signed identity:
 
