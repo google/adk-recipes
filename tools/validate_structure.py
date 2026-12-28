@@ -526,8 +526,36 @@ def check_size_and_count(
         # enforce, matches the no-root-limits case.
         return []
 
-    max_files = tier_limits.get("max_files")
-    max_size_mb = tier_limits.get("max_size_mb")
+    overrides = policy.get("recipe_size_overrides") or {}
+    override = overrides.get(rel) if isinstance(overrides, dict) else None
+    if isinstance(override, dict):
+        max_files = override.get("max_files")
+        max_size_mb = override.get("max_size_mb")
+        tier_note = f"An admin-approved size override applies for {rel}"
+        limit_key_prefix = f"policy.recipe_size_overrides.{rel}"
+        escape_hatch = (
+            "This recipe already uses an admin-approved size override — "
+            "reduce its footprint or request a policy update."
+        )
+    else:
+        max_files = tier_limits.get("max_files")
+        max_size_mb = tier_limits.get("max_size_mb")
+        tier_note = (
+            f"The {root}/{tier} tier applies: the recipe is under {root}/ and "
+            f"its manifest {'sets' if is_large else 'does not set'} "
+            f"`large: true`"
+        )
+        limit_key_prefix = f"policy.recipe_size_limits.{root}.{tier}"
+        escape_hatch = (
+            "This recipe is already on the relaxed `large: true` tier — there "
+            "is no higher one, so the content itself has to come down."
+            if is_large
+            else (
+                f"If the recipe genuinely needs the room, set `large: true` in "
+                f"{manifest_path.name} to opt into the relaxed tier "
+                f"({_describe_tier(root_limits.get('large'))})."
+            )
+        )
 
     counted = [
         p for p in _walk_counted_files(recipe_dir, policy) if p.is_file()
@@ -539,21 +567,6 @@ def check_size_and_count(
     # The walk above already knows every offending path and its size.
     # Reporting only the total made the contributor re-derive that with
     # `du -a | sort -n`, on a tree whose exclusions they cannot see.
-    tier_note = (
-        f"The {root}/{tier} tier applies: the recipe is under {root}/ and "
-        f"its manifest {'sets' if is_large else 'does not set'} "
-        f"`large: true`"
-    )
-    escape_hatch = (
-        "This recipe is already on the relaxed `large: true` tier — there "
-        "is no higher one, so the content itself has to come down."
-        if is_large
-        else (
-            f"If the recipe genuinely needs the room, set `large: true` in "
-            f"{manifest_path.name} to opt into the relaxed tier "
-            f"({_describe_tier(root_limits.get('large'))})."
-        )
-    )
     excluded_note = (
         "Paths listed under policy.excluded_paths (.venv/, __pycache__/, "
         "uv.lock, build output …) are not counted."
@@ -582,7 +595,7 @@ def check_size_and_count(
                     ),
                     why=(
                         f"{tier_note} "
-                        f"(policy.recipe_size_limits.{root}.{tier}"
+                        f"({limit_key_prefix}"
                         f".max_size_mb = {max_size_mb}). {excluded_note}"
                     ),
                     how=(
@@ -619,7 +632,7 @@ def check_size_and_count(
                 ),
                 why=(
                     f"{tier_note} "
-                    f"(policy.recipe_size_limits.{root}.{tier}.max_files = "
+                    f"({limit_key_prefix}.max_files = "
                     f"{max_files}). {excluded_note}"
                 ),
                 how=(

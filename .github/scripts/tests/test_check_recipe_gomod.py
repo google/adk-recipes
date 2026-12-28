@@ -237,6 +237,17 @@ def test_missing_go_directive_reported(tmp_path, monkeypatch, capsys):
     assert "`go` directive is missing" in out
 
 
+def test_go_version_patch_within_ci_minor_passes(tmp_path, monkeypatch, capsys):
+    recipe_dir = tmp_path / "contrib" / "go" / "my-recipe"
+    recipe_dir.mkdir(parents=True)
+    content = """module github.com/google/adk-recipes/contrib/go/my-recipe
+
+go 1.26.11
+"""
+    assert _run(recipe_dir, monkeypatch, content) == EXIT_OK
+    assert "::error" not in capsys.readouterr().out
+
+
 def test_go_version_higher_than_ci_reported(tmp_path, monkeypatch, capsys):
     recipe_dir = tmp_path / "contrib" / "go" / "my-recipe"
     recipe_dir.mkdir(parents=True)

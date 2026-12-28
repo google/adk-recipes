@@ -414,7 +414,18 @@ def check_go_version(parsed: ParsedGoMod, gomod_path: Path) -> list[Diagnostic]:
         ]
 
     ci_ver = Version(CI_PINNED_GO_VERSION)
-    if parsed_ver > ci_ver:
+    # CI pins a minor series (e.g. "1.26") via actions/setup-go, which installs
+    # the latest patch release in that series (e.g. 1.26.11). Allow any patch
+    # version within the pinned major.minor series while still rejecting higher
+    # minor/major versions (e.g. 1.27.0).
+    if len(ci_ver.release) == 2:
+        exceeds = (parsed_ver.major, parsed_ver.minor) > (
+            ci_ver.major,
+            ci_ver.minor,
+        )
+    else:
+        exceeds = parsed_ver > ci_ver
+    if exceeds:
         return [
             Diagnostic(
                 check="gomod-go-version",

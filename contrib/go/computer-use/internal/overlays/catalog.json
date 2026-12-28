@@ -1,0 +1,117 @@
+{
+  "defaults": {
+    "sticker": { "name": "star", "w": 72, "h": 72 },
+    "shape": { "name": "rounded_rect", "w": 110, "h": 110, "linearSpan": 160, "strokeWidth": 2.8 },
+    "textfield": { "name": "box", "w": 240, "fontSize": "md", "renderBg": "rgba(13, 15, 21, 0.96)" }
+  },
+  "fontSizes": ["sm", "md", "lg", "xl"],
+  "stickers": [
+    { "name": "check", "accent": "#10b981" },
+    { "name": "cross", "accent": "#ef4444" },
+    { "name": "star", "accent": "#f59e0b" },
+    { "name": "heart", "accent": "#f43f5e" },
+    { "name": "thumbs_up", "accent": "#3b82f6" },
+    { "name": "thumbs_down", "accent": "#f43f5e" },
+    { "name": "fire", "accent": "#f97316" },
+    { "name": "sparkles", "accent": "#8b5cf6" },
+    { "name": "lightning", "accent": "#eab308" },
+    { "name": "warning", "accent": "#f59e0b" },
+    { "name": "info", "accent": "#0ea5e9" },
+    { "name": "question", "accent": "#6366f1" },
+    { "name": "bulb", "accent": "#eab308" },
+    { "name": "pin", "accent": "#ef4444" },
+    { "name": "flag", "accent": "#f97316" },
+    { "name": "trophy", "accent": "#f59e0b" },
+    { "name": "target", "accent": "#ef4444" },
+    { "name": "rocket", "accent": "#6366f1" },
+    { "name": "clock", "accent": "#0ea5e9" },
+    { "name": "lock", "accent": "#f59e0b" },
+    { "name": "eye", "accent": "#06b6d4" },
+    { "name": "smile", "accent": "#facc15" },
+    { "name": "party", "accent": "#8b5cf6" },
+    { "name": "medal", "accent": "#f59e0b" }
+  ],
+  "shapes": [
+    { "name": "rect", "geometry": "rounded_rect", "fillable": true, "radius": 2 },
+    { "name": "rounded_rect", "geometry": "rounded_rect", "fillable": true, "radiusRatio": 0.22, "radiusMax": 18 },
+    { "name": "ellipse", "geometry": "ellipse", "fillable": true },
+    {
+      "name": "triangle", "geometry": "path", "fillable": true, "closed": true,
+      "subpaths": [[{ "op": "M", "p": [0.5, 0] }, { "op": "L", "p": [1, 1] }, { "op": "L", "p": [0, 1] }]]
+    },
+    {
+      "name": "diamond", "geometry": "path", "fillable": true, "closed": true,
+      "subpaths": [[{ "op": "M", "p": [0.5, 0] }, { "op": "L", "p": [1, 0.5] }, { "op": "L", "p": [0.5, 1] }, { "op": "L", "p": [0, 0.5] }]]
+    },
+    { "name": "pentagon", "geometry": "polygon", "fillable": true, "closed": true, "sides": 5, "startAngleDeg": -90 },
+    { "name": "hexagon", "geometry": "polygon", "fillable": true, "closed": true, "sides": 6, "startAngleDeg": 0 },
+    { "name": "star", "geometry": "star", "fillable": true, "closed": true, "sides": 5, "innerRatio": 0.44, "startAngleDeg": -90 },
+    {
+      "name": "heart", "geometry": "path", "fillable": true, "closed": true,
+      "subpaths": [[
+        { "op": "M", "p": [0.5, 0.92] },
+        { "op": "C", "p": [0.5, 0.92, 0.04, 0.62, 0.04, 0.34] },
+        { "op": "C", "p": [0.04, 0.14, 0.18, 0.04, 0.32, 0.04] },
+        { "op": "C", "p": [0.42, 0.04, 0.5, 0.13, 0.5, 0.22] },
+        { "op": "C", "p": [0.5, 0.13, 0.58, 0.04, 0.68, 0.04] },
+        { "op": "C", "p": [0.82, 0.04, 0.96, 0.14, 0.96, 0.34] },
+        { "op": "C", "p": [0.96, 0.62, 0.5, 0.92, 0.5, 0.92] }
+      ]]
+    },
+    {
+      "name": "cloud", "geometry": "path", "fillable": true, "closed": true, "w": 150, "h": 72,
+      "subpaths": [[
+        { "op": "M", "p": [0.24, 0.86] },
+        { "op": "L", "p": [0.78, 0.86] },
+        { "op": "C", "p": [0.93, 0.86, 0.98, 0.66, 0.92, 0.52] },
+        { "op": "C", "p": [0.89, 0.42, 0.81, 0.38, 0.75, 0.38] },
+        { "op": "C", "p": [0.72, 0.14, 0.5, 0.06, 0.37, 0.22] },
+        { "op": "C", "p": [0.27, 0.18, 0.15, 0.28, 0.15, 0.44] },
+        { "op": "C", "p": [0.04, 0.48, 0.02, 0.86, 0.24, 0.86] }
+      ]]
+    },
+    { "name": "pill", "geometry": "rounded_rect", "fillable": true, "w": 150, "h": 72, "radiusRatio": 0.5 },
+    { "name": "ring", "geometry": "ring", "fillable": false, "innerRatio": 0.62, "strokeWidth": 3 },
+    {
+      "name": "plus", "geometry": "path", "fillable": false, "strokeWidth": 4.2,
+      "subpaths": [
+        [{ "op": "M", "p": [0.5, 0.12] }, { "op": "L", "p": [0.5, 0.88] }],
+        [{ "op": "M", "p": [0.12, 0.5] }, { "op": "L", "p": [0.88, 0.5] }]
+      ]
+    },
+    {
+      "name": "cross", "geometry": "path", "fillable": false, "strokeWidth": 4.2,
+      "subpaths": [
+        [{ "op": "M", "p": [0.14, 0.14] }, { "op": "L", "p": [0.86, 0.86] }],
+        [{ "op": "M", "p": [0.86, 0.14] }, { "op": "L", "p": [0.14, 0.86] }]
+      ]
+    },
+    {
+      "name": "check", "geometry": "path", "fillable": false, "strokeWidth": 4.4,
+      "subpaths": [[{ "op": "M", "p": [0.12, 0.54] }, { "op": "L", "p": [0.4, 0.82] }, { "op": "L", "p": [0.88, 0.2] }]]
+    },
+    {
+      "name": "bracket", "geometry": "path", "fillable": false, "w": 36, "h": 140, "strokeWidth": 3.2,
+      "subpaths": [[
+        { "op": "M", "p": [0.1, 0.04] },
+        { "op": "C", "p": [0.6, 0.04, 0.5, 0.44, 0.92, 0.5] },
+        { "op": "C", "p": [0.5, 0.56, 0.6, 0.96, 0.1, 0.96] }
+      ]]
+    },
+    { "name": "line", "geometry": "linear", "fillable": false, "strokeWidth": 3.2 },
+    { "name": "double_arrow", "geometry": "linear", "fillable": false, "strokeWidth": 3.2, "doubleArrow": true },
+    { "name": "underline", "geometry": "linear", "fillable": false, "strokeWidth": 4, "curveBulgeRatio": 0.04, "curveBulgeMax": 6 },
+    { "name": "strikethrough", "geometry": "linear", "fillable": false, "strokeWidth": 4 }
+  ],
+  "textFields": [
+    { "name": "box" },
+    { "name": "sticky", "w": 200, "defaultBg": "#fef08a", "renderBg": "#fef08a" },
+    { "name": "speech" },
+    { "name": "thought" },
+    { "name": "code", "w": 280, "renderBg": "rgba(11, 16, 32, 0.96)" },
+    { "name": "quote" },
+    { "name": "badge", "autoSize": true, "renderBg": "accent" },
+    { "name": "heading", "w": 280, "renderBg": "rgba(13, 15, 21, 0.88)" },
+    { "name": "field" }
+  ]
+}

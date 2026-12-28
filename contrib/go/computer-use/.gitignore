@@ -1,0 +1,52 @@
+# Build outputs
+bin/
+/dist/
+!internal/webui/dist/
+!internal/webui/dist/**
+*.test
+coverage.out
+*.app
+*.tar.gz
+
+# Native macOS SwiftPM build artifacts
+macos/.build/
+macos/.swiftpm/
+
+# Web UI dependencies
+web/node_modules/
+
+# Local SQLite databases
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Secrets and local environment files
+.env
+.env.*
+!.env.example
+
+# Local evaluation, forensics, and session recordings
+.forensics/
+.superpowers/
+decisions.tsv
+.agents/*
+!.agents/skills/
+.agents/skills/*
+!.agents/skills/adk-computer-use/
+recordings/
+*.jsonl
+*.log
+
+# Python caches and virtual environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# OS and editor noise
+.DS_Store
+*.swp
+*.tmp

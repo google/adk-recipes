@@ -72,6 +72,17 @@ recipe_size_limits:
       max_files: 200
       max_size_mb: 10
 
+# Per-recipe admin-approved size overrides for recipes that legitimately exceed
+# their root's `large` tier without loosening limits repo-wide.
+recipe_size_overrides:
+  contrib/go/computer-use:
+    max_files: 380
+    max_size_mb: 15
+    reason: >-
+      Full standalone desktop agent with Go server, embedded Svelte 5 Control
+      Center, Swift macOS companion app, Linux X11/Wayland host, and CDP
+      browser sandbox.
+
 # --------------------------------------------------------------------------
 # Recipe naming — enforced by
 # .github/workflows/validate-recipe-structure.yml (language-agnostic).
