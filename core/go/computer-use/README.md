@@ -90,7 +90,7 @@ Shortcuts and offline tests: [docs/quickstart.md](docs/quickstart.md).
 
 ## How it works
 
-Four Gemini models run concurrently inside one **code mode engine**, coordinated around a persistent script called the **JavaScript Canvas** (JS Canvas).
+Four Gemini models run concurrently inside an **ADK for Go workflow** (`RunLive` for streaming voice and a `workflowagent` graph routing `decision_gate` -> `helium_canvas`). Together they form a **code mode engine** around one persistent script called the **JavaScript Canvas** (JS Canvas).
 
 <div align="center">
   <img src="https://raw.githubusercontent.com/google/adk-recipes/assets/computer-use/how-it-works.gif" alt="Someone asks to log three expenses. The planner writes one script, which does 15 clicks and keystrokes. They then ask to export, and the fast model adds one line of code for that single click." width="860" />
