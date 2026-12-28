@@ -326,10 +326,11 @@ type Planner struct {
 	cfg   Config
 	clock func() time.Time
 
-	clientMu sync.Mutex
-	client   *genai.Client
-	lanePool [plannerMaxParallelLanes]*genai.Client
-	laneHTTP [plannerMaxParallelLanes]*http.Client
+	clientMu         sync.Mutex
+	client           *genai.Client
+	transcribeClient *genai.Client
+	lanePool         [plannerMaxParallelLanes]*genai.Client
+	laneHTTP         [plannerMaxParallelLanes]*http.Client
 
 	prewarmMu            sync.Mutex
 	lastPrewarmAt        time.Time

@@ -21,8 +21,8 @@ Google AI Studio is the default whenever `GEMINI_API_KEY` or `GOOGLE_API_KEY` is
 | `ADK_COMPUTER_USE_TRANSCRIBE_LOCATION` | inherits `ADK_COMPUTER_USE_LOCATION` (`us`) | Overrides the Vertex multi-region (`us` or `eu`) for `gemini-transcribe-live-1` and `gemini-transcribe-1`. |
 | `ADK_COMPUTER_USE_PLANNER_LOCATION` | `global` | Overrides the Vertex location for the planner and middle actor. |
 | `ADK_COMPUTER_USE_DECISIONS_LOCATION` | `global` | Overrides the Vertex location for the decision gate. |
-| `ADK_COMPUTER_USE_VERTEX_PRIORITY` | off | Set `1` or `true` to attach Vertex Priority PayGo headers to planner and decision-gate requests. |
-| `ADK_COMPUTER_USE_SERVICE_TIER` | `priority` (AI Studio) / unset (Vertex) | Overrides the Gemini API service tier (`priority`, `standard`, `flex`, or `off`). |
+| `ADK_COMPUTER_USE_VERTEX_PRIORITY` | `1` (on) | Attaches Vertex Priority PayGo headers (`X-Vertex-AI-LLM-Request-Type: shared`, `X-Vertex-AI-LLM-Shared-Request-Type: priority`) to planner, decision-gate, and safety verifier requests (Live and Transcribe stay excluded). Priority PayGo bills at a higher per-token rate than Standard PayGo and `shared` routes directly to PayGo (bypassing Provisioned Throughput); set `0`, `false`, `off`, `no`, or `none` to disable. |
+| `ADK_COMPUTER_USE_SERVICE_TIER` | `priority` (AI Studio) / ignored on Vertex | Sets the Google AI Studio `service_tier` (`priority` bills 75-100% above standard; override with `standard`, `flex`, or `off`/`none`/`unspecified`/`0`/`false`/`no`). Always omitted on Vertex AI. |
 
 On Vertex AI, the listener and shadow transcriber stay on `us` or `eu` (passing `global` falls back to `us`), while the decision gate, middle actor, and planner stay on `global` unless overridden. Code: `internal/live/live.go`, `internal/decisions/client.go`.
 

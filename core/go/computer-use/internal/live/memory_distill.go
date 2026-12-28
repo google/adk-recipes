@@ -76,6 +76,7 @@ func DistillSessionMemory(
 		ThinkingConfig:    &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevelMinimal},
 		MaxOutputTokens:   memoryDistillMaxOutputTokens,
 		Temperature:       genai.Ptr[float32](0.1),
+		ServiceTier:       serviceTierForBackend(client.ClientConfig().Backend),
 	})
 	if err != nil {
 		return existing, false, err

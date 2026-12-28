@@ -26,7 +26,7 @@ import (
 )
 
 func TestVertexPriorityHeadersHelper(t *testing.T) {
-	disabledVals := []string{"", "0", "false", "FALSE", "no", "on", "priority"}
+	disabledVals := []string{"0", "false", "FALSE", "False", "off", "OFF", "no", "NO", "none", "NONE", " 0 ", " off "}
 	for _, val := range disabledVals {
 		t.Run("disabled_"+val, func(t *testing.T) {
 			t.Setenv(VertexPriorityEnv, val)
@@ -49,7 +49,7 @@ func TestVertexPriorityHeadersHelper(t *testing.T) {
 		})
 	}
 
-	enabledVals := []string{"1", "true", "TRUE", "True", " 1 ", " True "}
+	enabledVals := []string{"", "1", "true", "TRUE", "True", "on", "yes", " 1 ", " True "}
 	for _, val := range enabledVals {
 		t.Run("enabled_"+val, func(t *testing.T) {
 			t.Setenv(VertexPriorityEnv, val)
@@ -93,6 +93,44 @@ func TestVertexPriorityHeadersHelper(t *testing.T) {
 			}
 		})
 	}
+
+	// Link-time defaultVertexPriority="0" disables when env is unset, and env="1" overrides it.
+	prevDefault := defaultVertexPriority
+	t.Cleanup(func() { defaultVertexPriority = prevDefault })
+	defaultVertexPriority = "0"
+	t.Setenv(VertexPriorityEnv, "")
+	if VertexPriorityEnabled() {
+		t.Fatal("VertexPriorityEnabled() = true with defaultVertexPriority=0 and unset env, want false")
+	}
+	t.Setenv(VertexPriorityEnv, "1")
+	if !VertexPriorityEnabled() {
+		t.Fatal("VertexPriorityEnabled() = false with defaultVertexPriority=0 and env=1, want true")
+	}
+}
+
+func TestResolveServiceTierName(t *testing.T) {
+	cases := []struct {
+		env  string
+		want string
+	}{
+		{"", "priority"},
+		{"priority", "priority"},
+		{"PRIORITY", "priority"},
+		{"standard", "standard"},
+		{"flex", "flex"},
+		{"off", ""},
+		{"none", ""},
+		{"unspecified", ""},
+		{"0", ""},
+		{"false", ""},
+		{"no", ""},
+	}
+	for _, tc := range cases {
+		t.Setenv(ServiceTierEnv, tc.env)
+		if got := ResolveServiceTierName(); got != tc.want {
+			t.Fatalf("ResolveServiceTierName(%q) = %q, want %q", tc.env, got, tc.want)
+		}
+	}
 }
 
 func TestDecisionsClientVertexPriorityHeadersWire(t *testing.T) {
@@ -125,26 +163,8 @@ func TestDecisionsClientVertexPriorityHeadersWire(t *testing.T) {
 		HTTPClient:    srv.Client(),
 	})
 
-	// 1. Unset: priority headers must be absent on the wire.
-	t.Setenv(VertexPriorityEnv, "")
-	if _, err := vertexClient.Evaluate(
-		context.Background(),
-		warmupInputBlocks,
-		warmupQuestionsCompact,
-		2*time.Second,
-	); err != nil {
-		t.Fatalf("Evaluate(unset): %v", err)
-	}
-	h := takeHeaders()
-	if h.Get("Authorization") != "Bearer test-vertex-tok" {
-		t.Fatalf("Authorization = %q, want Bearer token", h.Get("Authorization"))
-	}
-	if h.Get(VertexPriorityRequestTypeHeader) != "" || h.Get(VertexPrioritySharedRequestTypeHeader) != "" {
-		t.Fatalf("expected priority headers absent when unset, got %v", h)
-	}
-
-	// 2. Enabled ("1" and "True"): both priority headers arrive on Evaluate and Warmup.
-	for _, envVal := range []string{"1", "True"} {
+	// 1. Default (unset) and explicit opt-in ("1", "True"): both priority headers arrive on Evaluate and Warmup.
+	for _, envVal := range []string{"", "1", "True"} {
 		t.Setenv(VertexPriorityEnv, envVal)
 		if _, err := vertexClient.Evaluate(
 			context.Background(),
@@ -152,15 +172,15 @@ func TestDecisionsClientVertexPriorityHeadersWire(t *testing.T) {
 			warmupQuestionsCompact,
 			2*time.Second,
 		); err != nil {
-			t.Fatalf("Evaluate(%s): %v", envVal, err)
+			t.Fatalf("Evaluate(%q): %v", envVal, err)
 		}
-		h = takeHeaders()
+		h := takeHeaders()
 		if h.Get("Authorization") != "Bearer test-vertex-tok" {
-			t.Fatalf("Authorization(%s) = %q, want Bearer token", envVal, h.Get("Authorization"))
+			t.Fatalf("Authorization(%q) = %q, want Bearer token", envVal, h.Get("Authorization"))
 		}
 		if h.Get(VertexPriorityRequestTypeHeader) != VertexPriorityRequestTypeValue {
 			t.Fatalf(
-				"Evaluate(%s) %s = %q, want %q",
+				"Evaluate(%q) %s = %q, want %q",
 				envVal,
 				VertexPriorityRequestTypeHeader,
 				h.Get(VertexPriorityRequestTypeHeader),
@@ -169,7 +189,7 @@ func TestDecisionsClientVertexPriorityHeadersWire(t *testing.T) {
 		}
 		if h.Get(VertexPrioritySharedRequestTypeHeader) != VertexPrioritySharedRequestTypeValue {
 			t.Fatalf(
-				"Evaluate(%s) %s = %q, want %q",
+				"Evaluate(%q) %s = %q, want %q",
 				envVal,
 				VertexPrioritySharedRequestTypeHeader,
 				h.Get(VertexPrioritySharedRequestTypeHeader),
@@ -178,17 +198,38 @@ func TestDecisionsClientVertexPriorityHeadersWire(t *testing.T) {
 		}
 	}
 
-	t.Setenv(VertexPriorityEnv, "1")
+	t.Setenv(VertexPriorityEnv, "")
 	if !vertexClient.doWarmup(context.Background()) {
-		t.Fatal("doWarmup(vertex, priority=1) returned false")
+		t.Fatal("doWarmup(vertex, default) returned false")
 	}
-	h = takeHeaders()
+	h := takeHeaders()
 	if h.Get(VertexPriorityRequestTypeHeader) != VertexPriorityRequestTypeValue ||
 		h.Get(VertexPrioritySharedRequestTypeHeader) != VertexPrioritySharedRequestTypeValue {
 		t.Fatalf("doWarmup missing priority headers: %v", h)
 	}
 
-	// 3. AI Studio mode with ADK_COMPUTER_USE_VERTEX_PRIORITY=1: headers must NOT be sent.
+	// 2. Explicitly disabled ("0", "false", "off"): priority headers must be absent on the wire.
+	for _, envVal := range []string{"0", "false", "off"} {
+		t.Setenv(VertexPriorityEnv, envVal)
+		if _, err := vertexClient.Evaluate(
+			context.Background(),
+			warmupInputBlocks,
+			warmupQuestionsCompact,
+			2*time.Second,
+		); err != nil {
+			t.Fatalf("Evaluate(%q): %v", envVal, err)
+		}
+		h = takeHeaders()
+		if h.Get("Authorization") != "Bearer test-vertex-tok" {
+			t.Fatalf("Authorization(%q) = %q, want Bearer token", envVal, h.Get("Authorization"))
+		}
+		if h.Get(VertexPriorityRequestTypeHeader) != "" || h.Get(VertexPrioritySharedRequestTypeHeader) != "" {
+			t.Fatalf("expected priority headers absent when %s=%q, got %v", VertexPriorityEnv, envVal, h)
+		}
+	}
+
+	// 3. AI Studio mode with default (unset) or ADK_COMPUTER_USE_VERTEX_PRIORITY=1: headers must NOT be sent.
+	t.Setenv(VertexPriorityEnv, "")
 	aiStudioClient := NewClient(Config{
 		APIKey:     "test-aistudio-key",
 		Endpoint:   srv.URL,

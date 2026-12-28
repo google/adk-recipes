@@ -542,7 +542,7 @@ func (c *Client) ApplyAuth(req *http.Request) bool {
 			return false
 		}
 		req.Header.Set("Authorization", "Bearer "+accessTok)
-		MergeVertexPriorityHeadersForced(req.Header, true)
+		MergeVertexPriorityHeaders(req.Header, true)
 		ApplyClientHeaders(req.Header, req.URL)
 		return true
 	}
