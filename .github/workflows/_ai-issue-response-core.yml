@@ -229,6 +229,7 @@ jobs:
             - /core/java/** -> eliasecchig
             - /core/typescript/** -> ymodak
             - /core/kotlin/** -> ymodak
+            - /core/go/computer-use/** -> eliasecchig
             - /core/python/ambient-quality-agent/** -> maxgasztych
             - /core/python/genmedia-for-commerce/** -> lspataroG
 
