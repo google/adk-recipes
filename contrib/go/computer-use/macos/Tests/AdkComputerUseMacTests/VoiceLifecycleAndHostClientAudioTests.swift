@@ -333,6 +333,7 @@ struct VoiceLifecycleAndHostClientAudioTests {
     }
 
     @Test("buildActionResultPayload includes optional pre_phash only when non-empty")
+    @MainActor
     func buildActionResultPayloadPrePHashOptional() {
         let withPre = HostClient.buildActionResultPayload(
             id: "act-pre-1",
