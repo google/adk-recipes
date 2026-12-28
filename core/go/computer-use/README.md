@@ -80,13 +80,20 @@ Shortcuts and offline tests: [docs/quickstart.md](docs/quickstart.md).
 
 ## How it works
 
-Instead of choosing one click at a time, the agent writes JavaScript that does the clicking. That script is the **JavaScript Canvas**, or JS Canvas for short, and it stays alive between your requests.
+Four Gemini models run at the same time inside one **code mode engine** built around a persistent script called the **JavaScript Canvas** (JS Canvas). Instead of asking one model to pick every click one by one, each model plays a specific part against that shared script. That split gives you **~150 ms latency on simple actions** and **long-horizon planning** in the same session.
+
+| Role | Model | Thinking | Job in the code mode engine |
+|---|---|---|---|
+| Listener | `gemini-transcribe-live-1` (`gemini-transcribe-1` shadow pass) | None | Streams your speech as you talk and detects pauses or barge-in. |
+| Decision gate | `gemini-decision-2` | None | Routes each request in ~150 ms and runs single clicks, scrolls, or staged blocks on the Canvas without writing code. |
+| Fast actor | `gemini-3.5-flash-lite` | Minimal (0-thought) | Writes the first script for simple turns in parallel with the decision gate, held behind a commit gate until confirmed. |
+| Planner | `gemini-helium` | Minimal / low | Handles long-horizon planning, writes multi-step scripts and staged rules, and checks that the task is done. |
 
 <div align="center">
   <img src="https://raw.githubusercontent.com/google/adk-recipes/assets/computer-use/how-it-works.gif" alt="Someone asks to log three expenses. The planner writes one script, which does 15 clicks and keystrokes. They then ask to export, and the fast model adds one line of code for that single click." width="860" />
 </div>
 
-**You ask for something long.** "Log taxi 42.10, hotel 310 and lunch 18.50." The planner writes a loop:
+**You ask for something long.** "Log taxi 42.10, hotel 310 and lunch 18.50." `gemini-helium` writes a loop onto the JS Canvas:
 
 ```js
 // PLAN: log 3 expenses
@@ -101,22 +108,22 @@ for (const [item, cost] of [["Taxi", "42.10"], ["Hotel", "310.00"], ["Lunch", "1
 
 That is 15 clicks and keystrokes from one model call.
 
-**You ask for something small.** "Now export it." A fast model picks the button in about 150 ms and adds one line:
+**You ask for something small.** "Now export it." `gemini-decision-2` picks the button in about 150 ms and appends one line:
 
 ```js
 await click({ x: 850, y: 89, verify: true });
 ```
 
-**Something might go wrong later.** The planner can leave a rule in the script, and the fast model runs it when the screen matches:
+**Something might go wrong later.** `gemini-helium` can leave a staged rule in the script, and `gemini-decision-2` runs it when the screen matches:
 
 ```js
 // @stage:retry [risk=low] when: an error banner is visible
 // await click("Retry");
 ```
 
-The script also keeps the plan and a checklist as comments, so on your next request the agent still knows what is done.
+The Canvas also keeps the plan and a checklist as comments, so on your next request every model still knows what is done.
 
-For the model names and the code behind each step, read the [architecture guide](docs/architecture.md).
+For the full request lifecycle and the code behind each step, read the [architecture guide](docs/architecture.md).
 
 ## Staying in control
 
