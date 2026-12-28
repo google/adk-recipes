@@ -15,7 +15,7 @@
 
 ---
 
-This recipe demonstrates a **Decision-Driven JS Canvas** architecture built with Gemini and [ADK for Go](https://pkg.go.dev/google.golang.org/adk/v2). You speak or type; the agent sees your screen, draws click-through overlays, and drives your Mac, an isolated Chrome CDP sandbox, or Linux. Rather than relying on one slow vision model for every click, four specialized Gemini models collaborate in code mode around one living JavaScript script.
+This recipe demonstrates a **Decision-Driven JS Canvas** architecture built with Gemini and [ADK Go Workflows](https://pkg.go.dev/google.golang.org/adk/v2/workflow). You speak or type; the agent sees your screen, draws click-through overlays, and drives your Mac, an isolated Chrome CDP sandbox, or Linux. Rather than relying on one slow vision model for every click, four specialized Gemini models collaborate in code mode around one living JavaScript script.
 
 <div align="center">
   <img src="https://raw.githubusercontent.com/google/adk-recipes/assets/computer-use/demo-journey.gif" alt="Animated workflow illustration: someone asks the agent to sketch App, API, Cache and DB on a whiteboard and ask Gemini to describe it. The agent draws the four boxes and arrows, captures a screenshot, switches to the Gemini tab, pastes the image and sends the prompt, and Gemini describes the diagram." width="860" />
