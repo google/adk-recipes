@@ -1,0 +1,28 @@
+{
+  "name": "adk-computer-use-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "check": "svelte-check --tsconfig ./tsconfig.app.json && tsc -p tsconfig.node.json",
+    "test": "node --test --test-timeout=60000 src/lib/*.test.ts"
+  },
+  "dependencies": {
+    "@lucide/svelte": "1.49.0",
+    "dompurify": "3.5.1"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "7.3.0",
+    "@tsconfig/svelte": "5.0.8",
+    "@types/jsdom": "30.0.0",
+    "@types/node": "24.13.3",
+    "jsdom": "31.3.0",
+    "svelte": "5.57.0",
+    "svelte-check": "4.7.6",
+    "typescript": "6.0.3",
+    "vite": "8.4.4"
+  }
+}

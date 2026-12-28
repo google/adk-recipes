@@ -1,0 +1,48 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+type: "standalone"
+status: "active"
+language: "go"
+large: true
+deployable: true
+description: "Standalone real-time multimodal desktop agent built on ADK Go v2 and Gemini Live with layered desktop safety guardrails and human-in-the-loop controls."
+
+architecture:
+  agent: "multi"
+  stateful: true
+  datasources:
+    - "local"
+    - "external"
+
+dependencies:
+  libraries:
+    - "ADK"
+  services:
+    - "Gemini API"
+    - "Vertex AI"
+
+ownership:
+  team: "Developer Evangelism & Engineering (DevRel) - Cloud AI"
+  poc: "eliasecchig"
+
+tags:
+  - "computer-use"
+  - "desktop-agent"
+  - "gemini-live"
+  - "multimodal"
+  - "guardrails"
+  - "human-in-the-loop"
+
+license: "Apache-2.0"
