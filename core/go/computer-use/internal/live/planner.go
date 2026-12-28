@@ -480,7 +480,8 @@ func classifyRecoveryErrorClass(err error) string {
 	}
 	switch {
 	case strings.Contains(low, "api key must be set") ||
-		strings.Contains(low, "project/location or api key"):
+		strings.Contains(low, "project/location or api key") ||
+		strings.Contains(low, "no gemini credentials configured"):
 		return "configuration error"
 	case strings.Contains(low, "ttft stall") ||
 		strings.Contains(low, "context deadline exceeded") ||

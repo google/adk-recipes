@@ -30,6 +30,7 @@ import (
 
 	"google.golang.org/genai"
 
+	"github.com/google/adk-recipes/core/go/computer-use/internal/actions"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/decisions"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/jscanvas"
 )
@@ -1426,5 +1427,35 @@ func TestTacticianParseAndFreshGuidance(t *testing.T) {
 	}
 	if isFreshStrategicGuidance(now.Add(-500*time.Millisecond), 3, 6, now) {
 		t.Fatalf("expected guidance >2 steps old to be expired")
+	}
+}
+
+func TestTurnEngineDryRunSkipsSupervisorAudits(t *testing.T) {
+	t.Parallel()
+	e, _, _ := newTestTurnEngine(t, "press right arrow", TurnOptions{})
+	e.r.cfg.Executor = actions.NewExecutor(actions.Config{})
+	e.turnCtx = actions.WithDryRun(context.Background())
+	e.r.skipFastCleanAuditInTest = false
+	e.r.supervisorFn = func(_ context.Context, _, _ string, _ []byte, _ string) (string, error) {
+		t.Fatal("supervisor must not be invoked in dry-run preview mode")
+		return "", nil
+	}
+
+	if !e.isDryRun() {
+		t.Fatal("expected TurnEngine.isDryRun() == true when context carries actions.WithDryRun")
+	}
+	sc := &stepRunCtx{step: 0, sl: newStepLedger()}
+	res := e.runPostSettleAudit(sc, "early_exit", false)
+	if res.Continue || res.SupervisorVeto || res.TerminalReason != "" {
+		t.Fatalf("expected dry-run runPostSettleAudit to return zero result, got %+v", res)
+	}
+	handled, cont, early := e.runPreExitCompletionAudit(sc)
+	if handled || cont || early != nil {
+		t.Fatalf(
+			"expected dry-run runPreExitCompletionAudit to skip audit, got handled=%v cont=%v early=%+v",
+			handled,
+			cont,
+			early,
+		)
 	}
 }

@@ -3030,7 +3030,7 @@ func (e *TurnEngine) evaluatePostStepChokepointAndExit(
 		heliumNeedsPostJSChokepoint && !skipPostJSForVisionAudit &&
 		e.r.cfg.DecisionsClient != nil && e.r.cfg.DecisionsClient.Enabled() &&
 		!e.opts.Autonomous && !e.opts.EnableRunShell && !e.opts.DisablePointOnlyAutoDetect &&
-		!e.pointOnly && !e.opts.QuestionOnly && !e.isDynamicScreen &&
+		!e.pointOnly && !e.opts.QuestionOnly && !e.isDynamicScreen && !e.isDryRun() &&
 		!e.tl.StoppedForGate && !sc.sl.StoppedForYield && !e.tl.AskedUser && !e.tl.ReportedInfeasible &&
 		!sc.sl.StoppedForLiveDirective && !hasPendingDirs &&
 		!sc.streamRes.TailCut && !isSessionPrivacyPaused(e.r.cfg.SessionContext)
