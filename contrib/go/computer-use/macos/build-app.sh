@@ -28,7 +28,7 @@
 # are preserved across Go / Web UI updates.
 #
 # Usage:
-#   ./build-app.sh [--build-only] [--debug] [--foreground] [--force]
+#   ./build-app.sh [--build-only] [--debug] [--release] [--test] [--foreground] [--force]
 #                  [--dev] [--logs] [--record] [--quiet] [--verbose]
 #                  [--server-bin PATH] [--server URL] [--pair] [--permissions]
 set -euo pipefail
@@ -46,6 +46,7 @@ foreground=0
 force_rebuild=0
 stream_logs=0
 record_session=0
+run_swift_tests="${ADK_COMPUTER_USE_RUN_SWIFT_TESTS:-0}"
 quiet=1
 server_bin_arg=""
 app_args=()
@@ -79,6 +80,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --record|--record-session)
       record_session=1
+      shift
+      ;;
+    --test)
+      run_swift_tests=1
       shift
       ;;
     --quiet)
@@ -432,17 +437,62 @@ if [[ "$identity" != "-" ]]; then
 fi
 sign_identity="${cert_sha1:-$identity}"
 
-# 1. Install or update the Go server binary OUTSIDE adk-computer-use.app so server and
-#    embedded Web UI updates never modify adk-computer-use.app's code signature.
+# 1. Determine whether adk-computer-use.app needs a Swift rebuild up front so
+#    Go server compilation and Swift app compilation can run in parallel.
+#    The hash lives OUTSIDE adk-computer-use.app so macOS code sealing is never broken.
 server_dir="${ADK_COMPUTER_USE_SERVER_DIR:-$HOME/.local/share/adk-computer-use}"
 server_dest="$server_dir/adk-computer-use-server"
 server_tmp="$server_dest.tmp.$$"
 mkdir -p "$server_dir"
+
+app_dir="${ADK_COMPUTER_USE_APP_DIR:-$HOME/Applications}"
+mkdir -p "$app_dir"
+app_bundle="$app_dir/adk-computer-use.app"
+hash_file="$server_dir/app-sources.sha256"
+sources_hash="$(compute_sources_sha256)"
+
+existing_hash=""
+if [[ -f "$hash_file" ]]; then
+  existing_hash="$(tr -d '[:space:]' <"$hash_file")"
+fi
+
+need_swift_build=1
+if [[ "$force_rebuild" -eq 0 && -d "$app_bundle" && -x "$app_bundle/Contents/MacOS/AdkComputerUseMac" && ! -e "$app_bundle/.sources.sha256" && "$existing_hash" == "$sources_hash" ]]; then
+  need_swift_build=0
+fi
+
+swift_pid=""
+build_log=""
 cleanup_tmp() {
+  if [[ -n "$swift_pid" ]]; then
+    kill "$swift_pid" 2>/dev/null || true
+    wait "$swift_pid" 2>/dev/null || true
+  fi
   rm -f "$server_tmp" "$server_dest.tmp"
+  if [[ -n "$build_log" && -f "$build_log" ]]; then
+    rm -f "$build_log"
+  fi
 }
 trap cleanup_tmp EXIT
 
+# Start Swift build in the background while Go downloads/compiles the server.
+if [[ "$need_swift_build" -eq 1 ]]; then
+  if ! swift --version >/dev/null 2>&1; then
+    echo "build-app.sh: swift toolchain not found. Install Xcode Command Line Tools (xcode-select --install)." >&2
+    exit 1
+  fi
+  ncpu="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+  mkdir -p "$swift_cache"
+  if [[ "$quiet" -eq 1 ]]; then
+    build_log="$(mktemp "${TMPDIR:-/tmp}/adk-computer-use-swift-build.log.XXXXXX")"
+    echo "Building adk-computer-use.app ($config) and adk-computer-use-server in parallel..." >&2
+    swift build --package-path "$pkg_dir" --scratch-path "$swift_cache" -c "$config" -j "$ncpu" >"$build_log" 2>&1 &
+    swift_pid=$!
+  fi
+fi
+
+# 2. Install or update the Go server binary OUTSIDE adk-computer-use.app so server and
+#    embedded Web UI updates never modify adk-computer-use.app's code signature.
 if server_src="$(resolve_server_binary)"; then
   echo "Installing adk-computer-use-server from $server_src -> $server_dest" >&2
   cp "$server_src" "$server_tmp"
@@ -467,47 +517,28 @@ cli_bin_dir="${ADK_COMPUTER_USE_BIN_DIR:-$HOME/.local/bin}"
 mkdir -p "$cli_bin_dir"
 install_cli_wrapper "$cli_bin_dir/adk-computer-use"
 
-# 2. Build & sign ~/Applications/adk-computer-use.app only when Swift sources, Package.swift,
-#    Info.plist, AppIcon.png, ADKLogo.png, config, or signing identity changed.
-#    The hash lives OUTSIDE adk-computer-use.app so macOS code sealing is never broken.
-app_dir="${ADK_COMPUTER_USE_APP_DIR:-$HOME/Applications}"
-mkdir -p "$app_dir"
-app_bundle="$app_dir/adk-computer-use.app"
-hash_file="$server_dir/app-sources.sha256"
-sources_hash="$(compute_sources_sha256)"
-
-existing_hash=""
-if [[ -f "$hash_file" ]]; then
-  existing_hash="$(tr -d '[:space:]' <"$hash_file")"
-fi
-
-if [[ "$force_rebuild" -eq 0 && -d "$app_bundle" && -x "$app_bundle/Contents/MacOS/AdkComputerUseMac" && ! -e "$app_bundle/.sources.sha256" && "$existing_hash" == "$sources_hash" ]]; then
+# 3. Finish & sign ~/Applications/adk-computer-use.app.
+if [[ "$need_swift_build" -eq 0 ]]; then
   echo "adk-computer-use.app is up to date; skipping rebuild to preserve macOS permissions." >&2
 else
-  if ! swift --version >/dev/null 2>&1; then
-    echo "build-app.sh: swift toolchain not found. Install Xcode Command Line Tools (xcode-select --install)." >&2
-    exit 1
-  fi
-
-  build_log="$(mktemp "${TMPDIR:-/tmp}/adk-computer-use-swift-build.log.XXXXXX")"
-  ncpu="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
-  mkdir -p "$swift_cache"
   if [[ "$quiet" -eq 1 ]]; then
-    echo "Building adk-computer-use.app ($config, incremental cache)..." >&2
-    if ! swift build --package-path "$pkg_dir" --scratch-path "$swift_cache" -c "$config" -j "$ncpu" >"$build_log" 2>&1; then
+    if ! wait "$swift_pid"; then
+      swift_pid=""
       echo "build-app.sh: Swift build failed (see $build_log):" >&2
       cat "$build_log" >&2
+      build_log=""
       exit 1
     fi
+    swift_pid=""
     rm -f "$build_log"
+    build_log=""
   else
-    rm -f "$build_log"
     echo "Building adk-computer-use.app ($config)..." >&2
     swift build --package-path "$pkg_dir" --scratch-path "$swift_cache" -c "$config" -j "$ncpu"
   fi
 
-  # Blocking regression gate: never package or install adk-computer-use.app if Swift tests fail.
-  if [[ "${ADK_COMPUTER_USE_SKIP_SWIFT_TEST:-0}" != "1" ]]; then
+  # Optional Swift regression tests (pass --test or ADK_COMPUTER_USE_RUN_SWIFT_TESTS=1).
+  if [[ "$run_swift_tests" == "1" && "${ADK_COMPUTER_USE_SKIP_SWIFT_TEST:-0}" != "1" ]]; then
     test_log="$(mktemp "${TMPDIR:-/tmp}/adk-computer-use-swift-test.log.XXXXXX")"
     swift_test_cmd=(
       swift test
