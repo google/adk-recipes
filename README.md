@@ -10,11 +10,11 @@ it never lands in a sparse or shallow clone of a recipe.
 | File | Referenced by |
 |---|---|
 | `long-horizon-harness/horizon-demo.gif` | `core/python/long-horizon-harness/README.md` |
-| `computer-use/demo-journey.gif` | `contrib/go/computer-use/README.md` |
-| `computer-use/how-it-works.gif` | `contrib/go/computer-use/README.md` |
-| `computer-use/mouse-games-demo.gif` | `contrib/go/computer-use/README.md` |
-| `computer-use/acc-runs-metric-overview.webp` | `contrib/go/computer-use/docs/hillclimbing.md` |
-| `computer-use/acc-trace-waterfall.webp` | `contrib/go/computer-use/docs/hillclimbing.md` |
+| `computer-use/demo-journey.gif` | `core/go/computer-use/README.md` |
+| `computer-use/how-it-works.gif` | `core/go/computer-use/README.md` |
+| `computer-use/mouse-games-demo.gif` | `core/go/computer-use/README.md` |
+| `computer-use/acc-runs-metric-overview.webp` | `core/go/computer-use/docs/hillclimbing.md` |
+| `computer-use/acc-trace-waterfall.webp` | `core/go/computer-use/docs/hillclimbing.md` |
 
 Files are served from:
 
