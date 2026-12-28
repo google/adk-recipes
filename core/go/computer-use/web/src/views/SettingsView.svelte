@@ -645,7 +645,7 @@
                 <div class="body-small muted">Pointer movement and typing cadence.</div>
               </div>
               <div class="choice-group" role="group" aria-label="Action speed">
-                {#each [{ value: 'deliberate', label: 'Deliberate' }, { value: 'balanced', label: 'Balanced' }, { value: 'fast', label: 'Fast' }] as opt (opt.value)}
+                {#each [{ value: 'deliberate', label: 'Slow' }, { value: 'balanced', label: 'Balanced' }, { value: 'fast', label: 'Fast' }] as opt (opt.value)}
                   <button
                     type="button"
                     class:on={s.settings.action_speed === opt.value}

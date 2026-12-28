@@ -83,7 +83,6 @@ private final class CachedUIState: @unchecked Sendable {
     private var otherWindowFramesCG: [CGRect] = []
     private var overlayInteractiveRectsCG: [CGRect] = []
     private var composerFocused: Bool = false
-    private var ghostCursorVisible: Bool = false
 
     func update(
         hudFrameCG: CGRect?,
@@ -109,18 +108,6 @@ private final class CachedUIState: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return composerFocused
-    }
-
-    func setGhostCursorVisible(_ visible: Bool) {
-        lock.lock()
-        self.ghostCursorVisible = visible
-        lock.unlock()
-    }
-
-    var isGhostCursorVisible: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return ghostCursorVisible
     }
 
     func isBlockedTargetPoint(_ cgPoint: CGPoint) -> Bool {
@@ -282,6 +269,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var voiceUnmuteInitiatedByPTT = false
     private var voiceOutputEnabled = false
     private var isStartingMic = false
+    private var currentActionSpeed: ActionSpeed = .fast
+    private var confirmedActionSpeed: ActionSpeed = .fast
+    private var actionSpeedUpdateSeq: UInt64 = 0
     private var pttReleasedBeforeCaptureStarted = false
     private var pttPressGeneration: UInt64 = 0
     private var pendingVoiceStart: Bool {
@@ -746,6 +736,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controller.onToggleVoice = { [weak self] in
             self?.toggleVoiceFromMenu()
         }
+        controller.onSelectActionSpeed = { [weak self] speed in
+            guard let self else { return }
+            self.actionSpeedUpdateSeq &+= 1
+            let seq = self.actionSpeedUpdateSeq
+            self.currentActionSpeed = speed
+            self.hostClient?.defaultActionSpeed = speed
+            self.updateStatusBar()
+            guard let client = self.hostClient else { return }
+            Task { @MainActor [weak self, weak client] in
+                let ok = await client?.applyActionSpeed(speed) ?? false
+                guard let self, self.actionSpeedUpdateSeq == seq else { return }
+                if ok {
+                    self.confirmedActionSpeed = speed
+                } else {
+                    self.currentActionSpeed = self.confirmedActionSpeed
+                    self.hostClient?.defaultActionSpeed = self.confirmedActionSpeed
+                    self.updateStatusBar()
+                }
+            }
+        }
         controller.onEmergencyStop = { [weak self] in
             guard let self else { return }
             self.hostClient?.sendEmergencyStop()
@@ -1070,7 +1080,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             isHudVisible: isAnyHudVisible,
             isVoiceActive: isSessionActive && !isVoiceMuted,
             allPermissionsGranted: permissionsManager.allRequiredGranted,
-            displayMode: hudDisplayMode
+            displayMode: hudDisplayMode,
+            actionSpeed: currentActionSpeed
         ))
     }
 
@@ -1467,9 +1478,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         inputInjector.isComposerFocused = {
             uiState.isComposerFocused
         }
-        inputInjector.isGhostCursorVisible = {
-            uiState.isGhostCursorVisible
-        }
         let safety = safetyMonitor
         inputInjector.isScreenLocked = { [weak safety] in
             safety?.isScreenLocked ?? false
@@ -1820,10 +1828,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         overlay.onDismissOverlay = { [weak self] ids in
             self?.hostClient?.sendOverlayClear(ids: ids)
         }
-        overlay.onGhostCursorVisibilityChanged = { [weak self] visible in
-            self?.cachedUIState.setGhostCursorVisible(visible)
-        }
-        cachedUIState.setGhostCursorVisible(overlay.isGhostCursorVisible)
 
         // HudPanel
         hud.onReady = { [weak self, weak hud, weak client] in
@@ -2220,7 +2224,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let rawSpeed = settings["action_speed"] as? String,
                let speed = ActionSpeed(rawValue: rawSpeed.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
             {
+                self.actionSpeedUpdateSeq &+= 1
+                self.currentActionSpeed = speed
+                self.confirmedActionSpeed = speed
                 client?.defaultActionSpeed = speed
+                self.updateStatusBar()
             }
             if let rawShortcut = settings["shortcut"] as? String {
                 self.safetyMonitor.updateGlobalShortcut(from: rawShortcut)
@@ -2844,6 +2852,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                     var preinspectedAXInfo: AXElementInfo?
                     if modifiers.isEmpty {
+                        // Animate pointer before AXPress outside .fast (unless background AX is on)
+                        // so balanced/deliberate move visibly while keeping AXPress drift/uncertain guards.
+                        if pace != .fast && !BackgroundAXExecutor.isEnabled {
+                            _ = try await injector.moveCursor(to: resolved.point, pace: pace)
+                        }
                         let axAttempt = try injector.tryFastAXPress(
                             at: resolved.point,
                             normalizedX: resolved.normX,

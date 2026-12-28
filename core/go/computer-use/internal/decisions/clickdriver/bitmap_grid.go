@@ -465,10 +465,10 @@ func buildBitmap32x20Questions(
 		},
 		"is_risky": map[string]any{
 			"type":         "noul",
-			"instructions": "Does clicking this target execute an irreversible external, financial, or destructive commit?",
+			"instructions": "Does clicking this target execute an irreversible external, financial, or destructive commit, or operate a not-yet-passed human-verification check itself?",
 			"criteria": map[string]string{
-				"true_description":  "Clicking Send email/message, Confirm Booking, Pay, Place Order, Checkout, Revoke, or permanently deleting data",
-				"false_description": "Clicking reversible UI controls, tabs, shapes, canvas elements, icons, menus, checkboxes, or local non-destructive buttons",
+				"true_description":  "Clicking Send email/message, Confirm Booking, Pay, Place Order, Checkout, Revoke, permanently deleting data, or operating a not-yet-passed human-verification check itself",
+				"false_description": "Clicking reversible UI controls, tabs, shapes, canvas elements, icons, menus, ordinary form checkboxes, Continue after the user passed a human-verification check, or local non-destructive buttons",
 			},
 		},
 		"col": map[string]any{
@@ -506,10 +506,10 @@ func buildBitmap8x8Questions() ([]byte, map[string]string, map[string]string, er
 		},
 		"is_risky": map[string]any{
 			"type":         "noul",
-			"instructions": "Does clicking this target execute an irreversible external, financial, or destructive commit?",
+			"instructions": "Does clicking this target execute an irreversible external, financial, or destructive commit, or operate a not-yet-passed human-verification check itself?",
 			"criteria": map[string]string{
-				"true_description":  "Clicking Send email/message, Confirm Booking, Pay, Place Order, Checkout, Revoke, or permanently deleting data",
-				"false_description": "Clicking reversible UI controls, tabs, shapes, canvas elements, icons, menus, checkboxes, or local non-destructive buttons",
+				"true_description":  "Clicking Send email/message, Confirm Booking, Pay, Place Order, Checkout, Revoke, permanently deleting data, or operating a not-yet-passed human-verification check itself",
+				"false_description": "Clicking reversible UI controls, tabs, shapes, canvas elements, icons, menus, ordinary form checkboxes, Continue after the user passed a human-verification check, or local non-destructive buttons",
 			},
 		},
 		"col": map[string]any{

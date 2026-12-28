@@ -306,7 +306,6 @@ final class InputInjector: @unchecked Sendable {
     var isBlockedTargetPoint: (@Sendable (CGPoint) -> Bool)?
     var withHudParkedIfNeeded: (@Sendable ([CGPoint], @escaping @Sendable () async throws -> Void) async throws -> Void)?
     var isComposerFocused: (@Sendable () -> Bool)?
-    var isGhostCursorVisible: (@Sendable () -> Bool)?
     var isScreenLocked: (@Sendable () -> Bool)?
     var isSecureInputEnabled: (@Sendable () -> Bool)?
     var shouldAbortAction: (@Sendable () -> String?)?
@@ -1901,10 +1900,10 @@ final class InputInjector: @unchecked Sendable {
 
         let eventType: CGEventType = drag ? .leftMouseDragged : .mouseMoved
 
-        // In `.fast` mode (non-drag) or when the ghost cursor is hidden (non-drag),
-        // perform an instant 1-hop snap with zero pre/post sleep (saving 8 ms wake ticks
-        // per move) while preserving full `computerUseEventTag` tagging + abort checks.
-        let skipAnimation = !drag && (pace == .fast || isGhostCursorVisible?() == false)
+        // In `.fast` mode (non-drag), perform an instant 1-hop snap with zero pre/post sleep
+        // (saving 8 ms wake ticks per move) while preserving `computerUseEventTag` tagging + abort checks.
+        // `.balanced` and `.deliberate` always animate the Bezier move even when the ghost cursor is hidden.
+        let skipAnimation = !drag && pace == .fast
         if distance < 1.5 || skipAnimation {
             try checkAbort()
             guard let ev = CGEvent(
