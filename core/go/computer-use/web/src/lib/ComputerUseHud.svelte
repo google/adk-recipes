@@ -594,33 +594,98 @@
     }, 1200)
   }
 
+  const showThinkingPhase = $derived(
+    !pendingSafety && (s.thinking || s.optimisticPendingAt !== null || s.mode === 'acting'),
+  )
+
   // Narrow primitive key so 1 Hz session_timer frames do not re-trigger transcript auto-scroll.
+  // Include showThinkingPhase and entry.final because mounting .wt-thinking (~47px with gap)
+  // without scrolling previously pushed the container past the 40px near-bottom threshold and
+  // silently disengaged auto-scroll for all subsequent messages.
   const lastTranscriptKey = $derived.by(() => {
     const count = s.transcript.length
     const last = count > 0 ? s.transcript[count - 1] : null
     const ambientTs = activeAmbientBadge?.ts ?? 0
-    return `${count}:${last?.id ?? ''}:${last?.text.length ?? 0}:${ambientTs}`
+    return `${count}:${last?.id ?? ''}:${last?.final ? 1 : 0}:${last?.text.length ?? 0}:${ambientTs}:${showThinkingPhase ? 1 : 0}:${pendingSafety ? 1 : 0}`
   })
 
-  // Auto-scroll Window Mode transcript only when transcript content actually changes
-  // and the user is already near the bottom (<= 40px) or on initial Window Mode mount.
+  // Auto-scroll Window Mode transcript when content or container size changes, as long as
+  // the user is pinned near the bottom (<= 40px), on initial mount, or on a new user turn.
   let lastScrolledTranscriptEl: HTMLElement | undefined
+  let lastScrolledUserId = ''
+  let stickToBottom = true
+  let scrollRafId: number | null = null
+
+  function isNearBottom(el: HTMLElement): boolean {
+    return el.scrollHeight - el.scrollTop - el.clientHeight <= 40
+  }
+
+  function cancelPendingScrollRaf() {
+    if (scrollRafId !== null && typeof cancelAnimationFrame !== 'undefined') {
+      cancelAnimationFrame(scrollRafId)
+      scrollRafId = null
+    }
+  }
+
+  function handleTranscriptScroll() {
+    const el = transcriptEl
+    if (!el) return
+    stickToBottom = isNearBottom(el)
+  }
+
+  function scheduleScrollToBottom(el: HTMLElement) {
+    cancelPendingScrollRaf()
+    void tick().then(() => {
+      if (transcriptEl !== el) return
+      el.scrollTop = el.scrollHeight
+      if (typeof requestAnimationFrame !== 'undefined') {
+        scrollRafId = requestAnimationFrame(() => {
+          scrollRafId = null
+          if (transcriptEl === el && stickToBottom) {
+            el.scrollTop = el.scrollHeight
+          }
+        })
+      }
+    })
+  }
+
   $effect.pre(() => {
     if (!windowMode || !transcriptEl) {
       lastScrolledTranscriptEl = undefined
+      lastScrolledUserId = ''
+      stickToBottom = true
       return
     }
     void lastTranscriptKey
     const el = transcriptEl
     const isInitialMount = lastScrolledTranscriptEl !== el
     lastScrolledTranscriptEl = el
-    const nearBottom = isInitialMount || el.scrollHeight - el.scrollTop - el.clientHeight <= 40
-    if (!nearBottom) return
-    void tick().then(() => {
-      if (transcriptEl === el) {
+    const last = s.transcript.length > 0 ? s.transcript[s.transcript.length - 1] : null
+    const isNewUserMessage = last?.role === 'user' && last.id !== lastScrolledUserId
+    if (last?.role === 'user') lastScrolledUserId = last.id
+    if (isInitialMount || isNewUserMessage) {
+      stickToBottom = true
+    } else if (!stickToBottom) {
+      stickToBottom = isNearBottom(el)
+    }
+    if (!stickToBottom) return
+    scheduleScrollToBottom(el)
+  })
+
+  // Keep pinned to the bottom when Window Mode is resized or a banner shrinks transcript height.
+  $effect(() => {
+    if (!windowMode || !transcriptEl || typeof ResizeObserver === 'undefined') return
+    const el = transcriptEl
+    const ro = new ResizeObserver(() => {
+      if (stickToBottom) {
         el.scrollTop = el.scrollHeight
       }
     })
+    ro.observe(el)
+    return () => {
+      ro.disconnect()
+      cancelPendingScrollRaf()
+    }
   })
 
   function handleOrbCollapse() {
@@ -1327,7 +1392,7 @@
 
       <!-- Window Mode scrollable conversation extension (same pill, extended downward) -->
       {#if windowMode}
-        <div class="window-transcript" bind:this={transcriptEl} data-adkcu-hit="true" data-testid="adkcu-window-transcript">
+        <div class="window-transcript" bind:this={transcriptEl} onscroll={handleTranscriptScroll} data-adkcu-hit="true" data-testid="adkcu-window-transcript">
           {#if s.transcript.length === 0 && !activeAmbientBadge && !s.thinking}
             <div class="window-empty">
               {#if s.micActive}
@@ -1382,7 +1447,7 @@
                 </span>
               </div>
             {/if}
-            {#if !pendingSafety && (s.thinking || s.optimisticPendingAt !== null || s.mode === 'acting')}
+            {#if showThinkingPhase}
               <div class="wt-thinking" data-testid="adkcu-window-phase">
                 <span class="wt-thinking-dot" aria-hidden="true"></span>
                 <span>{displayLabel}</span>
