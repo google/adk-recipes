@@ -148,6 +148,12 @@ enum KeepFocusMode: String, Codable, Sendable {
 @MainActor
 final class HudPanel: NSObject, WKScriptMessageHandler, NSWindowDelegate {
     nonisolated static let messageHandlerName = "adkcuHud"
+    /// Strictly above `OverlayManager.overlayWindowLevel` (`.floating`, layer 3) and normal
+    /// app windows (layer 0), while strictly below macOS TCC `UserNotificationCenter` consent
+    /// prompts (`.modalPanel`, layer 8) so system Allow/Don't Allow buttons remain clickable.
+    nonisolated static let hudWindowLevel = NSWindow.Level(
+        rawValue: OverlayManager.overlayWindowLevel.rawValue + 1
+    )
     nonisolated static let physicalClickWindowSeconds: TimeInterval = 1.5
     nonisolated static let edgeMargin: CGFloat = 16
     nonisolated static let freePillEdgeInset: CGFloat = edgeMargin
@@ -277,8 +283,9 @@ final class HudPanel: NSObject, WKScriptMessageHandler, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        // Render strictly above OverlayManager's OverlayWindow (level .popUpMenuWindow).
-        panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.popUpMenuWindow)) + 1)
+        // Render strictly above OverlayManager's OverlayWindow while staying below
+        // macOS TCC modalPanel prompts (layer 8).
+        panel.level = Self.hudWindowLevel
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
@@ -718,9 +725,19 @@ final class HudPanel: NSObject, WKScriptMessageHandler, NSWindowDelegate {
         return DisplayGeometry.appKitRectToCG(panel.frame)
     }
 
+    private func isTopmostWindow(at cgPoint: CGPoint) -> Bool {
+        let appKitPoint = DisplayGeometry.cgPointToAppKit(cgPoint)
+        return NSWindow.windowNumber(at: appKitPoint, belowWindowWithWindowNumber: 0) == panel.windowNumber
+    }
+
     func containsCGPoint(_ cgPoint: CGPoint) -> Bool {
-        guard let cgFrame = currentVisibleCGFrame else { return false }
-        return cgFrame.contains(cgPoint)
+        currentVisibleCGFrame?.contains(cgPoint) ?? false
+    }
+
+    /// True only when `cgPoint` hits the HUD AND no higher-level window (menu, Control Center,
+    /// modal panel) covers it — used for physical user-input checks without affecting auto-park.
+    func isPhysicalHit(at cgPoint: CGPoint) -> Bool {
+        containsCGPoint(cgPoint) && isTopmostWindow(at: cgPoint)
     }
 
     func setSafetyGateActive(_ active: Bool) {
@@ -1103,6 +1120,7 @@ final class HudPanel: NSObject, WKScriptMessageHandler, NSWindowDelegate {
     func recordPhysicalMouseDown(cgPoint: CGPoint, timestamp: TimeInterval) {
         guard isVisible,
               isSafetyGateActive,
+              isTopmostWindow(at: cgPoint),
               let localPoint = localWebPoint(forCGPoint: cgPoint)
         else {
             return
@@ -1120,6 +1138,7 @@ final class HudPanel: NSObject, WKScriptMessageHandler, NSWindowDelegate {
     /// Called by SafetyMonitor on every untagged physical leftMouseUp.
     func recordPhysicalMouseUp(cgPoint: CGPoint, timestamp: TimeInterval) {
         guard isVisible,
+              isTopmostWindow(at: cgPoint),
               let confirmId = activeConfirmId,
               let rect = confirmRect,
               let down = lastPhysicalConfirmDown,

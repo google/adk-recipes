@@ -34,6 +34,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -132,11 +134,73 @@ func defaultVertexBackendEnabled() bool {
 	}
 }
 
+var (
+	savedAPIKeyMu sync.RWMutex
+	savedAPIKey   string
+)
+
+// SetSavedAPIKey updates the in-memory Google AI Studio API key loaded from or
+// saved to the per-user key file (~/.config/adk-computer-use/api_key). Passing
+// an empty string clears the saved key override so resolution falls back to
+// GEMINI_API_KEY / GOOGLE_API_KEY in the process environment.
+func SetSavedAPIKey(key string) {
+	savedAPIKeyMu.Lock()
+	savedAPIKey = strings.TrimSpace(key)
+	savedAPIKeyMu.Unlock()
+}
+
+// SavedAPIKey returns the currently loaded saved API key override, or "".
+func SavedAPIKey() string {
+	savedAPIKeyMu.RLock()
+	k := savedAPIKey
+	savedAPIKeyMu.RUnlock()
+	return k
+}
+
+func resolveAPIKey() (key, source string) {
+	if k := SavedAPIKey(); k != "" {
+		return k, "file"
+	}
+	if k := firstNonEmpty(os.Getenv("GEMINI_API_KEY"), os.Getenv("GOOGLE_API_KEY")); k != "" {
+		return k, "env"
+	}
+	return "", ""
+}
+
+func effectiveBackendMode(settings protocol.Settings) string {
+	settingsMode := strings.ToLower(strings.TrimSpace(settings.Backend))
+	if settingsMode == BackendAIStudio || settingsMode == BackendVertex {
+		return settingsMode
+	}
+	return strings.ToLower(strings.TrimSpace(os.Getenv("ADK_COMPUTER_USE_BACKEND")))
+}
+
+func hasApplicationDefaultCredentials() bool {
+	if p := strings.TrimSpace(os.Getenv("GOOGLE_APPLICATION_CREDENTIALS")); p != "" {
+		if info, err := os.Stat(p); err == nil && !info.IsDir() {
+			return true
+		}
+	}
+	var adcPath string
+	if runtime.GOOS == "windows" {
+		if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
+			adcPath = filepath.Join(appData, "gcloud", "application_default_credentials.json")
+		}
+	} else if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		adcPath = filepath.Join(home, ".config", "gcloud", "application_default_credentials.json")
+	}
+	if adcPath == "" {
+		return false
+	}
+	info, err := os.Stat(adcPath)
+	return err == nil && !info.IsDir()
+}
+
 func resolveBackend(settings protocol.Settings) (genai.Backend, string, string, error) {
-	mode := strings.ToLower(strings.TrimSpace(os.Getenv("ADK_COMPUTER_USE_BACKEND")))
+	mode := effectiveBackendMode(settings)
 	explicitProject := firstNonEmpty(settings.Project, os.Getenv("ADK_COMPUTER_USE_PROJECT"))
 	cloudProject := strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_PROJECT"))
-	apiKey := firstNonEmpty(os.Getenv("GEMINI_API_KEY"), os.Getenv("GOOGLE_API_KEY"))
+	apiKey, _ := resolveAPIKey()
 	useVertexEnv := envUseVertexAI()
 
 	switch mode {
@@ -359,25 +423,44 @@ func ResolveTranscribeClientConfig(settings protocol.Settings) (*genai.ClientCon
 // ResolveBackendInfo returns a secret-free summary of the active model backend
 // (Google AI Studio API key vs Vertex AI) for display in Settings.
 func ResolveBackendInfo(settings protocol.Settings) protocol.BackendInfo {
-	mode := strings.ToLower(strings.TrimSpace(os.Getenv("ADK_COMPUTER_USE_BACKEND")))
+	mode := effectiveBackendMode(settings)
+	displayMode := mode
+	if displayMode != BackendAIStudio && displayMode != BackendVertex {
+		displayMode = BackendAuto
+	}
 	useVertexEnv := envUseVertexAI()
+	rawKey, keySource := resolveAPIKey()
+	envProject := firstNonEmpty(os.Getenv("ADK_COMPUTER_USE_PROJECT"), os.Getenv("GOOGLE_CLOUD_PROJECT"))
+	base := protocol.BackendInfo{
+		Mode:         displayMode,
+		EnvProject:   envProject,
+		HasAPIKey:    rawKey != "",
+		APIKeySource: keySource,
+		HasADC:       hasApplicationDefaultCredentials(),
+	}
+
 	backend, project, apiKey, err := resolveBackend(settings)
 	if err != nil {
 		if mode == BackendAIStudio {
-			return protocol.BackendInfo{Backend: BackendAIStudio, Configured: false}
+			base.Backend = BackendAIStudio
+			base.Configured = false
+			return base
 		}
-		return protocol.BackendInfo{Backend: "unconfigured", Configured: false}
+		base.Backend = "unconfigured"
+		base.Configured = false
+		return base
 	}
 	if backend == genai.BackendGeminiAPI {
-		return protocol.BackendInfo{
-			Backend:    BackendAIStudio,
-			Configured: strings.TrimSpace(apiKey) != "",
-		}
+		base.Backend = BackendAIStudio
+		base.Configured = strings.TrimSpace(apiKey) != ""
+		return base
 	}
 	if backend == genai.BackendVertexAI {
 		proj := strings.TrimSpace(project)
 		if proj == "" && mode != BackendVertex && !useVertexEnv {
-			return protocol.BackendInfo{Backend: "unconfigured", Configured: false}
+			base.Backend = "unconfigured"
+			base.Configured = false
+			return base
 		}
 		liveLoc := ""
 		if _, liveCfg, liveErr := ResolveLiveConfig(settings); liveErr == nil && liveCfg != nil {
@@ -387,15 +470,16 @@ func ResolveBackendInfo(settings protocol.Settings) protocol.BackendInfo {
 		if plannerCfg, plannerErr := ResolvePlannerClientConfig(settings); plannerErr == nil && plannerCfg != nil {
 			plannerLoc = strings.TrimSpace(plannerCfg.Location)
 		}
-		return protocol.BackendInfo{
-			Backend:         BackendVertex,
-			Configured:      proj != "",
-			Project:         proj,
-			LiveLocation:    liveLoc,
-			PlannerLocation: plannerLoc,
-		}
+		base.Backend = BackendVertex
+		base.Configured = proj != ""
+		base.Project = proj
+		base.LiveLocation = liveLoc
+		base.PlannerLocation = plannerLoc
+		return base
 	}
-	return protocol.BackendInfo{Backend: "unconfigured", Configured: false}
+	base.Backend = "unconfigured"
+	base.Configured = false
+	return base
 }
 
 func firstNonEmpty(vals ...string) string {

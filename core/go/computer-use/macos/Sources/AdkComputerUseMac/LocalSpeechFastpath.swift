@@ -29,9 +29,8 @@ import Speech
 ///   the silence pause instead of batch-decoding after the pause.
 /// - Immediately cancels/restarts if speech resumes (`loud`) after `endAudio()`.
 /// - Gracefully gated: ONLY runs when `SFSpeechRecognizer.authorizationStatus() == .authorized`
-///   and `ADK_COMPUTER_USE_LOCAL_STT` is not disabled (`0`/`false`/`no`). Authorization
-///   is requested via `requestAuthorizationIfNeeded` when voice is first enabled,
-///   and never affects `AudioEngine`.
+///   and `ADK_COMPUTER_USE_LOCAL_STT` is not disabled (`0`/`false`/`no`). Never prompts
+///   unexpectedly on first mic click, and never affects `AudioEngine`.
 final class LocalSpeechFastpath: @unchecked Sendable {
     /// Read-only speculative hint emitted when partial speech stably matches
     /// `"open <allowlisted_installed_app> and ..."` for `>= 600 ms`.
@@ -123,40 +122,6 @@ final class LocalSpeechFastpath: @unchecked Sendable {
             pendingRequest?.endAudio()
         }
         pendingTask?.cancel()
-    }
-
-    /// Requests Speech Recognition authorization if currently `.notDetermined`,
-    /// returning the resulting authorization state on `@MainActor`.
-    static func requestAuthorizationIfNeeded(
-        completion: @escaping @MainActor (Bool) -> Void
-    ) {
-        guard !disabledByEnv else {
-            Task { @MainActor in
-                completion(false)
-            }
-            return
-        }
-        switch SFSpeechRecognizer.authorizationStatus() {
-        case .authorized:
-            Task { @MainActor in
-                completion(true)
-            }
-        case .notDetermined:
-            SFSpeechRecognizer.requestAuthorization { newStatus in
-                let authorized = (newStatus == .authorized)
-                Task { @MainActor in
-                    completion(authorized)
-                }
-            }
-        case .denied, .restricted:
-            Task { @MainActor in
-                completion(false)
-            }
-        @unknown default:
-            Task { @MainActor in
-                completion(false)
-            }
-        }
     }
 
     /// Updates the active wake phrase stripped from speculative partial speech

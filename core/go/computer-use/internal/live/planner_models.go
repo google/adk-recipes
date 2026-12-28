@@ -658,6 +658,27 @@ func normalizeContentsForHeliumWithCU(contents []*genai.Content, seedVertexCU bo
 	return out
 }
 
+// ResetClients drops cached GenAI clients and prefix cache entries so
+// subsequent turns pick up updated backend, project, location, or API key
+// settings without restarting the server.
+func (r *Planner) ResetClients() {
+	if r == nil {
+		return
+	}
+	r.clientMu.Lock()
+	r.client = nil
+	r.transcribeClient = nil
+	for i := range r.lanePool {
+		r.lanePool[i] = nil
+		r.laneHTTP[i] = nil
+	}
+	r.clientMu.Unlock()
+
+	r.prefixCache.mu.Lock()
+	r.prefixCache.entries = nil
+	r.prefixCache.mu.Unlock()
+}
+
 func (r *Planner) getClient(ctx context.Context) (*genai.Client, error) {
 	return r.getLaneClient(ctx, 0)
 }

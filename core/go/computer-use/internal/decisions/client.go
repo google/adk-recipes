@@ -370,10 +370,13 @@ func NewClient(cfg Config) *Client {
 // Enabled reports whether the client has a valid endpoint and either a Vertex AI
 // project, a Google AI Studio API key, or a custom Decisions endpoint.
 func (c *Client) Enabled() bool {
-	if c == nil || c.urlErr != nil {
+	if c == nil {
 		return false
 	}
-	return c.hasCustomEndpoint || c.vertexProject != "" || c.apiKey != ""
+	c.modelMu.RLock()
+	ok := c.urlErr == nil && (c.hasCustomEndpoint || c.vertexProject != "" || c.apiKey != "")
+	c.modelMu.RUnlock()
+	return ok
 }
 
 // Endpoint returns the resolved Decisions API endpoint URL.
@@ -381,7 +384,10 @@ func (c *Client) Endpoint() string {
 	if c == nil {
 		return DefaultEndpoint
 	}
-	return c.endpoint
+	c.modelMu.RLock()
+	ep := c.endpoint
+	c.modelMu.RUnlock()
+	return ep
 }
 
 // Model returns the resolved Decisions API model identifier.
@@ -405,6 +411,57 @@ func (c *Client) SetModel(model string) {
 	c.modelMu.Lock()
 	c.model = resolved
 	c.modelMu.Unlock()
+}
+
+// Reconfigure atomically updates the Decisions API client's backend credentials,
+// endpoint, and model so Settings changes take effect without restarting the
+// server. Clients pinned to a custom Endpoint (e.g. test mocks) keep their
+// custom Endpoint intact and only update the model name.
+func (c *Client) Reconfigure(cfg Config) {
+	if c == nil {
+		return
+	}
+	resolvedModel := firstNonEmpty(cfg.Model, os.Getenv("ADK_COMPUTER_USE_DECISIONS_MODEL"), DefaultModel)
+
+	c.modelMu.Lock()
+	if c.hasCustomEndpoint {
+		c.model = resolvedModel
+		c.modelMu.Unlock()
+		return
+	}
+	vertexProject := strings.TrimSpace(cfg.VertexProject)
+	apiKey := strings.TrimSpace(cfg.APIKey)
+	rawEndpoint := ""
+	if vertexProject != "" {
+		decLoc := strings.TrimSpace(os.Getenv("ADK_COMPUTER_USE_DECISIONS_LOCATION"))
+		if decLoc == "" {
+			vLoc := strings.TrimSpace(cfg.VertexLocation)
+			if vLoc != "" && !strings.EqualFold(vLoc, "us") && !strings.EqualFold(vLoc, "eu") {
+				decLoc = vLoc
+			} else {
+				decLoc = DefaultVertexLocation
+			}
+		}
+		rawEndpoint = VertexEndpoint(vertexProject, decLoc)
+	}
+	endpoint, _, urlErr := parseEndpoint(rawEndpoint)
+	changed := c.endpoint != endpoint || c.vertexProject != vertexProject || c.apiKey != apiKey
+	c.model = resolvedModel
+	c.vertexProject = vertexProject
+	c.apiKey = apiKey
+	c.endpoint = endpoint
+	c.urlErr = urlErr
+	c.modelMu.Unlock()
+
+	if changed {
+		c.tokenMu.Lock()
+		c.cachedToken = nil
+		c.tokenMu.Unlock()
+
+		c.warmupMu.Lock()
+		c.lastWarmed = time.Time{}
+		c.warmupMu.Unlock()
+	}
 }
 
 // HTTPClient returns the client's underlying HTTP/2 net/http.Client so
@@ -531,7 +588,11 @@ func (c *Client) ApplyAuth(req *http.Request) bool {
 	if c == nil || req == nil {
 		return false
 	}
-	if c.vertexProject != "" {
+	c.modelMu.RLock()
+	vertexProject := c.vertexProject
+	apiKey := c.apiKey
+	c.modelMu.RUnlock()
+	if vertexProject != "" {
 		ctx := req.Context()
 		ts := c.vertexTokenSource(ctx)
 		if ts == nil {
@@ -546,10 +607,10 @@ func (c *Client) ApplyAuth(req *http.Request) bool {
 		ApplyClientHeaders(req.Header, req.URL)
 		return true
 	}
-	if c.apiKey == "" {
+	if apiKey == "" {
 		return false
 	}
-	req.Header.Set("x-goog-api-key", c.apiKey)
+	req.Header.Set("x-goog-api-key", apiKey)
 	ApplyClientHeaders(req.Header, req.URL)
 	return true
 }
@@ -598,7 +659,8 @@ func (c *Client) doWarmup(ctx context.Context) bool {
 	// writer goroutine can never race with bufPool reuse on timeout/early headers.
 	payload := c.BuildRequest(warmupInputBlocks, warmupQuestionsCompact)
 
-	req, err := http.NewRequestWithContext(wctx, http.MethodPost, c.endpoint, bytes.NewReader(payload))
+	endpoint := c.Endpoint()
+	req, err := http.NewRequestWithContext(wctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return false
 	}
@@ -611,7 +673,7 @@ func (c *Client) doWarmup(ctx context.Context) bool {
 	// never pays a cold TCP/TLS handshake on the first tail spike.
 	if c.hedgeHTTPClient != nil && c.hedgeHTTPClient != c.httpClient {
 		go func() {
-			hReq, hErr := http.NewRequestWithContext(wctx, http.MethodPost, c.endpoint, bytes.NewReader(payload))
+			hReq, hErr := http.NewRequestWithContext(wctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 			if hErr != nil {
 				return
 			}
@@ -751,8 +813,11 @@ func (c *Client) Evaluate(
 	if c == nil {
 		return Response{}, errors.New("decisions API client is nil")
 	}
-	if c.urlErr != nil {
-		return Response{}, c.sanitizeErr(c.urlErr)
+	c.modelMu.RLock()
+	urlErr := c.urlErr
+	c.modelMu.RUnlock()
+	if urlErr != nil {
+		return Response{}, c.sanitizeErr(urlErr)
 	}
 	if !c.Enabled() {
 		return Response{}, errors.New("no Gemini API key configured")
@@ -850,7 +915,7 @@ func (c *Client) doEvaluateFlightWithClient(
 	payload []byte,
 	t0 time.Time,
 ) (Response, error) {
-	req, err := http.NewRequestWithContext(flightCtx, http.MethodPost, c.endpoint, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(flightCtx, http.MethodPost, c.Endpoint(), bytes.NewReader(payload))
 	if err != nil {
 		return Response{}, c.sanitizeErr(err)
 	}
@@ -1063,8 +1128,13 @@ func SanitizeError(err error) string {
 
 func (c *Client) sanitizeText(s string) string {
 	out := SanitizeText(s)
-	if c != nil && c.apiKey != "" {
-		out = strings.ReplaceAll(out, c.apiKey, "[redacted]")
+	if c != nil {
+		c.modelMu.RLock()
+		key := c.apiKey
+		c.modelMu.RUnlock()
+		if key != "" {
+			out = strings.ReplaceAll(out, key, "[redacted]")
+		}
 	}
 	return out
 }

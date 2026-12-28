@@ -48,6 +48,7 @@ import {
   dismissSessionNotice,
   expireOptimisticPending,
   normalizeBackendInfo,
+  normalizeBackendMode,
   OPTIMISTIC_TIMEOUT_MS,
   reduceComputerUseFrame,
   shouldStopBrowserMicForFrame,
@@ -671,7 +672,7 @@ class ComputerUseClient {
         if (next !== this.state) {
           this.state = next;
         }
-        if (!next.micActive || !next.sessionActive) this.audioLevel = 0;
+        if (!next.micActive) this.audioLevel = 0;
       }
       return;
     }
@@ -767,7 +768,7 @@ class ComputerUseClient {
           if (resolved !== this.state) {
             this.state = resolved;
           }
-          if (!this.state.micActive || !this.state.sessionActive)
+          if (!this.state.micActive)
             this.audioLevel = 0;
         }
       } catch {
@@ -921,6 +922,7 @@ class ComputerUseClient {
       const merged: ComputerUseSettings = {
         ...DEFAULT_SETTINGS,
         ...settings,
+        backend: normalizeBackendMode(settings.backend),
         voice_activation:
           settings.voice_activation === "wake_word" ? "wake_word" : "smart",
         wake_word:
@@ -967,6 +969,7 @@ class ComputerUseClient {
       const merged: ComputerUseSettings = {
         ...DEFAULT_SETTINGS,
         ...settings,
+        backend: normalizeBackendMode(settings.backend),
         voice_activation:
           settings.voice_activation === "wake_word" ? "wake_word" : "smart",
         wake_word:
@@ -990,6 +993,40 @@ class ComputerUseClient {
       this.state = { ...this.state, settings: prev };
       return null;
     }
+  }
+
+  async saveAPIKey(apiKey: string): Promise<BackendInfo | null> {
+    const raw = await reqJson<
+      | (ComputerUseSettings & { backend_info?: BackendInfo })
+      | { settings: ComputerUseSettings; backend_info?: BackendInfo }
+    >(`${ADK_CU_API_PATH}/settings/api-key`, {
+      method: "PUT",
+      body: JSON.stringify({ api_key: apiKey }),
+    });
+    const backendInfo = normalizeBackendInfo(
+      "backend_info" in raw ? raw.backend_info : undefined,
+    );
+    if (backendInfo) {
+      this.state = { ...this.state, backendInfo };
+    }
+    return backendInfo;
+  }
+
+  async clearAPIKey(): Promise<BackendInfo | null> {
+    const raw = await reqJson<
+      | (ComputerUseSettings & { backend_info?: BackendInfo })
+      | { settings: ComputerUseSettings; backend_info?: BackendInfo }
+    >(`${ADK_CU_API_PATH}/settings/api-key`, {
+      method: "DELETE",
+      body: JSON.stringify({}),
+    });
+    const backendInfo = normalizeBackendInfo(
+      "backend_info" in raw ? raw.backend_info : undefined,
+    );
+    if (backendInfo) {
+      this.state = { ...this.state, backendInfo };
+    }
+    return backendInfo;
   }
 
   async getStatus(): Promise<ComputerUseStatus | null> {

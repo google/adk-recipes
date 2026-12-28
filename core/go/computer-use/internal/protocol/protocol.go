@@ -233,6 +233,13 @@ const (
 	MaxWakeWordRunes = 40
 )
 
+// Model backend mode values persisted in Settings.Backend.
+const (
+	BackendAuto     = "auto"
+	BackendAIStudio = "aistudio"
+	BackendVertex   = "vertex"
+)
+
 // Settings holds user-configurable ADK Computer Use preferences persisted in SQLite.
 // Enabled defaults to true for standalone UI/monitoring; desktop actions only
 // execute when a local host has completed explicit HMAC-SHA256 pairing.
@@ -254,9 +261,11 @@ type Settings struct {
 	VoiceActivation    VoiceActivationMode `json:"voice_activation"`
 	WakeWord           string              `json:"wake_word"`
 	BackgroundAX       bool                `json:"background_ax"`
+	StartersDismissed  bool                `json:"starters_dismissed"`
 	OverlayFadeS       float64             `json:"overlay_fade_s"`
 	TextFg             string              `json:"text_fg"`
 	TextBg             string              `json:"text_bg"`
+	Backend            string              `json:"backend"`
 	LiveModel          string              `json:"live_model"`
 	PlannerModel       string              `json:"planner_model"`
 	DecisionsModel     string              `json:"decisions_model"`
@@ -268,9 +277,14 @@ type Settings struct {
 type BackendInfo struct {
 	Backend         string `json:"backend"`
 	Configured      bool   `json:"configured"`
+	Mode            string `json:"mode,omitempty"`
 	Project         string `json:"project,omitempty"`
+	EnvProject      string `json:"env_project,omitempty"`
 	LiveLocation    string `json:"live_location,omitempty"`
 	PlannerLocation string `json:"planner_location,omitempty"`
+	HasAPIKey       bool   `json:"has_api_key,omitempty"`
+	APIKeySource    string `json:"api_key_source,omitempty"`
+	HasADC          bool   `json:"has_adc,omitempty"`
 }
 
 // DefaultSettings returns safe standalone defaults.
@@ -293,6 +307,7 @@ func DefaultSettings() Settings {
 		OverlayFadeS:     30.0,
 		TextFg:           "#ffffff",
 		TextBg:           "rgba(15, 23, 42, 0.88)",
+		Backend:          BackendAuto,
 	}
 }
 
@@ -328,6 +343,17 @@ func (s *Settings) Validate() error {
 		s.VoiceActivation = VoiceActivationSmart
 	}
 	s.WakeWord = normalizeWakeWord(s.WakeWord)
+
+	switch strings.ToLower(strings.TrimSpace(s.Backend)) {
+	case "", BackendAuto:
+		s.Backend = BackendAuto
+	case BackendAIStudio:
+		s.Backend = BackendAIStudio
+	case BackendVertex:
+		s.Backend = BackendVertex
+	default:
+		return fmt.Errorf("invalid backend %q", s.Backend)
+	}
 
 	switch s.ModelSpeed {
 	case ModelSpeedDefault, ModelSpeedFastest:

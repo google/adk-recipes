@@ -212,8 +212,18 @@ final class LocalServerManager {
         }
 
         let binaryURL = try Self.locateServerBinary()
-        let resolvedAPIKey = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines)
-            ?? apiKeyStore.resolveAPIKey()
+        let savedFileKey = apiKeyStore.loadFromFile()
+        let explicitKeyOverride: String? = {
+            guard let raw = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+                return nil
+            }
+            // The Go server loads ~/.config/adk-computer-use/api_key directly so it can
+            // distinguish saved-file keys from environment keys and hot-reload changes.
+            if raw == savedFileKey || raw == apiKeyStore.environmentAPIKey() {
+                return nil
+            }
+            return raw
+        }()
 
         var lastError: Error = LocalServerError.startupTimeout
         for attempt in 1...Self.maxPortBindAttempts {
@@ -237,39 +247,11 @@ final class LocalServerManager {
             )
             pendingTempFiles.append(tokenFile)
 
-            // Preserve Vertex AI project overrides and explicit backend switches.
+            // Preserve all environment credentials (Vertex AI ADC/project and shell
+            // GEMINI_API_KEY) so Settings can switch live between Auto, AI Studio, and
+            // Vertex AI without restarting the server or deleting saved keys.
             var env = ProcessInfo.processInfo.environment
             env["PATH"] = Self.augmentedChildPATH(existing: env["PATH"])
-
-            let backendEnv = env["ADK_COMPUTER_USE_BACKEND"]?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased() ?? ""
-            let useVertexEnv: Bool = {
-                switch env["GOOGLE_GENAI_USE_VERTEXAI"]?
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                    .lowercased()
-                {
-                case "1", "true", "yes":
-                    return true
-                default:
-                    return false
-                }
-            }()
-            let explicitVertex = backendEnv == "vertex" || useVertexEnv
-            let hasVertexProject =
-                !(env["ADK_COMPUTER_USE_PROJECT"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-                || !(env["GOOGLE_CLOUD_PROJECT"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-            let hasExplicitBackend = !backendEnv.isEmpty || useVertexEnv
-
-            var apiKeyFile: URL?
-            if !explicitVertex, let key = resolvedAPIKey, !key.isEmpty {
-                let file = try Self.writeSecureTempFile(
-                    prefix: "adk-computer-use-key",
-                    contents: "\(key)\n"
-                )
-                apiKeyFile = file
-                pendingTempFiles.append(file)
-            }
 
             var args = [
                 "serve",
@@ -277,16 +259,13 @@ final class LocalServerManager {
                 "--local-token-file", tokenFile.path,
                 "--exit-on-stdin-eof",
             ]
-            if explicitVertex {
-                env.removeValue(forKey: "GEMINI_API_KEY")
-                env.removeValue(forKey: "GOOGLE_API_KEY")
-            } else if let apiKeyFile {
-                args.append(contentsOf: ["--api-key-file", apiKeyFile.path])
-                if !hasVertexProject && !hasExplicitBackend {
-                    args.append(contentsOf: ["--backend", "aistudio"])
-                }
-                env.removeValue(forKey: "GEMINI_API_KEY")
-                env.removeValue(forKey: "GOOGLE_API_KEY")
+            if let key = explicitKeyOverride {
+                let file = try Self.writeSecureTempFile(
+                    prefix: "adk-computer-use-key",
+                    contents: "\(key)\n"
+                )
+                pendingTempFiles.append(file)
+                args.append(contentsOf: ["--api-key-file", file.path])
             }
 
             // Session Flight Recorder is strictly OFF by default on normal app launches.

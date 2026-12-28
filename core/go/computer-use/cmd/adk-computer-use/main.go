@@ -40,6 +40,7 @@ import (
 	"time"
 
 	"github.com/google/adk-recipes/core/go/computer-use/internal/decisions"
+	"github.com/google/adk-recipes/core/go/computer-use/internal/live"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/server"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/store"
 )
@@ -95,6 +96,8 @@ func run(args []string) error {
 		err = runCommand(args[1:])
 	case "stop":
 		err = runStop(args[1:])
+	case "doctor":
+		err = runDoctor(args[1:])
 	case "bench", "bench-v2":
 		return fmt.Errorf(
 			"%q subcommand was removed; run evaluations with `make eval` or `make eval-contracts`",
@@ -124,6 +127,8 @@ Usage:
   adk-computer-use host <target> [flags]  Run a local desktop or sandbox host client
   adk-computer-use run [flags] "<task>"   Execute a desktop instruction against the local server
   adk-computer-use stop [flags]           Emergency-stop the active adk-computer-use session
+  adk-computer-use doctor [flags]         Check runtime, credentials, LLM auth, and permissions (dry-run; --apply to fix)
+  adk-computer-use doctor permissions     Inspect or open OS desktop permission setup (--apply to open)
   adk-computer-use version                Print version information
 
 Serve flags:
@@ -739,14 +744,29 @@ func runServeContext(ctx context.Context, args []string, onReady func(addr strin
 		log.Printf("adk-computer-use: warning: failed to write admin token file %q: %v", adminTokenPath, err)
 	}
 
+	var explicitBackend string
 	if b := strings.ToLower(strings.TrimSpace(*backend)); b != "" {
 		switch b {
 		case "auto", "aistudio", "vertex":
+			explicitBackend = b
 			if err := os.Setenv("ADK_COMPUTER_USE_BACKEND", b); err != nil {
 				return fmt.Errorf("set ADK_COMPUTER_USE_BACKEND: %w", err)
 			}
 		default:
 			return fmt.Errorf("invalid --backend %q (expected auto, aistudio, or vertex)", *backend)
+		}
+	}
+
+	apiKeyStorePath := strings.TrimSpace(os.Getenv("ADK_COMPUTER_USE_API_KEY_FILE"))
+	if apiKeyStorePath == "" {
+		apiKeyStorePath = store.DefaultAPIKeyFilePath()
+	}
+	if strings.TrimSpace(*apiKeyFile) == "" && apiKeyStorePath != "" {
+		if savedKey, readErr := store.ReadAPIKeyFile(apiKeyStorePath); readErr == nil && savedKey != "" {
+			live.SetSavedAPIKey(savedKey)
+			defer live.SetSavedAPIKey("")
+		} else if readErr != nil {
+			log.Printf("adk-computer-use: warning: failed to read saved API key file %q: %v", apiKeyStorePath, readErr)
 		}
 	}
 
@@ -764,6 +784,9 @@ func runServeContext(ctx context.Context, args []string, onReady func(addr strin
 
 	// Persist explicit CLI overrides into settings if provided.
 	patch := map[string]any{}
+	if explicitBackend != "" {
+		patch["backend"] = explicitBackend
+	}
 	if *project != "" {
 		patch["project"] = *project
 	}
@@ -807,6 +830,7 @@ func runServeContext(ctx context.Context, args []string, onReady func(addr strin
 		AdminToken:      adminToken,
 		DisableUICookie: containerBind || !boundLoopback,
 		RecordingsDir:   resolveRecordingsDir(*dbPath, *recordSession),
+		APIKeyFilePath:  apiKeyStorePath,
 	})
 	if err != nil {
 		return fmt.Errorf("init server hub: %w", err)

@@ -66,6 +66,8 @@ func (h *Hub) Handler() http.Handler {
 	mux.HandleFunc("GET /api/settings", h.handleGetSettings)
 	mux.HandleFunc("PATCH /api/settings", h.handlePatchSettings)
 	mux.HandleFunc("PUT /api/settings", h.handlePatchSettings)
+	mux.HandleFunc("PUT /api/settings/api-key", h.handlePutAPIKey)
+	mux.HandleFunc("DELETE /api/settings/api-key", h.handleDeleteAPIKey)
 	mux.HandleFunc("GET /api/status", h.handleGetStatus)
 	mux.HandleFunc("GET /api/memory", h.handleListMemory)
 	mux.HandleFunc("POST /api/memory/{id}/approve", h.handleApproveMemory)
@@ -234,7 +236,14 @@ func (h *Hub) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 		h.safety.SetReviewPauseS(0)
 	}
 	h.executor.SetDryRun(updated.DryRun)
-	if _, ok := patch["decisions_model"]; ok && h.decisionsClient != nil {
+	_, hasBackend := patch["backend"]
+	_, hasProject := patch["project"]
+	_, hasLocation := patch["location"]
+	_, hasPlannerModel := patch["planner_model"]
+	_, hasDecisionsModel := patch["decisions_model"]
+	if hasBackend || hasProject || hasLocation || hasPlannerModel {
+		h.reconfigureBackend(prevSettings, updated, false)
+	} else if hasDecisionsModel && h.decisionsClient != nil {
 		h.decisionsClient.SetModel(updated.DecisionsModel)
 	}
 	if updated.VoiceActivation != prevSettings.VoiceActivation {
@@ -268,6 +277,64 @@ func (h *Hub) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, settingsResponse{
 		Settings:    updated,
+		BackendInfo: backendInfo,
+	})
+}
+
+func (h *Hub) handlePutAPIKey(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		APIKey string `json:"api_key"`
+	}
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	clean, err := store.ValidateAPIKey(req.APIKey)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if h.apiKeyFilePath != "" {
+		if err := store.WriteAPIKeyFile(h.apiKeyFilePath, clean); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	st := h.currentSettings()
+	live.SetSavedAPIKey(clean)
+	h.reconfigureBackend(st, st, true)
+
+	backendInfo := live.ResolveBackendInfo(st)
+	h.broadcastAll(map[string]any{
+		"type":         "settings",
+		"settings":     st,
+		"backend_info": backendInfo,
+	})
+	writeJSON(w, http.StatusOK, settingsResponse{
+		Settings:    st,
+		BackendInfo: backendInfo,
+	})
+}
+
+func (h *Hub) handleDeleteAPIKey(w http.ResponseWriter, _ *http.Request) {
+	if h.apiKeyFilePath != "" {
+		if err := store.DeleteAPIKeyFile(h.apiKeyFilePath); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	st := h.currentSettings()
+	live.SetSavedAPIKey("")
+	h.reconfigureBackend(st, st, true)
+
+	backendInfo := live.ResolveBackendInfo(st)
+	h.broadcastAll(map[string]any{
+		"type":         "settings",
+		"settings":     st,
+		"backend_info": backendInfo,
+	})
+	writeJSON(w, http.StatusOK, settingsResponse{
+		Settings:    st,
 		BackendInfo: backendInfo,
 	})
 }

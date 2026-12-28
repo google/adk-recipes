@@ -401,6 +401,42 @@ func TestResolveBackendInfo(t *testing.T) {
 	if info.Backend != BackendVertex || info.Configured || info.Project != "" {
 		t.Fatalf("forced vertex missing project = %+v, want backend=vertex configured=false", info)
 	}
+
+	// 7. Explicit settings.Backend switches between AI Studio and Vertex AI
+	// without deleting saved API key or project, even when env sets Vertex.
+	clearEnv()
+	t.Cleanup(func() { SetSavedAPIKey("") })
+	SetSavedAPIKey("AIzaSavedFileKey12345")
+	t.Setenv("GOOGLE_GENAI_USE_VERTEXAI", "true")
+	t.Setenv("GOOGLE_CLOUD_PROJECT", "env-gcp-proj")
+
+	sAI := protocol.DefaultSettings()
+	sAI.Backend = protocol.BackendAIStudio
+	sAI.Project = "settings-gcp-proj"
+	info = ResolveBackendInfo(sAI)
+	if info.Backend != BackendAIStudio || !info.Configured || info.Mode != BackendAIStudio ||
+		!info.HasAPIKey || info.APIKeySource != "file" || info.EnvProject != "env-gcp-proj" {
+		t.Fatalf("settings.Backend=aistudio = %+v", info)
+	}
+
+	sV := protocol.DefaultSettings()
+	sV.Backend = protocol.BackendVertex
+	sV.Project = "settings-gcp-proj"
+	sV.Location = "eu"
+	info = ResolveBackendInfo(sV)
+	if info.Backend != BackendVertex || !info.Configured || info.Mode != BackendVertex ||
+		info.Project != "settings-gcp-proj" || info.LiveLocation != "eu" ||
+		info.PlannerLocation != "global" || !info.HasAPIKey || info.APIKeySource != "file" {
+		t.Fatalf("settings.Backend=vertex = %+v", info)
+	}
+
+	// 8. Clearing saved API key falls back to env GEMINI_API_KEY and updates source.
+	SetSavedAPIKey("")
+	t.Setenv("GEMINI_API_KEY", "AIzaEnvKey67890")
+	info = ResolveBackendInfo(sAI)
+	if info.Backend != BackendAIStudio || !info.Configured || info.APIKeySource != "env" {
+		t.Fatalf("env fallback = %+v, want aistudio env", info)
+	}
 }
 
 func TestFrameMailboxStaticSkipAndPushNow(t *testing.T) {

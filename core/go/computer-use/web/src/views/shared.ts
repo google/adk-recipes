@@ -85,7 +85,7 @@ export function applyThemeToDom(resolved: ResolvedTheme): void {
 export type SavePatchFn = (
   patch: Parameters<typeof computerUse.updateSettings>[0],
   label?: string,
-) => Promise<void>;
+) => Promise<boolean>;
 
 export function formatKeys(raw: string | undefined): string {
   const glyphs: Record<string, string> = {
