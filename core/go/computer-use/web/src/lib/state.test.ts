@@ -2409,13 +2409,18 @@ test("Web UI invariants: S5-8 narrow keys, S5-9 live audioLevel + same-origin fr
   );
   assert.match(
     hudSrc,
-    /const lastTranscriptKey = \$derived\.by/,
-    "HUD must derive narrow lastTranscriptKey",
+    /const lastTranscriptKey = \$derived\.by[\s\S]*?showThinkingPhase/,
+    "HUD lastTranscriptKey must track showThinkingPhase so mounting .wt-thinking does not break auto-scroll",
   );
   assert.match(
     hudSrc,
     /scrollHeight - el\.scrollTop - el\.clientHeight <= 40/,
     "HUD must auto-scroll only within 40px of bottom",
+  );
+  assert.match(
+    hudSrc,
+    /onscroll=\{handleTranscriptScroll\}/,
+    "HUD transcript must track manual scroll via onscroll",
   );
   assert.match(
     hudSrc,
