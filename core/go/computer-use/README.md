@@ -68,12 +68,22 @@ adk-computer-use host sandbox --fixture /2048
 adk-computer-use host linux --overlay
 ```
 
-**CLI or coding agent** ([bundled skill](skills/computer-use/SKILL.md)):
+### 3. Headless runs, UX studies, and coding-agent skill
+
+Drive any URL headlessly for CI or UX studies (returns JSON; saves replays under `~/.local/share/adk-computer-use/recordings/`):
 
 ```bash
+adk-computer-use host sandbox --fixture https://your-app.local --headless
+adk-computer-use run --json "Sign up, create a project, and note any confusing UI steps"
 adk-computer-use run --point-only --json "Point to the Compose button"
 adk-computer-use run --dry-run --json "Draft a reply to Ana"
 adk-computer-use stop
+```
+
+Install the [bundled skill](skills/computer-use/SKILL.md) so a coding agent can drive it directly:
+
+```bash
+npx skills add google/adk-recipes --skill computer-use
 ```
 
 Shortcuts and offline tests: [docs/quickstart.md](docs/quickstart.md).

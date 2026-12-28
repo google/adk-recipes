@@ -640,10 +640,14 @@ func (p *DecisionsProbe) callGeminiAPI(
 			})
 		}
 	}
-	reqBody, err := json.Marshal(map[string]any{
+	payload := map[string]any{
 		"contents":         []map[string]any{{"role": "user", "parts": parts}},
 		"generationConfig": map[string]any{"responseMimeType": "application/json"},
-	})
+	}
+	if tier := decisions.ResolveServiceTierName(); tier != "" {
+		payload["serviceTier"] = tier
+	}
+	reqBody, err := json.Marshal(payload)
 	if err != nil {
 		return protocol.SafetyVerdict{}, err
 	}
@@ -1121,10 +1125,17 @@ func (v *ReasoningVerifier) buildBody(sctx Context, tier1 *protocol.SafetyVerdic
 		genCfg["maxOutputTokens"] = 160
 		genCfg["thinkingConfig"] = map[string]any{"thinkingLevel": "MINIMAL"}
 	}
-	return json.Marshal(map[string]any{
+	payload := map[string]any{
 		"contents":         []map[string]any{{"role": "user", "parts": parts}},
 		"generationConfig": genCfg,
-	})
+	}
+	// Vertex AI rejects serviceTier with HTTP 400 and uses Priority PayGo headers instead.
+	if v.useAIStudio {
+		if tier := decisions.ResolveServiceTierName(); tier != "" {
+			payload["serviceTier"] = tier
+		}
+	}
+	return json.Marshal(payload)
 }
 
 func supportsMinimalThinkingVerifierModel(model string) bool {

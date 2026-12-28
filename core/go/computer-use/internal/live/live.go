@@ -200,14 +200,15 @@ func ResolvePlannerModel(settings protocol.Settings) string {
 
 // ApplyVertexPriorityClientConfig returns a shallow copy of cc with Vertex AI
 // Priority PayGo headers merged into HTTPOptions.Headers when cc targets Vertex
-// AI and ADK_COMPUTER_USE_VERTEX_PRIORITY is enabled. Otherwise cc is returned as-is.
+// AI and VertexPriorityEnabled() is true (default ON; disable via
+// ADK_COMPUTER_USE_VERTEX_PRIORITY=0|false|off|no|none). Otherwise cc is returned as-is.
 // Only generation clients use it: Live and Transcribe models are not on the
 // Priority PayGo model list, so their clients never get the headers.
 func ApplyVertexPriorityClientConfig(cc *genai.ClientConfig) *genai.ClientConfig {
 	if cc == nil || cc.Backend != genai.BackendVertexAI {
 		return cc
 	}
-	probe := decisions.MergeVertexPriorityHeadersForced(nil, true)
+	probe := decisions.MergeVertexPriorityHeaders(nil, true)
 	if len(probe) == 0 {
 		return cc
 	}
@@ -215,7 +216,7 @@ func ApplyVertexPriorityClientConfig(cc *genai.ClientConfig) *genai.ClientConfig
 	if out.HTTPOptions.Headers != nil {
 		out.HTTPOptions.Headers = out.HTTPOptions.Headers.Clone()
 	}
-	out.HTTPOptions.Headers = decisions.MergeVertexPriorityHeadersForced(out.HTTPOptions.Headers, true)
+	out.HTTPOptions.Headers = decisions.MergeVertexPriorityHeaders(out.HTTPOptions.Headers, true)
 	return &out
 }
 
@@ -2601,6 +2602,7 @@ func (s *Session) PrecisionLocateWithROI(
 				MaxOutputTokens:  512,
 				ResponseMIMEType: "application/json",
 				Temperature:      genai.Ptr[float32](0.0),
+				ServiceTier:      s.serviceTierForModel(modelName),
 			}
 			res, err := s.runLocateStream(lctx, modelName, strings.TrimSpace(query), contents, genCfg, frameID)
 			if err != nil && modelName == FastestPlannerModel && shouldFallbackFastest(err) {
@@ -2655,6 +2657,11 @@ func (s *Session) runLocateStream(
 		client, err := s.getPlannerClient(streamCtx)
 		if err != nil {
 			return LocateResult{}, err
+		}
+		if genCfg != nil {
+			cp := *genCfg
+			cp.ServiceTier = serviceTierForBackend(client.ClientConfig().Backend)
+			genCfg = &cp
 		}
 		resp, err := client.Models.GenerateContent(streamCtx, modelName, contents, genCfg)
 		if err != nil {

@@ -431,6 +431,7 @@ func (r *Planner) warmImplicitPrefixCacheAsync(client *genai.Client, modelName s
 					return
 				}
 				cfg := buildImplicitWarmConfig(modelName, spec)
+				cfg.ServiceTier = serviceTierForBackend(client.ClientConfig().Backend)
 				resp, err := client.Models.GenerateContent(ctx, modelName, []*genai.Content{{
 					Role:  genai.RoleUser,
 					Parts: []*genai.Part{genai.NewPartFromText(warmText)},

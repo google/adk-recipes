@@ -9,6 +9,7 @@ Drive the local desktop through the `adk-computer-use` loopback server (`http://
 
 Query `GET http://127.0.0.1:4848/api/status`.
 
+- **Binary missing:** Needs Go 1.26+, Node 22.13+, and `GEMINI_API_KEY` (or Vertex AI). Run `go install github.com/google/adk-recipes/core/go/computer-use/cmd/adk-computer-use@main`, or build the macOS app from `https://github.com/google/adk-recipes/tree/main/core/go/computer-use` (`macos/build-app.sh`).
 - **Unreachable or no host:** Start `adk-computer-use serve`, then connect a host:
   - Live desktop: `adk-computer-use host linux` (first run prints a 6-digit code; approve in Control Center or via `POST /api/pair/approve`) or launch the macOS app bundle.
   - Isolated/headless browser: `adk-computer-use host sandbox --fixture <url_or_path> --headless` (auto-pairs locally).

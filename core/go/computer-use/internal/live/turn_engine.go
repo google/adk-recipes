@@ -1020,7 +1020,7 @@ func (e *TurnEngine) buildTurn0ContentsAndConfig(liveActorHandoff *liveActorHand
 			ThinkingConfig: &genai.ThinkingConfig{
 				ThinkingLevel: thinkingLevelForPlannerTurn(e.modelName, e.deepReasoning),
 			},
-			ServiceTier:     serviceTierForModel(e.modelName),
+			ServiceTier:     e.r.serviceTierForModel(e.modelName),
 			Temperature:     genai.Ptr[float32](0.1),
 			MaxOutputTokens: 2048,
 		}
@@ -1034,6 +1034,7 @@ func (e *TurnEngine) buildTurn0ContentsAndConfig(liveActorHandoff *liveActorHand
 			e.pointOnly,
 			e.opts.QuestionOnly,
 		)
+		e.genCfg.ServiceTier = e.r.serviceTierForModel(e.modelName)
 	}
 }
 

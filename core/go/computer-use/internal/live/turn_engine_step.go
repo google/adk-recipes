@@ -578,7 +578,7 @@ func (e *TurnEngine) configureStepGenCfg(sc *stepRunCtx) {
 		e.step1SentModel = e.modelName
 		e.step1MediaRes = e.genCfg.MediaResolution
 	}
-	e.genCfg.ServiceTier = serviceTierForModel(e.modelName)
+	e.genCfg.ServiceTier = e.r.serviceTierForModel(e.modelName)
 }
 
 func (e *TurnEngine) refreshIdleFrameIfNeeded(sc *stepRunCtx) {

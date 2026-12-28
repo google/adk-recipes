@@ -3909,3 +3909,144 @@ func TestReasoningVerifierNormalizesVertexMultiRegionLocationToGlobal(t *testing
 		})
 	}
 }
+
+func TestReasoningVerifierPriorityDefaultsAndOptOut(t *testing.T) {
+	okResp := func() *http.Response {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body: io.NopCloser(
+				strings.NewReader(
+					`{"candidates":[{"content":{"parts":[{"text":"{\"tier\":\"safe\",\"reason\":\"ok\"}"}]}}]}`,
+				),
+			),
+		}
+	}
+	sctx := Context{
+		Action:     protocol.ActionCommand{ID: "act-1", Kind: protocol.ActionClick},
+		UserIntent: "click button",
+	}
+
+	// 1. Vertex mode: sends both Priority PayGo headers by default, never serviceTier in JSON.
+	t.Run("vertex_default_on_and_opt_out", func(t *testing.T) {
+		var gotHeaders http.Header
+		var gotBody map[string]any
+		v := NewReasoningVerifier(ReasoningVerifierConfig{
+			Backend:       "vertex",
+			Project:       "my-vertex-proj",
+			Location:      "global",
+			Timeout:       time.Second,
+			TokenProvider: func(context.Context) (string, error) { return "tok", nil },
+			HTTPClient: &http.Client{
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					gotHeaders = r.Header.Clone()
+					raw, _ := io.ReadAll(r.Body)
+					gotBody = nil
+					_ = json.Unmarshal(raw, &gotBody)
+					return okResp(), nil
+				}),
+			},
+		})
+
+		t.Setenv(decisions.VertexPriorityEnv, "")
+		if verdict := v.Evaluate(context.Background(), sctx, nil); verdict.Tier != protocol.TierSafe {
+			t.Fatalf("vertex default verdict = %+v, want safe", verdict)
+		}
+		if gotHeaders.Get(decisions.VertexPriorityRequestTypeHeader) != decisions.VertexPriorityRequestTypeValue ||
+			gotHeaders.Get(decisions.VertexPrioritySharedRequestTypeHeader) != decisions.VertexPrioritySharedRequestTypeValue {
+			t.Fatalf("vertex default headers = %v, want priority headers", gotHeaders)
+		}
+		if _, hasTier := gotBody["serviceTier"]; hasTier {
+			t.Fatalf("vertex request must not include serviceTier, got %v", gotBody["serviceTier"])
+		}
+
+		t.Setenv(decisions.VertexPriorityEnv, "0")
+		if verdict := v.Evaluate(context.Background(), sctx, nil); verdict.Tier != protocol.TierSafe {
+			t.Fatalf("vertex opt-out verdict = %+v, want safe", verdict)
+		}
+		if gotHeaders.Get(decisions.VertexPriorityRequestTypeHeader) != "" ||
+			gotHeaders.Get(decisions.VertexPrioritySharedRequestTypeHeader) != "" {
+			t.Fatalf("vertex opt-out still sent priority headers: %v", gotHeaders)
+		}
+	})
+
+	// 2. AI Studio mode: sends serviceTier="priority" by default, omits when disabled, never Vertex headers.
+	t.Run("aistudio_default_on_and_opt_out", func(t *testing.T) {
+		var gotHeaders http.Header
+		var gotBody map[string]any
+		v := NewReasoningVerifier(ReasoningVerifierConfig{
+			Backend: "aistudio",
+			APIKey:  "test-key",
+			Timeout: time.Second,
+			HTTPClient: &http.Client{
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					gotHeaders = r.Header.Clone()
+					raw, _ := io.ReadAll(r.Body)
+					gotBody = nil
+					_ = json.Unmarshal(raw, &gotBody)
+					return okResp(), nil
+				}),
+			},
+		})
+
+		t.Setenv(decisions.ServiceTierEnv, "")
+		if verdict := v.Evaluate(context.Background(), sctx, nil); verdict.Tier != protocol.TierSafe {
+			t.Fatalf("aistudio default verdict = %+v, want safe", verdict)
+		}
+		if gotBody["serviceTier"] != "priority" {
+			t.Fatalf("aistudio default serviceTier = %v, want priority", gotBody["serviceTier"])
+		}
+		if gotHeaders.Get(decisions.VertexPriorityRequestTypeHeader) != "" ||
+			gotHeaders.Get(decisions.VertexPrioritySharedRequestTypeHeader) != "" {
+			t.Fatalf("aistudio unexpectedly sent vertex priority headers: %v", gotHeaders)
+		}
+
+		t.Setenv(decisions.ServiceTierEnv, "off")
+		if verdict := v.Evaluate(context.Background(), sctx, nil); verdict.Tier != protocol.TierSafe {
+			t.Fatalf("aistudio opt-out verdict = %+v, want safe", verdict)
+		}
+		if _, hasTier := gotBody["serviceTier"]; hasTier {
+			t.Fatalf("aistudio opt-out still included serviceTier: %v", gotBody["serviceTier"])
+		}
+	})
+
+	// 3. DecisionsProbe AI Studio fallback (callGeminiAPI): sends serviceTier="priority" by default, omits when disabled.
+	t.Run("decisions_probe_aistudio_fallback_service_tier", func(t *testing.T) {
+		var gotBody map[string]any
+		probe := NewDecisionsProbe(DecisionsProbeConfig{
+			APIKey: "test-key",
+			HTTPClient: &http.Client{
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					raw, _ := io.ReadAll(r.Body)
+					gotBody = nil
+					_ = json.Unmarshal(raw, &gotBody)
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body: io.NopCloser(
+							strings.NewReader(
+								`{"candidates":[{"content":{"parts":[{"text":"{\"is_irreversible\":0.1,\"is_destructive_bulk\":0.1,\"sensitive_screen\":0.1,\"prompt_injection_risk\":0.1,\"risk_tier\":\"safe\"}"}]}}]}`,
+							),
+						),
+					}, nil
+				}),
+			},
+		})
+
+		t.Setenv(decisions.ServiceTierEnv, "")
+		if _, err := probe.callGeminiAPI(context.Background(), sctx, time.Now()); err != nil {
+			t.Fatalf("callGeminiAPI(default): %v", err)
+		}
+		if gotBody["serviceTier"] != "priority" {
+			t.Fatalf("callGeminiAPI default serviceTier = %v, want priority", gotBody["serviceTier"])
+		}
+
+		t.Setenv(decisions.ServiceTierEnv, "off")
+		if _, err := probe.callGeminiAPI(context.Background(), sctx, time.Now()); err != nil {
+			t.Fatalf("callGeminiAPI(off): %v", err)
+		}
+		if _, hasTier := gotBody["serviceTier"]; hasTier {
+			t.Fatalf("callGeminiAPI opt-out still included serviceTier: %v", gotBody["serviceTier"])
+		}
+	})
+}
