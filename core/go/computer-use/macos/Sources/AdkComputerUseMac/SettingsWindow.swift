@@ -24,6 +24,7 @@ final class SettingsWebPolicyDelegate: NSObject, WKNavigationDelegate, WKUIDeleg
     private var allowedScheme: String
     private var allowedHost: String
     private var allowedPort: Int
+    var onWebContentUnavailable: (@MainActor (WKWebView) -> Void)?
 
     init(serverURL: URL) {
         let scheme = (serverURL.scheme ?? "http").lowercased()
@@ -110,6 +111,22 @@ final class SettingsWebPolicyDelegate: NSObject, WKNavigationDelegate, WKUIDeleg
     ) {
         completionHandler(nil)
     }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        onWebContentUnavailable?(webView)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        didFailProvisionalNavigation navigation: WKNavigation!,
+        withError error: Error
+    ) {
+        let nsErr = error as NSError
+        if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
+            return
+        }
+        onWebContentUnavailable?(webView)
+    }
 }
 
 @MainActor
@@ -121,9 +138,16 @@ final class SettingsWindowModel: ObservableObject {
     @Published var activeBackend: String? = nil
     @Published var statusMessage: String?
     @Published var isError: Bool = false
+    @Published var isWebSettingsReady: Bool = false
+    @Published var hasStagedWebSettings: Bool = false
+    @Published var unifiedSaveRequestSeq: UInt64 = 0
 
     init(serverURL: URL) {
         self.serverURL = serverURL
+    }
+
+    var hasPendingAPIKey: Bool {
+        !apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var settingsURL: URL {
@@ -140,18 +164,21 @@ final class SettingsWindowModel: ObservableObject {
 final class SettingsWindowController {
     private let apiKeyStore: APIKeyStore
     private let model: SettingsWindowModel
-    private let onAPIKeyUpdated: @MainActor (String?) -> Void
+    private let onAPIKeyUpdated: @MainActor (String?, Bool) -> Void
+    private let onShowFloatingBar: (@MainActor () -> Void)?
     private var window: NSWindow?
     private var backendFetchTask: Task<Void, Never>?
 
     init(
         serverURL: URL,
         apiKeyStore: APIKeyStore = APIKeyStore(),
-        onAPIKeyUpdated: @escaping @MainActor (String?) -> Void
+        onAPIKeyUpdated: @escaping @MainActor (String?, Bool) -> Void,
+        onShowFloatingBar: (@MainActor () -> Void)? = nil
     ) {
         self.apiKeyStore = apiKeyStore
         self.model = SettingsWindowModel(serverURL: serverURL)
         self.onAPIKeyUpdated = onAPIKeyUpdated
+        self.onShowFloatingBar = onShowFloatingBar
         refreshAPIKeyStatus()
     }
 
@@ -173,9 +200,24 @@ final class SettingsWindowController {
             onSaveKey: { [weak self] rawKey in
                 self?.saveAPIKey(rawKey)
             },
+            onRequestUnifiedSave: { [weak self] in
+                guard let self else { return }
+                if self.model.isWebSettingsReady {
+                    self.model.unifiedSaveRequestSeq &+= 1
+                } else {
+                    self.saveAPIKey(self.model.apiKeyInput)
+                }
+            },
+            onDiscardKey: { [weak self] in
+                guard let self else { return }
+                self.model.apiKeyInput = ""
+                self.model.statusMessage = nil
+                self.model.isError = false
+            },
             onClearKey: { [weak self] in
                 self?.clearAPIKey()
-            }
+            },
+            onShowFloatingBar: onShowFloatingBar
         )
         let hosting = NSHostingController(rootView: rootView)
         let win = NSWindow(
@@ -272,7 +314,7 @@ final class SettingsWindowController {
             model.hasSavedKey = true
             model.statusMessage = "Saved to ~/.config/adk-computer-use/api_key (0600)."
             model.isError = false
-            onAPIKeyUpdated(trimmed)
+            onAPIKeyUpdated(trimmed, true)
             refreshBackendStatus()
         } catch {
             model.statusMessage = error.localizedDescription
@@ -287,7 +329,7 @@ final class SettingsWindowController {
             model.hasSavedKey = false
             model.statusMessage = "Removed saved key."
             model.isError = false
-            onAPIKeyUpdated(apiKeyStore.resolveAPIKey())
+            onAPIKeyUpdated(apiKeyStore.resolveAPIKey(), false)
             refreshBackendStatus()
         } catch {
             model.statusMessage = error.localizedDescription
@@ -299,7 +341,10 @@ final class SettingsWindowController {
 private struct SettingsWindowView: View {
     @ObservedObject var model: SettingsWindowModel
     let onSaveKey: @MainActor (String) -> Void
+    let onRequestUnifiedSave: @MainActor () -> Void
+    let onDiscardKey: @MainActor () -> Void
     let onClearKey: @MainActor () -> Void
+    let onShowFloatingBar: (@MainActor () -> Void)?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -309,6 +354,13 @@ private struct SettingsWindowView: View {
                         .font(.system(size: 12, weight: .semibold))
                     Spacer()
                     statusPill
+                    if let onShowFloatingBar {
+                        Button("Show Floating Bar") {
+                            onShowFloatingBar()
+                        }
+                        .controlSize(.small)
+                        .buttonStyle(.bordered)
+                    }
                 }
 
                 HStack(spacing: 8) {
@@ -318,27 +370,44 @@ private struct SettingsWindowView: View {
                     )
                     .textFieldStyle(.roundedBorder)
                     .onSubmit {
-                        onSaveKey(model.apiKeyInput)
+                        onRequestUnifiedSave()
                     }
 
-                    Button("Save") {
-                        onSaveKey(model.apiKeyInput)
+                    // Show fallback Save button only before SettingsView mounts its unified Save bar.
+                    if !model.isWebSettingsReady {
+                        Button("Save") {
+                            onSaveKey(model.apiKeyInput)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!model.hasPendingAPIKey)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(model.apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                     if model.hasSavedKey {
                         Button("Clear") {
                             onClearKey()
                         }
                         .buttonStyle(.bordered)
+                        .disabled(model.hasStagedWebSettings)
+                        .help(
+                            model.hasStagedWebSettings
+                                ? "Save or discard your staged settings changes before clearing the API key."
+                                : "Remove saved AI Studio API key"
+                        )
                     }
                 }
 
-                if let msg = model.statusMessage {
+                if model.isError, let msg = model.statusMessage {
                     Text(msg)
                         .font(.system(size: 11))
-                        .foregroundStyle(model.isError ? .red : .secondary)
+                        .foregroundStyle(.red)
+                } else if model.isWebSettingsReady && model.hasPendingAPIKey {
+                    Text("Staged. Click Save changes below to commit your API key and settings together.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                } else if let msg = model.statusMessage {
+                    Text(msg)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
                 }
             }
             .padding(.horizontal, 16)
@@ -350,7 +419,24 @@ private struct SettingsWindowView: View {
 
             SettingsWebViewRepresentable(
                 serverURL: model.serverURL,
-                settingsURL: model.settingsURL
+                settingsURL: model.settingsURL,
+                hasPendingAPIKey: model.hasPendingAPIKey,
+                unifiedSaveRequestSeq: model.unifiedSaveRequestSeq,
+                onWebReadyChanged: { ready in
+                    model.isWebSettingsReady = ready
+                    if !ready {
+                        model.hasStagedWebSettings = false
+                    }
+                },
+                onWebDirtyChanged: { dirty in
+                    model.hasStagedWebSettings = dirty
+                },
+                onCommitAPIKey: {
+                    onSaveKey(model.apiKeyInput)
+                },
+                onDiscardAPIKey: {
+                    onDiscardKey()
+                }
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -384,13 +470,110 @@ private struct SettingsWindowView: View {
 }
 
 private struct SettingsWebViewRepresentable: NSViewRepresentable {
+    static let messageHandlerName = "adkcuSettings"
+
     let serverURL: URL
     let settingsURL: URL
+    let hasPendingAPIKey: Bool
+    let unifiedSaveRequestSeq: UInt64
+    let onWebReadyChanged: @MainActor (Bool) -> Void
+    let onWebDirtyChanged: @MainActor (Bool) -> Void
+    let onCommitAPIKey: @MainActor () -> Void
+    let onDiscardAPIKey: @MainActor () -> Void
 
     @MainActor
-    final class Coordinator {
+    final class Coordinator: NSObject, WKScriptMessageHandler {
         var policy: SettingsWebPolicyDelegate?
         var loadedURL: URL?
+        var isWebReady: Bool = false
+        var lastSentDirty: Bool? = nil
+        var lastHandledSaveSeq: UInt64 = 0
+        var reloadWorkItem: DispatchWorkItem?
+        weak var webView: WKWebView?
+        var pendingAPIKey: Bool = false
+        var onWebReadyChanged: (@MainActor (Bool) -> Void)?
+        var onWebDirtyChanged: (@MainActor (Bool) -> Void)?
+        var onCommitAPIKey: (@MainActor () -> Void)?
+        var onDiscardAPIKey: (@MainActor () -> Void)?
+
+        func handleWebUnavailable(_ targetWebView: WKWebView) {
+            isWebReady = false
+            lastSentDirty = nil
+            onWebReadyChanged?(false)
+            reloadWorkItem?.cancel()
+            guard let url = loadedURL else { return }
+            let work = DispatchWorkItem { [weak self, weak targetWebView] in
+                Task { @MainActor [weak self, weak targetWebView] in
+                    guard let self, let targetWebView, self.loadedURL == url else { return }
+                    self.reloadWorkItem = nil
+                    targetWebView.load(URLRequest(url: url))
+                }
+            }
+            reloadWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: work)
+        }
+
+        func syncAPIKeyDirty(_ dirty: Bool, on targetWebView: WKWebView) {
+            pendingAPIKey = dirty
+            guard isWebReady, lastSentDirty != dirty else { return }
+            lastSentDirty = dirty
+            targetWebView.callAsyncJavaScript(
+                "if (window.__adkcuSettingsSetApiKeyDirty) { window.__adkcuSettingsSetApiKeyDirty(dirty); }",
+                arguments: ["dirty": dirty],
+                in: nil,
+                in: .page,
+                completionHandler: nil
+            )
+        }
+
+        func requestUnifiedSaveIfNeeded(_ seq: UInt64, on targetWebView: WKWebView) {
+            guard seq != lastHandledSaveSeq else { return }
+            lastHandledSaveSeq = seq
+            guard isWebReady else { return }
+            targetWebView.callAsyncJavaScript(
+                "if (window.__adkcuSettingsRequestSave) { window.__adkcuSettingsRequestSave(); }",
+                arguments: [:],
+                in: nil,
+                in: .page,
+                completionHandler: nil
+            )
+        }
+
+        func userContentController(
+            _ userContentController: WKUserContentController,
+            didReceive message: WKScriptMessage
+        ) {
+            guard message.name == SettingsWebViewRepresentable.messageHandlerName,
+                  let body = message.body as? [String: Any]
+            else {
+                return
+            }
+            if let ready = body["ready"] as? Bool, ready {
+                reloadWorkItem?.cancel()
+                reloadWorkItem = nil
+                isWebReady = true
+                lastSentDirty = nil
+                onWebReadyChanged?(true)
+                if let webView {
+                    syncAPIKeyDirty(pendingAPIKey, on: webView)
+                }
+                return
+            }
+            if let webDirty = body["webDirty"] as? Bool {
+                onWebDirtyChanged?(webDirty)
+                return
+            }
+            if let action = body["action"] as? String {
+                switch action {
+                case "commitApiKey":
+                    onCommitAPIKey?()
+                case "discardApiKey":
+                    onDiscardAPIKey?()
+                default:
+                    break
+                }
+            }
+        }
     }
 
     func makeCoordinator() -> Coordinator {
@@ -399,27 +582,73 @@ private struct SettingsWebViewRepresentable: NSViewRepresentable {
 
     func makeNSView(context: Context) -> WKWebView {
         let policy = SettingsWebPolicyDelegate(serverURL: serverURL)
-        context.coordinator.policy = policy
+        let coordinator = context.coordinator
+        policy.onWebContentUnavailable = { [weak coordinator] view in
+            coordinator?.handleWebUnavailable(view)
+        }
+        coordinator.policy = policy
+        coordinator.pendingAPIKey = hasPendingAPIKey
+        coordinator.lastHandledSaveSeq = unifiedSaveRequestSeq
+        coordinator.onWebReadyChanged = onWebReadyChanged
+        coordinator.onWebDirtyChanged = onWebDirtyChanged
+        coordinator.onCommitAPIKey = onCommitAPIKey
+        coordinator.onDiscardAPIKey = onDiscardAPIKey
 
         let config = WKWebViewConfiguration()
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.defaultWebpagePreferences.allowsContentJavaScript = true
+        config.userContentController.add(
+            WeakScriptMessageHandler(target: coordinator),
+            name: Self.messageHandlerName
+        )
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = policy
         webView.uiDelegate = policy
+        coordinator.webView = webView
 
-        context.coordinator.loadedURL = settingsURL
+        coordinator.loadedURL = settingsURL
         webView.load(URLRequest(url: settingsURL))
         return webView
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
-        context.coordinator.policy?.updateServerURL(serverURL)
-        if context.coordinator.loadedURL != settingsURL {
-            context.coordinator.loadedURL = settingsURL
+        let coordinator = context.coordinator
+        coordinator.policy?.updateServerURL(serverURL)
+        coordinator.onWebReadyChanged = onWebReadyChanged
+        coordinator.onWebDirtyChanged = onWebDirtyChanged
+        coordinator.onCommitAPIKey = onCommitAPIKey
+        coordinator.onDiscardAPIKey = onDiscardAPIKey
+        coordinator.webView = webView
+
+        if coordinator.loadedURL != settingsURL {
+            coordinator.reloadWorkItem?.cancel()
+            coordinator.reloadWorkItem = nil
+            coordinator.loadedURL = settingsURL
+            coordinator.isWebReady = false
+            coordinator.lastSentDirty = nil
+            // Defer state mutation outside SwiftUI updateNSView pass.
+            let notifyReady = onWebReadyChanged
+            Task { @MainActor in
+                notifyReady(false)
+            }
             webView.load(URLRequest(url: settingsURL))
+            return
         }
+
+        coordinator.syncAPIKeyDirty(hasPendingAPIKey, on: webView)
+        coordinator.requestUnifiedSaveIfNeeded(unifiedSaveRequestSeq, on: webView)
+    }
+
+    static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
+        coordinator.reloadWorkItem?.cancel()
+        coordinator.reloadWorkItem = nil
+        nsView.configuration.userContentController.removeScriptMessageHandler(
+            forName: Self.messageHandlerName
+        )
+        nsView.navigationDelegate = nil
+        nsView.uiDelegate = nil
+        coordinator.webView = nil
     }
 }
 

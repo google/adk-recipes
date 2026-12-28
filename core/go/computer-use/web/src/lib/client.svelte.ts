@@ -671,7 +671,7 @@ class ComputerUseClient {
         if (next !== this.state) {
           this.state = next;
         }
-        if (!next.micActive || !next.sessionActive) this.audioLevel = 0;
+        if (!next.micActive) this.audioLevel = 0;
       }
       return;
     }
@@ -767,7 +767,7 @@ class ComputerUseClient {
           if (resolved !== this.state) {
             this.state = resolved;
           }
-          if (!this.state.micActive || !this.state.sessionActive)
+          if (!this.state.micActive)
             this.audioLevel = 0;
         }
       } catch {

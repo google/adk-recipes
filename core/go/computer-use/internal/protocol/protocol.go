@@ -254,6 +254,7 @@ type Settings struct {
 	VoiceActivation    VoiceActivationMode `json:"voice_activation"`
 	WakeWord           string              `json:"wake_word"`
 	BackgroundAX       bool                `json:"background_ax"`
+	StartersDismissed  bool                `json:"starters_dismissed"`
 	OverlayFadeS       float64             `json:"overlay_fade_s"`
 	TextFg             string              `json:"text_fg"`
 	TextBg             string              `json:"text_bg"`

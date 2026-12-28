@@ -139,7 +139,7 @@ Change these when running `adk-computer-use.app` on macOS to tune screen capture
 | `ADK_COMPUTER_USE_BG_AX` | off | Set `1`, `true`, `yes`, or `on` to enable background Accessibility execution without switching the frontmost app (falls back to saved `background_ax`). |
 | `ADK_COMPUTER_USE_PTT` | off | Set `1`, `true`, `yes`, or `on` to enable Carbon hold-to-talk mode (falls back to saved `push_to_talk`). |
 | `ADK_COMPUTER_USE_PTT_SHORTCUT` | `⌃⇧Space` (`Ctrl+Shift+Space`) | Sets the hold-to-talk hotkey string. |
-| `ADK_COMPUTER_USE_LOCAL_STT` | on (if authorized) | Uses on-device `SFSpeechRecognizer` for local fast-path commands; set `0`, `false`, or `no` to disable. |
+| `ADK_COMPUTER_USE_LOCAL_STT` | on (if already authorized) | Uses on-device `SFSpeechRecognizer` for optional local fast-path commands on installs that already granted Speech Recognition (never prompts automatically on first mic click); set `0`, `false`, or `no` to disable. |
 | `ADK_COMPUTER_USE_VOICE_PROCESSING` | on | Enables hardware 20 ms VPIO echo cancellation with automatic fallback; set `0`, `false`, or `no` to force off. |
 | `ADK_COMPUTER_USE_SERVER_DIR` | `~/.local/share/adk-computer-use` | Overrides the directory checked first for `adk-computer-use-server` before falling back to the bundled binary. |
 
@@ -187,6 +187,7 @@ Change these in the Settings UI or with `PATCH /api/settings` to persist runtime
 | `overlay_fade_s` | `30.0` | Time in seconds before screen overlays fade (`0..120`). |
 | `push_to_talk` | `false` | `bool`; enables hold-to-talk mode on supported hosts. |
 | `background_ax` | `false` | `bool`; enables background Accessibility execution on macOS. |
+| `starters_dismissed` | `false` | `bool`; hides the first-run starter scenarios card on the floating HUD once dismissed or after the first session. |
 | `text_fg` | `"#ffffff"` | Overlay text color, validated as a safe CSS color. |
 | `text_bg` | `"rgba(15, 23, 42, 0.88)"` | Overlay background color, validated as a safe CSS color (alpha allowed). |
 | `live_model` | `""` | Overrides the listener model when non-empty. |

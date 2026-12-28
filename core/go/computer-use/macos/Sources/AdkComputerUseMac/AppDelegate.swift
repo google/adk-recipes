@@ -159,6 +159,18 @@ struct VoiceLifecycleState: Equatable, Sendable {
         isVoiceMuted = true
     }
 
+    /// Resets an in-flight voice start when the server reports an error before
+    /// `session_active` ever becomes `true` (e.g. Live connect failure or bad credentials).
+    /// Returns `true` when the caller should mute and release the microphone.
+    mutating func handleSessionStartFailed() -> Bool {
+        guard !isSessionActive && (pendingVoiceStart || !isVoiceMuted) else {
+            return false
+        }
+        pendingVoiceStart = false
+        isVoiceMuted = true
+        return true
+    }
+
     mutating func handleSessionActiveChanged(active: Bool) -> SessionTransitionAction {
         let wasActive = isSessionActive
         isSessionActive = active
@@ -243,7 +255,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private static let muteHardwareReleaseDelaySeconds: TimeInterval = 15.0
     private static let pttReleaseTailDelaySeconds: TimeInterval = 0.20
-    private static let apiKeyPromptDismissedDefaultsKey = "com.google.adk.computer-use.apiKeyPromptDismissed"
+    private static let pendingVoiceStartTimeoutSeconds: TimeInterval = 16.0
+    nonisolated private static let apiKeyPromptDismissedDefaultsKey = "com.google.adk.computer-use.apiKeyPromptDismissed"
+    private static let welcomeNoticeShownDefaultsKey = "com.google.adk.computer-use.welcomeNoticeShown"
     private static let maxCaptureRestartAttempts: Int = 6
 
     private var isDuplicateInstance = false
@@ -282,9 +296,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var pendingVoiceStartTimeoutWorkItem: DispatchWorkItem?
     private var muteHardwareReleaseWorkItem: DispatchWorkItem?
     private var pttReleaseWorkItem: DispatchWorkItem?
-    private var didRequestSpeechAuth = false
     private var userMinimizedHud = false
     private var hasAutoStartedVoice = false
+    private var hasShownFirstVoiceLiveNotice = false
+    private var pendingAPIKeySavedNotice = false
     private var serverMode = "idle"
     private var serverWakeAwake = false
     private var activeActionCount = 0
@@ -307,25 +322,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var pendingListeningModeSync: VoiceListeningMode?
     private var listeningModeSyncTask: Task<Void, Never>?
 
-    private static func shouldSkipAPIKeyPrompt() -> Bool {
-        let env = ProcessInfo.processInfo.environment
-        if let project = env["ADK_COMPUTER_USE_PROJECT"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+    static func shouldSkipAPIKeyPrompt(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        dismissed: Bool = UserDefaults.standard.bool(forKey: apiKeyPromptDismissedDefaultsKey)
+    ) -> Bool {
+        if let project = environment["ADK_COMPUTER_USE_PROJECT"]?.trimmingCharacters(in: .whitespacesAndNewlines),
            !project.isEmpty
         {
             return true
         }
-        if let project = env["GOOGLE_CLOUD_PROJECT"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+        if let project = environment["GOOGLE_CLOUD_PROJECT"]?.trimmingCharacters(in: .whitespacesAndNewlines),
            !project.isEmpty
         {
             return true
         }
-        let adcPath = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".config/gcloud/application_default_credentials.json")
-            .path
-        if FileManager.default.fileExists(atPath: adcPath) {
+        switch environment["GOOGLE_GENAI_USE_VERTEXAI"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        {
+        case "1", "true", "yes":
             return true
+        default:
+            break
         }
-        if UserDefaults.standard.bool(forKey: apiKeyPromptDismissedDefaultsKey) {
+        if dismissed {
             return true
         }
         return false
@@ -635,9 +655,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let controller = SettingsWindowController(
             serverURL: serverURL,
             apiKeyStore: apiKeyStore,
-            onAPIKeyUpdated: { [weak self] newKey in
+            onAPIKeyUpdated: { [weak self] newKey, didSave in
                 guard let self, self.options.isStandaloneLocalMode else { return }
+                self.pendingAPIKeySavedNotice = didSave
+                if didSave {
+                    self.userMinimizedHud = false
+                }
                 self.launchLocalServer(apiKey: newKey)
+            },
+            onShowFloatingBar: { [weak self] in
+                self?.openComputerUse(nil)
             }
         )
         self.settingsWindow = controller
@@ -710,13 +737,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func finishPermissionsOnboarding() {
         isOnboardingActive = false
         updateStatusBar()
-        if permissionsManager.allRequiredGranted, !userMinimizedHud, !isAnyHudVisible,
+        if !userMinimizedHud, !isAnyHudVisible,
            (hudPanel != nil || hudDisplayMode == .window)
         {
             showActiveHud(glide: true)
+            showFirstRunWelcomeNoticeIfNeeded()
         }
         pushHostCapabilities()
         maybeAutoStartVoice()
+    }
+
+    private func showFirstRunWelcomeNoticeIfNeeded() {
+        guard let hudPanel else { return }
+        guard !UserDefaults.standard.bool(forKey: Self.welcomeNoticeShownDefaultsKey) else { return }
+        UserDefaults.standard.set(true, forKey: Self.welcomeNoticeShownDefaultsKey)
+        hudPanel.showBriefNotice(
+            "Ready here · Click mic or press ⌥Space anytime",
+            durationSeconds: 5.0
+        )
     }
 
     private func setupStatusBar() {
@@ -968,27 +1006,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.updateStatusBar()
                 return
             }
-            if userInitiated && !self.didRequestSpeechAuth {
-                self.didRequestSpeechAuth = true
-                LocalSpeechFastpath.requestAuthorizationIfNeeded { [weak self] authorized in
-                    guard let self, authorized else { return }
-                    self.syncLocalSpeechListening()
-                }
-            }
             self.pttReleasedBeforeCaptureStarted = false
             self.voiceLifecycle.completeVoiceStart()
             // Arm the pendingVoiceStart failsafe timeout AFTER AudioEngine is actually running
-            // and `sendMicToggle(muted: false)` is sent (10s matches server StartSession timeout).
+            // and `sendMicToggle(muted: false)` is sent (16s covers server's 15s StartSession timeout).
             self.pendingVoiceStartTimeoutWorkItem?.cancel()
             if !self.isSessionActive {
                 let timeoutWork = DispatchWorkItem { [weak self] in
                     Task { @MainActor [weak self] in
-                        self?.pendingVoiceStart = false
-                        self?.pendingVoiceStartTimeoutWorkItem = nil
+                        guard let self else { return }
+                        self.pendingVoiceStartTimeoutWorkItem = nil
+                        if self.voiceLifecycle.handleSessionStartFailed() {
+                            self.voiceUnmuteInitiatedByPTT = false
+                            self.hostClient?.resetDesiredMicMuted()
+                            self.audioEngine.setMuted(true)
+                            self.syncLocalSpeechListening()
+                            self.releaseMicCaptureImmediately()
+                            self.screenCaptureEngine.stopBurst()
+                            self.dispatchMicState(muted: true, starting: false)
+                            self.hudPanel?.showBriefNotice(
+                                "Voice session timed out. Check your API key or network in Settings.",
+                                durationSeconds: 4.0
+                            )
+                            self.updateStatusBar()
+                        }
                     }
                 }
                 self.pendingVoiceStartTimeoutWorkItem = timeoutWork
-                DispatchQueue.main.asyncAfter(deadline: .now() + 10.0, execute: timeoutWork)
+                DispatchQueue.main.asyncAfter(
+                    deadline: .now() + Self.pendingVoiceStartTimeoutSeconds,
+                    execute: timeoutWork
+                )
             } else {
                 self.clearPendingVoiceStart()
             }
@@ -1251,8 +1299,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         overlay.start()
         overlay.targetDisplayID = screenCaptureEngine.currentDisplayID
-        if !isOnboardingActive && !userMinimizedHud && permissionsManager.allRequiredGranted {
+        if !isOnboardingActive && !userMinimizedHud && !permissionsManager.isOnboardingVisible {
             showActiveHud(glide: true)
+            if pendingAPIKeySavedNotice {
+                pendingAPIKeySavedNotice = false
+                hudPanel?.showBriefNotice("API key saved · Ready here", durationSeconds: 3.5)
+            } else {
+                showFirstRunWelcomeNoticeIfNeeded()
+            }
         }
         updateStatusBar()
         refreshCachedUIState()
@@ -1317,6 +1371,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             } else if snapshot.microphone == .denied && self.pendingVoiceStart && self.isVoiceMuted {
                 self.clearPendingVoiceStart()
+                self.voiceUnmuteInitiatedByPTT = false
+                self.audioEngine.setMuted(true)
+                self.syncLocalSpeechListening()
+                self.dispatchMicState(muted: true, starting: false)
+                self.pushHudJSON([
+                    "type": "audio_error",
+                    "error": "Microphone permission denied. Enable it in System Settings.",
+                ])
+                self.updateStatusBar()
             }
 
             if self.permissionsManager.allRequiredGranted,
@@ -2044,12 +2107,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.inspectHudStateMessage(jsonStr)
             self.hudPanel?.dispatchEvent(jsonString: jsonStr)
         }
+        client.onServerError = { [weak self] _ in
+            guard let self else { return }
+            guard self.voiceLifecycle.handleSessionStartFailed() else { return }
+            self.pttReleaseWorkItem?.cancel()
+            self.pttReleaseWorkItem = nil
+            self.pendingVoiceStartTimeoutWorkItem?.cancel()
+            self.pendingVoiceStartTimeoutWorkItem = nil
+            self.pendingVoiceStartUserInitiated = false
+            self.voiceUnmuteInitiatedByPTT = false
+            self.hostClient?.resetDesiredMicMuted()
+            self.audioEngine.setMuted(true)
+            self.syncLocalSpeechListening()
+            self.releaseMicCaptureImmediately()
+            self.screenCaptureEngine.stopBurst()
+            self.dispatchMicState(muted: true, starting: false)
+            self.updateStatusBar()
+        }
         client.onSessionActiveChanged = { [weak self] active in
             guard let self else { return }
+            let wasActive = self.isSessionActive
             let transition = self.voiceLifecycle.handleSessionActiveChanged(active: active)
             switch transition {
             case .clearPendingVoiceStart:
                 self.clearPendingVoiceStart()
+                if !wasActive && !self.isVoiceMuted && !self.hasShownFirstVoiceLiveNotice {
+                    self.hasShownFirstVoiceLiveNotice = true
+                    self.hudPanel?.showBriefNotice(
+                        "Listening. Say what you want to do.",
+                        durationSeconds: 3.0
+                    )
+                }
             case .muteAndReleaseMic:
                 self.pttReleaseWorkItem?.cancel()
                 self.pttReleaseWorkItem = nil
@@ -2656,7 +2744,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func isCGPointInsideComputerUseUI(_ cgPoint: CGPoint) -> Bool {
-        if let hudPanel, hudPanel.containsCGPoint(cgPoint) {
+        if let hudPanel, hudPanel.isPhysicalHit(at: cgPoint) {
             return true
         }
         return isCGPointInsideNonHudComputerUseUI(cgPoint)

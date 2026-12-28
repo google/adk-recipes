@@ -110,6 +110,7 @@ export interface ComputerUseSettings {
   wake_word: string;
   push_to_talk: boolean;
   background_ax: boolean;
+  starters_dismissed?: boolean;
   overlay_fade_s: number;
   text_fg: string;
   text_bg: string;
@@ -147,6 +148,7 @@ export const DEFAULT_SETTINGS: ComputerUseSettings = {
   wake_word: "Hey ADK",
   push_to_talk: false,
   background_ax: false,
+  starters_dismissed: false,
   overlay_fade_s: 30.0,
   text_fg: "#ffffff",
   text_bg: "rgba(15, 23, 42, 0.88)",

@@ -31,6 +31,8 @@
   import Minimize2 from '@lucide/svelte/icons/minimize-2'
   import Pause from '@lucide/svelte/icons/pause'
   import ShieldAlert from '@lucide/svelte/icons/shield-alert'
+  import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal'
+  import Sparkles from '@lucide/svelte/icons/sparkles'
   import Square from '@lucide/svelte/icons/square'
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert'
   import X from '@lucide/svelte/icons/x'
@@ -50,6 +52,13 @@
     splitStreamWords,
   } from './state'
   import { ensureContrastingForeground, parseSafeInlineTokens } from './text_format'
+  import {
+    loadStartersDismissed,
+    saveStartersDismissed,
+    shouldShowStarterCard,
+    STARTER_SCENARIOS,
+    type StarterScenario,
+  } from './starters'
 
   type SnapAnchor = 'top-left' | 'top-center' | 'top-right'
 
@@ -87,6 +96,7 @@
 
   let composerOpen = $state(false)
   let draft = $state('')
+  let startersDismissed = $state(loadStartersDismissed())
   let nowMs = $state(Date.now())
   let dismissedCaptionId = $state('')
   let copiedMsgId = $state('')
@@ -172,6 +182,32 @@
   const showStop = $derived(
     s.sessionActive || s.micActive || s.micStarting || s.mode === 'acting' || !!pendingSafety,
   )
+  const showStarterCard = $derived(
+    shouldShowStarterCard(s, startersDismissed, standalone, embedded, native),
+  )
+
+  function dismissStarters() {
+    if (!startersDismissed) {
+      startersDismissed = true
+      saveStartersDismissed()
+    }
+    if (!s.settings.starters_dismissed) {
+      void computerUse.updateSettings({ starters_dismissed: true })
+    }
+  }
+
+  function runStarter(scenario: StarterScenario) {
+    dismissStarters()
+    computerUse.sendMessage(scenario.prompt)
+  }
+
+  // Persist dismissal automatically once the user starts a session or sends their first turn.
+  $effect(() => {
+    if (!standalone || embedded || startersDismissed || s.settings.starters_dismissed) return
+    if (s.sessionActive || s.transcript.length > 0) {
+      dismissStarters()
+    }
+  })
   const showReadyKeys = $derived(
     !s.sessionActive && !s.micStarting && !s.reconnecting && orbState === 'idle' && !!openKeys,
   )
@@ -895,6 +931,7 @@
       banner ? '1' : '0',
       s.sessionNotice?.kind ?? '',
       s.error ? '1' : '0',
+      showStarterCard ? '1' : '0',
       noticeIds,
       s.clipToast?.ts ?? 0,
       overlayItemCount,
@@ -1743,6 +1780,65 @@
           </div>
         </div>
       {/each}
+
+      <!-- First-run starter scenarios card (auto-hides once user starts or dismisses) -->
+      {#if showStarterCard}
+        <div
+          class="hk-card starter-card"
+          data-adkcu-hit="true"
+          data-testid="adkcu-starter-card"
+          role="region"
+          aria-label="Starter scenarios"
+        >
+          <div class="starter-head">
+            <span class="starter-title">
+              <Sparkles size={13} strokeWidth={2.2} />
+              <span>Welcome · Try a starter</span>
+            </span>
+            <button
+              type="button"
+              class="hk-dismiss"
+              data-adkcu-hit="true"
+              data-testid="adkcu-starter-dismiss"
+              aria-label="Dismiss starter scenarios"
+              onclick={dismissStarters}
+            >
+              <X size={12} strokeWidth={2.4} />
+            </button>
+          </div>
+          <div class="starter-list">
+            {#each STARTER_SCENARIOS as sc (sc.id)}
+              <button
+                type="button"
+                class="starter-item"
+                data-adkcu-hit="true"
+                data-testid="adkcu-starter-{sc.id}"
+                onclick={() => runStarter(sc)}
+              >
+                <span class="starter-item-title">{sc.title}</span>
+                <span class="starter-item-sub">{sc.subtitle}</span>
+              </button>
+            {/each}
+          </div>
+          {#if native}
+            <div class="starter-foot">
+              <button
+                type="button"
+                class="starter-settings-btn"
+                data-adkcu-hit="true"
+                data-testid="adkcu-starter-settings"
+                onclick={() => {
+                  dismissStarters()
+                  computerUse.triggerHostAction('openSettings')
+                }}
+              >
+                <SlidersHorizontal size={12} strokeWidth={2.1} />
+                <span>Customize in Settings</span>
+              </button>
+            </div>
+          {/if}
+        </div>
+      {/if}
 
       <!-- Saved clip -->
       {#if s.clipToast}
@@ -2767,6 +2863,93 @@
     opacity: 0.7;
     transform-origin: left center;
     animation: drain linear forwards;
+  }
+
+  .starter-card {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 12px;
+    width: min(320px, var(--card-w));
+  }
+
+  .starter-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .starter-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+
+  .starter-list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .starter-item {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    width: 100%;
+    padding: 7px 10px;
+    border: 1px solid var(--hair);
+    border-radius: 9px;
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--fg);
+    text-align: left;
+    cursor: pointer;
+    transition: background 120ms var(--ease), border-color 120ms var(--ease);
+  }
+
+  .starter-item:hover {
+    background: rgba(27, 137, 228, 0.16);
+    border-color: rgba(27, 137, 228, 0.45);
+  }
+
+  .starter-item-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+
+  .starter-item-sub {
+    font-size: 11px;
+    color: var(--fg-3);
+  }
+
+  .starter-foot {
+    display: flex;
+    justify-content: flex-end;
+    padding-top: 2px;
+  }
+
+  .starter-settings-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 8px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--fg-2);
+    font-size: 11px;
+    cursor: pointer;
+  }
+
+  .starter-settings-btn:hover {
+    background: var(--bg-elevated);
+    color: var(--fg);
   }
 
   /* Live caption: compact single-row pill for short lines, stacked full-width reader card for long replies */

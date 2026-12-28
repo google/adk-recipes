@@ -395,6 +395,7 @@ final class HostClient: NSObject, NSWindowDelegate {
     var onListeningModeUpdated: (@MainActor (ListeningModeSettings) -> Void)?
     var onOverlayMessage: (@MainActor (String) -> Void)?
     var onHudMessage: (@MainActor (String) -> Void)?
+    var onServerError: (@MainActor (String) -> Void)?
     var onSessionActiveChanged: (@MainActor (Bool) -> Void)?
     var onServerModeChanged: (@MainActor (String) -> Void)?
     /// Returns `true` when the mic state transition was accepted by `VoiceLifecycleState`
@@ -1220,9 +1221,14 @@ final class HostClient: NSObject, NSWindowDelegate {
              "injection_denied",
              "connection_state",
              "reactive_funnel",
-             "status_pulse",
-             "error":
+             "status_pulse":
             guard !isFramesSocket else { return }
+            onHudMessage?(text)
+
+        case "error":
+            guard !isFramesSocket else { return }
+            let message = (json["message"] as? String) ?? (json["error"] as? String) ?? ""
+            onServerError?(message)
             onHudMessage?(text)
 
         case "overlay":

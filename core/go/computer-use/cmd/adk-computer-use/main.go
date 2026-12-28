@@ -95,6 +95,8 @@ func run(args []string) error {
 		err = runCommand(args[1:])
 	case "stop":
 		err = runStop(args[1:])
+	case "doctor":
+		err = runDoctor(args[1:])
 	case "bench", "bench-v2":
 		return fmt.Errorf(
 			"%q subcommand was removed; run evaluations with `make eval` or `make eval-contracts`",
@@ -124,6 +126,8 @@ Usage:
   adk-computer-use host <target> [flags]  Run a local desktop or sandbox host client
   adk-computer-use run [flags] "<task>"   Execute a desktop instruction against the local server
   adk-computer-use stop [flags]           Emergency-stop the active adk-computer-use session
+  adk-computer-use doctor [flags]         Check runtime, credentials, LLM auth, and permissions (dry-run; --apply to fix)
+  adk-computer-use doctor permissions     Inspect or open OS desktop permission setup (--apply to open)
   adk-computer-use version                Print version information
 
 Serve flags:

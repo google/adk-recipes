@@ -28,7 +28,9 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"net/url"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -382,26 +384,52 @@ func (s *Store) GetSetting(key string, dst any) (bool, error) {
 }
 
 // GetSettings merges stored setting keys over protocol.DefaultSettings().
-// After the first load, reads are served lock-free from cachedSettings.
-func (s *Store) GetSettings() (protocol.Settings, error) {
-	if cached := s.cachedSettings.Load(); cached != nil {
-		return *cached, nil
+// ReadSettings opens an existing SQLite database strictly read-only (`mode=ro`)
+// without creating files, changing file permissions, enabling WAL, migrating
+// schema, pruning audit rows, or following symlinks.
+func ReadSettings(path string) (protocol.Settings, error) {
+	defaults := protocol.DefaultSettings()
+	if strings.TrimSpace(path) == "" {
+		return defaults, errors.New("store path must not be empty")
 	}
-	s.settingsMu.Lock()
-	defer s.settingsMu.Unlock()
-	if cached := s.cachedSettings.Load(); cached != nil {
-		return *cached, nil
+	info, err := os.Lstat(path)
+	if err != nil {
+		return defaults, err
 	}
-	return s.getSettingsLocked()
+	if !info.Mode().IsRegular() {
+		return defaults, errors.New("sqlite database path must be a regular file")
+	}
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return defaults, err
+	}
+	slashPath := filepath.ToSlash(absPath)
+	if !strings.HasPrefix(slashPath, "/") {
+		slashPath = "/" + slashPath
+	}
+	uri := (&url.URL{
+		Scheme:   "file",
+		Path:     slashPath,
+		RawQuery: "mode=ro&_pragma=busy_timeout(2000)&_pragma=query_only(ON)",
+	}).String()
+
+	db, err := sql.Open("sqlite", uri)
+	if err != nil {
+		return defaults, err
+	}
+	defer func() { _ = db.Close() }()
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	return readSettingsFromDB(db)
 }
 
-func (s *Store) getSettingsLocked() (protocol.Settings, error) {
+func readSettingsFromDB(db *sql.DB) (protocol.Settings, error) {
 	defaults := protocol.DefaultSettings()
 	baseMap, err := settingsToMap(defaults)
 	if err != nil {
 		return defaults, err
 	}
-	rows, err := s.db.Query(`SELECT k, v FROM settings`)
+	rows, err := db.Query(`SELECT k, v FROM settings`)
 	if err != nil {
 		return defaults, err
 	}
@@ -436,6 +464,27 @@ func (s *Store) getSettingsLocked() (protocol.Settings, error) {
 	}
 	if err := out.Validate(); err != nil {
 		return defaults, err
+	}
+	return out, nil
+}
+
+// After the first load, reads are served lock-free from cachedSettings.
+func (s *Store) GetSettings() (protocol.Settings, error) {
+	if cached := s.cachedSettings.Load(); cached != nil {
+		return *cached, nil
+	}
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+	if cached := s.cachedSettings.Load(); cached != nil {
+		return *cached, nil
+	}
+	return s.getSettingsLocked()
+}
+
+func (s *Store) getSettingsLocked() (protocol.Settings, error) {
+	out, err := readSettingsFromDB(s.db)
+	if err != nil {
+		return out, err
 	}
 	cp := out
 	s.cachedSettings.Store(&cp)
