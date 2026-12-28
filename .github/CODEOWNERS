@@ -34,6 +34,7 @@
 
 # Recipes owned by their authors. Listed after the language lines above,
 # because the last matching rule wins.
+/core/go/computer-use/**              @eliasecchig @ToniCorinne
 /core/python/ambient-quality-agent/** @maxgasztych @google/adlc-devex
 /core/python/genmedia-for-commerce/** @lspataroG @giuliosalierno @eliasecchig
 
