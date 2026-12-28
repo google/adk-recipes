@@ -1,7 +1,7 @@
 <div align="center">
   <img src="macos/Resources/AppIcon.png" alt="ADK Computer Use icon" width="84" />
   <h1><code>adk-computer-use</code></h1>
-  <p>An agent you talk to that clicks and types on your computer.</p>
+  <p>Four Gemini models sharing one persistent JavaScript Canvas: ~150 ms desktop reflexes and long-horizon planning, without a specialized computer-use model.</p>
 
   <p>
     <a href="#quickstart">Quickstart</a> &nbsp;&nbsp;|&nbsp;&nbsp;
@@ -15,7 +15,7 @@
 
 ---
 
-This recipe shows how to build a desktop agent with Gemini and [ADK for Go](https://pkg.go.dev/google.golang.org/adk/v2). When you speak or type a request, the agent reads your screen and writes JavaScript to point, click, and type for you. You can run it on macOS, on Linux, or in a Chrome sandbox.
+This recipe demonstrates a **Decision-Driven JS Canvas** architecture built with Gemini and [ADK for Go](https://pkg.go.dev/google.golang.org/adk/v2). You speak or type; the agent sees your screen, draws click-through overlays, and drives your Mac, an isolated Chrome CDP sandbox, or Linux. Rather than relying on one slow vision model for every click, four specialized Gemini models collaborate in code mode around one living JavaScript script.
 
 <div align="center">
   <img src="https://raw.githubusercontent.com/google/adk-recipes/assets/computer-use/demo-journey.gif" alt="Animated workflow illustration: someone asks the agent to sketch App, API, Cache and DB on a whiteboard and ask Gemini to describe it. The agent draws the four boxes and arrows, captures a screenshot, switches to the Gemini tab, pastes the image and sends the prompt, and Gemini describes the diagram." width="860" />
@@ -80,20 +80,20 @@ Shortcuts and offline tests: [docs/quickstart.md](docs/quickstart.md).
 
 ## How it works
 
-Four Gemini models run at the same time inside one **code mode engine** built around a persistent script called the **JavaScript Canvas** (JS Canvas). Instead of asking one model to pick every click one by one, each model plays a specific part against that shared script. That split gives you **~150 ms latency on simple actions** and **long-horizon planning** in the same session.
-
-| Role | Model | Thinking | Job in the code mode engine |
-|---|---|---|---|
-| Listener | `gemini-transcribe-live-1` (`gemini-transcribe-1` shadow pass) | None | Streams your speech as you talk and detects pauses or barge-in. |
-| Decision gate | `gemini-decision-2` | None | Routes each request in ~150 ms and runs single clicks, scrolls, or staged blocks on the Canvas without writing code. |
-| Fast actor | `gemini-3.5-flash-lite` | Minimal (0-thought) | Writes the first script for simple turns in parallel with the decision gate, held behind a commit gate until confirmed. |
-| Planner | `gemini-helium` | Minimal / low | Handles long-horizon planning, writes multi-step scripts and staged rules, and checks that the task is done. |
+Four Gemini models run concurrently inside one **code mode engine**, coordinated around a persistent script called the **JavaScript Canvas** (JS Canvas).
 
 <div align="center">
   <img src="https://raw.githubusercontent.com/google/adk-recipes/assets/computer-use/how-it-works.gif" alt="Someone asks to log three expenses. The planner writes one script, which does 15 clicks and keystrokes. They then ask to export, and the fast model adds one line of code for that single click." width="860" />
 </div>
 
-**You ask for something long.** "Log taxi 42.10, hotel 310 and lunch 18.50." `gemini-helium` writes a loop onto the JS Canvas:
+| Role | Model | Thinking | Job |
+|---|---|---|---|
+| Listener | `gemini-transcribe-live-1` + `gemini-transcribe-1` | None | Streams speech, detects barge-in, fixes mishearings with UI labels. |
+| Decision gate | `gemini-decision-2` | None | Routes in ~150 ms and runs clicks, scrolls, or `@stage` rules without writing code. |
+| Fast actor | `gemini-3.5-flash-lite` | Minimal (0-thought) | Drafts Step 1 in parallel behind `TurnCommitGate`. |
+| Planner | `gemini-helium` | Minimal / low | Writes multi-step loops, session state, and `@stage` rules; checks completion. |
+
+**1. Loop (multi-step planning).** "Log taxi 42.10, hotel 310 and lunch 18.50." `gemini-helium` writes one loop onto the JS Canvas, turning 15 clicks and keystrokes into a single model call:
 
 ```js
 // PLAN: log 3 expenses
@@ -106,24 +106,26 @@ for (const [item, cost] of [["Taxi", "42.10"], ["Hotel", "310.00"], ["Lunch", "1
 }
 ```
 
-That is 15 clicks and keystrokes from one model call.
-
-**You ask for something small.** "Now export it." `gemini-decision-2` picks the button in about 150 ms and appends one line:
+**2. Reflex (zero-code execution).** "Now export it." `gemini-decision-2` picks the button in ~150 ms from the Canvas manifest and appends one verified op:
 
 ```js
 await click({ x: 850, y: 89, verify: true });
 ```
 
-**Something might go wrong later.** `gemini-helium` can leave a staged rule in the script, and `gemini-decision-2` runs it when the screen matches:
+**3. Standing rule (event-driven autonomy).** `gemini-helium` leaves a dormant stage; when pixels or controls change, the Stage Watcher wakes `gemini-decision-2` (~140 ms) to fire it without calling the planner:
 
 ```js
 // @stage:retry [risk=low] when: an error banner is visible
 // await click("Retry");
 ```
 
-The Canvas also keeps the plan and a checklist as comments, so on your next request every model still knows what is done.
+The Canvas keeps the plan, checklist, and `store`/`load` state across requests inside a single `--permission` Node VM seam.
 
-For the full request lifecycle and the code behind each step, read the [architecture guide](docs/architecture.md).
+<div align="center">
+  <img src="https://raw.githubusercontent.com/google/adk-recipes/assets/computer-use/code-mode-engine.webp" alt="Napkin diagram of the 4-model code mode engine: Voice and Screen enter Listener (transcribe-live + shadow STT), branching in parallel to Decision Gate (~150 ms, gemini-decision-2) and Fast Actor (flash-lite behind TurnCommitGate). Decision Gate commits or rejects Fast Actor, fires direct ops or @stages into JS Canvas, or escalates to Planner (gemini-helium) for loops and @stages. Fast Actor can also hand off mid-turn to Planner. Stage Watcher sleeps until the screen changes and wakes Decision Gate (~140 ms). JS Canvas executes through Executor and Host (<100 us hard-deny and pixel checks) on macOS, Chrome CDP, or Linux." width="860" />
+</div>
+
+Read the full request lifecycle in [docs/architecture.md](docs/architecture.md), or start from the six core code seams in [`AGENTS.md`](AGENTS.md).
 
 ## Staying in control
 

@@ -173,7 +173,7 @@ Change these in the Settings UI or with `PATCH /api/settings` to persist runtime
 | `shortcut` | `"Ctrl+Space"` | Global toggle hotkey label. |
 | `custom_instructions` | `""` | Extra user instructions appended to session context. |
 | `model_speed` | `"default"` | `"default"` or `"fastest"`. |
-| `action_speed` | `"fast"` | `"deliberate"`, `"balanced"`, or `"fast"` pointer and typing cadence. |
+| `action_speed` | `"fast"` | `"deliberate"`, `"balanced"`, or `"fast"` pointer and typing cadence. Use `"balanced"` or `"deliberate"` for animated pointer motion or apps that miss instant input. |
 | `keep_focus` | `"automatic"` | `"automatic"`, `"always"`, or `"never"` window focus retention. |
 | `pointer_tolerance` | `"standard"` | Physical mouse movement threshold for auto-yield: `"sensitive"` (5 px), `"standard"` (28 px), or `"controller"` (36 px). |
 | `safety_probe` | `false` | `bool`; enables remote safety probing (the local deny list stays on in all modes). |

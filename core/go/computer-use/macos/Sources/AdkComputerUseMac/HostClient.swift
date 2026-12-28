@@ -402,7 +402,7 @@ final class HostClient: NSObject, NSWindowDelegate {
     var onMicStateChanged: (@MainActor (Bool) -> Bool)?
     var onIncomingAudioPCM: (@MainActor (Data) -> Void)?
     var onAudioFlushRequested: (@MainActor () -> Void)?
-    var defaultActionSpeed: ActionSpeed = .balanced
+    var defaultActionSpeed: ActionSpeed = .fast
 
     private(set) var connectionState: HostConnectionState = .disconnected(nil) {
         didSet {
@@ -1626,9 +1626,6 @@ final class HostClient: NSObject, NSWindowDelegate {
         _ mode: VoiceListeningMode,
         wakeWord: String? = nil
     ) async -> Bool {
-        guard let url = endpointURL(path: "/api/settings") else {
-            return false
-        }
         var payload: [String: Any] = [
             "voice_activation": mode.serverVoiceActivation,
             "push_to_talk": mode.serverPushToTalk,
@@ -1637,6 +1634,20 @@ final class HostClient: NSObject, NSWindowDelegate {
            !rawWake.isEmpty
         {
             payload["wake_word"] = rawWake
+        }
+        return await patchSettings(payload)
+    }
+
+    /// Persists the chosen pointer/typing cadence (`fast`, `balanced`, or `deliberate`)
+    /// to the Go server via `PATCH /api/settings` with local admin token auth.
+    @discardableResult
+    func applyActionSpeed(_ speed: ActionSpeed) async -> Bool {
+        await patchSettings(["action_speed": speed.rawValue])
+    }
+
+    private func patchSettings(_ payload: [String: Any]) async -> Bool {
+        guard let url = endpointURL(path: "/api/settings") else {
+            return false
         }
         guard let body = Self.safeJSONData(payload) else {
             return false

@@ -222,15 +222,8 @@ final class OverlayManager: NSObject, WKScriptMessageHandler {
     var onHitRectsChanged: (@MainActor () -> Void)?
     var onAnnotationsCleared: (@MainActor ([String]) -> Void)?
     var onDismissOverlay: (@MainActor ([String]) -> Void)?
-    var onGhostCursorVisibilityChanged: (@MainActor (Bool) -> Void)?
 
-    private(set) var isGhostCursorVisible: Bool = false {
-        didSet {
-            if oldValue != isGhostCursorVisible {
-                onGhostCursorVisibilityChanged?(isGhostCursorVisible)
-            }
-        }
-    }
+    private(set) var isGhostCursorVisible: Bool = false
 
     var targetDisplayID: CGDirectDisplayID = CGMainDisplayID() {
         didSet {
