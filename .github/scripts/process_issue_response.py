@@ -77,6 +77,7 @@ ROUTING_RULES: list[tuple[str, str]] = [
     ("core/typescript", "ymodak"),
     ("core/kotlin", "ymodak"),
     # Recipes owned by their authors
+    ("core/go/computer-use", "eliasecchig"),
     ("core/python/ambient-quality-agent", "maxgasztych"),
     ("core/python/genmedia-for-commerce", "lspataroG"),
     # Contrib directory assignments

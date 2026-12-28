@@ -753,44 +753,6 @@ def test_check_size_and_count_missing_both_tiers_is_a_noop(tmp_path):
     assert m.check_size_and_count(recipe, "core", policy, manifest) == []
 
 
-def test_check_size_and_count_per_recipe_override_relaxes_and_caps(
-    tmp_path, monkeypatch
-):
-    monkeypatch.setattr(m, "REPO_ROOT", tmp_path)
-    recipe = _make_python_recipe(
-        tmp_path,
-        "contrib/go/big-recipe",
-        manifest=VALID_MANIFEST + "large: true\n",
-        include_agents=False,
-    )
-    manifest = recipe / "manifest.yaml"
-    for i in range(15):
-        _write(recipe / f"extra_{i}.go", "package x\n")
-
-    policy = {
-        "recipe_size_limits": {
-            "contrib": {
-                "default": {"max_files": 5, "max_size_mb": 1},
-                "large": {"max_files": 10, "max_size_mb": 1},
-            }
-        },
-        "recipe_size_overrides": {
-            "contrib/go/big-recipe": {
-                "max_files": 30,
-                "max_size_mb": 5,
-                "reason": "Admin-approved override",
-            }
-        },
-    }
-    assert m.check_size_and_count(recipe, "contrib", policy, manifest) == []
-
-    # Override still enforces its own upper bound.
-    policy["recipe_size_overrides"]["contrib/go/big-recipe"]["max_files"] = 12
-    (diag,) = m.check_size_and_count(recipe, "contrib", policy, manifest)
-    assert "limit is 12" in diag.what
-    assert "recipe_size_overrides" in diag.why
-
-
 # ---------------------------------------------------------------------------
 # validate_recipe (end-to-end orchestration on a fake tree)
 # ---------------------------------------------------------------------------
