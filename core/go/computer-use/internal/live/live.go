@@ -234,6 +234,12 @@ func NewGenAIClient(ctx context.Context, cc *genai.ClientConfig) (*genai.Client,
 	}
 	callerHeaders := cfgCopy.HTTPOptions.Headers
 	cfgCopy.HTTPOptions.Headers = decisions.MergeClientHeaders(callerHeaders, nil)
+	if cfgCopy.Backend == genai.BackendVertexAI && strings.TrimSpace(cfgCopy.Project) == "" &&
+		strings.TrimSpace(cfgCopy.APIKey) == "" {
+		return nil, errors.New(
+			"no Gemini credentials configured: set GEMINI_API_KEY (Google AI Studio) or GOOGLE_GENAI_USE_VERTEXAI=true and GOOGLE_CLOUD_PROJECT (Vertex AI)",
+		)
+	}
 	client, err := genai.NewClient(ctx, &cfgCopy)
 	if err != nil {
 		return nil, err

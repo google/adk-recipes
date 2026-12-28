@@ -835,8 +835,13 @@ func (e *TurnEngine) hasPaintSettleBudget() bool {
 // runPostSettleAudit executes the bounded 1-shot time-based post-settle tick
 // for multi-step spatial/drag turns plus the generative supervisor audit before
 // multi-step early_exit / monitor_complete / js_done_audit exits.
+func (e *TurnEngine) isDryRun() bool {
+	return e.r != nil && e.r.cfg.Executor != nil && e.r.cfg.Executor.IsDryRunContext(e.turnCtx)
+}
+
 func (e *TurnEngine) runPostSettleAudit(sc *stepRunCtx, exitSource string, voiceReplyNeeded bool) postSettleTickResult {
 	if e.r.skipFastCleanAuditInTest || e.opts.QuestionOnly || e.pointOnly || e.opts.Autonomous ||
+		e.isDryRun() ||
 		isSessionPrivacyPaused(e.r.cfg.SessionContext) ||
 		sc.step+1 >= e.maxSteps || e.turnCtx.Err() != nil {
 		return postSettleTickResult{}
@@ -1242,6 +1247,9 @@ func (e *TurnEngine) runPostSettleAudit(sc *stepRunCtx, exitSource string, voice
 func (e *TurnEngine) runPreExitCompletionAudit(
 	sc *stepRunCtx,
 ) (handledExit bool, continueLoop bool, earlyOut *stepOutcome) {
+	if e.isDryRun() {
+		return false, false, nil
+	}
 	e.sup.mu.Lock()
 	unresolvedMonitor := e.sup.sawUnresolvedGuidance
 	e.sup.mu.Unlock()

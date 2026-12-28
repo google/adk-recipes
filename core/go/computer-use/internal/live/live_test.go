@@ -1274,3 +1274,24 @@ type fakeAdvisorTextLocater struct {
 func (f fakeAdvisorTextLocater) LocateText(_ context.Context, _ string) (int, int, bool) {
 	return f.x, f.y, f.ok
 }
+
+func TestNewGenAIClientMissingCredentialsReturnsFriendlyError(t *testing.T) {
+	t.Parallel()
+	_, err := NewGenAIClient(context.Background(), &genai.ClientConfig{
+		Backend:  genai.BackendVertexAI,
+		Location: "global",
+	})
+	if err == nil {
+		t.Fatal("expected error when Vertex AI project and API key are both empty")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "GEMINI_API_KEY") || !strings.Contains(msg, "GOOGLE_CLOUD_PROJECT") {
+		t.Fatalf("expected actionable credentials error, got %q", msg)
+	}
+	if strings.Contains(msg, "ClientConfig:") {
+		t.Fatalf("expected friendly error without raw ClientConfig struct dump, got %q", msg)
+	}
+	if kind := classifyRecoveryErrorClass(err); kind != "configuration error" {
+		t.Fatalf("classifyRecoveryErrorClass = %q, want configuration error", kind)
+	}
+}
