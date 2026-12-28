@@ -56,7 +56,7 @@ installed editable), `design-spec.md`, and `SKILL_DIR` exported in the shell.
 Run this as ONE shell command — splitting it across tool calls loses state:
 
 ```bash
-SKILL_DIR=$(for d in ~/.claude/skills ~/.agents/skills ~/.gemini/skills ~/.cursor/skills; do
+SKILL_DIR=$(for d in ~/.claude/skills ~/.agents/skills ~/.gemini/skills ~/.cursor/skills ~/.rovo/skills; do
   [ -f "$d/retail-product-search/SKILL.md" ] && echo "$d/retail-product-search" && break
 done)
 bash "$SKILL_DIR/scripts/bootstrap.sh"

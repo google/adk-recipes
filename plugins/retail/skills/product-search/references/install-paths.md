@@ -8,6 +8,7 @@
 | `npx skills add` (Codex, Gemini CLI, GitHub Copilot, others) | `~/.agents/skills/<skill-name>/` |
 | Gemini CLI standalone | `~/.gemini/skills/<skill-name>/` |
 | Cursor | `~/.cursor/skills/<skill-name>/` |
+| Rovo CLI | `~/.rovo/skills/<skill-name>/` |
 
 `bootstrap.sh` tries these paths in order. If your host installs elsewhere,
 set `SKILL_DIR` manually:

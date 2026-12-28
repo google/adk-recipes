@@ -30,7 +30,8 @@ for candidate in \
     ~/.claude/skills/retail-virtual-tryon \
     ~/.agents/skills/retail-virtual-tryon \
     ~/.gemini/skills/retail-virtual-tryon \
-    ~/.cursor/skills/retail-virtual-tryon; do
+    ~/.cursor/skills/retail-virtual-tryon \
+    ~/.rovo/skills/retail-virtual-tryon; do
   if [ -f "$candidate/SKILL.md" ]; then
     SKILL_DIR="$candidate"
     break

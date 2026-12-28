@@ -68,6 +68,16 @@ make surface SURFACE_GEMINI_SKILL=true SURFACE_AGENTS_SKILL=false
 make surface SURFACE_GEMINI_SKILL=false SURFACE_AGENTS_SKILL=true
 ```
 
+To install both skills for [Rovo CLI](https://community.atlassian.com/forums/discussion/3315222/introducing-rovo-cli-beta)
+only, run this from the repository root instead of `make surface`:
+
+```bash
+make -C plugins/retail install-rovo-skills
+```
+
+This links the two skill directories into `~/.rovo/skills/` and skips existing
+entries. Keep the checkout in place so the links stay valid.
+
 ### Option 3: Run Interactive Setup & Local Testing
 
 Once installed, open your coding assistant in any workspace directory and prompt:
