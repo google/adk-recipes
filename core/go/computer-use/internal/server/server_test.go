@@ -6599,3 +6599,161 @@ func TestShortcutCanvasIsolatedFromPlannerAndCloseGuard(t *testing.T) {
 		t.Fatalf("expected nil shortcut Canvas after Hub.Close(), got %p", got)
 	}
 }
+
+func TestBackendSwitchAndAPIKeyEndpointsHotReload(t *testing.T) {
+	t.Setenv("ADK_COMPUTER_USE_BACKEND", "")
+	t.Setenv("ADK_COMPUTER_USE_PROJECT", "")
+	t.Setenv("ADK_COMPUTER_USE_LOCATION", "")
+	t.Setenv("ADK_COMPUTER_USE_PLANNER_LOCATION", "")
+	t.Setenv("GOOGLE_GENAI_USE_VERTEXAI", "")
+	t.Setenv("GOOGLE_CLOUD_PROJECT", "")
+	t.Setenv("GOOGLE_GEMINI_BASE_URL", "")
+	t.Setenv("GEMINI_API_KEY", "")
+	t.Setenv("GOOGLE_API_KEY", "")
+	live.SetSavedAPIKey("")
+	t.Cleanup(func() { live.SetSavedAPIKey("") })
+
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, "api_key")
+	st, err := store.Open(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	const adminTok = "test-admin-secret-token"
+	hub, err := NewHub(HubConfig{
+		Store:          st,
+		AdminToken:     adminTok,
+		APIKeyFilePath: keyPath,
+	})
+	if err != nil {
+		t.Fatalf("NewHub: %v", err)
+	}
+	t.Cleanup(func() { _ = hub.Close() })
+	ts := httptest.NewServer(hub.Handler())
+	t.Cleanup(ts.Close)
+
+	// Unauthenticated PUT /api/settings/api-key must be rejected.
+	unauthReq, _ := http.NewRequest(
+		http.MethodPut,
+		ts.URL+"/api/settings/api-key",
+		strings.NewReader(`{"api_key":"AIzaUnauthKey"}`),
+	)
+	unauthReq.Header.Set("Content-Type", "application/json")
+	unauthResp, err := http.DefaultClient.Do(unauthReq)
+	if err != nil {
+		t.Fatalf("unauth PUT api-key: %v", err)
+	}
+	_ = unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauth PUT api-key status = %d, want 401", unauthResp.StatusCode)
+	}
+
+	doAuthJSON := func(method, path, body string) (int, []byte) {
+		t.Helper()
+		req, _ := http.NewRequest(method, ts.URL+path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(adminTokenHeaderName, adminTok)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, raw
+	}
+
+	// 1. Save AI Studio key via PUT /api/settings/api-key: persists 0600 file, hot-reloads client, never echoes key.
+	const savedKey = "AIzaSavedHotReloadKey98765" //gitleaks:allow
+	status, raw := doAuthJSON(http.MethodPut, "/api/settings/api-key", `{"api_key":"`+savedKey+`"}`)
+	if status != http.StatusOK {
+		t.Fatalf("PUT api-key status = %d body=%s", status, string(raw))
+	}
+	if strings.Contains(string(raw), savedKey) {
+		t.Fatal("PUT /api/settings/api-key leaked the API key in response")
+	}
+	var resp1 struct {
+		protocol.Settings
+		BackendInfo protocol.BackendInfo `json:"backend_info"`
+	}
+	if err := json.Unmarshal(raw, &resp1); err != nil {
+		t.Fatalf("unmarshal PUT api-key: %v", err)
+	}
+	if resp1.BackendInfo.Backend != "aistudio" || !resp1.BackendInfo.Configured ||
+		!resp1.BackendInfo.HasAPIKey || resp1.BackendInfo.APIKeySource != "file" {
+		t.Fatalf("after PUT api-key backend_info = %+v", resp1.BackendInfo)
+	}
+	if gotFile, err := store.ReadAPIKeyFile(keyPath); err != nil || gotFile != savedKey {
+		t.Fatalf("ReadAPIKeyFile = (%q, %v), want %q", gotFile, err, savedKey)
+	}
+	if !hub.decisionsClient.Enabled() || hub.decisionsClient.Endpoint() != decisions.DefaultEndpoint {
+		t.Fatalf("decisionsClient not hot-reloaded to AI Studio: enabled=%v endpoint=%q",
+			hub.decisionsClient.Enabled(), hub.decisionsClient.Endpoint())
+	}
+
+	// 2. Switch explicitly to Vertex AI + project without losing the saved AI Studio key.
+	status, raw = doAuthJSON(http.MethodPatch, "/api/settings", `{"backend":"vertex","project":"hot-vertex-proj","location":"eu"}`)
+	if status != http.StatusOK {
+		t.Fatalf("PATCH backend=vertex status = %d body=%s", status, string(raw))
+	}
+	var resp2 struct {
+		protocol.Settings
+		BackendInfo protocol.BackendInfo `json:"backend_info"`
+	}
+	if err := json.Unmarshal(raw, &resp2); err != nil {
+		t.Fatalf("unmarshal PATCH vertex: %v", err)
+	}
+	if resp2.Settings.Backend != protocol.BackendVertex ||
+		resp2.BackendInfo.Backend != "vertex" || !resp2.BackendInfo.Configured ||
+		resp2.BackendInfo.Project != "hot-vertex-proj" ||
+		resp2.BackendInfo.LiveLocation != "eu" || resp2.BackendInfo.PlannerLocation != "global" ||
+		!resp2.BackendInfo.HasAPIKey || resp2.BackendInfo.APIKeySource != "file" {
+		t.Fatalf("after PATCH vertex = settings.Backend=%q info=%+v", resp2.Settings.Backend, resp2.BackendInfo)
+	}
+	wantVertexEP := decisions.VertexEndpoint("hot-vertex-proj", "global")
+	if hub.decisionsClient.Endpoint() != wantVertexEP {
+		t.Fatalf("decisionsClient endpoint = %q, want %q", hub.decisionsClient.Endpoint(), wantVertexEP)
+	}
+
+	// 3. Switch back to AI Studio in one click; project stays saved and AI Studio key is still active.
+	status, raw = doAuthJSON(http.MethodPatch, "/api/settings", `{"backend":"aistudio"}`)
+	if status != http.StatusOK {
+		t.Fatalf("PATCH backend=aistudio status = %d body=%s", status, string(raw))
+	}
+	var resp3 struct {
+		protocol.Settings
+		BackendInfo protocol.BackendInfo `json:"backend_info"`
+	}
+	if err := json.Unmarshal(raw, &resp3); err != nil {
+		t.Fatalf("unmarshal PATCH aistudio: %v", err)
+	}
+	if resp3.BackendInfo.Backend != "aistudio" || !resp3.BackendInfo.Configured || resp3.Settings.Project != "hot-vertex-proj" {
+		t.Fatalf("after switch back to aistudio = settings.Project=%q info=%+v", resp3.Settings.Project, resp3.BackendInfo)
+	}
+	if hub.decisionsClient.Endpoint() != decisions.DefaultEndpoint {
+		t.Fatalf("decisionsClient endpoint = %q, want AI Studio %q", hub.decisionsClient.Endpoint(), decisions.DefaultEndpoint)
+	}
+
+	// 4. DELETE /api/settings/api-key removes file and marks AI Studio unconfigured.
+	status, raw = doAuthJSON(http.MethodDelete, "/api/settings/api-key", `{}`)
+	if status != http.StatusOK {
+		t.Fatalf("DELETE api-key status = %d body=%s", status, string(raw))
+	}
+	var resp4 struct {
+		protocol.Settings
+		BackendInfo protocol.BackendInfo `json:"backend_info"`
+	}
+	if err := json.Unmarshal(raw, &resp4); err != nil {
+		t.Fatalf("unmarshal DELETE api-key: %v", err)
+	}
+	if resp4.BackendInfo.Backend != "aistudio" || resp4.BackendInfo.Configured || resp4.BackendInfo.HasAPIKey {
+		t.Fatalf("after DELETE api-key backend_info = %+v", resp4.BackendInfo)
+	}
+	if gotFile, err := store.ReadAPIKeyFile(keyPath); err != nil || gotFile != "" {
+		t.Fatalf("expected deleted api_key file, got (%q, %v)", gotFile, err)
+	}
+	if hub.decisionsClient.Enabled() {
+		t.Fatal("expected decisionsClient disabled after clearing API key in aistudio mode")
+	}
+}

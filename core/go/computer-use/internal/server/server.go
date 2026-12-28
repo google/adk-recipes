@@ -87,6 +87,9 @@ type HubConfig struct {
 	// AppNotesPath optionally overrides the persistent per-app notes JSON path
 	// (defaults to ~/.adk-computer-use/app_notes.json).
 	AppNotesPath string
+	// APIKeyFilePath optionally sets the 0600 file path used by Settings to
+	// persist and clear a Google AI Studio API key (~/.config/adk-computer-use/api_key).
+	APIKeyFilePath string
 	// Optional per-Hub overrides for server feature-flag env vars. Nil falls
 	// back to os.Getenv(...) with unchanged production defaults.
 	FastHandsOverride         *string
@@ -139,6 +142,8 @@ type Hub struct {
 	recordingsDir             string
 	appNotesPath              string
 	appNotesMu                sync.Mutex
+	apiKeyFilePath            string
+	customSafety              bool
 	fastHandsOverride         *string
 	agentModeOverride         *string
 	directAudioOverride       *string
@@ -311,46 +316,20 @@ func NewHub(cfg HubConfig) (*Hub, error) {
 			plannerCfg = resolved
 		}
 		if sharedDecisions == nil {
-			decCfg := decisions.Config{
-				Model: settings.DecisionsModel,
-			}
-			if plannerCfg != nil && plannerCfg.Backend == genai.BackendVertexAI {
-				decCfg.VertexProject = plannerCfg.Project
-				decCfg.VertexLocation = plannerCfg.Location
-			}
+			decCfg := decisionsConfigForSettings(settings, plannerCfg)
 			sharedDecisions = decisions.NewClient(decCfg)
+			if plannerCfg == nil || (plannerCfg.Backend == genai.BackendVertexAI && strings.TrimSpace(plannerCfg.Project) == "") {
+				sharedDecisions.Reconfigure(decisions.Config{Model: settings.DecisionsModel})
+			}
 		}
 	}
 
 	eng := cfg.Safety
 	if eng == nil {
-		// Use the Core-4 planner model so a legacy model_speed="fastest" value
-		// persisted in SQLite cannot silently downgrade the Tier-2 safety verifier.
-		plannerModel := live.ResolveCoreModelRoster(settings).Planner
 		probe := safety.NewDecisionsProbe(safety.DecisionsProbeConfig{
 			Client: sharedDecisions,
 		})
-		verifierModel := strings.TrimSpace(os.Getenv("ADK_COMPUTER_USE_VERIFIER_MODEL"))
-		if verifierModel == "" {
-			verifierModel = plannerModel
-		}
-		verifierCfg := safety.ReasoningVerifierConfig{
-			Project:  settings.Project,
-			Location: settings.Location,
-			Model:    verifierModel,
-		}
-		if plannerCfg != nil {
-			switch plannerCfg.Backend {
-			case genai.BackendVertexAI:
-				verifierCfg.Backend = "vertex"
-				verifierCfg.Project = plannerCfg.Project
-				verifierCfg.Location = plannerCfg.Location
-			case genai.BackendGeminiAPI:
-				verifierCfg.Backend = "aistudio"
-				verifierCfg.APIKey = plannerCfg.APIKey
-			}
-		}
-		verifier := safety.NewReasoningVerifier(verifierCfg)
+		verifier := buildSafetyVerifier(settings, plannerCfg)
 		eng = safety.NewEngine(safety.EngineConfig{
 			Probe:        probe,
 			Verifier:     verifier,
@@ -382,13 +361,10 @@ func NewHub(cfg HubConfig) (*Hub, error) {
 	fp := fastpath.NewMatcherWithClock(clock)
 	router := cfg.DecisionsRouter
 	if router == nil && cfg.Safety == nil {
-		dr := fastpath.NewDecisionsRouter(fastpath.DecisionsRouterConfig{
+		router = fastpath.NewDecisionsRouter(fastpath.DecisionsRouterConfig{
 			Client:  sharedDecisions,
 			Matcher: fp,
 		})
-		if dr.Enabled() {
-			router = dr
-		}
 	}
 	if router != nil && router.Matcher() == nil {
 		router.SetMatcher(fp)
@@ -424,6 +400,8 @@ func NewHub(cfg HubConfig) (*Hub, error) {
 		disableUICookie:           cfg.DisableUICookie,
 		recordingsDir:             strings.TrimSpace(cfg.RecordingsDir),
 		appNotesPath:              resolveHubAppNotesPath(cfg.AppNotesPath),
+		apiKeyFilePath:            strings.TrimSpace(cfg.APIKeyFilePath),
+		customSafety:              cfg.Safety != nil,
 		fastHandsOverride:         cloneOptString(cfg.FastHandsOverride),
 		agentModeOverride:         cloneOptString(cfg.AgentModeOverride),
 		directAudioOverride:       cloneOptString(cfg.DirectAudioOverride),
@@ -622,6 +600,95 @@ func NewHub(cfg HubConfig) (*Hub, error) {
 	log.Printf("[adk-computer-use] active_stack: %s", formatStartupStackSummary(settings))
 
 	return h, nil
+}
+
+func decisionsConfigForSettings(settings protocol.Settings, plannerCfg *genai.ClientConfig) decisions.Config {
+	decCfg := decisions.Config{
+		Model: settings.DecisionsModel,
+	}
+	if plannerCfg == nil {
+		return decCfg
+	}
+	switch plannerCfg.Backend {
+	case genai.BackendVertexAI:
+		decCfg.VertexProject = strings.TrimSpace(plannerCfg.Project)
+		decCfg.VertexLocation = strings.TrimSpace(plannerCfg.Location)
+	case genai.BackendGeminiAPI:
+		decCfg.APIKey = strings.TrimSpace(plannerCfg.APIKey)
+	}
+	return decCfg
+}
+
+func buildSafetyVerifier(settings protocol.Settings, plannerCfg *genai.ClientConfig) *safety.ReasoningVerifier {
+	// Use the Core-4 planner model so a legacy model_speed="fastest" value
+	// persisted in SQLite cannot silently downgrade the Tier-2 safety verifier.
+	plannerModel := live.ResolveCoreModelRoster(settings).Planner
+	verifierModel := strings.TrimSpace(os.Getenv("ADK_COMPUTER_USE_VERIFIER_MODEL"))
+	if verifierModel == "" {
+		verifierModel = plannerModel
+	}
+	verifierCfg := safety.ReasoningVerifierConfig{
+		Project:  settings.Project,
+		Location: settings.Location,
+		Model:    verifierModel,
+	}
+	if plannerCfg != nil {
+		switch plannerCfg.Backend {
+		case genai.BackendVertexAI:
+			verifierCfg.Backend = "vertex"
+			verifierCfg.Project = plannerCfg.Project
+			verifierCfg.Location = plannerCfg.Location
+		case genai.BackendGeminiAPI:
+			verifierCfg.Backend = "aistudio"
+			verifierCfg.APIKey = plannerCfg.APIKey
+		}
+	}
+	return safety.NewReasoningVerifier(verifierCfg)
+}
+
+func (h *Hub) reconfigureBackend(prev, updated protocol.Settings, credentialsChanged bool) {
+	if h == nil {
+		return
+	}
+	var plannerCfg *genai.ClientConfig
+	if resolved, err := live.ResolvePlannerClientConfig(updated); err == nil {
+		plannerCfg = resolved
+	}
+	if h.decisionsClient != nil {
+		h.decisionsClient.Reconfigure(decisionsConfigForSettings(updated, plannerCfg))
+	}
+	if h.planner != nil {
+		h.planner.ResetClients()
+	}
+	if h.safety != nil && !h.customSafety {
+		h.safety.SetVerifier(buildSafetyVerifier(updated, plannerCfg))
+	}
+	log.Printf("[adk-computer-use] active_stack: %s", formatStartupStackSummary(updated))
+
+	// Restart an active Live session when backend/project/location or credentials
+	// changed so Gemini Live ears immediately connects on the new backend.
+	if h.Session() != nil {
+		prevInfo := live.ResolveBackendInfo(prev)
+		nextInfo := live.ResolveBackendInfo(updated)
+		changed := credentialsChanged ||
+			prevInfo.Backend != nextInfo.Backend ||
+			prevInfo.Project != nextInfo.Project ||
+			prevInfo.LiveLocation != nextInfo.LiveLocation
+		if changed {
+			go func() {
+				wasMuted := h.desiredMuted.Load()
+				h.StopSession("backend_reconfigured")
+				if !nextInfo.Configured {
+					return
+				}
+				restartCtx, cancel := context.WithTimeout(context.Background(), defaultSessionConnectTimeout)
+				defer cancel()
+				if startErr := h.StartSession(restartCtx, wasMuted); startErr != nil {
+					log.Printf("[adk-computer-use] backend switch session restart skipped: %v", startErr)
+				}
+			}()
+		}
+	}
 }
 
 // formatStartupStackSummary returns a single-line, secret-free summary of the

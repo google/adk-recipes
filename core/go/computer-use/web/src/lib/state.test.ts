@@ -2480,24 +2480,36 @@ test("backend_info normalizes Vertex vs AI Studio state across ready and setting
   });
   assert.deepEqual(s.backendInfo, { backend: "aistudio", configured: true });
 
-  // Switching to Vertex via settings frame updates backendInfo with project and regions.
+  // Switching to Vertex via settings frame updates backendInfo with project, regions, and credential metadata.
   s = reduceComputerUseFrame(s, {
     type: "settings",
-    settings: { project: "demo-gcp-project" },
+    settings: { backend: "vertex", project: "demo-gcp-project", location: "eu" },
     backend_info: {
       backend: "vertex",
       configured: true,
+      mode: "vertex",
       project: "demo-gcp-project",
-      live_location: "us",
+      env_project: "env-gcp-project",
+      live_location: "eu",
       planner_location: "global",
+      has_api_key: true,
+      api_key_source: "file",
+      has_adc: true,
     },
   });
+  assert.equal(s.settings.backend, "vertex");
+  assert.equal(s.settings.location, "eu");
   assert.deepEqual(s.backendInfo, {
     backend: "vertex",
     configured: true,
+    mode: "vertex",
     project: "demo-gcp-project",
-    live_location: "us",
+    env_project: "env-gcp-project",
+    live_location: "eu",
     planner_location: "global",
+    has_api_key: true,
+    api_key_source: "file",
+    has_adc: true,
   });
 
   // Settings frame without backend_info preserves existing backendInfo.
@@ -2507,6 +2519,7 @@ test("backend_info normalizes Vertex vs AI Studio state across ready and setting
   });
   assert.equal(s.backendInfo?.backend, "vertex");
   assert.equal(s.backendInfo?.project, "demo-gcp-project");
+  assert.equal(s.settings.backend, "vertex");
 });
 
 test("isActiveMicListening is true only when orb is listening and mic is actively live", () => {

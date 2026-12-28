@@ -94,7 +94,7 @@ func matchProtectedAdminRoute(method, urlPath string) bool {
 			return true
 		case urlPath == "/api/pair/approve":
 			return true
-		case urlPath == "/api/settings":
+		case urlPath == "/api/settings" || strings.HasPrefix(urlPath, "/api/settings/"):
 			return true
 		case urlPath == "/api/app-notes" || strings.HasPrefix(urlPath, "/api/app-notes/"):
 			return true

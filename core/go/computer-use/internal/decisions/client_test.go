@@ -1056,6 +1056,40 @@ func TestNewClientUnifiedBackendEnvSwitching(t *testing.T) {
 	}
 }
 
+func TestClientReconfigureSwitchesBackendAndPreservesCustomEndpoint(t *testing.T) {
+	t.Setenv("ADK_COMPUTER_USE_DECISIONS_LOCATION", "")
+	c := NewClient(Config{APIKey: "AIzaInitKey"})
+	if !c.Enabled() || c.Endpoint() != DefaultEndpoint {
+		t.Fatalf("initial client = (enabled=%v endpoint=%q), want AI Studio", c.Enabled(), c.Endpoint())
+	}
+
+	// Switch live to Vertex AI.
+	c.Reconfigure(Config{VertexProject: "live-vertex-proj", VertexLocation: "eu", Model: "gemini-decision-2"})
+	wantV := VertexEndpoint("live-vertex-proj", "global")
+	if !c.Enabled() || c.Endpoint() != wantV {
+		t.Fatalf("after Vertex Reconfigure = (enabled=%v endpoint=%q), want %q", c.Enabled(), c.Endpoint(), wantV)
+	}
+
+	// Switch live back to AI Studio.
+	c.Reconfigure(Config{APIKey: "AIzaNewKey"})
+	if !c.Enabled() || c.Endpoint() != DefaultEndpoint {
+		t.Fatalf("after AI Studio Reconfigure = (enabled=%v endpoint=%q), want AI Studio", c.Enabled(), c.Endpoint())
+	}
+
+	// Switch to unconfigured disables client cleanly.
+	c.Reconfigure(Config{})
+	if c.Enabled() {
+		t.Fatal("expected Reconfigure({}) to disable client")
+	}
+
+	// Custom test endpoint stays pinned on Reconfigure.
+	custom := NewClient(Config{Endpoint: "http://127.0.0.1:9999/decisions", APIKey: "k"})
+	custom.Reconfigure(Config{VertexProject: "other-proj", Model: "gemini-decision-custom"})
+	if custom.Endpoint() != "http://127.0.0.1:9999/decisions" || custom.Model() != "gemini-decision-custom" {
+		t.Fatalf("custom endpoint mutated: endpoint=%q model=%q", custom.Endpoint(), custom.Model())
+	}
+}
+
 func TestVertexDecisionsLocationIsolation(t *testing.T) {
 	t.Setenv("ADK_COMPUTER_USE_DECISIONS_LOCATION", "")
 	wantGlobal := VertexEndpoint("test-vertex-project", "global")

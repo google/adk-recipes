@@ -151,6 +151,12 @@ func checkNodeExecutable(candidate string) (string, error) {
 	return exec.LookPath(p)
 }
 
+// ResolveNodeBinary locates the Node.js binary in deterministic order:
+// explicit Config.NodePath -> ADK_COMPUTER_USE_NODE_PATH -> PATH -> standard install locations.
+func ResolveNodeBinary(explicit string) (string, error) {
+	return resolveNodeBinary(explicit)
+}
+
 // resolveNodeBinary locates the Node.js binary in deterministic order:
 // explicit Config.NodePath -> ADK_COMPUTER_USE_NODE_PATH -> PATH -> standard install locations.
 func resolveNodeBinary(explicit string) (string, error) {

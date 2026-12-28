@@ -169,6 +169,7 @@
   async function savePatch(patch: Parameters<typeof computerUse.updateSettings>[0], label = 'Saved') {
     const res = await computerUse.updateSettings(patch)
     if (res) flashSaved(label)
+    return Boolean(res)
   }
 </script>
 

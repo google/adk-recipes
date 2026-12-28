@@ -438,6 +438,11 @@ export const EMPTY_OVERLAYS: OverlaySnapshot = {
   version: 0,
 };
 
+export function normalizeBackendMode(raw: unknown): "auto" | "aistudio" | "vertex" {
+  if (raw === "aistudio" || raw === "vertex") return raw;
+  return "auto";
+}
+
 export function normalizeBackendInfo(raw: unknown): BackendInfo | null {
   if (!raw || typeof raw !== "object") return null;
   const obj = raw as Record<string, unknown>;
@@ -452,13 +457,23 @@ export function normalizeBackendInfo(raw: unknown): BackendInfo | null {
     backend,
     configured: Boolean(obj.configured),
   };
+  if (obj.mode === "auto" || obj.mode === "aistudio" || obj.mode === "vertex") {
+    info.mode = obj.mode;
+  }
   if (typeof obj.project === "string" && obj.project.trim())
     info.project = obj.project.trim();
+  if (typeof obj.env_project === "string" && obj.env_project.trim())
+    info.env_project = obj.env_project.trim();
   if (typeof obj.live_location === "string" && obj.live_location.trim())
     info.live_location = obj.live_location.trim();
   if (typeof obj.planner_location === "string" && obj.planner_location.trim()) {
     info.planner_location = obj.planner_location.trim();
   }
+  if (typeof obj.has_api_key === "boolean") info.has_api_key = obj.has_api_key;
+  if (obj.api_key_source === "file" || obj.api_key_source === "env") {
+    info.api_key_source = obj.api_key_source;
+  }
+  if (typeof obj.has_adc === "boolean") info.has_adc = obj.has_adc;
   return info;
 }
 
@@ -1038,6 +1053,9 @@ export function reduceComputerUseFrame(
           frame.settings?.wake_word,
           state.settings.wake_word,
         ),
+        backend: normalizeBackendMode(
+          frame.settings?.backend ?? state.settings.backend,
+        ),
       };
       const nextState: ComputerUseState = {
         ...state,
@@ -1106,6 +1124,9 @@ export function reduceComputerUseFrame(
       merged.wake_word = normalizeWakeWord(
         patch.wake_word !== undefined ? patch.wake_word : merged.wake_word,
         DEFAULT_SETTINGS.wake_word,
+      );
+      merged.backend = normalizeBackendMode(
+        patch.backend !== undefined ? patch.backend : merged.backend,
       );
       return {
         ...state,

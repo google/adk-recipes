@@ -199,6 +199,13 @@ final class OverlayManager: NSObject, WKScriptMessageHandler {
         var expiresAtUptime: TimeInterval?
     }
 
+    /// Keep full-screen transparent overlays above normal app windows (layer 0) but
+    /// strictly below macOS TCC `UserNotificationCenter` consent prompts (`modalPanel`, layer 8)
+    /// so WindowServer anti-clickjacking never blocks clicks on Allow / Don't Allow.
+    nonisolated static let overlayWindowLevel = NSWindow.Level(
+        rawValue: Int(CGWindowLevelForKey(.floatingWindow))
+    )
+
     private final class OverlayEntry {
         let displayID: CGDirectDisplayID
         let window: OverlayWindow
@@ -207,6 +214,7 @@ final class OverlayManager: NSObject, WKScriptMessageHandler {
         var hoverRects: [HoverRectItem] = []
         var lastHoveredIds: [String] = []
         var isReady: Bool = false
+        var hasVisibleContent: Bool = false
         var lastHeartbeat: TimeInterval = 0
         var pendingScripts: [String] = []
         var reloadAttempts: Int = 0
@@ -412,7 +420,7 @@ final class OverlayManager: NSObject, WKScriptMessageHandler {
     func setVisible(_ visible: Bool) {
         isVisible = visible
         for entry in entries.values {
-            if visible && entry.displayID == targetDisplayID {
+            if visible && entry.displayID == targetDisplayID && entry.hasVisibleContent {
                 entry.window.orderFrontRegardless()
             } else {
                 entry.window.ignoresMouseEvents = true
@@ -492,6 +500,75 @@ final class OverlayManager: NSObject, WKScriptMessageHandler {
         return false
     }
 
+    /// Classifies whether an inbound overlay frame introduces visible content,
+    /// clears all visible content, or leaves existing visibility unchanged.
+    enum OverlayContentTransition: Equatable, Sendable {
+        case show
+        case hide
+        case unchanged
+    }
+
+    nonisolated static func classifyOverlayContentTransition(jsonString: String) -> OverlayContentTransition {
+        guard let data = jsonString.data(using: .utf8),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let type = dict["type"] as? String
+        else {
+            return .unchanged
+        }
+        switch type {
+        case "add_annotation", "show_card", "update_card", "show_text":
+            return .show
+        case "show_numbers":
+            if let items = (dict["badges"] as? [[String: Any]])
+                ?? (dict["controls"] as? [[String: Any]])
+                ?? (dict["annotations"] as? [[String: Any]])
+                ?? (dict["elements"] as? [[String: Any]])
+            {
+                return items.isEmpty ? .unchanged : .show
+            }
+            return .unchanged
+        case "set_cursor":
+            if let cursor = dict["cursor"] as? [String: Any],
+               let visible = cursor["visible"] as? Bool, !visible
+            {
+                return .unchanged
+            }
+            return .show
+        case "clear":
+            if let ids = dict["ids"] as? [String], !ids.isEmpty {
+                return .unchanged
+            }
+            // Only order out on clear when pinned cards are also cleared; otherwise pinned cards stay visible.
+            return (dict["include_pinned"] as? Bool) == true ? .hide : .unchanged
+        case "snapshot", "overlay", "ready":
+            let snap = (dict["snapshot"] as? [String: Any])
+                ?? (dict["overlays"] as? [String: Any])
+            guard let snap else { return .unchanged }
+            let annotations = (snap["annotations"] as? [Any]) ?? []
+            let cards = (snap["cards"] as? [Any]) ?? []
+            let bannerText: String = {
+                if let banner = snap["banner"] as? [String: Any],
+                   let text = banner["text"] as? String
+                {
+                    return text.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                return ""
+            }()
+            let cursorVisible: Bool = {
+                if let cursor = snap["cursor"] as? [String: Any] {
+                    return (cursor["visible"] as? Bool) ?? true
+                }
+                return false
+            }()
+            if annotations.isEmpty && cards.isEmpty && bannerText.isEmpty && !cursorVisible {
+                return .hide
+            }
+            return .show
+        default:
+            return .unchanged
+        }
+    }
+
     func sendOverlayEvent(jsonString: String, displayID: CGDirectDisplayID? = nil) {
         let resolvedDisplayID = displayID ?? targetDisplayID
         let target: OverlayEntry?
@@ -506,15 +583,28 @@ final class OverlayManager: NSObject, WKScriptMessageHandler {
         if target.displayID != lastClearedForDisplayID {
             clearNonTargetOverlays(keeping: target.displayID)
         }
-        if !target.window.isVisible {
-            target.window.orderFrontRegardless()
-        }
+        let transition = Self.classifyOverlayContentTransition(jsonString: jsonString)
         let effectiveScripts = trackOverlayEventAndApplyOffsets(
             jsonString: jsonString,
             displayID: target.displayID
         )
         if !effectiveScripts.isEmpty {
             deliverEventJSONs(effectiveScripts, to: target)
+        }
+        switch transition {
+        case .show:
+            target.hasVisibleContent = true
+            if isVisible && !target.window.isVisible {
+                target.window.orderFrontRegardless()
+            }
+        case .hide:
+            target.hasVisibleContent = false
+            target.window.ignoresMouseEvents = true
+            if target.window.isVisible {
+                target.window.orderOut(nil)
+            }
+        case .unchanged:
+            break
         }
     }
 
@@ -531,6 +621,7 @@ final class OverlayManager: NSObject, WKScriptMessageHandler {
                 emitHoverIdsIfChanged([], to: entry)
                 clearedAny = true
             }
+            entry.hasVisibleContent = false
             entry.window.ignoresMouseEvents = true
             if entry.window.isVisible {
                 entry.window.orderOut(nil)
@@ -622,15 +713,14 @@ final class OverlayManager: NSObject, WKScriptMessageHandler {
                     existing.window.setFrame(screen.frame, display: true)
                     existing.webView.frame = NSRect(origin: .zero, size: screen.frame.size)
                 }
-                if isVisible && displayID == targetDisplayID {
+                if isVisible && displayID == targetDisplayID && existing.hasVisibleContent {
                     existing.window.orderFrontRegardless()
                 }
             } else {
                 let entry = makeOverlayEntry(for: screen, displayID: displayID, url: url)
                 entries[displayID] = entry
-                if isVisible && displayID == targetDisplayID {
-                    entry.window.orderFrontRegardless()
-                }
+                // Keep newly created empty overlays ordered out until content arrives so
+                // no idle full-screen window sits in WindowServer's occlusion tree.
             }
         }
 
@@ -686,7 +776,7 @@ final class OverlayManager: NSObject, WKScriptMessageHandler {
         )
         window.isReleasedWhenClosed = false
         window.setFrame(screen.frame, display: true)
-        window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.popUpMenuWindow)))
+        window.level = Self.overlayWindowLevel
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = false

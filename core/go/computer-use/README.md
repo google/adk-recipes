@@ -17,10 +17,20 @@
 
 This recipe demonstrates a **Decision-Driven JS Canvas** architecture built with Gemini and [ADK Go Workflows](https://pkg.go.dev/google.golang.org/adk/v2/workflow). You speak or type; the agent sees your screen, draws click-through overlays, and drives your Mac, an isolated Chrome CDP sandbox, or Linux. Rather than relying on one slow vision model for every click, four specialized Gemini models collaborate in code mode around one living JavaScript script.
 
+<details>
+<summary>See what it can do (demos &amp; GIFs)</summary>
+
 <div align="center">
   <img src="https://raw.githubusercontent.com/google/adk-recipes/assets/computer-use/demo-journey.gif" alt="Animated workflow illustration: someone asks the agent to sketch App, API, Cache and DB on a whiteboard and ask Gemini to describe it. The agent draws the four boxes and arrows, captures a screenshot, switches to the Gemini tab, pastes the image and sends the prompt, and Gemini describes the diagram." width="860" />
-  <p><em>Animated illustration of an end-to-end whiteboard-to-Gemini workflow (not a raw screen recording).</em></p>
+  <p><em>End-to-end whiteboard-to-Gemini workflow (animated illustration).</em></p>
 </div>
+
+<div align="center">
+  <img src="https://raw.githubusercontent.com/google/adk-recipes/assets/computer-use/mouse-games-demo.gif" alt="Real-time mouse games arena demo showing fast desktop reflexes." width="860" />
+  <p><em>Real-time desktop reflexes on interactive mouse games.</em></p>
+</div>
+
+</details>
 
 > [!NOTE]
 > Sample code for learning and experiments. Not an officially supported Google product.
@@ -66,6 +76,15 @@ adk-computer-use serve
 # Second terminal: isolated Chrome sandbox OR Linux desktop (pair at :4848/#setup)
 adk-computer-use host sandbox --fixture /2048
 adk-computer-use host linux --overlay
+```
+
+Verify your install, credentials, live LLM auth, and OS permissions (dry-run by default; add `--apply` to apply recommended fixes or open macOS Privacy panes):
+
+```bash
+adk-computer-use doctor                 # dry-run check (Node, Chrome, credentials, live LLM auth)
+adk-computer-use doctor --apply         # create dirs (0700), tighten/save api_key (0600, macOS app), re-verify
+adk-computer-use doctor permissions     # dry-run OS permission check
+adk-computer-use doctor permissions --apply
 ```
 
 ### 3. Headless runs, UX studies, and coding-agent skill
