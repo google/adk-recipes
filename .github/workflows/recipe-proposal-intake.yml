@@ -61,7 +61,7 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - uses: 'astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d' # ratchet:astral-sh/setup-uv@v10.4.0
+      - uses: 'astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951' # ratchet:astral-sh/setup-uv@v10.4.2
         with:
           python-version: '3.11'
 
