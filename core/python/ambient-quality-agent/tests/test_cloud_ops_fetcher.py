@@ -874,7 +874,9 @@ def test_count_by_agent_counts_the_same_unit_for_every_agent(
     sql = client.query.call_args.args[0]
     assert f"{unit} AS scanned" in sql
     assert (
-        "JSON_VALUE(attributes, '$.\"gen_ai.agent.name\"') AS agent_name" in sql
+        "COALESCE(JSON_VALUE(attributes, '$.\"gen_ai.agent.name\"'), "
+        "JSON_VALUE(attributes, '$.\"gen_ai.workflow.name\"')) AS agent_name"
+        in sql
     )
     assert "GROUP BY agent_name" in sql
     assert "@agent_name" not in sql
@@ -1592,7 +1594,7 @@ _WINDOW_TARGETS = f"""
   SELECT JSON_VALUE(attributes, '$."gen_ai.conversation.id"') AS session_id
   FROM `{_TABLE_REF}`
   WHERE start_time BETWEEN @window_start AND @window_end
-    AND JSON_VALUE(attributes, '$."gen_ai.agent.name"') = @agent_name
+    AND COALESCE(JSON_VALUE(attributes, '$."gen_ai.agent.name"'), JSON_VALUE(attributes, '$."gen_ai.workflow.name"')) = @agent_name
     AND JSON_VALUE(attributes, '$."gen_ai.conversation.id"') IS NOT NULL
   GROUP BY session_id
 """  # noqa: S608 - trusted test constants

@@ -320,7 +320,10 @@ def test_the_summary_names_metrics_that_call_a_model() -> None:
 
     assert "1 metric(s) import a model client" in text
     assert "`judge` (google.genai)" in text
-    assert "42 session(s)" in text
+    # The sentence is part of an investigation's report, which the dashboard
+    # shows, so it says "investigation".
+    assert "42 session(s) went through them in this investigation." in text
+    assert "sweep" not in text
     assert "plain" not in text.split("import a model client")[1]
 
 

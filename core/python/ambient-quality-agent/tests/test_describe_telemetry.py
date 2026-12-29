@@ -40,6 +40,9 @@ from ambient_quality_agent.tools.ingestion.bigquery_fetcher import (
 from ambient_quality_agent.tools.ingestion.cloud_logging_fetcher import (
     CloudLoggingFetcher,
 )
+from ambient_quality_agent.tools.ingestion.cloud_ops_atif_fetcher import (
+    CloudOpsAtifFetcher,
+)
 from ambient_quality_agent.tools.ingestion.cloud_ops_fetcher import (
     CloudOpsFetcher,
 )
@@ -509,7 +512,13 @@ def test_the_table_is_in_the_agents_project_when_it_names_one(
 
 
 @pytest.mark.parametrize(
-    "fetcher", [BigQueryFetcher, CloudLoggingFetcher, CloudOpsFetcher]
+    "fetcher",
+    [
+        BigQueryFetcher,
+        CloudLoggingFetcher,
+        CloudOpsFetcher,
+        CloudOpsAtifFetcher,
+    ],
 )
 def test_every_fetcher_names_a_schema_file_that_loads(
     fetcher: type[BigQueryJobFetcher],
@@ -522,6 +531,7 @@ def test_every_fetcher_names_a_schema_file_that_loads(
     [
         ("agent_events.json", BigQueryFetcher.SCHEMA_FILE),
         ("all_spans_view.json", CloudOpsFetcher.SCHEMA_FILE),
+        ("all_spans_view.json", CloudOpsAtifFetcher.SCHEMA_FILE),
     ],
 )
 def test_a_table_its_source_writes_has_every_column_ingestion_reads(

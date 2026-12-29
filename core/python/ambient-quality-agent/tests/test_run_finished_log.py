@@ -427,7 +427,7 @@ def test_an_eval_error_reports_even_when_the_defect_is_already_tracked() -> (
         model.InvestigationStatus.DONE, counters
     )
     assert notify
-    assert "judge" in reason
+    assert reason == "1 trajectory(s) the evaluator could not judge"
 
 
 def test_a_defect_outranks_an_eval_error_in_the_reason() -> None:

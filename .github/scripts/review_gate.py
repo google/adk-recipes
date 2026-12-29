@@ -95,6 +95,8 @@ FAILED_CONCLUSIONS = {
 }
 FAILED_STATES = {"FAILURE", "ERROR"}
 PENDING_STATES = {"PENDING", "EXPECTED"}
+PR_WORKFLOW_EVENTS = {"pull_request", "pull_request_target"}
+_MAX_WORKFLOW_RUN_PAGES = 5
 
 # Sorts after every ISO-8601 timestamp.
 NOT_STARTED = "~"
@@ -116,6 +118,7 @@ PR_FIELDS = """
   commits(last: 1) {
     nodes {
       commit {
+        oid
         statusCheckRollup {
           contexts(first: 100) {
             nodes {
@@ -218,10 +221,11 @@ class Reviewers:
 class Readiness:
     failing: list[Check]
     pending: bool
+    awaiting_approval: list[Check] = field(default_factory=list)
 
     @property
     def blocked(self) -> bool:
-        return bool(self.failing)
+        return bool(self.failing or self.awaiting_approval)
 
 
 @dataclass
@@ -304,14 +308,91 @@ def evaluate_checks(
     return failing, pending
 
 
-def readiness(pr: dict, cfg: Config) -> Readiness:
+def head_sha(pr: dict) -> str | None:
+    commits = (pr.get("commits") or {}).get("nodes") or []
+    if not commits:
+        return None
+    oid = (commits[0].get("commit") or {}).get("oid")
+    return oid if isinstance(oid, str) and oid else None
+
+
+def evaluate_workflow_runs(
+    workflow_runs: list[dict], cfg: Config
+) -> tuple[list[Check], bool]:
+    """Return (runs awaiting approval, whether any PR workflow is running).
+
+    GitHub omits unapproved fork-PR workflow runs (`action_required`) from
+    GraphQL `statusCheckRollup`, so `evaluate_checks` alone never sees them.
+    Inspecting REST `actions/runs?head_sha=<sha>` closes that gap.
+
+    Each workflow is reduced to its latest run on this commit first, so an
+    earlier `action_required` run that was later approved or re-run does not
+    keep the PR blocked forever.
+    """
+    latest: dict[tuple[str, str], dict] = {}
+    for run in workflow_runs:
+        event = (run.get("event") or "").lower()
+        if event not in PR_WORKFLOW_EVENTS:
+            continue
+        name = run.get("name") or ""
+        if any(fnmatch.fnmatch(name, p) for p in cfg.ignored_workflows):
+            continue
+        workflow_id = run.get("workflow_id")
+        key = (
+            event,
+            str(workflow_id) if workflow_id is not None else name,
+        )
+        order = (
+            run.get("created_at") or "",
+            int(run.get("run_attempt") or 0),
+            run.get("updated_at") or "",
+            int(run.get("id") or 0),
+        )
+        previous = latest.get(key)
+        if previous is None or order >= previous["_order"]:
+            latest[key] = {**run, "_order": order}
+
+    awaiting_approval: list[Check] = []
+    pending = False
+    for run in latest.values():
+        status = (run.get("status") or "").lower()
+        conclusion = (run.get("conclusion") or "").lower()
+        if status == "action_required" or (
+            status == "completed" and conclusion == "action_required"
+        ):
+            name = run.get("name") or str(run.get("workflow_id") or "workflow")
+            awaiting_approval.append(Check(name, run.get("html_url")))
+        elif status != "completed":
+            pending = True
+    awaiting_approval.sort(key=lambda c: c.name)
+    return awaiting_approval, pending
+
+
+def readiness(
+    pr: dict, cfg: Config, workflow_runs: list[dict] | None = None
+) -> Readiness:
     commits = (pr.get("commits") or {}).get("nodes") or []
     rollup = (
         commits[0]["commit"].get("statusCheckRollup") if commits else None
     ) or {}
     contexts = (rollup.get("contexts") or {}).get("nodes") or []
-    failing, pending = evaluate_checks(contexts, cfg)
-    return Readiness(failing, pending)
+    failing, checks_pending = evaluate_checks(contexts, cfg)
+    awaiting_approval, runs_pending = evaluate_workflow_runs(
+        workflow_runs or [], cfg
+    )
+    if failing and awaiting_approval:
+        failing_names = {c.name for c in failing}
+        awaiting_approval = [
+            c
+            for c in awaiting_approval
+            if c.name not in failing_names
+            and not any(n.startswith(f"{c.name} / ") for n in failing_names)
+        ]
+    return Readiness(
+        failing,
+        checks_pending or runs_pending,
+        awaiting_approval,
+    )
 
 
 def decide(
@@ -391,19 +472,31 @@ def blocked_body(
     if stored:
         lines += [
             f"I removed the review request for {_names(stored)} until the "
-            "items below are fixed.",
+            "items below are resolved.",
             "",
         ]
     if pinned:
         lines += [
             f"Protected/CODEOWNER review requests ({_names(pinned)}) stay "
             f"attached on GitHub, so the `{label}` label is holding this PR "
-            "until the items below are fixed.",
+            "until the items below are resolved.",
             "",
         ]
     if ready.failing:
         lines.append(f"**Failing checks ({len(ready.failing)})**")
         for check in ready.failing:
+            lines.append(
+                f"- [{check.name}]({check.url})"
+                if check.url
+                else f"- {check.name}"
+            )
+        lines.append("")
+    if ready.awaiting_approval:
+        lines.append(
+            f"**Workflows awaiting maintainer approval "
+            f"({len(ready.awaiting_approval)})**"
+        )
+        for check in ready.awaiting_approval:
             lines.append(
                 f"- [{check.name}]({check.url})"
                 if check.url
@@ -420,9 +513,25 @@ def blocked_body(
             f"Once everything is green I will remove the `{label}` label "
             "automatically"
         )
+    if ready.failing and ready.awaiting_approval:
+        lead = (
+            "Fix the failing checks and wait for a maintainer to approve the "
+            "pending workflow runs."
+        )
+    elif ready.awaiting_approval:
+        lead = (
+            "A maintainer needs to approve the waiting workflow runs before "
+            "CI can finish."
+        )
+    else:
+        lead = "Fix the failing checks."
+    no_ping = (
+        ", so there is no need to ping anyone"
+        if not ready.awaiting_approval
+        else ""
+    )
     lines += [
-        f"Fix the failing checks. {footer_action}, so "
-        "there is no need to ping anyone. This is re-checked every 15 minutes.",
+        f"{lead} {footer_action}{no_ping}. This is re-checked every 15 minutes.",
         "",
         f"<sub>Applied by the review gate "
         f"(`.github/review-gate-config.yml`); the `{label}` label is removed "
@@ -551,6 +660,31 @@ def fetch_requested(number: int) -> Reviewers:
     )
 
 
+def fetch_workflow_runs(sha: str) -> list[dict]:
+    """Fetch Actions workflow runs for `sha` via REST.
+
+    GitHub omits unapproved fork-PR `action_required` runs from GraphQL
+    `statusCheckRollup`, so REST is the only place the gate can observe them.
+    """
+    runs: list[dict] = []
+    for page in range(1, _MAX_WORKFLOW_RUN_PAGES + 1):
+        data = rest_json(
+            "GET",
+            f"repos/{REPO}/actions/runs?head_sha={quote(sha, safe='')}"
+            f"&per_page=100&page={page}",
+        )
+        if not isinstance(data, dict):
+            raise GhError(f"unexpected actions/runs response: {data!r}")
+        batch = data.get("workflow_runs")
+        if not isinstance(batch, list):
+            raise GhError(f"unexpected actions/runs payload: {data!r}")
+        runs.extend(r for r in batch if isinstance(r, dict))
+        total = data.get("total_count")
+        if len(batch) < 100 or (isinstance(total, int) and len(runs) >= total):
+            break
+    return runs
+
+
 def fetch_gate_comment(number: int) -> GateComment | None:
     out = gh(
         "api",
@@ -646,12 +780,19 @@ def process(pr: dict, cfg: Config, dry_run: bool) -> str:
     if not has_requests and cfg.label not in labels:
         return f"#{number}: none (no review requested)"
 
-    ready = readiness(pr, cfg)
+    sha = head_sha(pr)
+    workflow_runs = fetch_workflow_runs(sha) if sha else []
+    ready = readiness(pr, cfg, workflow_runs)
     gate = fetch_gate_comment(number)
     decision = decide(ready, has_requests, gate)
+    approval_note = (
+        f", {len(ready.awaiting_approval)} awaiting approval"
+        if ready.awaiting_approval
+        else ""
+    )
     summary = (
         f"#{number}: {decision.action} ({decision.reason}; "
-        f"{len(ready.failing)} failing, pending={ready.pending})"
+        f"{len(ready.failing)} failing{approval_note}, pending={ready.pending})"
     )
     if dry_run or decision.action == "none":
         return summary

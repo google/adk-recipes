@@ -36,6 +36,7 @@ from ambient_quality_agent.tools.trajectories.models import (
     IngestStatus,
     InvestigationTrajectory,
     InvestigationTrajectoryView,
+    TrajectoryFinding,
     TrajectoryManifest,
     TrajectoryProcessingState,
     TrajectoryStatus,
@@ -136,6 +137,15 @@ class _FakeReader:
         self.list_calls: list[dict[str, Any]] = []
         self.payload_calls: list[list[str]] = []
         self.pair_calls: list[list[tuple[str, str]]] = []
+        self.finding_calls: list[tuple[str, int]] = []
+        self.findings: list[TrajectoryFinding] = []
+        self.findings_error: Exception | None = None
+
+    def list_trajectory_findings(self, trajectory_id, *, limit):
+        self.finding_calls.append((trajectory_id, limit))
+        if self.findings_error is not None:
+            raise self.findings_error
+        return self.findings
 
     def count_daily_outcomes(self, *, window_start=None, window_end=None):
         self.daily_calls.append(
@@ -420,6 +430,110 @@ def test_a_case_is_read_by_id_alone(use_reader) -> None:
     )
 
     assert reader.payload_calls == [["case-1"]]
+
+
+def _build_finding(**fields: Any) -> TrajectoryFinding:
+    defaults: dict[str, Any] = {
+        "insight_id": "ins-1",
+        "insight_label": "files a wrong category",
+        "occurrence_id": "occ-1",
+        "investigation_id": "run-9",
+        "created_at": _NOW,
+        "expected_behavior": "use an accepted category",
+        "actual_behavior": "filed under 'misc'",
+        "agent_id": "expense_agent",
+    }
+    return TrajectoryFinding(**{**defaults, **fields})
+
+
+def test_findings_are_read_only_when_asked(use_reader) -> None:
+    """The command-line client reads a conversation and pays for no finding;
+    the dashboard asks for them in the same call."""
+    reader = use_reader(
+        _FakeReader(bundles={"case-1": _build_bundle("case-1", [_TURN])})
+    )
+    reader.findings = [
+        _build_finding(),
+        _build_finding(
+            occurrence_id="occ-0",
+            expected_behavior=None,
+            actual_behavior=None,
+            agent_id=None,
+        ),
+    ]
+
+    plain = _call_get_trajectory_bundle(StateContext(), trajectory_id="case-1")
+    asked = _call_get_trajectory_bundle(
+        StateContext(), trajectory_id="case-1", include_findings=True
+    )
+
+    assert "findings" not in plain["trajectory_bundle"]
+    assert reader.finding_calls == [
+        ("case-1", trajectory_tools.TRAJECTORY_FINDINGS_OCCURRENCES)
+    ]
+    assert trajectory_tools.TRAJECTORY_FINDINGS_OCCURRENCES == 50
+    assert asked["trajectory_bundle"]["findings"] == [
+        {
+            "insight_id": "ins-1",
+            "insight_label": "files a wrong category",
+            "occurrence_id": "occ-1",
+            "investigation_id": "run-9",
+            "created_at": "2026-06-01T09:30:00Z",
+            "expected_behavior": "use an accepted category",
+            "actual_behavior": "filed under 'misc'",
+            "agent_id": "expense_agent",
+        },
+        {
+            "insight_id": "ins-1",
+            "insight_label": "files a wrong category",
+            "occurrence_id": "occ-0",
+            "investigation_id": "run-9",
+            "created_at": "2026-06-01T09:30:00Z",
+            "expected_behavior": None,
+            "actual_behavior": None,
+            "agent_id": None,
+        },
+    ]
+    # Nothing else in the bundle moves.
+    assert {
+        key: value
+        for key, value in asked["trajectory_bundle"].items()
+        if key != "findings"
+    } == plain["trajectory_bundle"]
+
+
+def test_no_stored_finding_is_an_empty_list_not_null(use_reader) -> None:
+    """Empty says the read worked and found nothing; null says it failed."""
+    use_reader(_FakeReader(bundles={"case-1": _build_bundle("case-1", [])}))
+
+    bundle = _call_get_trajectory_bundle(
+        StateContext(), trajectory_id="case-1", include_findings=True
+    )["trajectory_bundle"]
+
+    assert bundle["findings"] == []
+
+
+def test_a_failed_findings_read_leaves_the_conversation_readable(
+    use_reader, caplog: pytest.LogCaptureFixture
+) -> None:
+    reader = use_reader(
+        _FakeReader(bundles={"case-1": _build_bundle("case-1", [_TURN])})
+    )
+    reader.findings_error = RuntimeError("no such table")
+
+    with caplog.at_level("WARNING"):
+        bundle = _call_get_trajectory_bundle(
+            StateContext(),
+            trajectory_id="case-1",
+            investigation_id="run-9",
+            include_findings=True,
+        )["trajectory_bundle"]
+
+    assert bundle["steps"] == [_TURN]
+    assert bundle["findings"] is None
+    assert any("no such table" in r.getMessage() for r in caplog.records)
+    # The trace link is still looked up beside it.
+    assert reader.pair_calls == [[("run-9", "case-1")]]
 
 
 def test_a_missing_id_is_rejected_rather_than_read(use_reader) -> None:

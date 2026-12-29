@@ -313,3 +313,32 @@ def test_no_bucket_falls_back_to_memory_with_a_warning(
 
     assert isinstance(store, InMemoryTaskStore)
     assert any("AQA_JOBS_GCS_BUCKET" in r.message for r in caplog.records)
+
+
+def test_lifespan_disposes_sql_engine_on_exit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Lifespan teardown closes the SQL engine and still shuts down spans."""
+    calls: list[str] = []
+
+    async def _noop_attach(_app: Any, **_kwargs: Any) -> None:
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(fast_api_app, "attach_a2a_routes", _noop_attach)
+    monkeypatch.setattr(fast_api_app, "_build_task_store", object)
+    monkeypatch.setattr(
+        fast_api_app.sql_engine, "dispose", lambda: calls.append("dispose")
+    )
+    monkeypatch.setattr(
+        fast_api_app.telemetry_setup,
+        "shutdown_spans",
+        lambda: calls.append("shutdown_spans"),
+    )
+
+    async def _drive() -> None:
+        async with fast_api_app._lifespan(FastAPI()):
+            pass
+
+    asyncio.run(_drive())
+
+    assert calls == ["dispose", "shutdown_spans"]

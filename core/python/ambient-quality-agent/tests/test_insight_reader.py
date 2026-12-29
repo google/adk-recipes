@@ -35,6 +35,9 @@ from ambient_quality_agent.tools.insights.models import (
     OccurrenceState,
 )
 from ambient_quality_agent.tools.insights.reader import InsightOrder
+from ambient_quality_agent.tools.investigations.models import (
+    NON_AMBIENT_TRIGGER_TYPES,
+)
 from google.api_core.exceptions import NotFound
 
 _PROJECT = "test-project"
@@ -142,6 +145,316 @@ def test_list_insights_returns_summaries_and_total() -> None:
     assert _params(client.query.call_args_list[1])["limit"] == 30
 
 
+def test_the_in_run_cte_is_only_built_with_an_investigation() -> None:
+    """What one investigation saw is summed in the page query, so the list of
+    an investigation costs no query more than the list of everything."""
+    client = _query_returning(
+        [{"total": 1}],
+        [
+            _summary_row(
+                in_run_occurrence_count=2,
+                in_run_finding_count=58,
+                in_run_trajectory_count=41,
+                in_run_estimated_trajectory_count=137.2,
+            )
+        ],
+        [{"total": 1}],
+        [_summary_row()],
+    )
+    reader = _reader(client)
+
+    (filtered,), _ = reader.list_insights(
+        investigation_id="run-9", limit=10, offset=0
+    )
+    (unfiltered,), _ = reader.list_insights(limit=10, offset=0)
+
+    assert client.query.call_count == 4
+    filtered_sql = _sql(client.query.call_args_list[1])
+    assert "in_run AS (" in filtered_sql
+    assert "WHERE owned.run_id = @investigation_id" in filtered_sql
+    assert "LEFT JOIN in_run ON in_run.owner_id = i.insight_id" in filtered_sql
+    # Distinct ids, except where an occurrence counts conversations it lists
+    # no id for: then the counts are summed.
+    assert "COUNT(DISTINCT listed) AS distinct_ids" in filtered_sql
+    assert (
+        "IFNULL(ARRAY_LENGTH(owned.trajectory_ids), 0) = 0 "
+        "AND owned.trace_count > 0"
+    ) in filtered_sql
+    assert "in_run.has_unlisted, in_run.summed" in filtered_sql
+    assert "SUM(owned.item_count) AS finding_count" in filtered_sql
+    assert filtered.in_investigation is not None
+    assert filtered.in_investigation.model_dump() == {
+        "occurrence_count": 2,
+        "trajectory_count": 41,
+        "finding_count": 58,
+        "estimated_trajectory_count": 137.2,
+    }
+    # The counts beside it are still those of every investigation.
+    assert filtered.trajectory_count == 7
+
+    unfiltered_sql = _sql(client.query.call_args_list[3])
+    assert "in_run" not in unfiltered_sql
+    assert unfiltered.in_investigation is None
+
+
+def test_the_page_query_carries_the_first_sighting() -> None:
+    """The oldest owned occurrence names the first investigation, and that
+    investigation's window end is when the insight was first seen."""
+    first_seen = dt.datetime(2026, 5, 20, 6, tzinfo=dt.UTC)
+    client = _query_returning(
+        [{"total": 1}],
+        [_summary_row(first_seen_at=first_seen, first_investigation_id="r1")],
+        [_summary_row(first_seen_at=None, first_investigation_id=None)],
+    )
+    reader = _reader(client)
+
+    (listed,), _ = reader.list_insights(limit=10, offset=0)
+    unseen = reader.get_insight("ins-1")
+
+    for call in client.query.call_args_list[1:]:
+        sql = _sql(call)
+        assert (
+            "ARRAY_AGG(owned.run_id IGNORE NULLS\n"
+            "    ORDER BY owned.created_at, owned.occurrence_id LIMIT 1)[\n"
+            "    SAFE_OFFSET(0)] AS first_investigation_id"
+        ) in sql
+        assert (
+            "ARRAY_AGG(COALESCE(latest_runs.window_end, owned.created_at) "
+            "IGNORE NULLS\n"
+            "    ORDER BY owned.created_at, owned.occurrence_id LIMIT 1)[\n"
+            "    SAFE_OFFSET(0)] AS first_seen_at"
+        ) in sql
+        # One row per investigation, of any trigger and status, so the join
+        # adds no row to the aggregation.
+        assert (
+            "LEFT JOIN latest_runs ON latest_runs.run_id = owned.run_id" in sql
+        )
+    assert listed.first_seen_at == first_seen
+    assert listed.first_investigation_id == "r1"
+    assert unseen is not None
+    assert unseen.first_seen_at is None
+    assert unseen.first_investigation_id is None
+
+
+@pytest.mark.parametrize(
+    ("limit", "offset"),
+    [(30, 5), (30, 2**63 - 1), (0, 0), (-1, 0)],
+    ids=["at the end", "largest offset", "no row asked for", "negative limit"],
+)
+def test_a_page_of_insights_that_can_hold_no_row_costs_one_statement(
+    limit: int, offset: int
+) -> None:
+    """The count answers; the page statement, with its joins, is not issued,
+    and an offset past the end never reaches `LIMIT ... OFFSET`."""
+    client = _query_returning([{"total": 5}])
+
+    views, total = _reader(client).list_insights(limit=limit, offset=offset)
+
+    assert (views, total) == ([], 5)
+    assert client.query.call_count == 1
+    assert "SELECT COUNT(*) AS total" in _sql(client.query.call_args)
+
+
+def test_the_last_insight_is_still_read() -> None:
+    client = _query_returning([{"total": 5}], [_summary_row()])
+
+    views, total = _reader(client).list_insights(limit=30, offset=4)
+
+    assert (len(views), total) == (1, 5)
+    assert client.query.call_count == 2
+
+
+# --- per day ------------------------------------------------------------------
+
+_RANGE = {"start_day": dt.date(2026, 11, 5), "end_day": dt.date(2026, 12, 5)}
+
+
+def test_the_daily_totals_query_counts_share_investigations_apart() -> None:
+    """Every counted investigation makes a day a day with a result; only the
+    ones a share can be estimated from feed its denominator."""
+    client = _query_returning(
+        [
+            {
+                "day": dt.date(2026, 12, 3),
+                "investigations": 4,
+                "share_investigations": 3,
+                "trajectories_scanned": 2044,
+            }
+        ]
+    )
+
+    totals = _reader(client).list_daily_totals(**_RANGE, ambient=None)
+
+    sql = _sql(client.query.call_args)
+    assert "COUNT(*) AS investigations" in sql
+    assert "COUNTIF(counted.is_share) AS share_investigations" in sql
+    assert (
+        "SUM(IF(counted.is_share, counted.scanned, 0)) AS trajectories_scanned"
+        in sql
+    )
+    assert "WHERE counted.day BETWEEN @start_day AND @end_day" in sql
+    assert "GROUP BY counted.day\nORDER BY counted.day" in sql
+    # The day is the UTC date of the window end, and an investigation counts
+    # once it has passed or failed a conversation: the sample counters, under
+    # the keys the store writes them with.
+    assert "DATE(latest_runs.window_end) AS day" in sql
+    assert "'$.traces_eval_passed'" in sql
+    assert "'$.traces_eval_failed'" in sql
+    assert (
+        "WHERE latest_runs.window_end IS NOT NULL\n"
+        "    AND 0 < latest_runs.judged\n)"
+    ) in sql
+    # Read off the newest snapshot of each investigation of this agent.
+    assert "WHERE inv.observed_agent_name = @agent_name" in sql
+    assert f"`{_OCCURRENCES_REF}`" not in sql
+    assert _params(client.query.call_args) == {
+        "agent_name": _AGENT,
+        "start_day": dt.date(2026, 11, 5),
+        "end_day": dt.date(2026, 12, 5),
+    }
+    assert [t.model_dump() for t in totals] == [
+        {
+            "day": dt.date(2026, 12, 3),
+            "investigations": 4,
+            "share_investigations": 3,
+            "trajectories_scanned": 2044,
+        }
+    ]
+
+
+def test_the_share_rule_of_a_day_is_the_one_the_share_uses() -> None:
+    """One text for the rule, in the share's own CTE and in the per-day one,
+    so the days cannot drift from the share they add up to."""
+    client = _query_returning([{"total": 1}], [], [])
+    reader = _reader(client)
+
+    reader.list_insights(limit=10, offset=0)
+    reader.list_daily_totals(**_RANGE, ambient=None)
+
+    share_sql = _sql(client.query.call_args_list[1])
+    daily_sql = _sql(client.query.call_args_list[2])
+    rule = share_sql[
+        share_sql.index("WHERE IF(") + len("WHERE ") : share_sql.index(
+            "\n),\nsighted AS"
+        )
+    ]
+    assert "latest_runs.stored_selector" in rule
+    assert "0 < latest_runs.estimated_judged" in rule
+    assert f"({rule}) AS is_share" in daily_sql
+
+
+def test_the_daily_points_query_is_keyed_by_owner_and_day() -> None:
+    client = _query_returning(
+        [
+            {
+                "insight_id": "ins-1",
+                "day": dt.date(2026, 12, 3),
+                "trajectory_count": 67,
+                "estimated_trajectory_count": 73.2,
+                "investigations": 4,
+            },
+            {
+                "insight_id": "ins-1",
+                "day": dt.date(2026, 12, 4),
+                "trajectory_count": 12,
+                "estimated_trajectory_count": None,
+                "investigations": 1,
+            },
+            {
+                "insight_id": "ins-2",
+                "day": dt.date(2026, 12, 4),
+                "trajectory_count": 5,
+                "estimated_trajectory_count": 6.9,
+                "investigations": 2,
+            },
+        ]
+    )
+
+    days = _reader(client).get_insight_daily(
+        ["ins-1", "ins-2", "ins-3"], **_RANGE, ambient=None
+    )
+
+    sql = _sql(client.query.call_args)
+    # By owner, so a merged duplicate's sightings count for its target.
+    assert "owned.owner_id AS insight_id" in sql
+    assert "COALESCE(m.merged_into_insight_id, o.insight_id) AS owner_id" in sql
+    assert "JOIN counted ON counted.run_id = owned.run_id" in sql
+    assert "WHERE owned.owner_id IN UNNEST(@insight_ids)" in sql
+    assert "GROUP BY owned.owner_id, counted.day" in sql
+    assert "ORDER BY owned.owner_id, counted.day" in sql
+    # The estimate of an investigation a share cannot use stays out of the
+    # numerator, as its conversations stay out of the denominator.
+    assert (
+        "SUM(IF(counted.is_share, owned.estimated_trajectory_count, NULL))"
+        in sql
+    )
+    assert "COUNT(DISTINCT owned.run_id) AS investigations" in sql
+    assert _params(client.query.call_args)["insight_ids"] == [
+        "ins-1",
+        "ins-2",
+        "ins-3",
+    ]
+    assert {
+        key: [p.day.isoformat() for p in value] for key, value in days.items()
+    } == {
+        "ins-1": ["2026-12-03", "2026-12-04"],
+        "ins-2": ["2026-12-04"],
+    }
+    assert days["ins-1"][0].estimated_trajectory_count == 73.2
+    assert days["ins-1"][1].estimated_trajectory_count is None
+    assert days["ins-1"][0].investigations == 4
+
+
+def test_daily_points_of_no_insight_cost_no_query() -> None:
+    client = mock.MagicMock()
+
+    assert _reader(client).get_insight_daily([], **_RANGE, ambient=True) == {}
+    client.query.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("ambient", "condition"),
+    [
+        (
+            True,
+            "AND COALESCE(latest_runs.trigger_type, '') "
+            "NOT IN UNNEST(@non_ambient)",
+        ),
+        (
+            False,
+            "AND COALESCE(latest_runs.trigger_type, '') IN UNNEST(@non_ambient)",
+        ),
+    ],
+)
+def test_the_ambient_filter_binds_the_non_ambient_types(
+    ambient: bool, condition: str
+) -> None:
+    """A NULL trigger fails both tests, so it is read as empty, which is
+    ambient, as the standalone reader reads a missing one."""
+    client = _query_returning([], [])
+    reader = _reader(client)
+
+    reader.list_daily_totals(**_RANGE, ambient=ambient)
+    reader.get_insight_daily(["ins-1"], **_RANGE, ambient=ambient)
+
+    for call in client.query.call_args_list:
+        assert condition in _sql(call)
+        assert "inv.trigger_type," in _sql(call)
+        assert _params(call)["non_ambient"] == sorted(NON_AMBIENT_TRIGGER_TYPES)
+
+
+def test_without_a_trigger_class_the_daily_queries_bind_none() -> None:
+    client = _query_returning([], [])
+    reader = _reader(client)
+
+    reader.list_daily_totals(**_RANGE, ambient=None)
+    reader.get_insight_daily(["ins-1"], **_RANGE, ambient=None)
+
+    for call in client.query.call_args_list:
+        assert "@non_ambient" not in _sql(call)
+        assert "non_ambient" not in _params(call)
+
+
 def test_list_insights_ranks_by_impact_in_the_query() -> None:
     """The ranking is over every match, not over the rows that come back.
 
@@ -216,7 +529,7 @@ def reader_list(client: Any) -> tuple[list[Any], int]:
 
 
 def test_list_insights_status_filter_binds_array() -> None:
-    client = _query_returning([{"total": 0}], [])
+    client = _query_returning([{"total": 1}], [])
     reader = _reader(client)
 
     reader.list_insights(
@@ -234,7 +547,7 @@ def test_list_insights_status_filter_binds_array() -> None:
 
 
 def test_list_insights_run_id_filter_uses_exists_subquery() -> None:
-    client = _query_returning([{"total": 0}], [])
+    client = _query_returning([{"total": 1}], [])
     reader = _reader(client)
 
     reader.list_insights(investigation_id="run-7", limit=30, offset=0)
@@ -250,7 +563,7 @@ def test_list_insights_period_filters_on_last_seen() -> None:
     """On `updated_at`, not `created_at`: "insights in the last week" means the
     issues live that week. Filtering on first sighting would hide a defect that
     has recurred daily for a month behind the week it was discovered."""
-    client = _query_returning([{"total": 0}], [])
+    client = _query_returning([{"total": 1}], [])
     reader = _reader(client)
 
     reader.list_insights(
@@ -273,7 +586,7 @@ def test_list_insights_period_filters_on_last_seen() -> None:
 def test_list_insights_period_applies_to_the_count_as_well() -> None:
     """The total is what paging is driven from, so a filtered page under an
     unfiltered total would page past the end of its own result."""
-    client = _query_returning([{"total": 0}], [])
+    client = _query_returning([{"total": 1}], [])
     reader = _reader(client)
 
     reader.list_insights(
@@ -287,7 +600,7 @@ def test_list_insights_period_applies_to_the_count_as_well() -> None:
 
 
 def test_list_insights_without_a_period_has_no_window_filter() -> None:
-    client = _query_returning([{"total": 0}], [])
+    client = _query_returning([{"total": 1}], [])
     reader = _reader(client)
 
     reader.list_insights(limit=30, offset=0)
@@ -301,7 +614,7 @@ def test_list_insights_day_keeps_what_was_found_or_resolved_that_day() -> None:
     """The per-day chart counts two changes, so a day's list is the rows behind
     them: first found that day, or resolved that day. Not every insight merely
     seen that day, which on a busy deployment is all of the open ones."""
-    client = _query_returning([{"total": 0}], [])
+    client = _query_returning([{"total": 1}], [])
 
     _reader(client).list_insights(limit=10, offset=0, day="2026-09-20")
 
@@ -327,7 +640,7 @@ def test_list_insights_day_reads_a_status_as_the_change_it_names(
     """With a day, NEW is "first found that day" whatever the insight is now: an
     insight found on Monday and seen again on Tuesday is RECURRING, and the
     chart still counts it as Monday's new one."""
-    client = _query_returning([{"total": 0}], [])
+    client = _query_returning([{"total": 1}], [])
 
     _reader(client).list_insights(
         limit=10, offset=0, statuses=[status], day="2026-09-20"
@@ -340,7 +653,7 @@ def test_list_insights_day_reads_a_status_as_the_change_it_names(
 
 def test_list_insights_day_and_run_id_both_narrow_the_list() -> None:
     """A day and an investigation are two filters, ANDed: the day does not replace the investigation."""
-    client = _query_returning([{"total": 0}], [])
+    client = _query_returning([{"total": 1}], [])
 
     _reader(client).list_insights(
         limit=10, offset=0, investigation_id="run-7", day="2026-09-20"
@@ -358,7 +671,7 @@ def test_list_insights_day_and_run_id_both_narrow_the_list() -> None:
 
 
 def test_list_insights_day_with_only_recurring_matches_nothing() -> None:
-    client = _query_returning([{"total": 0}], [])
+    client = _query_returning([{"total": 1}], [])
 
     _reader(client).list_insights(
         limit=10, offset=0, statuses=[InsightStatus.RECURRING], day="2026-09-20"
@@ -714,7 +1027,7 @@ def test_list_occurrences_skips_malformed_rubric_entry() -> None:
 
 
 def test_list_occurrences_run_id_filter_binds() -> None:
-    client = _query_returning([{"total": 0}], [])
+    client = _query_returning([{"total": 1}], [])
     reader = _reader(client)
 
     reader.list_occurrences(
@@ -729,7 +1042,7 @@ def test_list_occurrences_run_id_filter_binds() -> None:
 
 
 def test_list_occurrences_occurrence_id_filter_binds() -> None:
-    client = _query_returning([{"total": 0}], [])
+    client = _query_returning([{"total": 1}], [])
     reader = _reader(client)
 
     reader.list_occurrences(
@@ -745,7 +1058,7 @@ def test_list_occurrences_occurrence_id_alone_binds_without_an_insight() -> (
     None
 ):
     """Verifies a globally unique occurrence_id resolves under agent scope alone."""
-    client = _query_returning([{"total": 0}], [])
+    client = _query_returning([{"total": 1}], [])
     reader = _reader(client)
 
     reader.list_occurrences(occurrence_id="occ-3", limit=1, offset=0)
@@ -764,7 +1077,7 @@ def test_list_occurrences_occurrence_id_alone_binds_without_an_insight() -> (
 
 def test_list_occurrences_without_any_id_is_rejected() -> None:
     """Verifies querying without an insight_id or occurrence_id raises ValueError."""
-    client = _query_returning([{"total": 0}], [])
+    client = _query_returning([{"total": 1}], [])
     reader = _reader(client)
 
     with pytest.raises(ValueError, match="insight_id or an occurrence_id"):
@@ -774,7 +1087,7 @@ def test_list_occurrences_without_any_id_is_rejected() -> None:
 
 
 def test_list_occurrences_orders_latest_first() -> None:
-    client = _query_returning([{"total": 0}], [])
+    client = _query_returning([{"total": 1}], [])
     reader = _reader(client)
 
     reader.list_occurrences(insight_id="ins-1", limit=30, offset=0)
@@ -891,7 +1204,7 @@ def test_a_diagnosed_insight_reads_back_marked() -> None:
 
 def test_the_root_cause_filter_applies_to_the_count_and_the_page() -> None:
     """Verifies has_root_cause filter is included in both count and pagination queries."""
-    client = _query_returning([{"total": 0}], [])
+    client = _query_returning([{"total": 1}], [])
 
     _reader(client).list_insights(limit=30, offset=0, has_root_cause=True)
 
@@ -903,7 +1216,7 @@ def test_the_root_cause_filter_applies_to_the_count_and_the_page() -> None:
 
 
 def test_the_negative_filter_asks_for_the_absence_of_a_record() -> None:
-    client = _query_returning([{"total": 0}], [])
+    client = _query_returning([{"total": 1}], [])
 
     _reader(client).list_insights(limit=30, offset=0, has_root_cause=False)
 
@@ -911,7 +1224,7 @@ def test_the_negative_filter_asks_for_the_absence_of_a_record() -> None:
 
 
 def test_no_root_cause_filter_leaves_the_where_clause_alone() -> None:
-    client = _query_returning([{"total": 0}], [])
+    client = _query_returning([{"total": 1}], [])
 
     _reader(client).list_insights(limit=30, offset=0)
 
@@ -985,7 +1298,7 @@ def test_the_marker_credits_a_duplicates_diagnosis_to_its_target() -> None:
 def test_the_root_cause_filter_resolves_the_owner_too() -> None:
     """Or the list would show a diagnosed badge on a row that "diagnosed only"
     filters away."""
-    client = _query_returning([{"total": 0}], [])
+    client = _query_returning([{"total": 1}], [])
 
     _reader(client).list_insights(limit=30, offset=0, has_root_cause=True)
 
@@ -1076,7 +1389,7 @@ def test_a_dataset_without_the_table_still_lists_insights() -> None:
 def test_a_dataset_without_the_table_is_probed_once() -> None:
     """Verifies table presence probe result is cached on the reader."""
     client = _missing_root_cause_table(
-        _query_returning([{"total": 0}], [], [_summary_row()])
+        _query_returning([{"total": 1}], [], [_summary_row()])
     )
     reader = _reader(client)
 
@@ -1097,7 +1410,7 @@ def test_an_explicit_root_cause_filter_against_a_missing_table_is_an_error() -> 
     None
 ):
     """Verifies filtering on has_root_cause raises NotFound if the table is missing."""
-    client = _missing_root_cause_table(_query_returning([{"total": 0}], []))
+    client = _missing_root_cause_table(_query_returning([{"total": 1}], []))
 
     with pytest.raises(NotFound, match="insight_root_causes"):
         _reader(client).list_insights(limit=30, offset=0, has_root_cause=True)
@@ -1112,7 +1425,7 @@ def test_the_list_hides_a_dismissed_or_deduplicated_insight() -> None:
     """Unconditionally, and on both the page and the count: the dashboard hides
     nothing client-side, so a row that keeps coming back is a button that reads
     as broken."""
-    client = _query_returning([{"total": 0}], [])
+    client = _query_returning([{"total": 1}], [])
     reader = _reader(client)
 
     reader.list_insights(limit=30, offset=0)
@@ -1151,7 +1464,7 @@ def test_get_insight_keeps_serving_one_that_the_list_hides() -> None:
 def test_the_counts_are_aggregated_over_the_sightings_an_insight_owns() -> None:
     """Deduplication moves no occurrence, so the fold happens here. One COALESCE
     is enough only because the write flattens chains -- the two are one design."""
-    client = _query_returning([{"total": 0}], [])
+    client = _query_returning([{"total": 1}], [])
     reader = _reader(client)
 
     reader.list_insights(limit=30, offset=0)
@@ -1170,7 +1483,7 @@ def test_occurrences_are_selected_by_owner_not_by_the_row_they_were_written_on()
     """So a target's detail pane shows the evidence its counts claim, and a
     duplicate shows none rather than listing sightings its own header counts as
     zero."""
-    client = _query_returning([{"total": 0}], [])
+    client = _query_returning([{"total": 1}], [])
     reader = _reader(client)
 
     reader.list_occurrences(insight_id="ins-1", limit=30, offset=0)
@@ -1185,7 +1498,7 @@ def test_occurrences_are_selected_by_owner_not_by_the_row_they_were_written_on()
 def test_the_run_filter_resolves_ownership_too() -> None:
     """Otherwise a sweep's own view lists neither insight: the duplicate is
     hidden, and the target has no occurrence carrying that run id."""
-    client = _query_returning([{"total": 0}], [])
+    client = _query_returning([{"total": 1}], [])
     reader = _reader(client)
 
     reader.list_insights(investigation_id="run-7", limit=30, offset=0)
@@ -1262,7 +1575,7 @@ def test_an_unmigrated_root_causes_table_without_context_id_still_reads() -> (
 def test_list_insights_query_matches_label_or_id_prefix_in_both_reads() -> None:
     """The count drives paging, so it has to filter on the same text as the
     page. Lowercased once here so the SQL compares like with like."""
-    client = _query_returning([{"total": 0}], [])
+    client = _query_returning([{"total": 1}], [])
 
     _reader(client).list_insights(limit=10, offset=0, query="Employee ID")
 
@@ -1276,7 +1589,7 @@ def test_list_insights_query_matches_label_or_id_prefix_in_both_reads() -> None:
 def test_list_insights_query_is_a_parameter_not_a_pattern() -> None:
     """`%` and `_` are ordinary characters to a user; LIKE would treat them as
     wildcards, so the text is never spliced into a pattern."""
-    client = _query_returning([{"total": 0}], [])
+    client = _query_returning([{"total": 1}], [])
 
     _reader(client).list_insights(limit=10, offset=0, query="100%_off")
 
@@ -1287,7 +1600,7 @@ def test_list_insights_query_is_a_parameter_not_a_pattern() -> None:
 
 
 def test_list_insights_without_a_query_has_no_text_filter() -> None:
-    client = _query_returning([{"total": 0}], [])
+    client = _query_returning([{"total": 1}], [])
 
     _reader(client).list_insights(limit=10, offset=0)
 

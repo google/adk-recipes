@@ -324,7 +324,11 @@ def _blend(orig: np.ndarray, al: np.ndarray) -> np.ndarray:
 
 def _rgb(data: bytes) -> Image.Image:
     with Image.open(io.BytesIO(data)) as img:
-        return ImageOps.exif_transpose(img).convert("RGB")
+        up = ImageOps.exif_transpose(img)
+        if up.has_transparency_data:
+            white = Image.new("RGBA", up.size, "white")
+            up = Image.alpha_composite(white, up.convert("RGBA"))
+        return up.convert("RGB")
 
 
 def paste_back(original: bytes, edit: bytes) -> bytes:
@@ -339,15 +343,15 @@ def paste_back(original: bytes, edit: bytes) -> bytes:
 
 
 def _part(image: bytes) -> types.Part:
-    """``image`` as a request part: as it is in a format the model takes,
-    else as a PNG."""
+    """``image`` as a request part: as it is in a format the model takes
+    when opaque, else as an RGB PNG on white."""
     with Image.open(io.BytesIO(image)) as img:
-        if img.format in _SENT:
+        if img.format in _SENT and not img.has_transparency_data:
             return types.Part.from_bytes(
                 data=image, mime_type=Image.MIME[img.format]
             )
-        buf = io.BytesIO()
-        img.convert("RGB").save(buf, format="PNG")
+    buf = io.BytesIO()
+    _rgb(image).save(buf, format="PNG")
     return types.Part.from_bytes(data=buf.getvalue(), mime_type="image/png")
 
 

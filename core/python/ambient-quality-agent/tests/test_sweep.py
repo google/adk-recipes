@@ -387,7 +387,7 @@ def test_a_window_holding_nothing_names_the_agent_the_window_and_the_source(
         ctx, [_Recorder("only")], node_name="sweep", budget=100
     )[0]
 
-    assert "no traces at all" in line
+    assert "no trajectories at all" in line
     assert "`watched`" in line, "the agent name it filtered on"
     assert "`cloud_logging`" in line, "the telemetry source it read"
     assert ctx.state["window_start"][:16] in line
@@ -461,7 +461,7 @@ def test_the_empty_window_line_is_the_first_one(
     )
 
     assert len(lines) == 1
-    assert "no traces at all" in lines[0]
+    assert "no trajectories at all" in lines[0]
 
 
 # --- an empty window, standalone ------------------------------------------ #
@@ -489,6 +489,12 @@ def test_a_standalone_window_holding_nothing_fails_and_names_the_agents_present(
     assert "'watched'" in message, "the name it filtered on"
     assert "big_query (agent_analytics.agent_events)" in message
     assert "'it_support_agent' (12), 'other_agent' (3)" in message
+    # The numbers are counts of traces, and the sentence says so.
+    assert (
+        "Agents with traces there, by trace count: "
+        "'it_support_agent' (12), 'other_agent' (3)." in message
+    )
+    assert message.startswith("No trajectories for agent 'watched' in ")
     assert "agents-cli aqua attach <agent name>" in message
     assert ctx.state["window_start"][:16] in message
     assert "busiest" not in message
@@ -505,7 +511,9 @@ def test_a_standalone_error_says_when_it_lists_only_the_busiest_agents(
     ctx.state["standalone"] = True
 
     with pytest.raises(
-        _sweep.EmptyWindowError, match=f"the {AGENT_COUNT_LIMIT} busiest"
+        _sweep.EmptyWindowError,
+        match=rf"Agents with traces there \(the {AGENT_COUNT_LIMIT} busiest\), "
+        "by trace count: ",
     ):
         _sweep.run_sweep(
             ctx, [_Recorder("only")], node_name="sweep", budget=100
@@ -526,7 +534,7 @@ def test_a_standalone_window_no_agent_wrote_to_points_at_the_telemetry_settings(
         )
 
     message = str(raised.value)
-    assert "No agent recorded any traces there" in message
+    assert "No agent recorded any trajectories there" in message
     assert "dataset" in message
     assert "agents-cli aqua attach" not in message
 
@@ -596,7 +604,7 @@ def test_a_deployed_empty_window_asks_nothing_per_agent(
         ctx, [_Recorder("only")], node_name="sweep", budget=100
     )
 
-    assert "no traces at all" in lines[0]
+    assert "no trajectories at all" in lines[0]
     assert fetcher.by_agent_calls == 0
 
 

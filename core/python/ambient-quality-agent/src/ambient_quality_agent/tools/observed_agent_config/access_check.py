@@ -112,6 +112,17 @@ from ambient_quality_agent.tools.telemetry.schema import (
     list_schema_mismatches,
     load_required_schema,
 )
+from ambient_quality_shared.access_checks import (
+    DENIED,
+    EMPTY,
+    ERROR,
+    MISMATCH,
+    MISSING,
+    PASSED,
+    PAYLOAD_CHECK_NAME,
+    PAYLOAD_LOOKUP_ERROR_PREFIX,
+    SKIPPED,
+)
 from aqua_atif import (
     MAX_REASON_LENGTH,
     DocumentRejectedError,
@@ -121,30 +132,6 @@ from google.api_core import exceptions as api_exceptions
 from google.cloud import bigquery, storage
 
 logger = logging.getLogger(__name__)
-
-PASSED = "passed"
-"""The read worked."""
-
-EMPTY = "empty"
-"""The table is readable but holds no sessions for the agent in the window. A
-new agent may have had no traffic yet, so the attach goes ahead."""
-
-MISSING = "missing"
-"""The dataset or table does not exist. Nothing could be investigated, so the
-attach does not go ahead."""
-
-MISMATCH = "mismatch"
-"""The table lacks a required column or holds one in an incompatible type or
-mode, so the attach does not go ahead."""
-
-DENIED = "denied"
-"""AQuA's service account may not read it, and needs a grant."""
-
-ERROR = "error"
-"""The read failed for a reason that is neither of the above."""
-
-SKIPPED = "skipped"
-"""The check did not run; its detail says why."""
 
 MAX_LISTED_OBJECTS = 10_000
 """Most objects the ``atif_files`` check lists under a prefix, so the attach
@@ -910,7 +897,7 @@ def _check_payload(
     # ingestion follows references, rows or not.
     if not _FOLLOWS_PAYLOAD_REFS.get(source, False):
         return CheckResult(
-            "payload",
+            PAYLOAD_CHECK_NAME,
             SKIPPED,
             "",
             "Ingestion reads this source's content from the table itself, so no "
@@ -928,10 +915,10 @@ def _check_payload(
                 "access check: sampling a payload reference failed",
                 exc_info=True,
             )
-            reason = f"Could not look up a payload reference: {_extract_message(exc)}"
+            reason = f"{PAYLOAD_LOOKUP_ERROR_PREFIX} {_extract_message(exc)}"
     if not sample_ref:
         if not payload_bucket:
-            return CheckResult("payload", SKIPPED, "", reason)
+            return CheckResult(PAYLOAD_CHECK_NAME, SKIPPED, "", reason)
         return _check_payload_bucket(
             payload_bucket,
             reason,
@@ -941,7 +928,7 @@ def _check_payload(
     parsed = urlparse(sample_ref)
     if parsed.scheme != "gs" or not parsed.netloc:
         return CheckResult(
-            "payload",
+            PAYLOAD_CHECK_NAME,
             ERROR,
             sample_ref,
             "The payload reference is not a gs:// URI.",
@@ -951,15 +938,18 @@ def _check_payload(
         client.bucket(parsed.netloc).blob(parsed.path.lstrip("/")).reload()
     except api_exceptions.NotFound:
         return CheckResult(
-            "payload",
+            PAYLOAD_CHECK_NAME,
             ERROR,
             sample_ref,
             "The object the agent's telemetry points at does not exist.",
         )
     except Exception as exc:
-        return _classify_failure("payload", sample_ref, exc)
+        return _classify_failure(PAYLOAD_CHECK_NAME, sample_ref, exc)
     return CheckResult(
-        "payload", PASSED, sample_ref, "The payload object is readable."
+        PAYLOAD_CHECK_NAME,
+        PASSED,
+        sample_ref,
+        "The payload object is readable.",
     )
 
 
@@ -995,22 +985,22 @@ def _check_payload_bucket(
         held = client.bucket(bucket).test_iam_permissions([_OBJECT_READ])
     except api_exceptions.NotFound:
         return CheckResult(
-            "payload",
+            PAYLOAD_CHECK_NAME,
             ERROR,
             target,
             f"{reason} The bucket the agent uploads to does not exist.",
         )
     except Exception as exc:
-        return _classify_failure("payload", target, exc)
+        return _classify_failure(PAYLOAD_CHECK_NAME, target, exc)
     if _OBJECT_READ in held:
         return CheckResult(
-            "payload",
+            PAYLOAD_CHECK_NAME,
             PASSED,
             target,
             f"{reason} Objects in the bucket the agent uploads to are readable.",
         )
     return CheckResult(
-        "payload",
+        PAYLOAD_CHECK_NAME,
         DENIED,
         target,
         f"{reason} Objects in the bucket the agent uploads to are not readable.",

@@ -1457,10 +1457,20 @@ jobs:
 
             echo "Attempt ${attempt}: model=${ATTEMPT_MODEL} effort=${ATTEMPT_EFFORT} print_timeout=${PRINT_TIMEOUT}"
             set +e
+            # SECURITY: pin agy's Default mode on every run. Since agy 1.5.7 a
+            # headless run starts in Auto mode wherever Auto mode is
+            # available, and Auto mode does not consult permissions.allow, so
+            # the empty allowlist would not apply. ubuntu-latest withholds
+            # Auto mode today only because it restricts unprivileged user
+            # namespaces, which agy's terminal sandbox needs; a runner, image
+            # or agy change could lift that without touching this file. Passed
+            # here rather than in settings.json because agy rewrites that file
+            # when it runs. test_the_agy_run_pins_default_mode pins this flag.
             # agy validates effort against the model: an effort the model does
             # not offer is a hard error and no review is posted. Check both
             # when changing either.
             agy -p "$(cat full_prompt.txt)" \
+              --settings '{"agentMode": "", "permissions": {"allow": []}}' \
               --model "${ATTEMPT_MODEL}" \
               --effort "${ATTEMPT_EFFORT}" \
               --output-format json \

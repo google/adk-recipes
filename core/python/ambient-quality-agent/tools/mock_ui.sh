@@ -37,6 +37,13 @@
 #   MOCK_DAYS     history depth in days     (default 30)
 #   MOCK_RUNS     sweeps per day            (default 4)
 #   MOCK_SEED     RNG seed                  (default 7)
+#   MOCK_FAILURE_RATE flat share of evaluated (default unset: the generator's
+#                 conversations that fail      incident shape; see below)
+#   MOCK_DROP_RATE share of sampled          (default unset: the generator's
+#                 conversations lost before    own rate; see below)
+#                 ingestion
+#   MOCK_SEED_CHATS 0 = start with an empty (default 1: a few past chats)
+#                 chat history
 #   MOCK_VERIFIED share of sightings with a  (default 0, matching a real
 #                 verification result, which  deployment: the pass is off by
 #                 the dashboard renders as    default and runs only for an agent
@@ -53,6 +60,8 @@
 #                                              and the card counts that tree.)
 #   MOCK_NO_SOURCE 1 = publish no snapshot,  (default unset)
 #                 the Source card's amber state
+#   MOCK_UI_STATES 1 = add the investigations (default unset; see below)
+#                 a deployment rarely has
 #   MOCK_NO_TELEMETRY 1 = the agent has     (default unset; see below)
 #                 exported nothing, so every
 #                 sweep fails its first read
@@ -84,6 +93,13 @@
 #
 #   MOCK_VERIFIED=0.6   tools/mock_ui.sh
 #
+# And every state of an investigation in one dataset, for work on the
+# investigations pages: each trigger and status, and counters at their limits
+# (all passed, all failed, a lost sample, empty windows, a window of a million
+# trajectories). The generator prints the page of each:
+#
+#   MOCK_UI_STATES=1    tools/mock_ui.sh
+#
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -107,7 +123,11 @@ if curl -sf -o /dev/null --max-time 3 "${ADK_URL}/list-apps"; then
 fi
 
 # --- 1. data ---------------------------------------------------------------- #
-if [[ -n "${MOCK_KEEP:-}" && -f "$MOCK_DATASET" ]]; then
+# A switch is on for any value but empty, 0 and false, so `MOCK_KEEP=0` reads
+# as off, as `MOCK_SEED_CHATS=0` does.
+is_on() { case "${1:-}" in ""|0|false|FALSE|False) return 1 ;; *) return 0 ;; esac; }
+
+if is_on "${MOCK_KEEP:-}" && [[ -f "$MOCK_DATASET" ]]; then
   echo "Reusing $MOCK_DATASET (MOCK_KEEP set)."
 else
   # Unset by default, so the generator's own defaults (the incident shape, a 2%
@@ -118,8 +138,9 @@ else
   [[ -n "${MOCK_VERIFIED:-}" ]] && shape+=(--verified-rate "$MOCK_VERIFIED")
   [[ -n "${MOCK_ROOT_CAUSE:-}" ]] && shape+=(--root-cause-rate "$MOCK_ROOT_CAUSE")
   [[ -n "${MOCK_SOURCE_DIR:-}" ]] && shape+=(--source-dir "$MOCK_SOURCE_DIR")
-  [[ -n "${MOCK_NO_SOURCE:-}" ]] && shape+=(--no-source)
-  [[ -n "${MOCK_NO_TELEMETRY:-}" ]] && shape+=(--no-telemetry)
+  is_on "${MOCK_NO_SOURCE:-}" && shape+=(--no-source)
+  is_on "${MOCK_NO_TELEMETRY:-}" && shape+=(--no-telemetry)
+  is_on "${MOCK_UI_STATES:-}" && shape+=(--ui-states)
   "$PY" "${REPO_ROOT}/tools/mock_aqa_data.py" \
     --out "$MOCK_DATASET" --days "$MOCK_DAYS" \
     --runs-per-day "$MOCK_RUNS" --seed "$MOCK_SEED" "${shape[@]}"
@@ -130,14 +151,20 @@ MOCK_PID=""
 cleanup() { [[ -n "$MOCK_PID" ]] && kill "$MOCK_PID" 2>/dev/null || true; }
 trap cleanup EXIT INT TERM
 
+mock_server_flags=()
+is_on "${MOCK_SEED_CHATS:-1}" && mock_server_flags+=(--seed-chats)
 "$PY" "${REPO_ROOT}/tools/mock_aqa_server.py" \
   --dataset "$MOCK_DATASET" --port "$ADK_PORT" --app "$ADK_APP" \
-  --latency-ms "$MOCK_LATENCY" --settle-seconds "$MOCK_SETTLE" &
+  --latency-ms "$MOCK_LATENCY" --settle-seconds "$MOCK_SETTLE" \
+  "${mock_server_flags[@]}" &
 MOCK_PID=$!
 
+# The server loads the generator before it listens, to keep the schedule, so
+# it can take a while to come up; stop waiting if it exits.
 echo -n "waiting for the mock server"
-for _ in $(seq 1 20); do
+for _ in $(seq 1 180); do
   curl -sf -o /dev/null --max-time 2 "${ADK_URL}/list-apps" && { echo " ready."; break; }
+  kill -0 "$MOCK_PID" 2>/dev/null || break
   echo -n "."; sleep 0.5
 done
 curl -sf -o /dev/null --max-time 2 "${ADK_URL}/list-apps" \

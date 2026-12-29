@@ -31,8 +31,8 @@ Wiring::
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Mapping
-from typing import Any
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any
 
 from ambient_quality_agent.tools.agent_revision import build_atif_revisions
 from aqua_atif import (
@@ -47,6 +47,11 @@ from aqua_atif import (
     list_holders,
     list_placed_markers,
 )
+
+if TYPE_CHECKING:
+    from ambient_quality_agent.tools.trajectories.models import (
+        TrajectoryAttachment,
+    )
 
 _REPLACE_BOUNDARY = "replace"
 """`extra.context_management.boundary` value of a system step that replaces
@@ -76,19 +81,27 @@ class AtifTrajectory:
     as root-relative paths such as `steps[1].new_field`. The completeness rule
     lists them because the reviewer's document keeps only marker paths."""
 
+    attachments: tuple[TrajectoryAttachment, ...] = ()
+    """Copied attachment entries from ingestion, mapping content part JSON
+    paths to their stored copies."""
+
 
 def build_atif_trajectory(
-    trajectory_id: str, stored: Mapping[str, Any]
+    trajectory_id: str,
+    stored: Mapping[str, Any],
+    *,
+    attachments: Sequence[TrajectoryAttachment] = (),
 ) -> AtifTrajectory:
     """Builds the trajectory a review reads from a stored ATIF document.
 
     Args:
         trajectory_id: The document's id.
         stored: The stored document: the producer's JSON plus `extra.aqua`.
+        attachments: Copied attachment entries from ingestion.
 
     Returns:
-        The reviewer's document, the checks its markers switch off, and the
-        fields from a newer ATIF version it leaves out.
+        The reviewer's document, the checks its markers switch off, the fields
+        from a newer ATIF version it leaves out, and its stored attachments.
     """
     return AtifTrajectory(
         trajectory_id=trajectory_id,
@@ -109,6 +122,7 @@ def build_atif_trajectory(
                 if placed.marker.reason == Reason.UNSUPPORTED_VERSION
             )
         ),
+        attachments=tuple(attachments),
     )
 
 

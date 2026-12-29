@@ -49,7 +49,7 @@ Wiring::
         │ review_document.build_review_document()
         │   ├─► agentdata.AgentDataDocument.from_eval_case()
         │   │     ──► agentdata.list_readable_files()
-        │   └─► atif.AtifDocument()
+        │   └─► atif.AtifDocument.from_trajectory()
         │ prompts.build_review_prompt()
         │   ──► prompts.resolve_system_instruction()
         │   ──► ReviewDocument.render_extra_rules()

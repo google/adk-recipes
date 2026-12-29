@@ -27,8 +27,8 @@ Wiring::
     AtifFetcher ──► TrajectorySource: count_trajectories(),
         │           list_trajectory_keys(), load_trajectories()
         ├─► MemoryGuard: should_stop()
-        ├─► atif_ingest.ingest_atif_document()
-        └─► TrajectoryRecorder: add(), flush()
+        ├─► atif_ingest.AtifDocumentIngestor ──► TrajectoryRecorder.add()
+        └─► TrajectoryRecorder.flush()
 """
 
 from __future__ import annotations
@@ -42,9 +42,9 @@ from ambient_quality_agent.core._memory import MemoryGuard
 from ambient_quality_agent.tools.evaluation.models import MetricType
 from ambient_quality_agent.tools.ingestion import selector
 from ambient_quality_agent.tools.ingestion.atif_ingest import (
+    INGEST_ERROR,
+    AtifDocumentIngestor,
     IngestedDocument,
-    ingest_atif_document,
-    reject_loaded_document,
 )
 from ambient_quality_agent.tools.ingestion.base import BaseFetcher
 from ambient_quality_agent.tools.ingestion.models import (
@@ -56,12 +56,9 @@ from ambient_quality_agent.tools.ingestion.models import (
 from ambient_quality_agent.tools.ingestion.trajectory_source import (
     LOAD_ERROR,
     FailedDocument,
-    LoadedDocument,
     SampledKey,
     TrajectorySource,
-    bound_text,
 )
-from ambient_quality_agent.tools.trajectories.models import IngestStatus
 from ambient_quality_agent.tools.trajectories.recorder import (
     NullTrajectoryRecorder,
     TrajectoryRecorder,
@@ -86,9 +83,7 @@ document is always loaded per page so a document up to the 256 MiB cap advances
 as a single-document page, flushing its bundle and yielding the page to the
 sweep before the next large document is loaded."""
 
-INGEST_ERROR = "could not ingest the document"
-"""Rejection reason when ingestion fails unexpectedly; the exception type is
-logged."""
+__all__ = ["INGEST_ERROR", "PAGE_MAX_BYTES", "PAGE_SIZE", "AtifFetcher"]
 
 
 class AtifFetcher(BaseFetcher):
@@ -108,13 +103,14 @@ class AtifFetcher(BaseFetcher):
         selector_sql: str = "",
         page_size: int = PAGE_SIZE,
         page_max_bytes: int = PAGE_MAX_BYTES,
+        copy_attachments: bool = True,
     ) -> None:
         """Initializes the fetcher without reading from `source`.
 
         Args:
             source: Trajectory source that lists and loads documents.
             trajectory_file_store: Store for copied attachments, or None
-                (treated as a failing store).
+                (treated as a failing store when `copy_attachments` is True).
             investigation_id: Investigation id used as the `submit_query`
                 execution id; a random hex id is generated when empty.
             memory_guard: Callable returning True when memory headroom is low,
@@ -126,6 +122,7 @@ class AtifFetcher(BaseFetcher):
             page_size: Maximum number of documents per page.
             page_max_bytes: Maximum total raw JSON bytes of ingested documents
                 per page; at least one document is always loaded per page.
+            copy_attachments: Whether attachment copying is enabled.
         """
         self._source = source
         self._trajectory_file_store = trajectory_file_store
@@ -138,9 +135,15 @@ class AtifFetcher(BaseFetcher):
         self._page_size = max(1, page_size)
         self._page_max_bytes = max(1, page_max_bytes)
         self._sampled: dict[str, list[SampledKey]] = {}
-        self._ledger: dict[str, str] = {}
         self._memory_truncated = False
         self.counts = IngestionCounts()
+        self._ingestor = AtifDocumentIngestor(
+            recorder=self._recorder,
+            counts=self.counts,
+            trajectory_file_store=trajectory_file_store,
+            source=source,
+            copy_attachments=copy_attachments,
+        )
 
     @property
     def has_selector(self) -> bool:
@@ -328,16 +331,12 @@ class AtifFetcher(BaseFetcher):
                 break
             read += 1
             ingested = self._load_and_ingest(entry.key)
-            status = self._record(ingested, sampling=entry.sampling)
-            if ingested.document is None or status is IngestStatus.NOT_INGESTED:
-                continue
-            trajectories.append(
-                IngestedTrajectory(
-                    trajectory_id=ingested.trajectory_id,
-                    document=ingested.document,
-                    partial=status is IngestStatus.PARTIAL,
-                )
+            trajectory = self._ingestor.record(
+                ingested, sampling=entry.sampling
             )
+            if trajectory is None:
+                continue
+            trajectories.append(trajectory)
             if ingested.agent_revision:
                 revisions[ingested.trajectory_id] = ingested.agent_revision
             if entry.sampling is not None:
@@ -374,70 +373,10 @@ class AtifFetcher(BaseFetcher):
         Returns:
             The ingestion result for the document.
         """
-        loaded: LoadedDocument | FailedDocument | None = None
-        try:
-            loaded = next(
+        return self._ingestor.load_and_ingest(
+            key,
+            lambda: next(
                 iter(self._source.load_trajectories([key])),
                 FailedDocument(key=key, reason=LOAD_ERROR),
-            )
-            return ingest_atif_document(
-                loaded,
-                source=self._source,
-                ledger=self._ledger,
-                trajectory_file_store=self._trajectory_file_store,
-            )
-        except Exception as exc:
-            logger.warning(
-                "Ingesting ATIF document %r failed: %s",
-                bound_text(key),
-                type(exc).__name__,
-            )
-            return reject_loaded_document(
-                FailedDocument(
-                    key=key,
-                    reason=INGEST_ERROR,
-                    source_uri=loaded.source_uri
-                    if loaded is not None
-                    else None,
-                    source_updated_at=loaded.source_updated_at
-                    if loaded is not None
-                    else None,
-                ),
-                INGEST_ERROR,
-                ledger=self._ledger,
-            )
-
-    def _record(
-        self,
-        ingested: IngestedDocument,
-        *,
-        sampling: SamplingRecord | None = None,
-    ) -> IngestStatus:
-        """Records one ingested document and updates `counts`.
-
-        Args:
-            ingested: Ingestion result for the document.
-            sampling: How the source picked the document, or None when unknown.
-
-        Returns:
-            The recorded and counted `IngestStatus`.
-        """
-        status = ingested.status
-        self._recorder.add(
-            trajectory_id=ingested.trajectory_id,
-            session_id=ingested.session_id,
-            trace_ids=(),
-            status=status,
-            agent_revision=ingested.agent_revision,
-            trajectory=ingested.document,
-            provenance=ingested.provenance,
-            reason=ingested.reason,
-            sampling=sampling,
+            ),
         )
-        if status is IngestStatus.NOT_INGESTED:
-            self.counts.failed += 1
-        elif status is IngestStatus.PARTIAL:
-            self.counts.partial += 1
-        else:
-            self.counts.ingested += 1
-        return status

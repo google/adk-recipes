@@ -36,7 +36,7 @@ from ambient_quality_agent.tools.evaluation.models import MetricType
 from ambient_quality_agent.tools.ingestion import sampling, selector
 from ambient_quality_agent.tools.ingestion.base import (
     DEFAULT_JOB_TIMEOUT_MS,
-    BigQueryJobFetcher,
+    BigQueryEvalCaseFetcher,
     CachingGcsReader,
     GcsReader,
     build_join_back_window,
@@ -499,7 +499,7 @@ GROUP BY s.trace
 """  # noqa: S608 - trusted identifiers and fixed SQL; values are parameterized
 
 
-class CloudLoggingFetcher(BigQueryJobFetcher):
+class CloudLoggingFetcher(BigQueryEvalCaseFetcher):
     """Fetches and shapes agent telemetry from a Cloud Logging export table."""
 
     TELEMETRY_SOURCE = selector.CLOUD_LOGGING_SOURCE

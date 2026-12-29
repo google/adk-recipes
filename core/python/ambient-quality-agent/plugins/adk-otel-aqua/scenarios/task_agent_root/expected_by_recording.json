@@ -1,0 +1,22 @@
+{
+  "adk2.12-genai0.7/schema2_semconv-experimental_upload-hook": {
+    "not_recorded": [],
+    "overrides": {
+      "steps[*].model_name": "gemini-2.5-flash"
+    }
+  },
+  "adk2.13-genai1.3/schema2_upload-hook": {
+    "not_recorded": [],
+    "overrides": {}
+  },
+  "adk2.16-genai1.3/schema2_upload-hook": {
+    "not_recorded": [],
+    "overrides": {}
+  },
+  "adk2.9-genai0.7/schema2_semconv-experimental_upload-hook": {
+    "not_recorded": [],
+    "overrides": {
+      "steps[*].model_name": "gemini-2.5-flash"
+    }
+  }
+}

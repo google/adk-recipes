@@ -126,6 +126,36 @@ def _seed(
     )
 
 
+# --- what a candidate may attach to ---------------------------------------- #
+
+
+def test_open_insights_skip_resolved_merged_and_other_agents_newest_first(
+    store: InMemoryInsightStore, backing: InMemoryStore
+) -> None:
+    """The correlation loop ranks this list, so it must offer exactly what
+    the matching judge is offered: dismissed kept, resolved and merged not."""
+    later = _NOW + dt.timedelta(days=1)
+    _seed(
+        backing,
+        [
+            _insight("b-older"),
+            _insight("a-newer", updated_at=later),
+            _insight("c-tie"),
+            _insight("dismissed", dismissed_at=_NOW),
+            _insight("resolved", status=InsightStatus.RESOLVED),
+            _insight("merged", merged_into_insight_id="a-newer"),
+            _insight("theirs", observed_agent_key=_OTHER),
+        ],
+    )
+
+    assert [i.insight_id for i in store.list_open_insights()] == [
+        "a-newer",
+        "b-older",
+        "c-tie",
+        "dismissed",
+    ]
+
+
 # --- what a retry erases ---------------------------------------------------- #
 
 

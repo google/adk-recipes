@@ -178,6 +178,20 @@ def test_check_passes_a_payload_bucket_on(inject) -> None:
     assert payload["fields"]["telemetry_payload_bucket"] == "agent-logs"
 
 
+def test_check_reads_a_null_payload_bucket_as_not_given(inject) -> None:
+    client = inject(FakeClient(attach=_PASSING))
+
+    _send(
+        "POST",
+        "/api/telemetry/check",
+        {**_CHECK, "telemetry_payload_bucket": None},
+    )
+
+    [(_, payload)] = client.calls
+    assert payload is not None
+    assert "telemetry_payload_bucket" not in payload["fields"]
+
+
 def test_check_reports_what_the_table_filled_in(inject) -> None:
     filled = [
         {
@@ -243,7 +257,7 @@ def test_a_denied_read_comes_with_the_command_that_grants_it(inject) -> None:
     [
         (("table", "missing"), f"{_TABLE} does not exist."),
         (("schema", "mismatch"), "schema detail"),
-        (("rows", "error"), f"Reading {_TABLE} failed: rows detail"),
+        (("rows", "error"), f"AQuA couldn't read {_TABLE}: rows detail"),
     ],
 )
 def test_a_table_that_cannot_be_investigated_is_refused(
@@ -307,7 +321,7 @@ def test_check_reports_an_unreachable_agent(inject) -> None:
     response = _send("POST", "/api/telemetry/check", _CHECK)
 
     assert response.status_code == 502
-    assert "backend exploded" in response.json()["error"]
+    assert response.json()["error"] == "The request to AQuA failed."
 
 
 # --------------------------------------------------------------------------- #
@@ -356,6 +370,32 @@ def test_save_stores_the_table_and_what_the_check_filled_in(inject) -> None:
         "written": True,
         "changes": [{"field": "telemetry_table", "before": "a"}],
         "updated_at": "2026-10-22T09:00:00+00:00",
+    }
+
+
+def test_save_reads_null_fields_as_not_given_and_keeps_empty_ones(
+    inject,
+) -> None:
+    # An empty string clears a stored field; `None` is refused by the agent.
+    client = inject(FakeClient(attach={"written": True}))
+
+    _send(
+        "PUT",
+        "/api/telemetry",
+        {
+            **_CHECK,
+            "telemetry_payload_bucket": "",
+            "telemetry_location": None,
+            "telemetry_ingestion_source": None,
+        },
+    )
+
+    [(_, payload)] = client.calls
+    assert payload is not None
+    assert payload["fields"] == {
+        "telemetry_dataset": "analytics",
+        "telemetry_table": "agent_events",
+        "telemetry_payload_bucket": "",
     }
 
 
@@ -581,7 +621,7 @@ def test_selector_routes_report_an_unreachable_agent(
     response = _send(method, path, _SELECTOR)
 
     assert response.status_code == 502
-    assert "backend exploded" in response.json()["error"]
+    assert response.json()["error"] == "The request to AQuA failed."
 
 
 class CheckThenStoreClient(FakeClient):

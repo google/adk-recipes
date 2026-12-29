@@ -1,40 +1,33 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" role="img" aria-label="Long Horizon Harness">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none" role="img" aria-label="AQuA">
   <defs>
-    <!-- warp = vertical threads: violet -> blue (top to bottom) -->
-    <linearGradient id="warp" gradientUnits="userSpaceOnUse" x1="24" y1="9" x2="24" y2="39">
-      <stop offset="0" stop-color="#8A5BF0"/>
-      <stop offset="1" stop-color="#4D86F0"/>
+    <clipPath id="sphere">
+      <circle cx="128" cy="128" r="107"/>
+    </clipPath>
+    <linearGradient id="sky" gradientUnits="userSpaceOnUse" x1="128" y1="21" x2="128" y2="120">
+      <stop offset="0" stop-color="#BBE2FF"/>
+      <stop offset="0.72" stop-color="#BCE1FF"/>
+      <stop offset="1" stop-color="#B8DAFF"/>
     </linearGradient>
-    <!-- weft = horizontal threads: lavender -> violet (left to right) -->
-    <linearGradient id="weft" gradientUnits="userSpaceOnUse" x1="9" y1="24" x2="39" y2="24">
-      <stop offset="0" stop-color="#CE84EE"/>
-      <stop offset="1" stop-color="#7A4CE5"/>
+    <linearGradient id="water" gradientUnits="userSpaceOnUse" x1="128" y1="97" x2="128" y2="235">
+      <stop offset="0" stop-color="#95A5FF"/>
+      <stop offset="0.1" stop-color="#80A2FE"/>
+      <stop offset="0.24" stop-color="#729DFE"/>
+      <stop offset="0.42" stop-color="#5393FB"/>
+      <stop offset="0.6" stop-color="#3886F7"/>
+      <stop offset="0.93" stop-color="#2C7BF3"/>
+      <stop offset="1" stop-color="#2876F1"/>
     </linearGradient>
-    <linearGradient id="tile" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="48" y2="48">
-      <stop offset="0" stop-color="#1c1c24"/>
-      <stop offset="1" stop-color="#111116"/>
-    </linearGradient>
+    <filter id="wave-glow" x="0" y="70" width="256" height="80" filterUnits="userSpaceOnUse">
+      <feGaussianBlur stdDeviation="4"/>
+    </filter>
+    <path id="wave-body" d="M20 99C42 106 62 116 84 116C116 116 138 97 170 97C194 97 214 108 236 114V240H20Z"/>
   </defs>
 
-  <!-- rounded dark tile -->
-  <rect x="0.75" y="0.75" width="46.5" height="46.5" rx="11.5" fill="url(#tile)"
-        stroke="#ffffff" stroke-opacity="0.09" stroke-width="1.5"/>
-
-  <!-- pass 1: warp (vertical) capsules -->
-  <g fill="url(#warp)">
-    <rect x="12" y="9" width="8" height="30" rx="4"/>
-    <rect x="28" y="9" width="8" height="30" rx="4"/>
-  </g>
-
-  <!-- pass 2: weft (horizontal) capsules, on top -->
-  <g fill="url(#weft)">
-    <rect x="9" y="12" width="30" height="8" rx="4"/>
-    <rect x="9" y="28" width="30" height="8" rx="4"/>
-  </g>
-
-  <!-- pass 3: re-assert warp over the weft at the warp-on-top crossings -->
-  <g fill="url(#warp)">
-    <rect x="12" y="9"  width="8" height="14"/>
-    <rect x="28" y="25" width="8" height="14"/>
+  <g clip-path="url(#sphere)">
+    <rect width="256" height="256" fill="url(#sky)"/>
+    <use href="#wave-body" fill="#95A5FF" opacity="0.45" filter="url(#wave-glow)"/>
+    <use href="#wave-body" fill="url(#water)"/>
+    <circle cx="101" cy="162" r="24" fill="#FFFFFF"/>
+    <circle cx="154.5" cy="175.5" r="17.3" fill="#FFFFFF"/>
   </g>
 </svg>

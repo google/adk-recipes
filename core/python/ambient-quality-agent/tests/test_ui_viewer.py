@@ -296,8 +296,17 @@ def test_default_app_is_unchanged_beside_a_viewer(
     write = default.post("/api/investigations", json={})
 
     assert read.status_code == 200
-    assert "cache-control" not in read.headers
+    assert read.headers["cache-control"] == "no-store"
     assert write.status_code != 405
     assert own.calls[0] == str(INVESTIGATIONS_LIST_ROUTE)
     assert len(own.calls) == 2
     assert backend.calls == [str(INVESTIGATIONS_LIST_ROUTE)]
+
+
+@pytest.mark.parametrize("path", ["/docs", "/redoc", "/openapi.json"])
+def test_viewer_returns_404_for_interactive_docs(
+    viewer: TestClient, path: str
+) -> None:
+    response = viewer.get(path)
+    assert response.status_code == 404
+    assert response.headers["cache-control"] == "no-store"

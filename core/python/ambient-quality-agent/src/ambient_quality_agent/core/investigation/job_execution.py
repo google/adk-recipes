@@ -70,12 +70,12 @@ from ambient_quality_agent.core.workflow import investigation_workflow
 from ambient_quality_agent.telemetry import setup as telemetry_setup
 from ambient_quality_agent.tools import gcs
 from ambient_quality_agent.tools.investigations.models import (
-    CUSTOM_TRIGGER_TYPE,
     CustomOverrides,
     InvestigationCancelledError,
     InvestigationCounters,
 )
 from ambient_quality_agent.tools.observed_agent_config import effective_config
+from ambient_quality_shared import alerts
 from google.adk import Runner
 from google.adk.sessions import InMemorySessionService
 from google.genai import types as genai_types
@@ -196,11 +196,15 @@ async def _claim_marker_and_run(
     Returns:
         Dictionary reporting workflow execution result.
     """
-    # Atomically claim a GCS marker for the trigger dedup key to ensure
-    # redelivered triggers exit without re-running the graph.
+    # On BigQuery, atomically claim a GCS marker for the trigger dedup key so
+    # redelivered triggers exit without re-running the graph. Cloud SQL dedups
+    # at scheduling time instead: a trigger's deliveries share one
+    # investigation ID and only the first creates or takes over that record
+    # (`create_if_new`), so a duplicate never reaches a job.
     key = record.idempotency_key
     bucket = record.effective_config.get("jobs_gcs_bucket") or ""
-    if key and bucket:
+    storage_backend = record.effective_config.get("storage_backend") or ""
+    if key and bucket and storage_backend != "cloudsql":
         # Hash the key to produce a bounded, filesystem-safe object name (keys contain slashes/colons).
         digest = hashlib.sha256(key.encode()).hexdigest()
         object_name = f"aqa-idempotency-keys/{digest}.json"
@@ -302,23 +306,15 @@ def _should_notify(
     Returns:
         Tuple of (should_notify, notification_reason).
     """
-    if trigger_type == CUSTOM_TRIGGER_TYPE:
-        return False, ""
-    if status in (InvestigationStatus.SKIPPED, InvestigationStatus.CANCELLED):
-        return False, ""
-    if status != InvestigationStatus.DONE:
+    reason, count = alerts.resolve_alert(status, counters, trigger_type)
+    if reason == alerts.ALERT_INVESTIGATION_FAILED:
         return True, "the investigation failed"
-    new = counters.get("insights_created") or 0
-    recurring = counters.get("insights_recurring") or 0
-    errored = counters.get("trajectories_eval_errored") or 0
-    if new:
-        return True, f"{new} newly found problem(s)"
-    if errored:
-        return True, f"{errored} trace(s) the evaluator could not judge"
-    if (counters.get("trajectories_eval_failed") or 0) and not recurring:
-        # Unreported failure guard: send alert if failures were not grouped into insights.
-        return True, "failed traces that could not be grouped"
-    # Known recurring issues are omitted to avoid repetitive alert emails on every sweep.
+    if reason == alerts.ALERT_NEW_INSIGHTS:
+        return True, f"{count} newly found problem(s)"
+    if reason == alerts.ALERT_EVALUATION_ERRORS:
+        return True, f"{count} trajectory(s) the evaluator could not judge"
+    if reason == alerts.ALERT_UNGROUPED_FAILURES:
+        return True, "failed trajectories that could not be grouped"
     return False, ""
 
 

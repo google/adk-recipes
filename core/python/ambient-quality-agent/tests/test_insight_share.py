@@ -340,7 +340,7 @@ def test_the_bigquery_share_is_per_investigation_only_when_filtered() -> None:
     client = mock.MagicMock()
     client.query.side_effect = [
         mock.MagicMock(**{"result.return_value": rows})
-        for rows in ([{"total": 0}], [], [{"total": 0}], [], [{"total": 0}], [])
+        for rows in ([{"total": 1}], [], [{"total": 1}], [], [{"total": 1}], [])
     ]
     reader = BigQueryInsightReader(
         client=client,

@@ -130,6 +130,35 @@ def test_the_agy_tool_allowlist_is_empty(path):
     assert _agy_settings(path)["permissions"]["allow"] == []
 
 
+def _agy_session_settings(path: Path) -> dict:
+    """The `--settings` JSON the workflow passes on agy's command line."""
+    call = _run_blocks(path).split("agy -p", 1)[1]
+    call = call.split("> agy_result.json", 1)[0]
+    match = re.search(r"--settings '([^']*)'", call)
+    assert match, "the agy call no longer passes --settings"
+    return json.loads(match.group(1))
+
+
+@pytest.mark.parametrize("path", AGENT_WORKFLOWS, ids=lambda p: p.name)
+def test_the_agy_run_pins_default_mode(path):
+    """The empty allowlist binds only in agy's Default mode.
+
+    Since agy 1.5.7 a headless run starts in Auto mode wherever Auto mode is
+    available, and Auto mode approves edits and sandboxed commands without
+    consulting `permissions.allow`. ubuntu-latest withholds Auto mode today
+    only because it restricts unprivileged user namespaces, which agy's
+    sandbox needs. A runner, image or agy change can lift that without
+    touching this repository, and nothing here would notice.
+
+    `"agentMode": ""` is what agy itself saves for Default mode. It is passed
+    with `--settings` on every run, not in settings.json, because agy
+    rewrites settings.json when it runs.
+    """
+    settings = _agy_session_settings(path)
+    assert settings["agentMode"] == ""
+    assert settings["permissions"]["allow"] == []
+
+
 @pytest.mark.parametrize("path", AGENT_WORKFLOWS, ids=lambda p: p.name)
 def test_the_agent_result_is_never_echoed_whole_to_the_log(path):
     """A public repository's workflow log is world-readable, and live.

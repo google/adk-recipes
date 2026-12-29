@@ -12,10 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Fetch agent log entries from Cloud Logging, indexed by span id.
+"""Fetch agent log entries from Cloud Logging.
 
-Retrieves message content emitted as structured log entries for agents
-whose span attributes carry only metadata.
+Retrieves message content emitted as structured log entries for agents whose
+span attributes carry only metadata, either grouped by span id (`LogEntryView`)
+or as raw REST-shaped JSON dicts for `adk_otel_aqua.LogReader`.
 """
 
 from __future__ import annotations
@@ -46,7 +47,8 @@ _MAX_PAGES = 10
 _TRACES_PER_REQUEST = 100
 
 # Absorbs clock skew and ingestion delay around the span time window.
-_TIME_BUFFER = dt.timedelta(minutes=5)
+LOG_TIME_BUFFER = dt.timedelta(minutes=5)
+_TIME_BUFFER = LOG_TIME_BUFFER
 
 # Cloud Logging allows 60 read requests per minute per project by default,
 # shared with every other reader of the project, and answers a burst over it
@@ -70,7 +72,7 @@ _READ_RETRY = api_retry.Retry(
 
 
 class LogFetcher:
-    """Reads raw log entries from Cloud Logging, grouped by span id."""
+    """Reads trace-correlated log entries from Cloud Logging."""
 
     def __init__(self, project_id: str, client: Any | None = None) -> None:
         """Initialize the fetcher.
@@ -212,6 +214,26 @@ class LogFetcher:
             entries.extend(self._list_batch_entries(batch, start, end))
         return entries
 
+    def list_json_entries(self, log_filter: str) -> list[dict[str, Any]]:
+        """Lists Cloud Logging entries matching `log_filter` in REST JSON shape.
+
+        Implements `adk_otel_aqua.LogEntryLister` over the retrying gRPC client.
+        Converts integral floats in protobuf `Struct` payloads back to `int`
+        because protobuf `Struct` stores all numbers as doubles.
+
+        Args:
+            log_filter: Cloud Logging query filter.
+
+        Returns:
+            Log entry dicts with camelCase keys (`trace`, `spanId`, `logName`,
+            `timestamp`, `labels`, and `jsonPayload` or `textPayload`) in
+            chronological order.
+        """
+        return [
+            _entry_to_json_dict(entry)
+            for entry in self._fetch_filtered_entries(log_filter)
+        ]
+
     def _list_batch_entries(
         self,
         trace_ids: Sequence[str],
@@ -245,9 +267,25 @@ class LogFetcher:
             clauses.append(f'timestamp<="{upper}"')
         clauses.append(f"({traces})")
         log_filter = " AND ".join(clauses)
-        # Read newest first, so when `_MAX_PAGES` truncates a request the
-        # oldest entries are the ones dropped; the result is reversed back into
-        # chronological order below.
+        return self._fetch_filtered_entries(
+            log_filter, trace_count=len(trace_ids)
+        )
+
+    def _fetch_filtered_entries(
+        self, log_filter: str, *, trace_count: int | None = None
+    ) -> list[Any]:
+        """Fetches up to `_MAX_PAGES` of entries matching `log_filter`.
+
+        Reads newest first so reaching `_MAX_PAGES` drops the oldest entries,
+        then reverses back into chronological order.
+
+        Args:
+            log_filter: Cloud Logging filter expression.
+            trace_count: Optional trace count for truncation warning context.
+
+        Returns:
+            Log entry objects in chronological order.
+        """
         request = logging_v2.types.ListLogEntriesRequest(
             resource_names=[f"projects/{self._project_id}"],
             filter=log_filter,
@@ -258,12 +296,19 @@ class LogFetcher:
         for page_count, page in enumerate(self._list_pages(request)):
             entries.extend(page.entries)
             if page_count + 1 >= _MAX_PAGES:
-                logger.warning(
-                    "Reached log page cap (%d) for %d trace(s); dropping their "
-                    "oldest log entries.",
-                    _MAX_PAGES,
-                    len(trace_ids),
-                )
+                if trace_count is None:
+                    logger.warning(
+                        "Reached log page cap (%d); dropping oldest log "
+                        "entries.",
+                        _MAX_PAGES,
+                    )
+                else:
+                    logger.warning(
+                        "Reached log page cap (%d) for %d trace(s); dropping "
+                        "their oldest log entries.",
+                        _MAX_PAGES,
+                        trace_count,
+                    )
                 break
         entries.reverse()
         return entries
@@ -296,6 +341,89 @@ def _quote_filter_value(value: str) -> str:
     """
     escaped = value.replace("\\", "\\\\").replace('"', '\\"')
     return f'"{escaped}"'
+
+
+def _entry_to_json_dict(entry: Any) -> dict[str, Any]:
+    """Converts one gRPC `LogEntry` into the REST `entries.list` JSON shape.
+
+    Populates only the keys `adk_otel_aqua.LogRow.from_log_entry` reads and
+    converts integral floats inside `jsonPayload` back to `int`.
+
+    Args:
+        entry: gRPC `LogEntry` object or duck-typed test entry.
+
+    Returns:
+        Dictionary keyed by camelCase Cloud Logging field names.
+    """
+    result: dict[str, Any] = {
+        "trace": getattr(entry, "trace", ""),
+        "spanId": getattr(entry, "span_id", ""),
+        "logName": getattr(entry, "log_name", ""),
+        "timestamp": _format_entry_timestamp(getattr(entry, "timestamp", None)),
+        "labels": dict(getattr(entry, "labels", None) or {}),
+    }
+    pb = getattr(entry, "_pb", None)
+    payload_kind = pb.WhichOneof("payload") if pb is not None else None
+    if payload_kind == "json_payload":
+        result["jsonPayload"] = _coerce_integral_floats(
+            _struct_to_dict(entry.json_payload)
+        )
+    elif payload_kind == "text_payload":
+        result["textPayload"] = entry.text_payload
+    elif pb is None:
+        json_payload = getattr(entry, "json_payload", None)
+        text_payload = getattr(entry, "text_payload", None)
+        if json_payload is not None:
+            result["jsonPayload"] = _coerce_integral_floats(
+                _struct_to_dict(json_payload)
+            )
+        elif text_payload is not None:
+            result["textPayload"] = text_payload
+    return result
+
+
+def _format_entry_timestamp(timestamp: Any) -> str | None:
+    """Formats a `LogEntry.timestamp` value as RFC 3339 with nanoseconds.
+
+    Args:
+        timestamp: Proto-plus `DatetimeWithNanoseconds`, `datetime`, or str.
+
+    Returns:
+        RFC 3339 string, or None when `timestamp` is absent.
+    """
+    if timestamp is None:
+        return None
+    if isinstance(timestamp, str):
+        return timestamp
+    rfc3339 = getattr(timestamp, "rfc3339", None)
+    if callable(rfc3339):
+        return str(rfc3339())
+    if isinstance(timestamp, dt.datetime):
+        return timestamp.isoformat()
+    return None
+
+
+def _coerce_integral_floats(value: Any) -> Any:
+    """Recursively converts integral `float` values to `int`.
+
+    Protobuf `Struct` encodes every JSON number as a double, so integer fields
+    such as `"index": 0` arrive from gRPC as `0.0`.
+
+    Args:
+        value: Plain Python dict, list, or scalar produced by `_struct_to_dict`.
+
+    Returns:
+        Equivalent structure with every integral `float` replaced by `int`.
+    """
+    if isinstance(value, dict):
+        return {
+            key: _coerce_integral_floats(item) for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_coerce_integral_floats(item) for item in value]
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return value
 
 
 def _struct_to_dict(payload: Any) -> dict[str, Any]:

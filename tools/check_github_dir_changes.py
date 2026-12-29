@@ -13,55 +13,48 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """
-Verify that changes to the .github/ directory are made only by repository admins.
+Verify that changes to admin-only repo infrastructure paths are made only by
+repository administrators.
 
-Files under .github/ (CI workflows, issue templates, automation scripts, and
-repository policy configuration) control repository-wide infrastructure and
-security. Non-admin pull requests that touch any file under .github/ are
-rejected with actionable diagnostic messages.
+Files under `.github/`, `tools/`, `.agents/`, and repo-root CI/tooling/governance
+configs (`pyproject.toml`, `uv.lock`, `biome.json`, `.golangci.yml`,
+`AGENTS.md`) control repository-wide CI, validation, and governance. Non-admin
+pull requests that touch any of these paths are rejected with actionable
+diagnostic messages.
 
 Reads changed file paths from stdin (one per line) or from --changed-files,
 and inspects the PR author's repository permission level.
 
-NOT A SECURITY BOUNDARY
------------------------
-This is a guard rail, not enforcement. The workflow that runs it lives under
-.github/ and is triggered by `pull_request`, so GitHub executes the PR's OWN
-copy of it -- a contributor can edit or delete the check in the same pull
-request that edits the rest of .github/. Read a green result as "nobody
-tripped over the rule by accident", never as "nobody can change .github/".
-What actually enforces this is GitHub-native and lives outside the tree:
-
-    * a CODEOWNERS entry for `/.github/`, with required review from that team;
-    * a repository or organization ruleset restricting those paths;
-    * this job marked as a required status check, so DELETING it blocks the
-      merge (a never-reported required check is not a pass) instead of
-      quietly skipping the gate.
+ENFORCEMENT MODEL
+-----------------
+`.github/workflows/global-checks.yml` triggers on `pull_request_target` with
+read-only scopes (`contents: read`, `pull-requests: read`), checks out only
+the base branch (`main`), and reads the PR's changed file list (including
+`previous_filename` for renames) via the GitHub API. Because neither the
+workflow nor this script is loaded from the PR head, a non-admin PR cannot
+weaken or delete the check, and fork PRs fail immediately without waiting in
+`action_required`. Paired with `Check .github/ directory permissions` in
+`main` branch protection and `CODEOWNERS`, non-admin PRs modifying protected
+paths cannot merge.
 
 Usage:
-    git -c core.quotePath=false diff --no-renames --name-only \\
-        origin/main...HEAD | \\
-        uv run --no-project python tools/check_github_dir_changes.py \\
+    gh api --paginate "repos/<owner>/<repo>/pulls/<number>/files" \\
+        --jq '.[] | .filename, (.previous_filename // empty)' | \\
+        python3 tools/check_github_dir_changes.py \\
             --author "<login>" \\
             --author-association "<association>" \\
             --repo "<owner>/<repo>"
 
-Both git flags are load-bearing. With rename detection on (the default),
-moving a file OUT of .github/ reports only the destination path, so the
-deletion is invisible to this check. With `core.quotePath` on (the default),
-a path containing non-ASCII bytes arrives C-quoted -- `".github/w\\303\\266rk.yml"`
--- whose first path component is `".github`, not `.github`.
-
 Dependabot exemption: .github/dependabot.yml keeps the `github-actions`
 ecosystem enabled, and those PRs can only ever touch workflow files. A PR
-authored by `dependabot[bot]` whose .github/ changes all sit under
+authored by `dependabot[bot]` whose protected changes all sit under
 .github/workflows/ passes. The `[bot]` suffix is reserved for GitHub Apps, so
 a human account cannot claim that login.
 
 Exit codes:
-    0  no .github/ changes, author is a repository administrator, or a
-       Dependabot PR that only touches .github/workflows/
-    1  unauthorized changes to .github/ by a non-admin
+    0  no protected admin-only changes, author is a repository administrator,
+       or a Dependabot PR that only touches .github/workflows/
+    1  unauthorized changes to admin-only paths by a non-admin
     2  CI fault -- including "could not determine whether the author is an
        administrator". That still fails closed, but it is reported as our
        problem rather than as an accusation against the contributor.
@@ -112,6 +105,13 @@ _NON_ADMIN_ASSOCIATIONS = frozenset(
 _DEPENDABOT_LOGIN = "dependabot[bot]"
 _DEPENDABOT_ALLOWED_PREFIX = ".github/workflows/"
 
+# Top-level directories and repo-root files that control CI, validation, and
+# governance. Only repository administrators may modify them.
+ADMIN_ONLY_DIRS = frozenset({".github", "tools", ".agents"})
+ADMIN_ONLY_ROOT_FILES = frozenset(
+    {"pyproject.toml", "uv.lock", "biome.json", ".golangci.yml", "AGENTS.md"}
+)
+
 
 def _unquote_git_path(path: str) -> str:
     """Undo git's C-style quoting of a path, if present.
@@ -142,6 +142,16 @@ def _unquote_git_path(path: str) -> str:
         return path[1:-1]
 
 
+def _normalize_path(raw: str) -> str:
+    path = _unquote_git_path(raw.strip())
+    if not path:
+        return ""
+    normalized = path
+    if normalized.startswith("./"):
+        normalized = normalized[2:]
+    return normalized.lstrip("/")
+
+
 def find_github_files(changed_files: list[str]) -> list[str]:
     """Return all unique file paths sitting under the .github/ directory.
 
@@ -152,14 +162,9 @@ def find_github_files(changed_files: list[str]) -> list[str]:
     seen: set[str] = set()
 
     for raw in changed_files:
-        path = _unquote_git_path(raw.strip())
-        if not path:
+        normalized = _normalize_path(raw)
+        if not normalized:
             continue
-        # Normalize leading './' or '/'
-        normalized = path
-        if normalized.startswith("./"):
-            normalized = normalized[2:]
-        normalized = normalized.lstrip("/")
         parts = normalized.split("/")
         if parts and parts[0] == ".github":
             if normalized not in seen:
@@ -167,6 +172,34 @@ def find_github_files(changed_files: list[str]) -> list[str]:
                 github_files.append(normalized)
 
     return github_files
+
+
+def find_protected_files(changed_files: list[str]) -> list[str]:
+    """Return all unique changed paths restricted to repository administrators.
+
+    Matches:
+      - any file under `.github/`, `tools/`, or `.agents/`
+      - repo-root CI/tooling/governance configs (`pyproject.toml`, `uv.lock`,
+        `biome.json`, `.golangci.yml`, `AGENTS.md`) without matching
+        recipe-level files like `core/python/foo/pyproject.toml` or
+        `core/python/foo/AGENTS.md`.
+    """
+    protected: list[str] = []
+    seen: set[str] = set()
+
+    for raw in changed_files:
+        normalized = _normalize_path(raw)
+        if not normalized:
+            continue
+        parts = normalized.split("/")
+        is_protected = (parts[0] in ADMIN_ONLY_DIRS) or (
+            len(parts) == 1 and parts[0] in ADMIN_ONLY_ROOT_FILES
+        )
+        if is_protected and normalized not in seen:
+            seen.add(normalized)
+            protected.append(normalized)
+
+    return protected
 
 
 def _payload_says_admin(data: object) -> bool:
@@ -342,16 +375,19 @@ def main(argv: list[str] | None = None) -> int:
     else:
         changed_files = sys.stdin.read().splitlines()
 
-    github_files = find_github_files(changed_files)
-    if not github_files:
-        print("[PASS] No files under .github/ modified in this PR.")
+    protected_files = find_protected_files(changed_files)
+    if not protected_files:
+        print(
+            "[PASS] No admin-only repository infrastructure files modified "
+            "in this PR."
+        )
         return EXIT_OK
 
     if args.author == _DEPENDABOT_LOGIN and all(
-        f.startswith(_DEPENDABOT_ALLOWED_PREFIX) for f in github_files
+        f.startswith(_DEPENDABOT_ALLOWED_PREFIX) for f in protected_files
     ):
         print(
-            f"[PASS] .github/ changes authorized: {_DEPENDABOT_LOGIN} only "
+            f"[PASS] Protected changes authorized: {_DEPENDABOT_LOGIN} only "
             f"modified files under {_DEPENDABOT_ALLOWED_PREFIX}."
         )
         return EXIT_OK
@@ -376,51 +412,61 @@ def main(argv: list[str] | None = None) -> int:
                 f"administrator of {repo_desc}: the GitHub permission API and "
                 f"the `gh` CLI fallback both failed to answer (no token, "
                 f"insufficient token reach, rate limit, or network error). "
-                f"{len(github_files)} file(s) under .github/ are changed, so "
+                f"{len(protected_files)} protected file(s) are changed, so "
                 f"the check fails closed rather than guessing.",
             )
         )
 
     if is_admin:
         print(
-            f"[PASS] .github/ changes authorized: PR author '{args.author or 'Author'}' is a repository administrator."
+            f"[PASS] Admin-only path changes authorized: PR author "
+            f"'{args.author or 'Author'}' is a repository administrator."
         )
         return EXIT_OK
 
-    # Non-admin user modified files under .github/
-
+    # Non-admin user modified protected admin-only files.
     diagnostics = [
         Diagnostic(
             check="github-dir-admin-only",
-            what=f"'{file_path}' is under .github/, which can only be modified by repository administrators.",
+            what=(
+                f"'{file_path}' is an admin-only repository infrastructure "
+                f"file and can only be modified by repository administrators."
+            ),
             why=(
-                f"Only repository administrators are permitted to create, modify, or delete files in the "
-                f".github/ directory (including GitHub Actions workflows, issue templates, scripts, and repository policy configuration). "
-                f"PR author '{author_desc}' does not have administrator permissions on {repo_desc}."
+                "Only repository administrators are permitted to create, "
+                "modify, or delete files under `.github/`, `tools/`, "
+                "`.agents/`, or repo-root tooling/governance configs "
+                "(`pyproject.toml`, `uv.lock`, `biome.json`, `.golangci.yml`, "
+                "`AGENTS.md`). "
+                f"PR author '{author_desc}' does not have administrator "
+                f"permissions on {repo_desc}."
             ),
             how=(
-                "Restore .github/ to exactly what is on main. Both lines are needed: "
-                "git checkout alone leaves behind any file your branch ADDED under .github/.\n"
-                "  git rm -r --quiet --ignore-unmatch .github/\n"
-                "  git checkout origin/main -- .github/\n"
-                "If CI workflow or repository configuration changes are needed, please open an issue or ask a repository administrator."
+                f"Revert '{file_path}' back to origin/main:\n"
+                f"  git rm --quiet --ignore-unmatch -- {file_path}\n"
+                f"  git checkout origin/main -- {file_path}\n"
+                "If CI workflow, validator, or repository configuration "
+                "changes are needed, please open an issue or ask a repository "
+                "administrator."
             ),
             doc=Doc.GITHUB_DIR_ADMIN,
             file=file_path,
             severity=Severity.ERROR,
         )
-        for file_path in github_files
+        for file_path in protected_files
     ]
 
     count = len(diagnostics)
     noun = "file" if count == 1 else "files"
     return report(
         diagnostics,
-        header=f"{count} unauthorized {noun} modified under .github/",
-        passed_message="No unauthorized changes to .github/ directory.",
+        header=f"{count} unauthorized admin-only {noun} modified",
+        passed_message="No unauthorized changes to admin-only paths.",
         next_step=(
-            "Revert changes to .github/ files in your branch, then push again.\n"
-            "Only repository administrators are permitted to modify .github/."
+            "Revert changes to protected paths (`.github/`, `tools/`, "
+            "`.agents/`, root `pyproject.toml`, `uv.lock`, `biome.json`, "
+            "`.golangci.yml`, `AGENTS.md`) in your branch, then push again.\n"
+            "Only repository administrators are permitted to modify them."
         ),
     )
 

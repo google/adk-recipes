@@ -27,8 +27,8 @@ import re
 from ambient_quality_agent.tools.investigations.models import list_counter_names
 
 _WEB = pathlib.Path(__file__).resolve().parents[1] / "ui" / "web"
-_COUNTERS_TS = _WEB / "lib" / "counters.ts"
-_API_TS = _WEB / "lib" / "aqua-api.ts"
+_COUNTERS_TS = _WEB / "src" / "app" / "lib" / "counters.ts"
+_API_TS = _WEB / "src" / "app" / "lib" / "aqua-types.ts"
 
 
 def _counter_field_keys() -> list[str]:

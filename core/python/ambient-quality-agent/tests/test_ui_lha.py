@@ -309,7 +309,7 @@ def test_a_failed_read_is_an_error_not_an_empty_sidebar(
     resp = asyncio.run(_get("/lha/contexts"))
 
     assert resp.status_code == 502
-    assert "403" in resp.json()["error"]
+    assert resp.json()["error"] == "The request to AQuA failed."
     assert resp.json()["contexts"] == []
 
 
@@ -452,7 +452,7 @@ def test_a_bucket_that_cannot_be_listed_is_an_error(
     resp = asyncio.run(_delete("/lha/contexts/ctx-a"))
 
     assert resp.status_code == 502
-    assert "403" in resp.json()["error"]
+    assert resp.json()["error"] == "The request to AQuA failed."
 
 
 def test_a_partial_erase_is_never_reported_as_a_clean_one(
@@ -470,7 +470,7 @@ def test_a_partial_erase_is_never_reported_as_a_clean_one(
     resp = asyncio.run(_delete("/lha/contexts/ctx-a"))
 
     assert resp.status_code == 502
-    assert "403" in resp.json()["error"]
+    assert resp.json()["error"] == "The request to AQuA failed."
     assert "deleted" not in resp.json()
     assert sorted(objects) == ["tasks/t2.json"]
 
@@ -593,6 +593,73 @@ def test_contexts_report_the_insight_id_from_metadata_or_rca_prompt(
         "ctx-meta": "ins-explicit",
         "ctx-prompt": "ins-legacy",
         "ctx-plain": None,
+    }
+
+
+def _build_tool_response(name: str, response: dict[str, Any]) -> dict[str, Any]:
+    """Builds the history message the agent keeps for the answer of a tool.
+
+    Args:
+        name: The tool.
+        response: What the tool answered.
+
+    Returns:
+        The message, with the answer as a data part.
+    """
+    return {
+        "role": "ROLE_USER",
+        "parts": [
+            {
+                "data": {"id": "call-1", "name": name, "response": response},
+                "metadata": {"adk_type": "function_response"},
+            }
+        ],
+    }
+
+
+def test_contexts_report_whether_a_diagnosis_was_recorded(
+    objects: dict[str, Any],
+) -> None:
+    """The dashboard marks the chats that recorded a diagnosis. A rejected
+    one, and the answer of another tool, record nothing."""
+    _write_with_message(
+        objects,
+        "t-recorded",
+        "ctx-recorded",
+        "2026-09-01T10:00:00Z",
+        [
+            _build_user_message("diagnose it"),
+            _build_tool_response("record_root_cause", {"recorded": True}),
+        ],
+    )
+    _write_with_message(
+        objects,
+        "t-rejected",
+        "ctx-rejected",
+        "2026-09-02T10:00:00Z",
+        [
+            _build_user_message("diagnose it"),
+            _build_tool_response("record_root_cause", {"recorded": False}),
+        ],
+    )
+    _write_with_message(
+        objects,
+        "t-other",
+        "ctx-other",
+        "2026-09-03T10:00:00Z",
+        [
+            _build_user_message("what failed?"),
+            _build_tool_response("get_insight", {"recorded": True}),
+        ],
+    )
+
+    contexts = asyncio.run(_get("/lha/contexts")).json()["contexts"]
+    by_id = {c["context_id"]: c["has_root_cause"] for c in contexts}
+
+    assert by_id == {
+        "ctx-recorded": True,
+        "ctx-rejected": False,
+        "ctx-other": False,
     }
 
 
@@ -767,7 +834,7 @@ def test_a_failed_save_is_an_error(
     resp = asyncio.run(_put("/lha/contexts/ctx-a/title", json={"title": "x"}))
 
     assert resp.status_code == 502
-    assert resp.json()["error"] == "RuntimeError: 403 forbidden"
+    assert resp.json()["error"] == "The request to AQuA failed."
 
 
 def test_the_rename_route_is_not_shadowed_by_the_lha_catch_all(
@@ -840,11 +907,13 @@ def test_the_reader_parses_what_the_agents_writer_produces(
 
     This is what pins `contextId` as lowerCamelCase, the `tasks/<id>.json`
     layout, the RFC 3339 timestamp the sort depends on, and the `history`
-    role, text and metadata encoding the first message is read from.
+    role, text and metadata encoding the first message is read from, and
+    the data part a recorded diagnosis is read from.
     """
     from a2a.types import a2a_pb2
     from ambient_quality_agent.app_utils.task_store import GcsTaskStore
     from ambient_quality_agent.tools import gcs
+    from google.protobuf import json_format
 
     written: dict[str, Any] = {}
 
@@ -875,6 +944,20 @@ def test_the_reader_parses_what_the_agents_writer_produces(
     answer = task.history.add()
     answer.role = a2a_pb2.Role.Value("ROLE_AGENT")
     answer.parts.add().text = "It timed out."
+    # The answer of a tool, as the agent keeps it: a data part with its kind
+    # in the metadata of the part.
+    recorded = task.history.add()
+    recorded.role = a2a_pb2.Role.Value("ROLE_USER")
+    tool_answer = recorded.parts.add()
+    json_format.ParseDict(
+        {
+            "id": "call-1",
+            "name": "record_root_cause",
+            "response": {"recorded": True},
+        },
+        tool_answer.data,
+    )
+    tool_answer.metadata.update({"adk_type": "function_response"})
 
     monkeypatch.setattr(gcs, "create_storage_client", _WriterClient)
     asyncio.run(GcsTaskStore("jobs").save(task, None))
@@ -893,6 +976,7 @@ def test_the_reader_parses_what_the_agents_writer_produces(
             "first_message": "why did create_ticket fail?",
             "agent_key": "acme-prod__support",
             "insight_id": "ins-42",
+            "has_root_cause": True,
         }
     ]
 
@@ -1000,6 +1084,8 @@ def test_local_task_store_serves_contexts_when_ui_proxies_without_bucket(
             "title": None,
             "first_message": 'Diagnose insight ins-local ("crashed")',
             "agent_key": "local_agent",
+            "has_root_cause": False,
+            "insight_id": "ins-local",
         }
     ]
 
@@ -1020,3 +1106,39 @@ def test_local_task_store_serves_contexts_when_ui_proxies_without_bucket(
     assert erased.status_code == 200
     assert erased.json() == {"deleted": 1}
     assert asyncio.run(_get("/lha/contexts")).json()["contexts"] == []
+
+
+@pytest.mark.parametrize(
+    ("requested", "forwarded_path"),
+    [
+        ("a%3Fb%23c", "/lha/contexts/a%3Fb%23c/tasks"),
+        ("%2E%2E", "/lha/contexts/%2E%2E/tasks"),
+        ("ctx.1", "/lha/contexts/ctx.1/tasks"),
+    ],
+)
+def test_a_context_id_stays_one_segment_of_the_local_backend_url(
+    monkeypatch: pytest.MonkeyPatch, requested: str, forwarded_path: str
+) -> None:
+    """The id arrives percent-decoded: sent as it is, `?` would start a query
+    string and `..` would climb out of `/lha/contexts`."""
+    monkeypatch.setenv("AQA_JOBS_GCS_BUCKET", "")
+    monkeypatch.setenv("AQA_BACKEND", "adk")
+    monkeypatch.setenv("AGENT_ADK_BASE_URL", "http://local-agent")
+    forwarded: list[bytes] = []
+
+    async def fake_forward(
+        method: str,
+        url: str,
+        *,
+        headers: dict[str, str],
+        content: bytes | None,
+    ) -> httpx.Response:
+        forwarded.append(httpx.Request(method, url).url.raw_path)
+        return httpx.Response(200, json={"tasks": []})
+
+    monkeypatch.setattr(ui_app, "_forward", fake_forward)
+
+    response = asyncio.run(_get(f"/api/chats/{requested}/tasks"))
+
+    assert response.status_code == 200
+    assert forwarded == [forwarded_path.encode()]

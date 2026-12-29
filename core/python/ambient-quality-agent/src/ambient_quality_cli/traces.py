@@ -130,8 +130,9 @@ somewhere else fails. Any location works as long as the two agree.
 ## Review it with AQuA
 
 Attach the agent to an AQuA deployment with the table in place of a live
-linked dataset, and the existing ingestion path reads the dump exactly as it
-reads production:
+linked dataset, and `CloudOpsFetcher` reads the dump (live `_AllSpans`
+session reviews default to ATIF via `CloudOpsAtifFetcher`, while trace dumps
+keep the `all_spans.schema.json` layout and stay on `CloudOpsFetcher`):
 
 ```
 agents-cli aqua attach <agent name> --no-discover \\

@@ -1,0 +1,1332 @@
+{
+  "logs": [
+    {
+      "labels": {
+        "event.name": "gen_ai.client.inference.operation.details",
+        "gcp.vertex.agent.event_id": "eb1167b3-67a9-4378-bc65-c1e582e2e662",
+        "gcp.vertex.agent.invocation_id": "e-e3e70682-c209-4cac-a29f-6fbed82c07cd",
+        "gen_ai.agent.name": "front_desk",
+        "gen_ai.conversation.id": "session-1",
+        "gen_ai.input.messages_ref": "memory:///completions/f7c1bd87-4da5-4709-9471-3d60c8a70639_inputs.jsonl",
+        "gen_ai.output.messages_ref": "memory:///completions/f7c1bd87-4da5-4709-9471-3d60c8a70639_outputs.jsonl",
+        "gen_ai.response.finish_reasons": "[\"stop\"]",
+        "gen_ai.system_instructions_ref": "memory:///completions/0993211ec65e4bb08424d0f71ac158e99ce28e0051ab8d55ad9d6b090d044318_system_instruction.jsonl",
+        "gen_ai.tool.definitions": "[{\"description\":\"Checks a guest in.\\nIMPORTANT: This tool delegates execution to a specialized agent. Do NOT call this tool in parallel with any other tools.\",\"name\":\"check_in\",\"parameters\":\"\",\"type\":\"function\"}]",
+        "gen_ai.tool.definitions_ref": "memory:///completions/edd275ed0e746107640fc89a0b1c4b3b57b8fc07a436bb33a22a8fbf478c2260_tool.definitions.jsonl",
+        "gen_ai.usage.input_tokens": "212",
+        "gen_ai.usage.output_tokens": "14"
+      },
+      "logName": "projects/recorder-project/logs/aiplatform.googleapis.com%2Freasoning_engine_stdout",
+      "otel": {
+        "resource": {
+          "attributes": {
+            "gcp.resource_type": "aiplatform.googleapis.com/ReasoningEngine",
+            "location": "us-central1",
+            "reasoning_engine_id": "1234567890123456789",
+            "resource_container": "projects/recorder-project",
+            "service.name": "adk-otel-recorder",
+            "telemetry.sdk.language": "python",
+            "telemetry.sdk.name": "opentelemetry",
+            "telemetry.sdk.version": "1.42.1"
+          }
+        },
+        "scope": {
+          "attributes": {
+            "gcp.client.name": "google.genai",
+            "gcp.client.repo": "googleapis/python-genai",
+            "gcp.client.version": "2.34.0",
+            "pypi.package.name": "opentelemetry-instrumentation-google-genai"
+          },
+          "name": "opentelemetry.instrumentation.google_genai",
+          "schema_url": "https://opentelemetry.io/schemas/1.30.0",
+          "version": "0.7b2"
+        }
+      },
+      "resource": {
+        "labels": {
+          "location": "us-central1",
+          "reasoning_engine_id": "1234567890123456789",
+          "resource_container": "projects/recorder-project"
+        },
+        "type": "aiplatform.googleapis.com/ReasoningEngine"
+      },
+      "spanId": "0000000000000004",
+      "timestamp": "2026-01-01T00:00:00.004Z",
+      "trace": "00000000000000000000000000000001",
+      "traceSampled": true
+    },
+    {
+      "labels": {
+        "event.name": "gen_ai.client.inference.operation.details",
+        "gcp.vertex.agent.event_id": "1846d424-c17c-4279-a3c6-612f48268673",
+        "gcp.vertex.agent.invocation_id": "e-e3e70682-c209-4cac-a29f-6fbed82c07cd",
+        "gen_ai.agent.name": "check_in",
+        "gen_ai.conversation.id": "session-1",
+        "gen_ai.input.messages_ref": "memory:///completions/fcbd04c3-4021-4ef7-8ca5-a5a19e4d6e3c_inputs.jsonl",
+        "gen_ai.output.messages_ref": "memory:///completions/fcbd04c3-4021-4ef7-8ca5-a5a19e4d6e3c_outputs.jsonl",
+        "gen_ai.response.finish_reasons": "[\"stop\"]",
+        "gen_ai.system_instructions_ref": "memory:///completions/80891d4a4a8a0666406c7ea665a0925ef48a5f460db3428a424ebda03d62b0b0_system_instruction.jsonl",
+        "gen_ai.tool.definitions": "[{\"description\":\"Transfer the query to another agent.\\n\\nUse this tool to hand off control to another agent that is more suitable to\\nanswer the user's query according to the agent's description.\\n\\nArgs:\\n  agent_name: the agent name to transfer to.\",\"name\":\"transfer_to_agent\",\"parameters\":\"\",\"type\":\"function\"},{\"description\":\"Signal that this agent has completed its delegated task. Call this when you have finished your delegated task.\",\"name\":\"finish_task\",\"parameters\":\"\",\"type\":\"function\"}]",
+        "gen_ai.tool.definitions_ref": "memory:///completions/633f33cd4c1544fd80180a2a84cb92efc50f6df40c0b99476b0b0aa41a2d2da2_tool.definitions.jsonl",
+        "gen_ai.usage.input_tokens": "164",
+        "gen_ai.usage.output_tokens": "15"
+      },
+      "logName": "projects/recorder-project/logs/aiplatform.googleapis.com%2Freasoning_engine_stdout",
+      "otel": {
+        "resource": {
+          "attributes": {
+            "gcp.resource_type": "aiplatform.googleapis.com/ReasoningEngine",
+            "location": "us-central1",
+            "reasoning_engine_id": "1234567890123456789",
+            "resource_container": "projects/recorder-project",
+            "service.name": "adk-otel-recorder",
+            "telemetry.sdk.language": "python",
+            "telemetry.sdk.name": "opentelemetry",
+            "telemetry.sdk.version": "1.42.1"
+          }
+        },
+        "scope": {
+          "attributes": {
+            "gcp.client.name": "google.genai",
+            "gcp.client.repo": "googleapis/python-genai",
+            "gcp.client.version": "2.34.0",
+            "pypi.package.name": "opentelemetry-instrumentation-google-genai"
+          },
+          "name": "opentelemetry.instrumentation.google_genai",
+          "schema_url": "https://opentelemetry.io/schemas/1.30.0",
+          "version": "0.7b2"
+        }
+      },
+      "resource": {
+        "labels": {
+          "location": "us-central1",
+          "reasoning_engine_id": "1234567890123456789",
+          "resource_container": "projects/recorder-project"
+        },
+        "type": "aiplatform.googleapis.com/ReasoningEngine"
+      },
+      "spanId": "0000000000000007",
+      "timestamp": "2026-01-01T00:00:00.009Z",
+      "trace": "00000000000000000000000000000001",
+      "traceSampled": true
+    },
+    {
+      "labels": {
+        "event.name": "gen_ai.client.inference.operation.details",
+        "gcp.vertex.agent.event_id": "12e0c8b2-bad6-40fb-9948-8dec4f65d4d9",
+        "gcp.vertex.agent.invocation_id": "e-e3e70682-c209-4cac-a29f-6fbed82c07cd",
+        "gen_ai.agent.name": "check_in",
+        "gen_ai.conversation.id": "session-1",
+        "gen_ai.input.messages_ref": "memory:///completions/5487ce1e-af19-422a-99b8-a714e61a441c_inputs.jsonl",
+        "gen_ai.output.messages_ref": "memory:///completions/5487ce1e-af19-422a-99b8-a714e61a441c_outputs.jsonl",
+        "gen_ai.response.finish_reasons": "[\"stop\"]",
+        "gen_ai.system_instructions_ref": "memory:///completions/80891d4a4a8a0666406c7ea665a0925ef48a5f460db3428a424ebda03d62b0b0_system_instruction.jsonl",
+        "gen_ai.tool.definitions": "[{\"description\":\"Transfer the query to another agent.\\n\\nUse this tool to hand off control to another agent that is more suitable to\\nanswer the user's query according to the agent's description.\\n\\nArgs:\\n  agent_name: the agent name to transfer to.\",\"name\":\"transfer_to_agent\",\"parameters\":\"\",\"type\":\"function\"},{\"description\":\"Signal that this agent has completed its delegated task. Call this when you have finished your delegated task.\",\"name\":\"finish_task\",\"parameters\":\"\",\"type\":\"function\"}]",
+        "gen_ai.tool.definitions_ref": "memory:///completions/633f33cd4c1544fd80180a2a84cb92efc50f6df40c0b99476b0b0aa41a2d2da2_tool.definitions.jsonl",
+        "gen_ai.usage.input_tokens": "196",
+        "gen_ai.usage.output_tokens": "18"
+      },
+      "logName": "projects/recorder-project/logs/aiplatform.googleapis.com%2Freasoning_engine_stdout",
+      "otel": {
+        "resource": {
+          "attributes": {
+            "gcp.resource_type": "aiplatform.googleapis.com/ReasoningEngine",
+            "location": "us-central1",
+            "reasoning_engine_id": "1234567890123456789",
+            "resource_container": "projects/recorder-project",
+            "service.name": "adk-otel-recorder",
+            "telemetry.sdk.language": "python",
+            "telemetry.sdk.name": "opentelemetry",
+            "telemetry.sdk.version": "1.42.1"
+          }
+        },
+        "scope": {
+          "attributes": {
+            "gcp.client.name": "google.genai",
+            "gcp.client.repo": "googleapis/python-genai",
+            "gcp.client.version": "2.34.0",
+            "pypi.package.name": "opentelemetry-instrumentation-google-genai"
+          },
+          "name": "opentelemetry.instrumentation.google_genai",
+          "schema_url": "https://opentelemetry.io/schemas/1.30.0",
+          "version": "0.7b2"
+        }
+      },
+      "resource": {
+        "labels": {
+          "location": "us-central1",
+          "reasoning_engine_id": "1234567890123456789",
+          "resource_container": "projects/recorder-project"
+        },
+        "type": "aiplatform.googleapis.com/ReasoningEngine"
+      },
+      "spanId": "000000000000000b",
+      "timestamp": "2026-01-01T00:00:00.020Z",
+      "trace": "00000000000000000000000000000002",
+      "traceSampled": true
+    },
+    {
+      "labels": {
+        "event.name": "gen_ai.client.inference.operation.details",
+        "gcp.vertex.agent.event_id": "17e0aa3c-0398-4ca8-aa7e-9d498c778ea6",
+        "gcp.vertex.agent.invocation_id": "e-e3e70682-c209-4cac-a29f-6fbed82c07cd",
+        "gen_ai.agent.name": "front_desk",
+        "gen_ai.conversation.id": "session-1",
+        "gen_ai.input.messages_ref": "memory:///completions/b5d32b16-6619-4cb1-9710-37d1b83e90ec_inputs.jsonl",
+        "gen_ai.output.messages_ref": "memory:///completions/b5d32b16-6619-4cb1-9710-37d1b83e90ec_outputs.jsonl",
+        "gen_ai.response.finish_reasons": "[\"stop\"]",
+        "gen_ai.system_instructions_ref": "memory:///completions/0993211ec65e4bb08424d0f71ac158e99ce28e0051ab8d55ad9d6b090d044318_system_instruction.jsonl",
+        "gen_ai.tool.definitions": "[{\"description\":\"Checks a guest in.\\nIMPORTANT: This tool delegates execution to a specialized agent. Do NOT call this tool in parallel with any other tools.\",\"name\":\"check_in\",\"parameters\":\"\",\"type\":\"function\"}]",
+        "gen_ai.tool.definitions_ref": "memory:///completions/edd275ed0e746107640fc89a0b1c4b3b57b8fc07a436bb33a22a8fbf478c2260_tool.definitions.jsonl",
+        "gen_ai.usage.input_tokens": "268",
+        "gen_ai.usage.output_tokens": "19"
+      },
+      "logName": "projects/recorder-project/logs/aiplatform.googleapis.com%2Freasoning_engine_stdout",
+      "otel": {
+        "resource": {
+          "attributes": {
+            "gcp.resource_type": "aiplatform.googleapis.com/ReasoningEngine",
+            "location": "us-central1",
+            "reasoning_engine_id": "1234567890123456789",
+            "resource_container": "projects/recorder-project",
+            "service.name": "adk-otel-recorder",
+            "telemetry.sdk.language": "python",
+            "telemetry.sdk.name": "opentelemetry",
+            "telemetry.sdk.version": "1.42.1"
+          }
+        },
+        "scope": {
+          "attributes": {
+            "gcp.client.name": "google.genai",
+            "gcp.client.repo": "googleapis/python-genai",
+            "gcp.client.version": "2.34.0",
+            "pypi.package.name": "opentelemetry-instrumentation-google-genai"
+          },
+          "name": "opentelemetry.instrumentation.google_genai",
+          "schema_url": "https://opentelemetry.io/schemas/1.30.0",
+          "version": "0.7b2"
+        }
+      },
+      "resource": {
+        "labels": {
+          "location": "us-central1",
+          "reasoning_engine_id": "1234567890123456789",
+          "resource_container": "projects/recorder-project"
+        },
+        "type": "aiplatform.googleapis.com/ReasoningEngine"
+      },
+      "spanId": "000000000000000f",
+      "timestamp": "2026-01-01T00:00:00.029Z",
+      "trace": "00000000000000000000000000000002",
+      "traceSampled": true
+    }
+  ],
+  "meta": {
+    "env": {
+      "ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS": "false",
+      "ADK_EXPERIMENTAL_TELEMETRY": "true",
+      "ADK_TELEMETRY_SCHEMA_VERSION_OPT_IN": "2",
+      "GOOGLE_CLOUD_AGENT_ENGINE_ID": "1234567890123456789",
+      "GOOGLE_CLOUD_AGENT_ENGINE_LOCATION": "us-central1",
+      "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT": "NO_CONTENT",
+      "OTEL_INSTRUMENTATION_GENAI_COMPLETION_HOOK": "upload",
+      "OTEL_INSTRUMENTATION_GENAI_UPLOAD_BASE_PATH": "memory://completions",
+      "OTEL_INSTRUMENTATION_GENAI_UPLOAD_FORMAT": "jsonl",
+      "OTEL_SEMCONV_STABILITY_OPT_IN": "gen_ai_latest_experimental"
+    },
+    "packages": {
+      "google-adk": "2.9.2",
+      "opentelemetry-instrumentation-google-genai": "0.7b2",
+      "opentelemetry-sdk": "1.42.1",
+      "opentelemetry-util-genai": "0.3b0"
+    },
+    "pair": "adk2.9-genai0.7",
+    "recording": "adk2.9-genai0.7/schema2_semconv-experimental_upload-hook",
+    "scenario": "task_sub_agent"
+  },
+  "payloads": {
+    "memory:///completions/0993211ec65e4bb08424d0f71ac158e99ce28e0051ab8d55ad9d6b090d044318_system_instruction.jsonl": "{\"content\":\"You are the front desk of Hotel Miramar. Answer briefly, and hand guest check-in to the check-in agent.\\n\\nYou are an agent. Your internal name is \\\"front_desk\\\". The description about you is \\\"The front desk of Hotel Miramar.\\\".\",\"type\":\"text\",\"index\":0}\n",
+    "memory:///completions/5487ce1e-af19-422a-99b8-a714e61a441c_inputs.jsonl": "{\"role\":\"user\",\"parts\":[{\"content\":\"{\\\"request\\\": \\\"Check in the guest at the desk.\\\"}\",\"type\":\"text\"}],\"index\":0}\n{\"role\":\"assistant\",\"parts\":[{\"content\":\"Welcome to Hotel Miramar. May I have your name and booking reference?\",\"type\":\"text\"}],\"index\":1}\n{\"role\":\"user\",\"parts\":[{\"content\":\"Maria Costa, booking reference HM-4471.\",\"type\":\"text\"}],\"index\":2}\n",
+    "memory:///completions/5487ce1e-af19-422a-99b8-a714e61a441c_outputs.jsonl": "{\"role\":\"assistant\",\"parts\":[{\"arguments\":{\"result\":\"Checked in Maria Costa, booking HM-4471, room 304.\"},\"name\":\"finish_task\",\"id\":\"finish_task_0\",\"type\":\"tool_call\"}],\"finish_reason\":\"stop\",\"index\":0}\n",
+    "memory:///completions/633f33cd4c1544fd80180a2a84cb92efc50f6df40c0b99476b0b0aa41a2d2da2_tool.definitions.jsonl": "{\"name\":\"transfer_to_agent\",\"description\":\"Transfer the query to another agent.\\n\\nUse this tool to hand off control to another agent that is more suitable to\\nanswer the user's query according to the agent's description.\\n\\nArgs:\\n  agent_name: the agent name to transfer to.\",\"parameters\":{\"properties\":{\"agent_name\":{\"title\":\"Agent Name\",\"type\":\"string\",\"enum\":[\"front_desk\"]}},\"required\":[\"agent_name\"],\"title\":\"transfer_to_agentParams\",\"type\":\"object\"},\"type\":\"function\",\"index\":0}\n{\"name\":\"finish_task\",\"description\":\"Signal that this agent has completed its delegated task. Call this when you have finished your delegated task.\",\"parameters\":{\"additionalProperties\":false,\"description\":\"Default output schema when no custom output_schema is provided.\\n\\nUsed by FinishTaskTool to generate the function declaration when the\\ntask agent does not define an explicit output_schema.\",\"properties\":{\"result\":{\"title\":\"Result\",\"type\":\"string\"}},\"required\":[\"result\"],\"title\":\"_DefaultTaskOutput\",\"type\":\"object\"},\"type\":\"function\",\"index\":1}\n",
+    "memory:///completions/80891d4a4a8a0666406c7ea665a0925ef48a5f460db3428a424ebda03d62b0b0_system_instruction.jsonl": "{\"content\":\"Ask for the guest's name and booking reference, then finish the task.\\n\\nYou are an agent. Your internal name is \\\"check_in\\\". The description about you is \\\"Checks a guest in.\\\".\\n\\n\\n\\nDo NOT call `finish_task` prematurely. Use your available tools to\\nfully complete every aspect of the delegated task first. If the\\ntask is unclear, ask the user for clarification before proceeding.\\nOnce the task is fully complete, call `finish_task` by itself with\\nno accompanying text output.\",\"type\":\"text\",\"index\":0}\n",
+    "memory:///completions/b5d32b16-6619-4cb1-9710-37d1b83e90ec_inputs.jsonl": "{\"role\":\"user\",\"parts\":[{\"content\":\"Hi, I'd like to check in, please.\",\"type\":\"text\"}],\"index\":0}\n{\"role\":\"assistant\",\"parts\":[{\"arguments\":{\"request\":\"Check in the guest at the desk.\"},\"name\":\"check_in\",\"id\":\"check_in_0\",\"type\":\"tool_call\"}],\"index\":1}\n{\"role\":\"user\",\"parts\":[{\"response\":{\"result\":\"Checked in Maria Costa, booking HM-4471, room 304.\"},\"id\":\"check_in_0\",\"type\":\"tool_call_response\"}],\"index\":2}\n",
+    "memory:///completions/b5d32b16-6619-4cb1-9710-37d1b83e90ec_outputs.jsonl": "{\"role\":\"assistant\",\"parts\":[{\"content\":\"You are checked in, Ms Costa. Your room is 304; breakfast is from 7 to 10.\",\"type\":\"text\"}],\"finish_reason\":\"stop\",\"index\":0}\n",
+    "memory:///completions/edd275ed0e746107640fc89a0b1c4b3b57b8fc07a436bb33a22a8fbf478c2260_tool.definitions.jsonl": "{\"name\":\"check_in\",\"description\":\"Checks a guest in.\\nIMPORTANT: This tool delegates execution to a specialized agent. Do NOT call this tool in parallel with any other tools.\",\"parameters\":{\"properties\":{\"request\":{\"description\":\"Detailed instructions or context for the task sub-agent.\",\"title\":\"Request\",\"type\":\"string\"}},\"required\":[\"request\"],\"title\":\"_DefaultTaskInput\",\"type\":\"object\"},\"type\":\"function\",\"index\":0}\n",
+    "memory:///completions/f7c1bd87-4da5-4709-9471-3d60c8a70639_inputs.jsonl": "{\"role\":\"user\",\"parts\":[{\"content\":\"Hi, I'd like to check in, please.\",\"type\":\"text\"}],\"index\":0}\n",
+    "memory:///completions/f7c1bd87-4da5-4709-9471-3d60c8a70639_outputs.jsonl": "{\"role\":\"assistant\",\"parts\":[{\"arguments\":{\"request\":\"Check in the guest at the desk.\"},\"name\":\"check_in\",\"id\":\"check_in_0\",\"type\":\"tool_call\"}],\"finish_reason\":\"stop\",\"index\":0}\n",
+    "memory:///completions/fcbd04c3-4021-4ef7-8ca5-a5a19e4d6e3c_inputs.jsonl": "{\"role\":\"user\",\"parts\":[{\"content\":\"{\\\"request\\\": \\\"Check in the guest at the desk.\\\"}\",\"type\":\"text\"}],\"index\":0}\n",
+    "memory:///completions/fcbd04c3-4021-4ef7-8ca5-a5a19e4d6e3c_outputs.jsonl": "{\"role\":\"assistant\",\"parts\":[{\"content\":\"Welcome to Hotel Miramar. May I have your name and booking reference?\",\"type\":\"text\"}],\"finish_reason\":\"stop\",\"index\":0}\n"
+  },
+  "spans": [
+    {
+      "apphub": {
+        "application": {
+          "container": null,
+          "id": null,
+          "location": null
+        },
+        "service": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        },
+        "workload": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        }
+      },
+      "attributes": {
+        "gen_ai.conversation.id": "session-1",
+        "gen_ai.operation.name": "invoke_workflow",
+        "gen_ai.workflow.name": "front_desk"
+      },
+      "dropped_attributes_count": 0,
+      "dropped_events_count": 0,
+      "dropped_links_count": 0,
+      "duration_nano": 15000000,
+      "end_time": "2026-01-01T00:00:00.015000Z",
+      "end_time_unix_nano": 1767225600015000000,
+      "events": [],
+      "instrumentation_scope": {
+        "attributes": null,
+        "dropped_attributes_count": 0,
+        "name": "gcp.vertex.agent",
+        "version": "2.9.2"
+      },
+      "kind": 1,
+      "links": [],
+      "name": "invoke_workflow front_desk",
+      "parent_span_id": null,
+      "receive_time": "2026-01-01T00:00:00.015000Z",
+      "receive_time_unix_nano": 1767225600015000000,
+      "resource": {
+        "attributes": {
+          "service.name": "adk-otel-recorder",
+          "telemetry.sdk.language": "python",
+          "telemetry.sdk.name": "opentelemetry",
+          "telemetry.sdk.version": "1.42.1"
+        },
+        "dropped_attributes_count": 0
+      },
+      "resource_schema_url": null,
+      "scope_schema_url": "https://opentelemetry.io/schemas/1.36.0",
+      "span_id": "0000000000000001",
+      "start_time": "2026-01-01T00:00:00.000000Z",
+      "start_time_unix_nano": 1767225600000000000,
+      "status": {
+        "code": null,
+        "message": null
+      },
+      "trace_id": "00000000000000000000000000000001",
+      "trace_state": null
+    },
+    {
+      "apphub": {
+        "application": {
+          "container": null,
+          "id": null,
+          "location": null
+        },
+        "service": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        },
+        "workload": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        }
+      },
+      "attributes": {
+        "gen_ai.agent.description": "The front desk of Hotel Miramar.",
+        "gen_ai.agent.name": "front_desk",
+        "gen_ai.conversation.id": "session-1",
+        "gen_ai.operation.name": "invoke_agent"
+      },
+      "dropped_attributes_count": 0,
+      "dropped_events_count": 0,
+      "dropped_links_count": 0,
+      "duration_nano": 13000000,
+      "end_time": "2026-01-01T00:00:00.014000Z",
+      "end_time_unix_nano": 1767225600014000000,
+      "events": [],
+      "instrumentation_scope": {
+        "attributes": null,
+        "dropped_attributes_count": 0,
+        "name": "gcp.vertex.agent",
+        "version": "2.9.2"
+      },
+      "kind": 1,
+      "links": [],
+      "name": "invoke_agent front_desk",
+      "parent_span_id": "0000000000000001",
+      "receive_time": "2026-01-01T00:00:00.014000Z",
+      "receive_time_unix_nano": 1767225600014000000,
+      "resource": {
+        "attributes": {
+          "service.name": "adk-otel-recorder",
+          "telemetry.sdk.language": "python",
+          "telemetry.sdk.name": "opentelemetry",
+          "telemetry.sdk.version": "1.42.1"
+        },
+        "dropped_attributes_count": 0
+      },
+      "resource_schema_url": null,
+      "scope_schema_url": "https://opentelemetry.io/schemas/1.36.0",
+      "span_id": "0000000000000002",
+      "start_time": "2026-01-01T00:00:00.001000Z",
+      "start_time_unix_nano": 1767225600001000000,
+      "status": {
+        "code": null,
+        "message": null
+      },
+      "trace_id": "00000000000000000000000000000001",
+      "trace_state": null
+    },
+    {
+      "apphub": {
+        "application": {
+          "container": null,
+          "id": null,
+          "location": null
+        },
+        "service": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        },
+        "workload": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        }
+      },
+      "attributes": {
+        "gcp.vertex.agent.event_id": "eb1167b3-67a9-4378-bc65-c1e582e2e662",
+        "gcp.vertex.agent.invocation_id": "e-e3e70682-c209-4cac-a29f-6fbed82c07cd",
+        "gcp.vertex.agent.llm_request": "{}",
+        "gcp.vertex.agent.llm_response": "{}",
+        "gcp.vertex.agent.session_id": "session-1",
+        "gen_ai.request.model": "gemini-2.5-flash",
+        "gen_ai.response.finish_reasons": [
+          "stop"
+        ],
+        "gen_ai.system": "gcp.vertex.agent",
+        "gen_ai.usage.input_tokens": "212",
+        "gen_ai.usage.output_tokens": "14"
+      },
+      "dropped_attributes_count": 0,
+      "dropped_events_count": 0,
+      "dropped_links_count": 0,
+      "duration_nano": 11000000,
+      "end_time": "2026-01-01T00:00:00.013000Z",
+      "end_time_unix_nano": 1767225600013000000,
+      "events": [],
+      "instrumentation_scope": {
+        "attributes": null,
+        "dropped_attributes_count": 0,
+        "name": "gcp.vertex.agent",
+        "version": "2.9.2"
+      },
+      "kind": 1,
+      "links": [],
+      "name": "call_llm",
+      "parent_span_id": "0000000000000002",
+      "receive_time": "2026-01-01T00:00:00.013000Z",
+      "receive_time_unix_nano": 1767225600013000000,
+      "resource": {
+        "attributes": {
+          "service.name": "adk-otel-recorder",
+          "telemetry.sdk.language": "python",
+          "telemetry.sdk.name": "opentelemetry",
+          "telemetry.sdk.version": "1.42.1"
+        },
+        "dropped_attributes_count": 0
+      },
+      "resource_schema_url": null,
+      "scope_schema_url": "https://opentelemetry.io/schemas/1.36.0",
+      "span_id": "0000000000000003",
+      "start_time": "2026-01-01T00:00:00.002000Z",
+      "start_time_unix_nano": 1767225600002000000,
+      "status": {
+        "code": null,
+        "message": null
+      },
+      "trace_id": "00000000000000000000000000000001",
+      "trace_state": null
+    },
+    {
+      "apphub": {
+        "application": {
+          "container": null,
+          "id": null,
+          "location": null
+        },
+        "service": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        },
+        "workload": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        }
+      },
+      "attributes": {
+        "code.function.name": "google.genai.AsyncModels.generate_content",
+        "gcp.vertex.agent.event_id": "eb1167b3-67a9-4378-bc65-c1e582e2e662",
+        "gcp.vertex.agent.invocation_id": "e-e3e70682-c209-4cac-a29f-6fbed82c07cd",
+        "gen_ai.agent.name": "front_desk",
+        "gen_ai.conversation.id": "session-1",
+        "gen_ai.input.messages_ref": "memory:///completions/f7c1bd87-4da5-4709-9471-3d60c8a70639_inputs.jsonl",
+        "gen_ai.operation.name": "generate_content",
+        "gen_ai.output.messages_ref": "memory:///completions/f7c1bd87-4da5-4709-9471-3d60c8a70639_outputs.jsonl",
+        "gen_ai.request.model": "gemini-2.5-flash",
+        "gen_ai.response.finish_reasons": [
+          "stop"
+        ],
+        "gen_ai.system_instructions_ref": "memory:///completions/0993211ec65e4bb08424d0f71ac158e99ce28e0051ab8d55ad9d6b090d044318_system_instruction.jsonl",
+        "gen_ai.tool.definitions": "[{\"name\":\"check_in\",\"description\":\"Checks a guest in.\\nIMPORTANT: This tool delegates execution to a specialized agent. Do NOT call this tool in parallel with any other tools.\",\"parameters\":null,\"type\":\"function\"}]",
+        "gen_ai.tool.definitions_ref": "memory:///completions/edd275ed0e746107640fc89a0b1c4b3b57b8fc07a436bb33a22a8fbf478c2260_tool.definitions.jsonl",
+        "gen_ai.usage.input_tokens": "212",
+        "gen_ai.usage.output_tokens": "14"
+      },
+      "dropped_attributes_count": 0,
+      "dropped_events_count": 0,
+      "dropped_links_count": 0,
+      "duration_nano": 2000000,
+      "end_time": "2026-01-01T00:00:00.005000Z",
+      "end_time_unix_nano": 1767225600005000000,
+      "events": [],
+      "instrumentation_scope": {
+        "attributes": {
+          "gcp.client.name": "google.genai",
+          "gcp.client.repo": "googleapis/python-genai",
+          "gcp.client.version": "2.34.0",
+          "pypi.package.name": "opentelemetry-instrumentation-google-genai"
+        },
+        "dropped_attributes_count": 0,
+        "name": "opentelemetry.instrumentation.google_genai",
+        "version": "0.7b2"
+      },
+      "kind": 1,
+      "links": [],
+      "name": "generate_content gemini-2.5-flash",
+      "parent_span_id": "0000000000000003",
+      "receive_time": "2026-01-01T00:00:00.005000Z",
+      "receive_time_unix_nano": 1767225600005000000,
+      "resource": {
+        "attributes": {
+          "service.name": "adk-otel-recorder",
+          "telemetry.sdk.language": "python",
+          "telemetry.sdk.name": "opentelemetry",
+          "telemetry.sdk.version": "1.42.1"
+        },
+        "dropped_attributes_count": 0
+      },
+      "resource_schema_url": null,
+      "scope_schema_url": "https://opentelemetry.io/schemas/1.30.0",
+      "span_id": "0000000000000004",
+      "start_time": "2026-01-01T00:00:00.003000Z",
+      "start_time_unix_nano": 1767225600003000000,
+      "status": {
+        "code": null,
+        "message": null
+      },
+      "trace_id": "00000000000000000000000000000001",
+      "trace_state": null
+    },
+    {
+      "apphub": {
+        "application": {
+          "container": null,
+          "id": null,
+          "location": null
+        },
+        "service": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        },
+        "workload": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        }
+      },
+      "attributes": {
+        "gen_ai.agent.description": "Checks a guest in.",
+        "gen_ai.agent.name": "check_in",
+        "gen_ai.conversation.id": "session-1",
+        "gen_ai.operation.name": "invoke_agent"
+      },
+      "dropped_attributes_count": 0,
+      "dropped_events_count": 0,
+      "dropped_links_count": 0,
+      "duration_nano": 6000000,
+      "end_time": "2026-01-01T00:00:00.012000Z",
+      "end_time_unix_nano": 1767225600012000000,
+      "events": [],
+      "instrumentation_scope": {
+        "attributes": null,
+        "dropped_attributes_count": 0,
+        "name": "gcp.vertex.agent",
+        "version": "2.9.2"
+      },
+      "kind": 1,
+      "links": [],
+      "name": "invoke_agent check_in",
+      "parent_span_id": "0000000000000001",
+      "receive_time": "2026-01-01T00:00:00.012000Z",
+      "receive_time_unix_nano": 1767225600012000000,
+      "resource": {
+        "attributes": {
+          "service.name": "adk-otel-recorder",
+          "telemetry.sdk.language": "python",
+          "telemetry.sdk.name": "opentelemetry",
+          "telemetry.sdk.version": "1.42.1"
+        },
+        "dropped_attributes_count": 0
+      },
+      "resource_schema_url": null,
+      "scope_schema_url": "https://opentelemetry.io/schemas/1.36.0",
+      "span_id": "0000000000000005",
+      "start_time": "2026-01-01T00:00:00.006000Z",
+      "start_time_unix_nano": 1767225600006000000,
+      "status": {
+        "code": null,
+        "message": null
+      },
+      "trace_id": "00000000000000000000000000000001",
+      "trace_state": null
+    },
+    {
+      "apphub": {
+        "application": {
+          "container": null,
+          "id": null,
+          "location": null
+        },
+        "service": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        },
+        "workload": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        }
+      },
+      "attributes": {
+        "gcp.vertex.agent.event_id": "1846d424-c17c-4279-a3c6-612f48268673",
+        "gcp.vertex.agent.invocation_id": "e-e3e70682-c209-4cac-a29f-6fbed82c07cd",
+        "gcp.vertex.agent.llm_request": "{}",
+        "gcp.vertex.agent.llm_response": "{}",
+        "gcp.vertex.agent.session_id": "session-1",
+        "gen_ai.request.model": "gemini-2.5-flash",
+        "gen_ai.response.finish_reasons": [
+          "stop"
+        ],
+        "gen_ai.system": "gcp.vertex.agent",
+        "gen_ai.usage.input_tokens": "164",
+        "gen_ai.usage.output_tokens": "15"
+      },
+      "dropped_attributes_count": 0,
+      "dropped_events_count": 0,
+      "dropped_links_count": 0,
+      "duration_nano": 4000000,
+      "end_time": "2026-01-01T00:00:00.011000Z",
+      "end_time_unix_nano": 1767225600011000000,
+      "events": [],
+      "instrumentation_scope": {
+        "attributes": null,
+        "dropped_attributes_count": 0,
+        "name": "gcp.vertex.agent",
+        "version": "2.9.2"
+      },
+      "kind": 1,
+      "links": [],
+      "name": "call_llm",
+      "parent_span_id": "0000000000000005",
+      "receive_time": "2026-01-01T00:00:00.011000Z",
+      "receive_time_unix_nano": 1767225600011000000,
+      "resource": {
+        "attributes": {
+          "service.name": "adk-otel-recorder",
+          "telemetry.sdk.language": "python",
+          "telemetry.sdk.name": "opentelemetry",
+          "telemetry.sdk.version": "1.42.1"
+        },
+        "dropped_attributes_count": 0
+      },
+      "resource_schema_url": null,
+      "scope_schema_url": "https://opentelemetry.io/schemas/1.36.0",
+      "span_id": "0000000000000006",
+      "start_time": "2026-01-01T00:00:00.007000Z",
+      "start_time_unix_nano": 1767225600007000000,
+      "status": {
+        "code": null,
+        "message": null
+      },
+      "trace_id": "00000000000000000000000000000001",
+      "trace_state": null
+    },
+    {
+      "apphub": {
+        "application": {
+          "container": null,
+          "id": null,
+          "location": null
+        },
+        "service": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        },
+        "workload": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        }
+      },
+      "attributes": {
+        "code.function.name": "google.genai.AsyncModels.generate_content",
+        "gcp.vertex.agent.event_id": "1846d424-c17c-4279-a3c6-612f48268673",
+        "gcp.vertex.agent.invocation_id": "e-e3e70682-c209-4cac-a29f-6fbed82c07cd",
+        "gen_ai.agent.name": "check_in",
+        "gen_ai.conversation.id": "session-1",
+        "gen_ai.input.messages_ref": "memory:///completions/fcbd04c3-4021-4ef7-8ca5-a5a19e4d6e3c_inputs.jsonl",
+        "gen_ai.operation.name": "generate_content",
+        "gen_ai.output.messages_ref": "memory:///completions/fcbd04c3-4021-4ef7-8ca5-a5a19e4d6e3c_outputs.jsonl",
+        "gen_ai.request.model": "gemini-2.5-flash",
+        "gen_ai.response.finish_reasons": [
+          "stop"
+        ],
+        "gen_ai.system_instructions_ref": "memory:///completions/80891d4a4a8a0666406c7ea665a0925ef48a5f460db3428a424ebda03d62b0b0_system_instruction.jsonl",
+        "gen_ai.tool.definitions": "[{\"name\":\"transfer_to_agent\",\"description\":\"Transfer the query to another agent.\\n\\nUse this tool to hand off control to another agent that is more suitable to\\nanswer the user's query according to the agent's description.\\n\\nArgs:\\n  agent_name: the agent name to transfer to.\",\"parameters\":null,\"type\":\"function\"},{\"name\":\"finish_task\",\"description\":\"Signal that this agent has completed its delegated task. Call this when you have finished your delegated task.\",\"parameters\":null,\"type\":\"function\"}]",
+        "gen_ai.tool.definitions_ref": "memory:///completions/633f33cd4c1544fd80180a2a84cb92efc50f6df40c0b99476b0b0aa41a2d2da2_tool.definitions.jsonl",
+        "gen_ai.usage.input_tokens": "164",
+        "gen_ai.usage.output_tokens": "15"
+      },
+      "dropped_attributes_count": 0,
+      "dropped_events_count": 0,
+      "dropped_links_count": 0,
+      "duration_nano": 2000000,
+      "end_time": "2026-01-01T00:00:00.010000Z",
+      "end_time_unix_nano": 1767225600010000000,
+      "events": [],
+      "instrumentation_scope": {
+        "attributes": {
+          "gcp.client.name": "google.genai",
+          "gcp.client.repo": "googleapis/python-genai",
+          "gcp.client.version": "2.34.0",
+          "pypi.package.name": "opentelemetry-instrumentation-google-genai"
+        },
+        "dropped_attributes_count": 0,
+        "name": "opentelemetry.instrumentation.google_genai",
+        "version": "0.7b2"
+      },
+      "kind": 1,
+      "links": [],
+      "name": "generate_content gemini-2.5-flash",
+      "parent_span_id": "0000000000000006",
+      "receive_time": "2026-01-01T00:00:00.010000Z",
+      "receive_time_unix_nano": 1767225600010000000,
+      "resource": {
+        "attributes": {
+          "service.name": "adk-otel-recorder",
+          "telemetry.sdk.language": "python",
+          "telemetry.sdk.name": "opentelemetry",
+          "telemetry.sdk.version": "1.42.1"
+        },
+        "dropped_attributes_count": 0
+      },
+      "resource_schema_url": null,
+      "scope_schema_url": "https://opentelemetry.io/schemas/1.30.0",
+      "span_id": "0000000000000007",
+      "start_time": "2026-01-01T00:00:00.008000Z",
+      "start_time_unix_nano": 1767225600008000000,
+      "status": {
+        "code": null,
+        "message": null
+      },
+      "trace_id": "00000000000000000000000000000001",
+      "trace_state": null
+    },
+    {
+      "apphub": {
+        "application": {
+          "container": null,
+          "id": null,
+          "location": null
+        },
+        "service": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        },
+        "workload": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        }
+      },
+      "attributes": {
+        "gen_ai.conversation.id": "session-1",
+        "gen_ai.operation.name": "invoke_workflow",
+        "gen_ai.workflow.name": "front_desk"
+      },
+      "dropped_attributes_count": 0,
+      "dropped_events_count": 0,
+      "dropped_links_count": 0,
+      "duration_nano": 17000000,
+      "end_time": "2026-01-01T00:00:00.033000Z",
+      "end_time_unix_nano": 1767225600033000000,
+      "events": [],
+      "instrumentation_scope": {
+        "attributes": null,
+        "dropped_attributes_count": 0,
+        "name": "gcp.vertex.agent",
+        "version": "2.9.2"
+      },
+      "kind": 1,
+      "links": [],
+      "name": "invoke_workflow front_desk",
+      "parent_span_id": null,
+      "receive_time": "2026-01-01T00:00:00.033000Z",
+      "receive_time_unix_nano": 1767225600033000000,
+      "resource": {
+        "attributes": {
+          "service.name": "adk-otel-recorder",
+          "telemetry.sdk.language": "python",
+          "telemetry.sdk.name": "opentelemetry",
+          "telemetry.sdk.version": "1.42.1"
+        },
+        "dropped_attributes_count": 0
+      },
+      "resource_schema_url": null,
+      "scope_schema_url": "https://opentelemetry.io/schemas/1.36.0",
+      "span_id": "0000000000000008",
+      "start_time": "2026-01-01T00:00:00.016000Z",
+      "start_time_unix_nano": 1767225600016000000,
+      "status": {
+        "code": null,
+        "message": null
+      },
+      "trace_id": "00000000000000000000000000000002",
+      "trace_state": null
+    },
+    {
+      "apphub": {
+        "application": {
+          "container": null,
+          "id": null,
+          "location": null
+        },
+        "service": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        },
+        "workload": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        }
+      },
+      "attributes": {
+        "gen_ai.agent.description": "Checks a guest in.",
+        "gen_ai.agent.name": "check_in",
+        "gen_ai.conversation.id": "session-1",
+        "gen_ai.operation.name": "invoke_agent"
+      },
+      "dropped_attributes_count": 0,
+      "dropped_events_count": 0,
+      "dropped_links_count": 0,
+      "duration_nano": 8000000,
+      "end_time": "2026-01-01T00:00:00.025000Z",
+      "end_time_unix_nano": 1767225600025000000,
+      "events": [],
+      "instrumentation_scope": {
+        "attributes": null,
+        "dropped_attributes_count": 0,
+        "name": "gcp.vertex.agent",
+        "version": "2.9.2"
+      },
+      "kind": 1,
+      "links": [],
+      "name": "invoke_agent check_in",
+      "parent_span_id": "0000000000000008",
+      "receive_time": "2026-01-01T00:00:00.025000Z",
+      "receive_time_unix_nano": 1767225600025000000,
+      "resource": {
+        "attributes": {
+          "service.name": "adk-otel-recorder",
+          "telemetry.sdk.language": "python",
+          "telemetry.sdk.name": "opentelemetry",
+          "telemetry.sdk.version": "1.42.1"
+        },
+        "dropped_attributes_count": 0
+      },
+      "resource_schema_url": null,
+      "scope_schema_url": "https://opentelemetry.io/schemas/1.36.0",
+      "span_id": "0000000000000009",
+      "start_time": "2026-01-01T00:00:00.017000Z",
+      "start_time_unix_nano": 1767225600017000000,
+      "status": {
+        "code": null,
+        "message": null
+      },
+      "trace_id": "00000000000000000000000000000002",
+      "trace_state": null
+    },
+    {
+      "apphub": {
+        "application": {
+          "container": null,
+          "id": null,
+          "location": null
+        },
+        "service": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        },
+        "workload": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        }
+      },
+      "attributes": {
+        "gcp.vertex.agent.event_id": "12e0c8b2-bad6-40fb-9948-8dec4f65d4d9",
+        "gcp.vertex.agent.invocation_id": "e-e3e70682-c209-4cac-a29f-6fbed82c07cd",
+        "gcp.vertex.agent.llm_request": "{}",
+        "gcp.vertex.agent.llm_response": "{}",
+        "gcp.vertex.agent.session_id": "session-1",
+        "gen_ai.request.model": "gemini-2.5-flash",
+        "gen_ai.response.finish_reasons": [
+          "stop"
+        ],
+        "gen_ai.system": "gcp.vertex.agent",
+        "gen_ai.usage.input_tokens": "196",
+        "gen_ai.usage.output_tokens": "18"
+      },
+      "dropped_attributes_count": 0,
+      "dropped_events_count": 0,
+      "dropped_links_count": 0,
+      "duration_nano": 6000000,
+      "end_time": "2026-01-01T00:00:00.024000Z",
+      "end_time_unix_nano": 1767225600024000000,
+      "events": [],
+      "instrumentation_scope": {
+        "attributes": null,
+        "dropped_attributes_count": 0,
+        "name": "gcp.vertex.agent",
+        "version": "2.9.2"
+      },
+      "kind": 1,
+      "links": [],
+      "name": "call_llm",
+      "parent_span_id": "0000000000000009",
+      "receive_time": "2026-01-01T00:00:00.024000Z",
+      "receive_time_unix_nano": 1767225600024000000,
+      "resource": {
+        "attributes": {
+          "service.name": "adk-otel-recorder",
+          "telemetry.sdk.language": "python",
+          "telemetry.sdk.name": "opentelemetry",
+          "telemetry.sdk.version": "1.42.1"
+        },
+        "dropped_attributes_count": 0
+      },
+      "resource_schema_url": null,
+      "scope_schema_url": "https://opentelemetry.io/schemas/1.36.0",
+      "span_id": "000000000000000a",
+      "start_time": "2026-01-01T00:00:00.018000Z",
+      "start_time_unix_nano": 1767225600018000000,
+      "status": {
+        "code": null,
+        "message": null
+      },
+      "trace_id": "00000000000000000000000000000002",
+      "trace_state": null
+    },
+    {
+      "apphub": {
+        "application": {
+          "container": null,
+          "id": null,
+          "location": null
+        },
+        "service": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        },
+        "workload": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        }
+      },
+      "attributes": {
+        "code.function.name": "google.genai.AsyncModels.generate_content",
+        "gcp.vertex.agent.event_id": "12e0c8b2-bad6-40fb-9948-8dec4f65d4d9",
+        "gcp.vertex.agent.invocation_id": "e-e3e70682-c209-4cac-a29f-6fbed82c07cd",
+        "gen_ai.agent.name": "check_in",
+        "gen_ai.conversation.id": "session-1",
+        "gen_ai.input.messages_ref": "memory:///completions/5487ce1e-af19-422a-99b8-a714e61a441c_inputs.jsonl",
+        "gen_ai.operation.name": "generate_content",
+        "gen_ai.output.messages_ref": "memory:///completions/5487ce1e-af19-422a-99b8-a714e61a441c_outputs.jsonl",
+        "gen_ai.request.model": "gemini-2.5-flash",
+        "gen_ai.response.finish_reasons": [
+          "stop"
+        ],
+        "gen_ai.system_instructions_ref": "memory:///completions/80891d4a4a8a0666406c7ea665a0925ef48a5f460db3428a424ebda03d62b0b0_system_instruction.jsonl",
+        "gen_ai.tool.definitions": "[{\"name\":\"transfer_to_agent\",\"description\":\"Transfer the query to another agent.\\n\\nUse this tool to hand off control to another agent that is more suitable to\\nanswer the user's query according to the agent's description.\\n\\nArgs:\\n  agent_name: the agent name to transfer to.\",\"parameters\":null,\"type\":\"function\"},{\"name\":\"finish_task\",\"description\":\"Signal that this agent has completed its delegated task. Call this when you have finished your delegated task.\",\"parameters\":null,\"type\":\"function\"}]",
+        "gen_ai.tool.definitions_ref": "memory:///completions/633f33cd4c1544fd80180a2a84cb92efc50f6df40c0b99476b0b0aa41a2d2da2_tool.definitions.jsonl",
+        "gen_ai.usage.input_tokens": "196",
+        "gen_ai.usage.output_tokens": "18"
+      },
+      "dropped_attributes_count": 0,
+      "dropped_events_count": 0,
+      "dropped_links_count": 0,
+      "duration_nano": 2000000,
+      "end_time": "2026-01-01T00:00:00.021000Z",
+      "end_time_unix_nano": 1767225600021000000,
+      "events": [],
+      "instrumentation_scope": {
+        "attributes": {
+          "gcp.client.name": "google.genai",
+          "gcp.client.repo": "googleapis/python-genai",
+          "gcp.client.version": "2.34.0",
+          "pypi.package.name": "opentelemetry-instrumentation-google-genai"
+        },
+        "dropped_attributes_count": 0,
+        "name": "opentelemetry.instrumentation.google_genai",
+        "version": "0.7b2"
+      },
+      "kind": 1,
+      "links": [],
+      "name": "generate_content gemini-2.5-flash",
+      "parent_span_id": "000000000000000a",
+      "receive_time": "2026-01-01T00:00:00.021000Z",
+      "receive_time_unix_nano": 1767225600021000000,
+      "resource": {
+        "attributes": {
+          "service.name": "adk-otel-recorder",
+          "telemetry.sdk.language": "python",
+          "telemetry.sdk.name": "opentelemetry",
+          "telemetry.sdk.version": "1.42.1"
+        },
+        "dropped_attributes_count": 0
+      },
+      "resource_schema_url": null,
+      "scope_schema_url": "https://opentelemetry.io/schemas/1.30.0",
+      "span_id": "000000000000000b",
+      "start_time": "2026-01-01T00:00:00.019000Z",
+      "start_time_unix_nano": 1767225600019000000,
+      "status": {
+        "code": null,
+        "message": null
+      },
+      "trace_id": "00000000000000000000000000000002",
+      "trace_state": null
+    },
+    {
+      "apphub": {
+        "application": {
+          "container": null,
+          "id": null,
+          "location": null
+        },
+        "service": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        },
+        "workload": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        }
+      },
+      "attributes": {
+        "gcp.vertex.agent.event_id": "8d723104-f773-43c1-b458-a748e9bb17bc",
+        "gcp.vertex.agent.llm_request": "{}",
+        "gcp.vertex.agent.llm_response": "{}",
+        "gcp.vertex.agent.tool_call_args": "{}",
+        "gcp.vertex.agent.tool_response": "{}",
+        "gen_ai.agent.name": "check_in",
+        "gen_ai.operation.name": "execute_tool",
+        "gen_ai.tool.call.id": "adk-5a921187-19c7-4df4-8f4f-f31e78de5857",
+        "gen_ai.tool.description": "Signal that this agent has completed its delegated task. Call this when you have finished your delegated task.",
+        "gen_ai.tool.name": "finish_task",
+        "gen_ai.tool.type": "FinishTaskTool"
+      },
+      "dropped_attributes_count": 0,
+      "dropped_events_count": 0,
+      "dropped_links_count": 0,
+      "duration_nano": 1000000,
+      "end_time": "2026-01-01T00:00:00.023000Z",
+      "end_time_unix_nano": 1767225600023000000,
+      "events": [],
+      "instrumentation_scope": {
+        "attributes": null,
+        "dropped_attributes_count": 0,
+        "name": "gcp.vertex.agent",
+        "version": "2.9.2"
+      },
+      "kind": 1,
+      "links": [],
+      "name": "execute_tool finish_task",
+      "parent_span_id": "000000000000000a",
+      "receive_time": "2026-01-01T00:00:00.023000Z",
+      "receive_time_unix_nano": 1767225600023000000,
+      "resource": {
+        "attributes": {
+          "service.name": "adk-otel-recorder",
+          "telemetry.sdk.language": "python",
+          "telemetry.sdk.name": "opentelemetry",
+          "telemetry.sdk.version": "1.42.1"
+        },
+        "dropped_attributes_count": 0
+      },
+      "resource_schema_url": null,
+      "scope_schema_url": "https://opentelemetry.io/schemas/1.36.0",
+      "span_id": "000000000000000c",
+      "start_time": "2026-01-01T00:00:00.022000Z",
+      "start_time_unix_nano": 1767225600022000000,
+      "status": {
+        "code": null,
+        "message": null
+      },
+      "trace_id": "00000000000000000000000000000002",
+      "trace_state": null
+    },
+    {
+      "apphub": {
+        "application": {
+          "container": null,
+          "id": null,
+          "location": null
+        },
+        "service": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        },
+        "workload": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        }
+      },
+      "attributes": {
+        "gen_ai.agent.description": "The front desk of Hotel Miramar.",
+        "gen_ai.agent.name": "front_desk",
+        "gen_ai.conversation.id": "session-1",
+        "gen_ai.operation.name": "invoke_agent"
+      },
+      "dropped_attributes_count": 0,
+      "dropped_events_count": 0,
+      "dropped_links_count": 0,
+      "duration_nano": 6000000,
+      "end_time": "2026-01-01T00:00:00.032000Z",
+      "end_time_unix_nano": 1767225600032000000,
+      "events": [],
+      "instrumentation_scope": {
+        "attributes": null,
+        "dropped_attributes_count": 0,
+        "name": "gcp.vertex.agent",
+        "version": "2.9.2"
+      },
+      "kind": 1,
+      "links": [],
+      "name": "invoke_agent front_desk",
+      "parent_span_id": "0000000000000008",
+      "receive_time": "2026-01-01T00:00:00.032000Z",
+      "receive_time_unix_nano": 1767225600032000000,
+      "resource": {
+        "attributes": {
+          "service.name": "adk-otel-recorder",
+          "telemetry.sdk.language": "python",
+          "telemetry.sdk.name": "opentelemetry",
+          "telemetry.sdk.version": "1.42.1"
+        },
+        "dropped_attributes_count": 0
+      },
+      "resource_schema_url": null,
+      "scope_schema_url": "https://opentelemetry.io/schemas/1.36.0",
+      "span_id": "000000000000000d",
+      "start_time": "2026-01-01T00:00:00.026000Z",
+      "start_time_unix_nano": 1767225600026000000,
+      "status": {
+        "code": null,
+        "message": null
+      },
+      "trace_id": "00000000000000000000000000000002",
+      "trace_state": null
+    },
+    {
+      "apphub": {
+        "application": {
+          "container": null,
+          "id": null,
+          "location": null
+        },
+        "service": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        },
+        "workload": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        }
+      },
+      "attributes": {
+        "gcp.vertex.agent.event_id": "17e0aa3c-0398-4ca8-aa7e-9d498c778ea6",
+        "gcp.vertex.agent.invocation_id": "e-e3e70682-c209-4cac-a29f-6fbed82c07cd",
+        "gcp.vertex.agent.llm_request": "{}",
+        "gcp.vertex.agent.llm_response": "{}",
+        "gcp.vertex.agent.session_id": "session-1",
+        "gen_ai.request.model": "gemini-2.5-flash",
+        "gen_ai.response.finish_reasons": [
+          "stop"
+        ],
+        "gen_ai.system": "gcp.vertex.agent",
+        "gen_ai.usage.input_tokens": "268",
+        "gen_ai.usage.output_tokens": "19"
+      },
+      "dropped_attributes_count": 0,
+      "dropped_events_count": 0,
+      "dropped_links_count": 0,
+      "duration_nano": 4000000,
+      "end_time": "2026-01-01T00:00:00.031000Z",
+      "end_time_unix_nano": 1767225600031000000,
+      "events": [],
+      "instrumentation_scope": {
+        "attributes": null,
+        "dropped_attributes_count": 0,
+        "name": "gcp.vertex.agent",
+        "version": "2.9.2"
+      },
+      "kind": 1,
+      "links": [],
+      "name": "call_llm",
+      "parent_span_id": "000000000000000d",
+      "receive_time": "2026-01-01T00:00:00.031000Z",
+      "receive_time_unix_nano": 1767225600031000000,
+      "resource": {
+        "attributes": {
+          "service.name": "adk-otel-recorder",
+          "telemetry.sdk.language": "python",
+          "telemetry.sdk.name": "opentelemetry",
+          "telemetry.sdk.version": "1.42.1"
+        },
+        "dropped_attributes_count": 0
+      },
+      "resource_schema_url": null,
+      "scope_schema_url": "https://opentelemetry.io/schemas/1.36.0",
+      "span_id": "000000000000000e",
+      "start_time": "2026-01-01T00:00:00.027000Z",
+      "start_time_unix_nano": 1767225600027000000,
+      "status": {
+        "code": null,
+        "message": null
+      },
+      "trace_id": "00000000000000000000000000000002",
+      "trace_state": null
+    },
+    {
+      "apphub": {
+        "application": {
+          "container": null,
+          "id": null,
+          "location": null
+        },
+        "service": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        },
+        "workload": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        }
+      },
+      "attributes": {
+        "code.function.name": "google.genai.AsyncModels.generate_content",
+        "gcp.vertex.agent.event_id": "17e0aa3c-0398-4ca8-aa7e-9d498c778ea6",
+        "gcp.vertex.agent.invocation_id": "e-e3e70682-c209-4cac-a29f-6fbed82c07cd",
+        "gen_ai.agent.name": "front_desk",
+        "gen_ai.conversation.id": "session-1",
+        "gen_ai.input.messages_ref": "memory:///completions/b5d32b16-6619-4cb1-9710-37d1b83e90ec_inputs.jsonl",
+        "gen_ai.operation.name": "generate_content",
+        "gen_ai.output.messages_ref": "memory:///completions/b5d32b16-6619-4cb1-9710-37d1b83e90ec_outputs.jsonl",
+        "gen_ai.request.model": "gemini-2.5-flash",
+        "gen_ai.response.finish_reasons": [
+          "stop"
+        ],
+        "gen_ai.system_instructions_ref": "memory:///completions/0993211ec65e4bb08424d0f71ac158e99ce28e0051ab8d55ad9d6b090d044318_system_instruction.jsonl",
+        "gen_ai.tool.definitions": "[{\"name\":\"check_in\",\"description\":\"Checks a guest in.\\nIMPORTANT: This tool delegates execution to a specialized agent. Do NOT call this tool in parallel with any other tools.\",\"parameters\":null,\"type\":\"function\"}]",
+        "gen_ai.tool.definitions_ref": "memory:///completions/edd275ed0e746107640fc89a0b1c4b3b57b8fc07a436bb33a22a8fbf478c2260_tool.definitions.jsonl",
+        "gen_ai.usage.input_tokens": "268",
+        "gen_ai.usage.output_tokens": "19"
+      },
+      "dropped_attributes_count": 0,
+      "dropped_events_count": 0,
+      "dropped_links_count": 0,
+      "duration_nano": 2000000,
+      "end_time": "2026-01-01T00:00:00.030000Z",
+      "end_time_unix_nano": 1767225600030000000,
+      "events": [],
+      "instrumentation_scope": {
+        "attributes": {
+          "gcp.client.name": "google.genai",
+          "gcp.client.repo": "googleapis/python-genai",
+          "gcp.client.version": "2.34.0",
+          "pypi.package.name": "opentelemetry-instrumentation-google-genai"
+        },
+        "dropped_attributes_count": 0,
+        "name": "opentelemetry.instrumentation.google_genai",
+        "version": "0.7b2"
+      },
+      "kind": 1,
+      "links": [],
+      "name": "generate_content gemini-2.5-flash",
+      "parent_span_id": "000000000000000e",
+      "receive_time": "2026-01-01T00:00:00.030000Z",
+      "receive_time_unix_nano": 1767225600030000000,
+      "resource": {
+        "attributes": {
+          "service.name": "adk-otel-recorder",
+          "telemetry.sdk.language": "python",
+          "telemetry.sdk.name": "opentelemetry",
+          "telemetry.sdk.version": "1.42.1"
+        },
+        "dropped_attributes_count": 0
+      },
+      "resource_schema_url": null,
+      "scope_schema_url": "https://opentelemetry.io/schemas/1.30.0",
+      "span_id": "000000000000000f",
+      "start_time": "2026-01-01T00:00:00.028000Z",
+      "start_time_unix_nano": 1767225600028000000,
+      "status": {
+        "code": null,
+        "message": null
+      },
+      "trace_id": "00000000000000000000000000000002",
+      "trace_state": null
+    }
+  ]
+}

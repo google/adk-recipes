@@ -79,7 +79,6 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import datetime as dt
-import hashlib
 import json
 import logging
 import re
@@ -101,6 +100,7 @@ from ambient_quality_agent.tools import cloudtasks
 from ambient_quality_agent.tools.investigations.models import (
     Investigation,
     InvestigationStatus,
+    compute_trigger_investigation_id,
 )
 from ambient_quality_agent.tools.observed_agent_config import (
     effective_config,
@@ -565,7 +565,7 @@ def compute_scheduled_investigation_id(dedup_id: str) -> str:
         A 32-hex-digit investigation ID, the length of a generated one, so that it is
         unique across agents too.
     """
-    return hashlib.sha256(dedup_id.encode()).hexdigest()[:32]
+    return compute_trigger_investigation_id(dedup_id)
 
 
 async def _schedule_delayed_update(

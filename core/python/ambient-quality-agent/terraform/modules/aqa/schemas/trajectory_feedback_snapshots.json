@@ -1,0 +1,42 @@
+{
+  "schema": [
+    { "name": "agent_name", "type": "STRING", "mode": "REQUIRED",
+      "description": "Observed agent key owning this snapshot." },
+    { "name": "trajectory_id", "type": "STRING", "mode": "REQUIRED",
+      "description": "Identifier of the rated conversation trajectory." },
+    { "name": "feedback_id", "type": "STRING", "mode": "REQUIRED",
+      "description": "Unique identifier for the feedback item within (agent_name, trajectory_id)." },
+    { "name": "step_id", "type": "INT64", "mode": "NULLABLE",
+      "description": "Optional 1-based step ordinal for step-level grading; NULL for conversation-level feedback." },
+    { "name": "created_at", "type": "TIMESTAMP", "mode": "REQUIRED",
+      "description": "UTC timestamp when the underlying rating was recorded." },
+    { "name": "snapshot_at", "type": "TIMESTAMP", "mode": "REQUIRED",
+      "description": "UTC timestamp when this snapshot was archived. Partition column." },
+
+    { "name": "score", "type": "FLOAT", "mode": "REQUIRED",
+      "description": "Normalized rating in [0.0, 1.0]. Map thumbs-down/thumbs-up to 0.0/1.0, 1..N stars via (stars - 1) / (N - 1), and percentages via pct / 100.0." },
+    { "name": "tags", "type": "STRING", "mode": "REPEATED",
+      "description": "Structured reason tags attached to the rating." },
+    { "name": "comment", "type": "STRING", "mode": "NULLABLE",
+      "description": "Free-text comment submitted with the rating." },
+
+    { "name": "producer_type", "type": "STRING", "mode": "REQUIRED",
+      "description": "Category of producer who submitted the feedback (for example, 'user' for an end user or 'sme' for a subject matter expert)." },
+    { "name": "producer_id", "type": "STRING", "mode": "NULLABLE",
+      "description": "Identifier of the end user or subject matter expert (SME) who submitted the feedback." },
+
+    { "name": "provider", "type": "STRING", "mode": "REQUIRED",
+      "description": "Source provider identifier: static for rows stored directly in BigQuery, or an arbitrary external provider key." },
+    { "name": "provider_ref", "type": "STRING", "mode": "NULLABLE",
+      "description": "Provider-specific lookup reference from the source feedback row; NULL for static rows." },
+    { "name": "is_hydrated", "type": "BOOLEAN", "mode": "NULLABLE",
+      "description": "Whether external details were loaded before archiving this snapshot." },
+
+    { "name": "runtime_metadata", "type": "JSON", "mode": "NULLABLE",
+      "description": "Agent runtime or harness correlation attributes preserved from the source row." },
+    { "name": "metadata", "type": "JSON", "mode": "NULLABLE",
+      "description": "Feedback-system or custom business attributes." }
+  ],
+  "clustering": ["agent_name", "trajectory_id"],
+  "partitioning": { "type": "DAY", "field": "snapshot_at", "expiration_days": 30 }
+}

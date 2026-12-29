@@ -1,0 +1,294 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+@use "sass:meta";
+@use "./tokens.generated" as tok;
+
+// Design tokens for AQuA (see ui/web/DESIGN.md).
+// System roles map into Material's --mat-sys-* namespace in _material-overrides.scss;
+// roles outside Material's system set live under --app-* here.
+@mixin app-tokens() {
+  // Fixed neutrals.
+  --app-fixed-white: #{tok.$white};
+  --app-fixed-black: #{tok.$black};
+
+  // Three-step dark-mode ladder (#111111 base surface, which shows as the
+  // track of a segmented toggle -> #191919 canvas and shell -> #222222 cards
+  // and expanded rail, with #2a2a2a muted pills) and flat in-page card
+  // 6% inset hairline (shadows stay reserved for floating menus, popovers and
+  // dialogs; the composers have the hairline of a card).
+  --app-canvas-surface: light-dark(
+    #{tok.$surface-light},
+    #{tok.$surface-canvas-dark}
+  );
+  --app-card-edge: light-dark(
+    rgba(18, 18, 18, 0.06),
+    rgba(234, 234, 234, 0.06)
+  );
+  --app-card-ring: inset 0 0 0 var(--app-border-width) var(--app-card-edge);
+  --app-card-ring-focus: inset 0 0 0 var(--app-border-width)
+    var(--mat-sys-on-surface-variant);
+  // A float (menu, select panel) over a card has the fill of the card: a
+  // hairline in the ink of the hover card's border keeps its edge visible,
+  // with the shadow of its level.
+  --app-float-shadow: 0 0 0 var(--app-border-width) var(--app-on-surface-low),
+    var(--mat-sys-level1);
+  --app-float-shadow-raised: 0 0 0 var(--app-border-width)
+      var(--app-on-surface-low),
+    var(--mat-sys-level2);
+
+  // Links take the color of the text around them and are marked by a dotted
+  // underline (`.aqua-link` in styles.scss).
+  --app-link: currentColor;
+  --app-link-underline-thickness: 0.08em;
+  --app-link-underline-offset: 0.23em;
+
+  // Accent & semantic feedback roles (icons, chart series, non-text indicators).
+  --app-accent-fixed: #{tok.$accent-fixed};
+  --app-positive: light-dark(#{tok.$positive-light}, #{tok.$positive-dark});
+  --app-positive-container: light-dark(
+    #{tok.$positive-container-light},
+    #{tok.$positive-container-dark}
+  );
+  --app-warning: light-dark(#b06000, #e8a33d);
+  --app-warning-container: light-dark(#ffe2be, #3a2200);
+  --app-on-warning-container: light-dark(#b06000, #e8a33d);
+
+  // Status badge palette: a fill and the text color that goes on it.
+  --app-badge-purple: light-dark(#eedcfe, #5629a4);
+  --app-badge-on-purple: light-dark(#7438d2, #eedcfe);
+  --app-badge-blue: light-dark(#d0e4ff, #04409f);
+  --app-badge-on-blue: light-dark(#1157ce, #d0e4ff);
+  --app-badge-cyan: light-dark(#d8f6ff, #004e5d);
+  --app-badge-on-cyan: light-dark(#00687c, #acedff);
+  --app-badge-red: light-dark(#ffdadc, #8a1a16);
+  --app-badge-on-red: light-dark(#b3251e, #ffdadc);
+  --app-badge-grey: light-dark(#f3f3f3, #474747);
+  --app-badge-on-grey: light-dark(#474747, #e3e3e3);
+  --app-badge-yellow: light-dark(#fff2b4, #6c3a01);
+  --app-badge-on-yellow: light-dark(#8e4e06, #fff2b4);
+  --app-badge-green: light-dark(#f0fdf4, #00522c);
+  --app-badge-on-green: light-dark(#166534, #beefbb);
+
+  // Status text roles: the badge text colors.
+  --app-status-error-text: var(--app-badge-on-red);
+  --app-status-warning-text: var(--app-badge-on-yellow);
+  --app-status-positive-text: var(--app-badge-on-green);
+  --app-status-info-text: var(--app-badge-on-blue);
+
+  // Data visualization palette with its hover (also focus) and pressed steps.
+  --app-dataviz-1: light-dark(#{tok.$dataviz-1-light}, #{tok.$dataviz-1-dark});
+  --app-dataviz-2: #{tok.$dataviz-2};
+  --app-dataviz-3: #{tok.$dataviz-3};
+  --app-dataviz-4: #{tok.$dataviz-4};
+  --app-dataviz-5: #{tok.$dataviz-5};
+  --app-dataviz-1-hover: light-dark(
+    #{tok.$dataviz-1-hover-light},
+    #{tok.$dataviz-1-hover-dark}
+  );
+  --app-dataviz-1-pressed: light-dark(
+    #{tok.$dataviz-1-pressed-light},
+    #{tok.$dataviz-1-pressed-dark}
+  );
+  --app-dataviz-2-hover: light-dark(
+    #{tok.$dataviz-2-hover-light},
+    #{tok.$dataviz-2-hover-dark}
+  );
+  --app-dataviz-2-pressed: light-dark(
+    #{tok.$dataviz-2-pressed-light},
+    #{tok.$dataviz-2-pressed-dark}
+  );
+  --app-dataviz-3-hover: light-dark(
+    #{tok.$dataviz-3-hover-light},
+    #{tok.$dataviz-3-hover-dark}
+  );
+  --app-dataviz-3-pressed: light-dark(
+    #{tok.$dataviz-3-pressed-light},
+    #{tok.$dataviz-3-pressed-dark}
+  );
+  --app-dataviz-4-hover: light-dark(
+    #{tok.$dataviz-4-hover-light},
+    #{tok.$dataviz-4-hover-dark}
+  );
+  --app-dataviz-4-pressed: light-dark(
+    #{tok.$dataviz-4-pressed-light},
+    #{tok.$dataviz-4-pressed-dark}
+  );
+  --app-dataviz-5-hover: light-dark(
+    #{tok.$dataviz-5-hover-light},
+    #{tok.$dataviz-5-hover-dark}
+  );
+  --app-dataviz-5-pressed: light-dark(
+    #{tok.$dataviz-5-pressed-light},
+    #{tok.$dataviz-5-pressed-dark}
+  );
+
+  // State layers.
+  --app-state-hover: light-dark(
+    #{tok.$state-hover-light},
+    #{tok.$state-hover-dark}
+  );
+  --app-state-focus: light-dark(
+    #{tok.$state-focus-light},
+    #{tok.$state-focus-dark}
+  );
+  --app-state-disabled: light-dark(
+    #{tok.$state-disabled-light},
+    #{tok.$state-disabled-dark}
+  );
+  --app-state-disabled-label: light-dark(
+    #{tok.$state-disabled-label-light},
+    #{tok.$state-disabled-label-dark}
+  );
+
+  --app-state-pressed: light-dark(
+    #{tok.$state-pressed-light},
+    #{tok.$state-pressed-dark}
+  );
+  --app-opacity-disabled-label: #{tok.$opacity-disabled-label};
+
+  // Hairline color (dividers, low-emphasis fills) and width.
+  --app-on-surface-low: light-dark(
+    #{tok.$on-surface-low-light},
+    #{tok.$on-surface-low-dark}
+  );
+  --app-border-width: 1px;
+
+  // What the space of the text font gains beside tabular figures, taken back.
+  --app-tabular-word-spacing: -0.0915em;
+
+  // Control size ladders (default, small, xsmall) and the step the app uses
+  // for buttons.
+  --app-button-height-default: 48px;
+  --app-button-height-small: 36px;
+  --app-button-height-xsmall: 24px;
+  --app-button-height: var(--app-button-height-small);
+  // Horizontal padding of that step, and the smaller padding on a side that
+  // holds an icon.
+  --app-button-padding: var(--app-space-m);
+  --app-button-icon-side-padding: var(--app-space-s);
+  --app-button-icon-offset: calc(
+    var(--app-button-icon-side-padding) - var(--app-button-padding)
+  );
+  --app-button-icon-size: 20px;
+  // How far over the window bottom a snackbar stands beyond its own margin.
+  // The snackbar service sets it on the root element for a page with a box
+  // at its window bottom (the composer of the chat).
+  --app-snackbar-lift: 0px;
+  // The room a page adds at its end while a snackbar stays (a failure), so
+  // that its last control can be scrolled clear. Set by the same service.
+  --app-snackbar-room: 0px;
+  --app-icon-button-small-size: 36px;
+  --app-chip-height-default: 36px;
+  --app-chip-height-small: 28px;
+  --app-chip-height-xsmall: 24px;
+
+  // Icon scale (generated from the design system).
+  --app-icon-xxl-size: #{tok.$icon-xxl-size};
+  --app-icon-xl-size: #{tok.$icon-xl-size};
+  --app-icon-l-size: #{tok.$icon-l-size};
+  --app-icon-m-size: #{tok.$icon-m-size};
+  --app-icon-s-size: #{tok.$icon-s-size};
+
+  // Extended shape steps beyond Material's six standard corner tokens.
+  --app-radius-large-increased: #{tok.$corner-large-increased};
+  --app-radius-large-max: #{tok.$corner-large-max};
+  --app-radius-extra-large-increased: #{tok.$corner-extra-large-increased};
+  --app-radius-extra-large-max: #{tok.$corner-extra-large-max};
+
+  // Spacing scale.
+  --app-space-xxs: 2px;
+  --app-space-xs: #{tok.$space-xs};
+  --app-space-s: #{tok.$space-s};
+  --app-space-m: #{tok.$space-m};
+  --app-space-l: #{tok.$space-l};
+  --app-space-xl: #{tok.$space-xl};
+  --app-space-xxl: #{tok.$space-xxl};
+  --app-space-xxxl: #{tok.$space-xxxl};
+  --app-space-xxxxl: #{tok.$space-xxxxl};
+
+  // Motion tokens (generated from the design system).
+  --app-duration-fast: #{tok.$duration-short150};
+  --app-duration-standard: #{tok.$duration-medium300};
+  --app-duration-extra-long-1500: #{tok.$duration-extralong1500};
+  --app-easing-standard: #{tok.$easing-standard};
+  --app-easing-linear: #{tok.$easing-linear};
+
+  // Semantic motion tokens for entrance, overlay, and shimmer patterns.
+  --app-motion-duration-fast: #{tok.$duration-short200};
+  --app-motion-duration-control: #{tok.$duration-medium350};
+  --app-motion-duration-medium: #{tok.$duration-medium400};
+  --app-motion-duration-slow: #{tok.$duration-long600};
+  --app-motion-duration-slower: #{tok.$duration-extralong900};
+  --app-motion-easing-standard: #{tok.$easing-standard};
+  --app-motion-easing-emphasized-decelerate: #{tok.$easing-emphasized-decelerate};
+  --app-motion-easing-exit: #{tok.$easing-standard-accelerate};
+  --app-motion-distance-small: #{tok.$space-s};
+  --app-motion-distance-medium: #{tok.$space-l};
+  --app-motion-fade-scale: 0.96;
+  // Delay between the steps of a layered entrance.
+  --app-motion-stagger: #{tok.$duration-short50};
+  // One pass of the skeleton shine.
+  --app-motion-duration-skeleton: 2400ms;
+
+  // Variable font axes of each type scale; set them next to the scale's font.
+  --app-axes-display-l: #{meta.inspect(tok.$display-l-axes)};
+  --app-axes-display-m: #{meta.inspect(tok.$display-m-axes)};
+  --app-axes-display-s: #{meta.inspect(tok.$display-s-axes)};
+  --app-axes-headline-l: #{meta.inspect(tok.$headline-l-axes)};
+  --app-axes-headline-m: #{meta.inspect(tok.$headline-m-axes)};
+  --app-axes-headline-s: #{meta.inspect(tok.$headline-s-axes)};
+  --app-axes-body-l: #{meta.inspect(tok.$body-l-axes)};
+  --app-axes-body-m: #{meta.inspect(tok.$body-m-axes)};
+  --app-axes-body-s: #{meta.inspect(tok.$body-s-axes)};
+  --app-axes-label-m: #{meta.inspect(tok.$label-m-axes)};
+
+  // Font stacks (display family uses rounded axis; body family uses condensed width axis).
+  --app-font-display: "Google Sans Flex Display", "Google Sans Flex Variable",
+    "Google Sans Flex", system-ui, -apple-system, sans-serif;
+  --app-font-sans: "Google Sans Flex Variable", "Google Sans Flex", system-ui,
+    -apple-system, sans-serif;
+  --app-font-mono: "Google Sans Code Variable", "Google Sans Code",
+    ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  // Diff surfaces backed by generated positive/error container tokens
+  // (>= 5.28:1 AA with diff foregrounds in both themes).
+  --app-diff-added-bg: light-dark(
+    #{tok.$positive-container-light},
+    #{tok.$positive-container-dark}
+  );
+  --app-diff-added-fg: var(--app-status-positive-text);
+  --app-diff-removed-bg: light-dark(
+    #{tok.$error-container-light},
+    #{tok.$error-container-dark}
+  );
+  --app-diff-removed-fg: var(--app-status-error-text);
+
+  // Dark code block surface & syntax palette (every token >= 4.54:1 on both
+  // light #141414 and dark #171717 code backgrounds).
+  --app-code-bg: light-dark(#{tok.$code-bg-light}, #{tok.$code-bg-dark});
+  --app-code-fg: #{tok.$code-fg};
+  --app-code-border: #{tok.$on-surface-low-dark};
+  --app-code-grey: #{tok.$code-grey};
+  --app-code-blue: #{tok.$code-blue};
+  --app-code-purple: #{tok.$code-purple};
+  --app-code-green: light-dark(
+    #{tok.$code-green-light},
+    #{tok.$code-green-dark}
+  );
+  --app-code-red: #{tok.$code-red};
+  --app-code-yellow: #{tok.$code-yellow};
+  --app-code-turquoise: #{tok.$code-turquoise};
+  --app-code-pink: #{tok.$code-pink};
+}

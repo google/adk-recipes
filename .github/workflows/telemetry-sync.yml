@@ -1,0 +1,81 @@
+name: 📊 Telemetry Sync
+
+# Daily team-owned telemetry sync into the ADK Recipes Usage Tracker sheet.
+#
+# Why this exists
+# ---------------
+# Replaces human-owned Apps Script triggers, personal GitHub PATs, and
+# human-owned Connected Sheets schedules with a single repository-owned job
+# backed by a dedicated, workflow-pinned Workload Identity Federation service
+# account (`telemetry-sync-sa`).
+#
+# Least-privilege isolation
+# -------------------------
+# - Uses a separate WIF pool (`adk-recipes-telemetry-pool`) whose OIDC
+#   attribute condition accepts ONLY `schedule` / `workflow_dispatch` runs of
+#   this exact workflow on `refs/heads/main`.
+# - Never touches `wif-service-account` (which remains locked to Artifact
+#   Registry image pushes).
+# - Reads BigQuery audit logs via an aggregated `COUNT(DISTINCT ...)` query
+#   so raw user emails never leave BigQuery.
+# - Uses GitHub's built-in auto-rotating `GITHUB_TOKEN` (no personal PATs).
+
+on:
+  schedule:
+    # 08:00 UTC = 12:00 AM PT / 03:00 AM ET daily.
+    - cron: "0 8 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sync GitHub, skills.sh & Artifact Registry telemetry
+    # Skip on forks, non-main dispatches, or repos without telemetry vars.
+    if: >-
+      github.repository == 'google/adk-recipes' &&
+      github.ref == 'refs/heads/main' &&
+      vars.TELEMETRY_WIF_PROVIDER != '' &&
+      vars.TELEMETRY_SERVICE_ACCOUNT != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # ratchet:actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # ratchet:actions/setup-python@v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Authenticate to Google Cloud via WIF
+        id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # ratchet:google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.TELEMETRY_WIF_PROVIDER }}
+          service_account: ${{ vars.TELEMETRY_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/spreadsheets,https://www.googleapis.com/auth/bigquery.readonly
+
+      - name: Sync telemetry to tracker sheet
+        env:
+          GOOGLE_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+          TELEMETRY_SHEET_ID: ${{ secrets.TELEMETRY_SHEET_ID }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GOOGLE_CLOUD_PROJECT: ${{ vars.GOOGLE_CLOUD_PROJECT }}
+          BIGQUERY_DATASET: adk_recipe_telemetry
+          BIGQUERY_TABLE: cloudaudit_googleapis_com_data_access
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/sync_telemetry_sheet.py

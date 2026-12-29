@@ -22,7 +22,11 @@ Wiring::
         └────────────────┬─────────────────┘
                          │ run_sweep()
                          ▼
-                      _sweep ──► BaseFetcher        via _common.fetcher_factory()
+                      _sweep ─┬─► BaseFetcher       via _common.fetcher_factory()
+                         │    ├─► FeedbackSourceReader
+                         │    │     via _common.feedback_source_reader_factory()
+                         │    └─► FeedbackSnapshotWriter
+                         │          via _common.feedback_snapshot_store_factory()
                          │ Evaluation.evaluate(), Evaluation.finish()
                          ▼
                 state["finding_sets"]

@@ -249,6 +249,31 @@ def test_picks_follow_the_weights_and_the_estimates_are_unbiased() -> None:
     assert statistics.fmean(light_estimates) == pytest.approx(950, rel=0.02)
 
 
+def test_select_weighted_candidates_is_deterministic_and_computes_threshold() -> (
+    None
+):
+    candidates = [
+        ("err", TrajectoryMeasures(has_error=True)),
+        *[(f"ok-{i:02}", TrajectoryMeasures()) for i in range(9)],
+    ]
+
+    first = sampling.select_weighted_candidates(candidates, 3, seed="s1")
+    second = sampling.select_weighted_candidates(candidates, 3, seed="s1")
+
+    assert first == second
+    assert len(first) == 3
+    assert all(0.0 < record.inclusion_probability <= 1.0 for _, record in first)
+    assert all(
+        record.weight is not None and record.signals is not None
+        for _, record in first
+    )
+    all_fit = sampling.select_weighted_candidates(candidates, 20, seed="s1")
+    assert len(all_fit) == len(candidates)
+    assert all(record.inclusion_probability == 1.0 for _, record in all_fit)
+    assert sampling.select_weighted_candidates(candidates, 0, seed="s1") == []
+    assert sampling.select_weighted_candidates([], 5, seed="s1") == []
+
+
 def test_a_sampling_column_reads_into_a_record() -> None:
     record = sampling.parse_sampling_record(
         {
@@ -649,6 +674,27 @@ def test_bigquery_counts_every_response_of_a_turn_without_a_final_one() -> None:
     )
 
     assert "SUM(IF(event_type = 'LLM_RESPONSE'," in " ".join(sql.split())
+
+
+def test_a_tool_reports_a_failure_also_inside_a_wrapped_result() -> None:
+    """A tool framework that wraps the answer of a tool puts the flag one
+    level down: `{"success": true, "result": {"isError": true}}`."""
+    sql = _build_fetcher(BigQueryFetcher)._build_measures_sql(
+        MetricType.SINGLE_TURN
+    )
+
+    for path in (
+        "$.result.isError",
+        "$.result.is_error",
+        "$.result.success",
+        "$.result.result.isError",
+        "$.result.result.is_error",
+    ):
+        assert f"JSON_TYPE(JSON_QUERY(content, '{path}')) = 'boolean'" in sql
+    # Only the two error flags are read one level down: a wrapped result
+    # with its own `success` or `error` field is the answer of the tool.
+    assert "$.result.result.success" not in sql
+    assert "$.result.result.error'" not in sql
 
 
 def test_cloud_trace_tells_a_raised_tool_error_from_a_reported_one() -> None:

@@ -29,6 +29,8 @@ from __future__ import annotations
 import dataclasses
 import datetime as dt
 import json
+import logging
+from collections.abc import Mapping, Sequence
 from types import SimpleNamespace
 from typing import Any
 from unittest import mock
@@ -53,13 +55,16 @@ from ambient_quality_agent.core.nodes.insight_correlation import (
 from ambient_quality_agent.tools.evaluation.findings_adapter import (
     eval_results_to_finding_set,
 )
+from ambient_quality_agent.tools.insights import correlation_loop, embeddings
 from ambient_quality_agent.tools.insights.bigquery_reader import (
     BigQueryInsightReader,
 )
 from ambient_quality_agent.tools.insights.bigquery_store import (
     BigQueryInsightStore,
 )
+from ambient_quality_agent.tools.insights.clustering import Cluster
 from ambient_quality_agent.tools.insights.models import (
+    Insight,
     InsightStatus,
     OccurrenceState,
 )
@@ -189,7 +194,7 @@ def _finding_set(
 
 
 def _state(**overrides: Any) -> dict[str, Any]:
-    """Builds a seeded sweep state with verification enabled and enforced.
+    """Builds a seeded sweep state on the batch path, verification enforced.
 
     The counters stand for a sweep that judged its trajectories, which is what
     auto-resolution requires; tests covering a sweep that judged nothing
@@ -207,6 +212,8 @@ def _state(**overrides: Any) -> dict[str, Any]:
         "insights_auto_resolve_days": 14,
         "insights_verification_enabled": True,
         "insights_verification_enforced": True,
+        # Most tests here script the batch stages; the loop ones override.
+        "insights_correlation_mode": "batch",
         "finding_sets": [],
         "counters": {
             "trajectories_evaluated": 3,
@@ -296,9 +303,9 @@ def test_unmatched_candidate_mints_one_new_insight(
     assert "insight_clusters" not in state
     assert event.content is not None
     text = event.content.parts[0].text
-    assert "2 failed rubric(s)" in text
-    assert "1 candidate issue(s): 1 new, 0 recurring" in text
-    assert "_made no tool call_ (new): 2 rubric(s)" in text
+    assert "2 finding(s)" in text
+    assert "1 insight(s): 1 new, 0 recurring" in text
+    assert "_made no tool call_ (new): 2 finding(s)" in text
 
 
 def test_insights_are_written_under_the_agent_key(
@@ -341,8 +348,8 @@ def test_matched_candidate_appends_occurrence_not_insight(
     assert [o.insight_id for o in occurrences] == ["ins-existing"]
     assert event.content is not None
     text = event.content.parts[0].text
-    assert "1 candidate issue(s): 0 new, 1 recurring" in text
-    assert "_made no tool call_ (recurring): 1 rubric(s)" in text
+    assert "1 insight(s): 0 new, 1 recurring" in text
+    assert "_made no tool call_ (recurring): 1 finding(s)" in text
 
 
 def test_counts_the_clusters_and_the_insights_they_became(
@@ -438,7 +445,7 @@ def test_an_occurrence_counts_the_traces_behind_its_cluster(
     assert occurrences[0].finding_count == 3
     assert occurrences[0].trajectory_count == 2
     assert event.content is not None
-    assert "3 rubric(s) across 2 trace(s)" in event.content.parts[0].text
+    assert "3 finding(s) across 2 trajectory(s)" in event.content.parts[0].text
 
 
 def test_an_occurrence_names_the_trajectories_behind_its_cluster(
@@ -870,9 +877,9 @@ def test_the_summary_reports_what_the_pass_threw_out(
 
     assert event.content is not None
     text = event.content.parts[0].text
-    assert "1 candidate issue(s): 0 new, 0 recurring" in text
+    assert "1 insight(s): 0 new, 0 recurring" in text
     assert "verification:** 0 verified, 1 rejected" in text
-    assert "_made no tool call_ (rejected): 1 rubric(s)" in text
+    assert "_made no tool call_ (rejected): 1 finding(s)" in text
 
 
 def test_the_summary_omits_the_outcome_line_when_everything_verified(
@@ -1143,7 +1150,7 @@ def test_the_summary_counts_a_sweep_that_mixed_all_three_outcomes(
 
     assert event.content is not None
     text = event.content.parts[0].text
-    assert "3 candidate issue(s): 1 new, 0 recurring" in text
+    assert "3 insight(s): 1 new, 0 recurring" in text
     assert "verification:** 1 verified, 1 rejected, 1 skipped, 0 failed" in text
     assert "_made no tool call_ (new):" in text
     assert "_invented a ticket id_ (rejected):" in text
@@ -1407,7 +1414,7 @@ def test_the_summary_says_nothing_of_a_pass_that_did_not_run(
     text = event.content.parts[0].text
     assert text is not None
     assert "verification:**" not in text
-    assert "1 candidate issue(s): 1 new, 0 recurring" in text
+    assert "1 insight(s): 1 new, 0 recurring" in text
     assert "_made no tool call_ (new):" in text
 
 
@@ -1507,7 +1514,7 @@ def test_the_summary_marks_a_kept_candidate_the_model_doubted(
     assert event.content is not None
     text = event.content.parts[0].text
     assert text is not None
-    assert "1 candidate issue(s): 1 new, 0 recurring" in text
+    assert "1 insight(s): 1 new, 0 recurring" in text
     assert "_made no tool call_ (new, flagged):" in text
     # The header counted this candidate as new, so the outcome line names the
     # same one flagged; "rejected" would read as thrown out and minted at once.
@@ -1532,7 +1539,7 @@ def test_the_summary_still_says_rejected_when_the_verdict_is_enforced(
     assert event.content is not None
     text = event.content.parts[0].text
     assert text is not None
-    assert "1 candidate issue(s): 0 new, 0 recurring" in text
+    assert "1 insight(s): 0 new, 0 recurring" in text
     assert "verification:** 0 verified, 1 rejected, 0 skipped, 0 failed" in text
     assert "only a verified candidate becomes an insight" in text
 
@@ -1590,7 +1597,7 @@ def test_no_failed_rubrics_cleans_and_resolves_without_clustering(
     assert fake_store.calls == ["cleanup", "resolve"]
     assert fake_store.saved == []
     assert event.content is not None
-    assert "no failed rubrics" in event.content.parts[0].text
+    assert "no findings to correlate" in event.content.parts[0].text
 
 
 def test_hallucinated_cluster_is_rejected(
@@ -1614,7 +1621,7 @@ def test_hallucinated_cluster_is_rejected(
     assert (new_insights, matched_ids, occurrences) == ([], [], [])
     assert event.content is not None
     text = event.content.parts[0].text
-    assert "0 candidate issue(s): 0 new, 0 recurring" in text
+    assert "0 insight(s): 0 new, 0 recurring" in text
     assert "made no tool call" not in text
     # The dropped cluster's rubric is surfaced as a clustering skip, not lost.
     assert "skipped finding(s):** 0 errored, 1 unclustered (of 1 total)" in text
@@ -1771,7 +1778,7 @@ def test_each_agents_defect_mints_an_insight_attributed_to_that_agent(
     # The summary names a sub-agent and leaves the observed agent implicit.
     assert event.content is not None
     lines = event.content.parts[0].text.splitlines()
-    assert "- _made no tool call_ (new): 1 rubric(s)" in "\n".join(lines)
+    assert "- _made no tool call_ (new): 1 finding(s)" in "\n".join(lines)
     assert any("(new, agent `sub_agent`)" in line for line in lines)
     assert not any("agent `root_agent`" in line for line in lines)
 
@@ -2002,3 +2009,340 @@ def test_no_verification_stage_is_reported_when_nothing_is_verified(
         for r in investigation_store.event_rows
         if r["source"] == "stage"
     ] == [{"stage": "Clustering", "findings": 1}]
+
+
+# --- correlation loop -------------------------------------------------------
+
+
+def _build_answer(**fields: Any) -> str:
+    """Builds a model answer for one anchor finding of the correlation loop.
+
+    Args:
+        **fields: The answer's fields.
+
+    Returns:
+        The answer as JSON text.
+    """
+    return json.dumps({"reason": "same defect", **fields})
+
+
+def _run_loop_sweep(
+    monkeypatch: pytest.MonkeyPatch,
+    replies: list[str],
+    open_insights: list[Insight],
+) -> FakeInsightStore:
+    """Route the node to the loop, scripting its model and seeding the store.
+
+    Args:
+        monkeypatch: Fixture used to replace the factories.
+        replies: Model replies in call order.
+        open_insights: What `list_open_insights` returns.
+
+    Returns:
+        The fake store the node writes to.
+    """
+    store = FakeInsightStore(open_insights=open_insights)
+    # The replies are scripted in call order, so anchor findings run one at a time.
+    monkeypatch.setattr(
+        correlation_loop, "CONCURRENT_ANCHOR_FINDINGS_PER_SUBAGENT", 1
+    )
+    monkeypatch.setattr(_common, "insight_store_factory", lambda ctx: store)
+    pending = list(replies)
+    monkeypatch.setattr(
+        _common,
+        "correlation_call_factory",
+        lambda ctx: lambda prompt: pending.pop(0),
+    )
+    monkeypatch.setattr(
+        _common,
+        "embedding_call_factory",
+        lambda ctx: _create_one_hot_embed_call(),
+    )
+    return store
+
+
+def _create_one_hot_embed_call() -> embeddings.EmbedCall:
+    """Creates an embedding call that gives each distinct text its own axis.
+
+    Every pair of distinct texts scores 0, so no label is merged into
+    another by meaning unless the test means it to be.
+
+    Returns:
+        The embedding call.
+    """
+    axes: dict[str, int] = {}
+
+    def embed(batch: Sequence[str]) -> list[list[float]]:
+        vectors = []
+        for text in batch:
+            axis = axes.setdefault(text, len(axes) % 64)
+            vectors.append([1.0 if i == axis else 0.0 for i in range(64)])
+        return vectors
+
+    return embed
+
+
+def _build_stored_insight(insight_id: str, label: str) -> Insight:
+    """Builds a stored open insight of the root agent.
+
+    Args:
+        insight_id: The insight's id.
+        label: The insight's label.
+
+    Returns:
+        The insight.
+    """
+    return Insight(
+        insight_id=insight_id,
+        observed_agent_key="root_agent",
+        agent_id="root_agent",
+        label=label,
+        status=InsightStatus.NEW,
+        created_at=_NOW,
+        updated_at=_NOW,
+    )
+
+
+def test_the_loop_mode_groups_and_matches_without_the_batch_stages(
+    fake_call: FakeInsightModelCall,
+    fake_merge: FakeInsightModelCall,
+    fake_verify: FakeInsightModelCall,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The loop replaces clustering, merging and the matching judge;
+    verification still checks its clusters, and each answer's match reaches the
+    store and the counters."""
+    store = _run_loop_sweep(
+        monkeypatch,
+        [
+            _build_answer(finding_ids=[0, 2], target_id="ins-existing"),
+            _build_answer(
+                finding_ids=[1],
+                new_label="answered from memory",
+            ),
+        ],
+        [_build_stored_insight("ins-existing", "made no tool call")],
+    )
+    state = _state(
+        insights_correlation_mode="loop",
+        insights_verification_enabled=True,
+        finding_sets=[_finding_set("r-1", "r-2", "r-3")],
+    )
+
+    event = insight_correlation_node._func(_ctx(state))
+
+    assert fake_call.prompts == []
+    assert fake_merge.prompts == []
+    assert len(fake_verify.prompts) == 2
+    assert store.calls == ["cleanup", "list_open", "save", "resolve"]
+    new_insights, matched_ids, occurrences = store.saved[0]
+    assert matched_ids == ["ins-existing"]
+    assert [i.label for i in new_insights] == ["answered from memory"]
+    by_insight = {o.insight_id: o for o in occurrences}
+    assert by_insight["ins-existing"].finding_count == 2
+    assert state["counters"]["clusters_created"] == 2
+    assert state["counters"]["clusters_verified"] == 2
+    assert event.content is not None
+    assert "2 insight(s): 1 new, 1 recurring" in (event.content.parts[0].text)
+
+
+def test_a_loop_sweep_whose_every_call_failed_fails_the_sweep(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """As in batch, a sweep that correlated nothing because every model call
+    failed fails, so it saves nothing and resolves no stale insight."""
+    store = _run_loop_sweep(monkeypatch, [], [])
+
+    def refuse(prompt: str) -> str:
+        raise RuntimeError("model unavailable")
+
+    monkeypatch.setattr(_common, "correlation_call_factory", lambda ctx: refuse)
+    state = _state(
+        insights_correlation_mode="loop", finding_sets=[_finding_set("r-1")]
+    )
+
+    with pytest.raises(RuntimeError, match="model unavailable"):
+        insight_correlation_node._func(_ctx(state))
+
+    assert store.saved == []
+    assert "resolve" not in store.calls
+
+
+def test_a_failed_embedding_correlates_the_sweep_in_batch(
+    fake_call: FakeInsightModelCall,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Without embeddings a prompt has no candidates, so the tested batch
+    path runs instead, with a warning."""
+    store = _run_loop_sweep(monkeypatch, [], [])
+
+    def fail(batch: Sequence[str]) -> list[list[float]]:
+        raise RuntimeError("quota exceeded")
+
+    monkeypatch.setattr(_common, "embedding_call_factory", lambda ctx: fail)
+    state = _one_cluster_state(fake_call)
+    state["insights_correlation_mode"] = "loop"
+
+    with caplog.at_level(logging.WARNING):
+        insight_correlation_node._func(_ctx(state))
+
+    assert fake_call.prompts
+    assert "correlating this sweep in batch" in caplog.text
+    assert store.saved
+
+
+def test_an_enforced_rejection_withholds_a_loop_cluster_from_its_insight(
+    monkeypatch: pytest.MonkeyPatch, fake_verify: FakeInsightModelCall
+) -> None:
+    """The loop only returns its matches, so verification still runs before
+    anything is saved and a rejected cluster attaches to no insight."""
+    fake_verify.response = _verdict(valid=False, description="")
+    store = _run_loop_sweep(
+        monkeypatch,
+        [_build_answer(finding_ids=[0], target_id="ins-existing")],
+        [_build_stored_insight("ins-existing", "made no tool call")],
+    )
+    state = _state(
+        insights_correlation_mode="loop",
+        insights_verification_enabled=True,
+        insights_verification_enforced=True,
+        finding_sets=[_finding_set("r-1")],
+    )
+
+    insight_correlation_node._func(_ctx(state))
+
+    assert len(fake_verify.prompts) == 1
+    new_insights, matched_ids, occurrences = store.saved[0]
+    assert new_insights == []
+    assert matched_ids == []
+    assert occurrences[0].insight_id is None
+    assert occurrences[0].analyses["verification"].valid is False
+    assert state["counters"]["clusters_rejected"] == 1
+
+
+def test_the_loop_mode_embeds_the_findings_the_stored_and_the_new_labels(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _run_loop_sweep(
+        monkeypatch,
+        [
+            _build_answer(
+                finding_ids=[0, 1, 2],
+                new_label="made no call",
+            )
+        ],
+        [_build_stored_insight("ins-existing", "made no tool call")],
+    )
+    embedded: list[str] = []
+    one_hot = _create_one_hot_embed_call()
+
+    def embed(batch: Sequence[str]) -> list[list[float]]:
+        embedded.extend(batch)
+        return one_hot(batch)
+
+    monkeypatch.setattr(_common, "embedding_call_factory", lambda ctx: embed)
+    state = _state(
+        insights_correlation_mode="loop",
+        finding_sets=[_finding_set("r-1", "r-2", "r-3")],
+    )
+
+    insight_correlation_node._func(_ctx(state))
+
+    assert embedded == [
+        "must do r-1 | the agent did not do r-1",
+        "must do r-2 | the agent did not do r-2",
+        "must do r-3 | the agent did not do r-3",
+        "made no tool call",
+        "made no call",
+    ]
+
+
+def test_a_recording_writer_is_told_what_the_loop_grouped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No match call carries the loop's candidates to the writer, so a writer
+    that measures the grouping, such as the quality harness, is told here."""
+
+    class RecordingStore(FakeInsightStore):
+        def __init__(self, open_insights: list[Insight]) -> None:
+            super().__init__(open_insights=open_insights)
+            self.recorded: list[
+                tuple[list[Cluster], dict[int, str | None]]
+            ] = []
+
+        def record_candidates(
+            self,
+            candidates: Sequence[Cluster],
+            matched_by_cluster: Mapping[int, str | None],
+        ) -> None:
+            self.recorded.append((list(candidates), dict(matched_by_cluster)))
+
+    _run_loop_sweep(
+        monkeypatch,
+        [
+            _build_answer(finding_ids=[0, 2], target_id="ins-existing"),
+            _build_answer(finding_ids=[1], new_label="guessed"),
+        ],
+        [],
+    )
+    # Replaces the sweep's plain store with one that records.
+    store = RecordingStore(
+        [_build_stored_insight("ins-existing", "made no call")]
+    )
+    monkeypatch.setattr(_common, "insight_store_factory", lambda ctx: store)
+    state = _state(
+        insights_correlation_mode="loop",
+        finding_sets=[_finding_set("r-1", "r-2", "r-3")],
+    )
+
+    insight_correlation_node._func(_ctx(state))
+
+    [(candidates, matches)] = store.recorded
+    assert [sorted(c.finding_ids) for c in candidates] == [[0, 2], [1]]
+    assert matches == {0: "ins-existing", 1: None}
+    assert store.candidates == []
+
+
+def test_only_the_batch_mode_runs_the_batch_path(
+    fake_call: FakeInsightModelCall, fake_store: FakeInsightStore
+) -> None:
+    state = _one_cluster_state(fake_call)
+    state["insights_correlation_mode"] = "batch"
+
+    insight_correlation_node._func(_ctx(state))
+
+    assert fake_call.prompts
+    assert "list_open" not in fake_store.calls
+
+
+def test_an_unknown_correlation_mode_is_refused(
+    fake_call: FakeInsightModelCall, fake_store: FakeInsightStore
+) -> None:
+    """A typo would otherwise run whichever path costs more, unannounced."""
+    state = _one_cluster_state(fake_call)
+    state["insights_correlation_mode"] = "agentc"
+
+    with pytest.raises(ValueError, match="agentc"):
+        insight_correlation_node._func(_ctx(state))
+
+    assert fake_call.prompts == []
+
+
+@pytest.mark.parametrize("mode", ["", "loop", " Loop "])
+def test_an_empty_or_loop_mode_runs_the_loop(
+    monkeypatch: pytest.MonkeyPatch, fake_call: FakeInsightModelCall, mode: str
+) -> None:
+    store = _run_loop_sweep(
+        monkeypatch,
+        [_build_answer(finding_ids=[0], new_label="made no call")],
+        [],
+    )
+    state = _state(
+        insights_correlation_mode=mode, finding_sets=[_finding_set("r-1")]
+    )
+
+    insight_correlation_node._func(_ctx(state))
+
+    assert fake_call.prompts == []
+    assert "list_open" in store.calls

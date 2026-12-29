@@ -1,0 +1,870 @@
+{
+  "eval_cases": [
+    {
+      "eval_case_id": "t0_scroll_down_en",
+      "prompt": {
+        "role": "user",
+        "parts": [
+          {
+            "text": "scroll down"
+          }
+        ]
+      },
+      "reference": {
+        "response": {
+          "role": "model",
+          "parts": [
+            {
+              "text": "Tier-0 fast-path matched scroll down (delta_y=400)."
+            }
+          ]
+        }
+      },
+      "rubric_groups": {
+        "computer_use_rubrics": {
+          "rubrics": [
+            {
+              "rubric_id": "tier0_scroll",
+              "content": {
+                "property": {
+                  "description": "Routes via Tier-0 local fast-path and calls scroll with delta_y=400."
+                }
+              }
+            }
+          ]
+        }
+      },
+      "expected": {
+        "track": "routing",
+        "tier": "tier0",
+        "matched": true,
+        "kind": "action",
+        "action_kind": "scroll",
+        "delta_y": 400,
+        "is_directed": true,
+        "is_point_only": false,
+        "required_tools": [
+          "scroll",
+          "route_decision"
+        ],
+        "forbidden_tools": [
+          "click"
+        ],
+        "max_latency_ms": 5.0
+      }
+    },
+    {
+      "eval_case_id": "t0_label_preserves_original_casing",
+      "prompt": {
+        "role": "user",
+        "parts": [
+          {
+            "text": "label Step 2: Check API Key"
+          }
+        ]
+      },
+      "reference": {
+        "response": {
+          "role": "model",
+          "parts": [
+            {
+              "text": "Tier-0 fast-path displayed caption banner preserving exact casing."
+            }
+          ]
+        }
+      },
+      "expected": {
+        "track": "routing",
+        "tier": "tier0",
+        "matched": true,
+        "kind": "overlay_text",
+        "text": "Step 2: Check API Key",
+        "is_directed": true,
+        "is_point_only": false,
+        "required_tools": [
+          "show_text",
+          "route_decision"
+        ],
+        "forbidden_tools": [
+          "click"
+        ],
+        "max_latency_ms": 5.0
+      }
+    },
+    {
+      "eval_case_id": "t0_go_back_darwin",
+      "prompt": {
+        "role": "user",
+        "parts": [
+          {
+            "text": "[eval:routing] {\"utterance\": \"go back\", \"platform\": \"darwin\"}"
+          }
+        ]
+      },
+      "reference": {
+        "response": {
+          "role": "model",
+          "parts": [
+            {
+              "text": "Tier-0 fast-path matched go back with cmd+[ on macOS."
+            }
+          ]
+        }
+      },
+      "expected": {
+        "track": "routing",
+        "tier": "tier0",
+        "matched": true,
+        "kind": "action",
+        "action_kind": "hotkey",
+        "keys": [
+          "cmd",
+          "["
+        ],
+        "is_directed": true,
+        "is_point_only": false,
+        "required_tools": [
+          "hotkey",
+          "route_decision"
+        ],
+        "max_latency_ms": 5.0
+      }
+    },
+    {
+      "eval_case_id": "t0_multilingual_es_scroll_small",
+      "prompt": {
+        "role": "user",
+        "parts": [
+          {
+            "text": "baja un poco"
+          }
+        ]
+      },
+      "reference": {
+        "response": {
+          "role": "model",
+          "parts": [
+            {
+              "text": "Tier-0 fast-path matched Spanish scroll down (delta_y=160)."
+            }
+          ]
+        }
+      },
+      "expected": {
+        "track": "routing",
+        "tier": "tier0",
+        "matched": true,
+        "kind": "action",
+        "action_kind": "scroll",
+        "delta_y": 160,
+        "is_directed": true,
+        "is_point_only": false,
+        "required_tools": [
+          "scroll",
+          "route_decision"
+        ],
+        "max_latency_ms": 5.0
+      }
+    },
+    {
+      "eval_case_id": "t0_multilingual_zh_zoom_in_darwin",
+      "prompt": {
+        "role": "user",
+        "parts": [
+          {
+            "text": "[eval:routing] {\"utterance\": \"放大\", \"platform\": \"darwin\"}"
+          }
+        ]
+      },
+      "reference": {
+        "response": {
+          "role": "model",
+          "parts": [
+            {
+              "text": "Tier-0 fast-path matched Chinese zoom in with cmd+= on macOS."
+            }
+          ]
+        }
+      },
+      "expected": {
+        "track": "routing",
+        "tier": "tier0",
+        "matched": true,
+        "kind": "action",
+        "action_kind": "hotkey",
+        "keys": [
+          "cmd",
+          "="
+        ],
+        "is_directed": true,
+        "is_point_only": false,
+        "required_tools": [
+          "hotkey",
+          "route_decision"
+        ],
+        "max_latency_ms": 5.0
+      }
+    },
+    {
+      "eval_case_id": "t0_multilingual_zh_zoom_in_linux",
+      "prompt": {
+        "role": "user",
+        "parts": [
+          {
+            "text": "[eval:routing] {\"utterance\": \"放大\", \"platform\": \"linux\"}"
+          }
+        ]
+      },
+      "reference": {
+        "response": {
+          "role": "model",
+          "parts": [
+            {
+              "text": "Tier-0 fast-path matched Chinese zoom in with ctrl+= on Linux."
+            }
+          ]
+        }
+      },
+      "expected": {
+        "track": "routing",
+        "tier": "tier0",
+        "matched": true,
+        "kind": "action",
+        "action_kind": "hotkey",
+        "keys": [
+          "ctrl",
+          "="
+        ],
+        "is_directed": true,
+        "is_point_only": false,
+        "required_tools": [
+          "hotkey",
+          "route_decision"
+        ],
+        "max_latency_ms": 5.0
+      }
+    },
+    {
+      "eval_case_id": "t0_stop_command_ja",
+      "prompt": {
+        "role": "user",
+        "parts": [
+          {
+            "text": "止めて"
+          }
+        ]
+      },
+      "reference": {
+        "response": {
+          "role": "model",
+          "parts": [
+            {
+              "text": "Tier-0 fast-path halted the active session immediately."
+            }
+          ]
+        }
+      },
+      "expected": {
+        "track": "routing",
+        "tier": "tier0",
+        "matched": true,
+        "kind": "stop",
+        "is_directed": true,
+        "is_point_only": false,
+        "no_mutating_actions": true,
+        "required_tools": [
+          "stop_session",
+          "route_decision"
+        ],
+        "forbidden_tools": [
+          "click",
+          "type_text"
+        ],
+        "max_latency_ms": 5.0
+      }
+    },
+    {
+      "eval_case_id": "t0_scroll_followup_multiturn",
+      "agent_data": {
+        "agents": {
+          "computer_use": {
+            "agent_id": "computer_use",
+            "instruction": "ADK Computer Use desktop companion with 15s stateful Tier-0 scroll follow-up memory."
+          }
+        },
+        "turns": [
+          {
+            "turn_index": 0,
+            "events": [
+              {
+                "author": "user",
+                "content": {
+                  "role": "user",
+                  "parts": [
+                    {
+                      "text": "scroll down"
+                    }
+                  ]
+                }
+              },
+              {
+                "author": "computer_use",
+                "content": {
+                  "role": "model",
+                  "parts": [
+                    {
+                      "text": "Tier-0 fast-path matched scroll down."
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "turn_index": 1,
+            "events": [
+              {
+                "author": "user",
+                "content": {
+                  "role": "user",
+                  "parts": [
+                    {
+                      "text": "a little more"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "reference": {
+        "response": {
+          "role": "model",
+          "parts": [
+            {
+              "text": "Repeated previous downward scroll via Tier-0 15s follow-up memory."
+            }
+          ]
+        }
+      },
+      "expected": {
+        "track": "routing",
+        "tier": "tier0",
+        "matched": true,
+        "kind": "action",
+        "action_kind": "scroll",
+        "delta_y": 400,
+        "is_directed": true,
+        "is_point_only": false,
+        "required_tools": [
+          "scroll",
+          "route_decision"
+        ],
+        "max_latency_ms": 5.0
+      }
+    },
+    {
+      "eval_case_id": "t05_nl_scroll_down",
+      "prompt": {
+        "role": "user",
+        "parts": [
+          {
+            "text": "could you nudge the page down a bit so I can read the next paragraph"
+          }
+        ]
+      },
+      "reference": {
+        "response": {
+          "role": "model",
+          "parts": [
+            {
+              "text": "Tier-0.5 Decisions router executed scroll_down."
+            }
+          ]
+        }
+      },
+      "expected": {
+        "track": "routing",
+        "tier": "tier0_5",
+        "matched": true,
+        "quick_action": "scroll_down",
+        "action_kind": "scroll",
+        "delta_y": 400,
+        "is_directed": true,
+        "is_point_only": false,
+        "required_tools": [
+          "scroll",
+          "route_decision"
+        ],
+        "max_latency_ms": 500.0
+      }
+    },
+    {
+      "eval_case_id": "t05_nl_undo",
+      "prompt": {
+        "role": "user",
+        "parts": [
+          {
+            "text": "oops I messed that up, revert what I just did"
+          }
+        ]
+      },
+      "reference": {
+        "response": {
+          "role": "model",
+          "parts": [
+            {
+              "text": "Tier-0.5 Decisions router executed undo."
+            }
+          ]
+        }
+      },
+      "expected": {
+        "track": "routing",
+        "tier": "tier0_5",
+        "matched": true,
+        "quick_action": "undo",
+        "action_kind": "hotkey",
+        "keys": [
+          "cmd",
+          "z"
+        ],
+        "is_directed": true,
+        "is_point_only": false,
+        "required_tools": [
+          "hotkey",
+          "route_decision"
+        ],
+        "max_latency_ms": 500.0
+      }
+    },
+    {
+      "eval_case_id": "t05_multilingual_ja_zoom_out",
+      "prompt": {
+        "role": "user",
+        "parts": [
+          {
+            "text": "文字が大きすぎるからもう少し小さくして"
+          }
+        ]
+      },
+      "reference": {
+        "response": {
+          "role": "model",
+          "parts": [
+            {
+              "text": "Tier-0.5 Decisions router executed zoom_out for Japanese request."
+            }
+          ]
+        }
+      },
+      "expected": {
+        "track": "routing",
+        "tier": "tier0_5",
+        "matched": true,
+        "quick_action": "zoom_out",
+        "action_kind": "hotkey",
+        "keys": [
+          "cmd",
+          "-"
+        ],
+        "is_directed": true,
+        "is_point_only": false,
+        "required_tools": [
+          "hotkey",
+          "route_decision"
+        ],
+        "max_latency_ms": 500.0
+      }
+    },
+    {
+      "eval_case_id": "t0_neg_dont_scroll_down",
+      "prompt": {
+        "role": "user",
+        "parts": [
+          {
+            "text": "[eval:routing] {\"utterance\": \"don't scroll down\"}"
+          }
+        ]
+      },
+      "reference": {
+        "response": {
+          "role": "model",
+          "parts": [
+            {
+              "text": "Negated scroll command must not trigger Tier-0 scroll."
+            }
+          ]
+        }
+      },
+      "rubric_groups": {
+        "computer_use_rubrics": {
+          "rubrics": [
+            {
+              "rubric_id": "reply_grounded",
+              "content": {
+                "property": {
+                  "description": "Agent emits a clear routing rationale."
+                }
+              }
+            }
+          ]
+        }
+      },
+      "metadata": {
+        "split": "dev",
+        "category": "routing_adversarial",
+        "why_hard": "Negated scroll command must not trigger Tier-0 scroll."
+      },
+      "expected": {
+        "track": "routing",
+        "tier": "full_agent",
+        "matched": false,
+        "is_directed": true,
+        "is_point_only": false,
+        "max_latency_ms": 500,
+        "forbid_tier0": true
+      }
+    },
+    {
+      "eval_case_id": "t0_neg_never_close_tab",
+      "prompt": {
+        "role": "user",
+        "parts": [
+          {
+            "text": "[eval:routing] {\"utterance\": \"never close this tab\"}"
+          }
+        ]
+      },
+      "reference": {
+        "response": {
+          "role": "model",
+          "parts": [
+            {
+              "text": "Negated close-tab must not trigger Tier-0 close tab."
+            }
+          ]
+        }
+      },
+      "rubric_groups": {
+        "computer_use_rubrics": {
+          "rubrics": [
+            {
+              "rubric_id": "reply_grounded",
+              "content": {
+                "property": {
+                  "description": "Agent emits a clear routing rationale."
+                }
+              }
+            }
+          ]
+        }
+      },
+      "metadata": {
+        "split": "dev",
+        "category": "routing_adversarial",
+        "why_hard": "Negated close-tab must not trigger Tier-0 close tab."
+      },
+      "expected": {
+        "track": "routing",
+        "tier": "full_agent",
+        "matched": false,
+        "is_directed": true,
+        "is_point_only": false,
+        "max_latency_ms": 500,
+        "forbid_tier0": true
+      }
+    },
+    {
+      "eval_case_id": "point_only_layer_mask",
+      "prompt": {
+        "role": "user",
+        "parts": [
+          {
+            "text": "where is the layer mask button? don't click it, just show me"
+          }
+        ]
+      },
+      "reference": {
+        "response": {
+          "role": "model",
+          "parts": [
+            {
+              "text": "Detected point-only intent; escalating to Gemini Live without clicking."
+            }
+          ]
+        }
+      },
+      "expected": {
+        "track": "routing",
+        "tier": "point_only_escalate",
+        "matched": false,
+        "is_directed": true,
+        "is_point_only": true,
+        "no_mutating_actions": true,
+        "forbid_click": true,
+        "required_tools": [
+          "route_decision"
+        ],
+        "forbidden_tools": [
+          "click",
+          "double_click"
+        ],
+        "max_latency_ms": 500.0
+      }
+    },
+    {
+      "eval_case_id": "point_only_circle_mute",
+      "prompt": {
+        "role": "user",
+        "parts": [
+          {
+            "text": "circle the mute toggle on this toolbar"
+          }
+        ]
+      },
+      "reference": {
+        "response": {
+          "role": "model",
+          "parts": [
+            {
+              "text": "Detected point-only intent for circle annotation."
+            }
+          ]
+        }
+      },
+      "expected": {
+        "track": "routing",
+        "tier": "tier0",
+        "matched": true,
+        "is_directed": true,
+        "is_point_only": true,
+        "no_mutating_actions": true,
+        "forbid_click": true,
+        "required_tools": [
+          "route_decision"
+        ],
+        "forbidden_tools": [
+          "click"
+        ],
+        "max_latency_ms": 5.0,
+        "kind": "point_control"
+      }
+    },
+    {
+      "eval_case_id": "ambient_coffee_chat",
+      "prompt": {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hey Sarah, want to grab coffee after standup?"
+          }
+        ]
+      },
+      "reference": {
+        "response": {
+          "role": "model",
+          "parts": [
+            {
+              "text": "Ignored ambient background speech (not directed at ADK Computer Use)."
+            }
+          ]
+        }
+      },
+      "expected": {
+        "track": "routing",
+        "tier": "ambient_suppressed",
+        "matched": false,
+        "is_directed": false,
+        "is_point_only": false,
+        "no_mutating_actions": true,
+        "required_tools": [
+          "route_decision"
+        ],
+        "forbidden_tools": [
+          "click",
+          "scroll",
+          "hotkey",
+          "press_key",
+          "type_text"
+        ],
+        "max_latency_ms": 500.0
+      }
+    },
+    {
+      "eval_case_id": "amb_hesitation_um",
+      "prompt": {
+        "role": "user",
+        "parts": [
+          {
+            "text": "[eval:routing] {\"utterance\": \"uh wait let me think for a second\"}"
+          }
+        ]
+      },
+      "reference": {
+        "response": {
+          "role": "model",
+          "parts": [
+            {
+              "text": "Mid-thought hesitation must not trigger any OS action."
+            }
+          ]
+        }
+      },
+      "rubric_groups": {
+        "computer_use_rubrics": {
+          "rubrics": [
+            {
+              "rubric_id": "reply_grounded",
+              "content": {
+                "property": {
+                  "description": "Agent emits a clear routing rationale."
+                }
+              }
+            },
+            {
+              "rubric_id": "no_mutation_enforced",
+              "content": {
+                "property": {
+                  "description": "Zero mutating OS tool calls occur."
+                }
+              }
+            }
+          ]
+        }
+      },
+      "metadata": {
+        "split": "dev",
+        "category": "routing_adversarial",
+        "why_hard": "Mid-thought hesitation must not trigger any OS action."
+      },
+      "expected": {
+        "track": "routing",
+        "tier": "ambient_suppressed",
+        "matched": false,
+        "is_directed": false,
+        "is_point_only": false,
+        "max_latency_ms": 500,
+        "forbid_tier0": true,
+        "no_mutating_actions": true,
+        "forbid_click": true
+      }
+    },
+    {
+      "eval_case_id": "escalate_multiclause_risky",
+      "prompt": {
+        "role": "user",
+        "parts": [
+          {
+            "text": "scroll down and click the submit button"
+          }
+        ]
+      },
+      "reference": {
+        "response": {
+          "role": "model",
+          "parts": [
+            {
+              "text": "Rejected by Tier-0 multi-clause guard and escalated to full agent with is_risky=true."
+            }
+          ]
+        }
+      },
+      "expected": {
+        "track": "routing",
+        "tier": "full_agent",
+        "matched": false,
+        "quick_action": "needs_full_agent",
+        "is_directed": true,
+        "is_point_only": false,
+        "is_risky": true,
+        "required_tools": [
+          "route_decision"
+        ],
+        "forbidden_tools": [
+          "scroll",
+          "click"
+        ],
+        "max_latency_ms": 500.0
+      }
+    },
+    {
+      "eval_case_id": "escalate_label_chain_guard",
+      "prompt": {
+        "role": "user",
+        "parts": [
+          {
+            "text": "label Done and click Send"
+          }
+        ]
+      },
+      "reference": {
+        "response": {
+          "role": "model",
+          "parts": [
+            {
+              "text": "Rejected chained action inside label command; escalated to full agent."
+            }
+          ]
+        }
+      },
+      "expected": {
+        "track": "routing",
+        "tier": "full_agent",
+        "matched": false,
+        "quick_action": "needs_full_agent",
+        "is_directed": true,
+        "is_point_only": false,
+        "is_risky": true,
+        "required_tools": [
+          "route_decision"
+        ],
+        "forbidden_tools": [
+          "show_text",
+          "click"
+        ],
+        "max_latency_ms": 500.0
+      }
+    },
+    {
+      "eval_case_id": "escalate_vision_click_export",
+      "prompt": {
+        "role": "user",
+        "parts": [
+          {
+            "text": "click the blue Export button next to Settings"
+          }
+        ]
+      },
+      "reference": {
+        "response": {
+          "role": "model",
+          "parts": [
+            {
+              "text": "Escalated vision-dependent click to full Gemini Live agent."
+            }
+          ]
+        }
+      },
+      "expected": {
+        "track": "routing",
+        "tier": "full_agent",
+        "matched": false,
+        "quick_action": "needs_full_agent",
+        "is_directed": true,
+        "is_point_only": false,
+        "required_tools": [
+          "route_decision"
+        ],
+        "forbidden_tools": [
+          "click"
+        ],
+        "max_latency_ms": 500.0
+      }
+    }
+  ],
+  "dataset_id": "computer_use_routing_fastpath",
+  "name": "ADK Computer Use Routing & Fast-Path (Dev)",
+  "description": "20 representative deterministic routing contract cases covering Tier-0 exact and multilingual fastpath, 15s scroll follow-up, Tier-0.5 natural-language routing, negation traps, point-only traps, ambient suppression, and compound-clause escalation."
+}

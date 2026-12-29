@@ -48,6 +48,9 @@ from ambient_quality_agent.tools.trajectories.models import (
     InvestigationTrajectoryView,
     TrajectoryProcessingState,
 )
+from ambient_quality_agent.tools.trajectories.reader import (
+    build_trajectory_findings,
+)
 from ambient_quality_agent.tools.trajectories.store import compute_manifest_rank
 
 if TYPE_CHECKING:
@@ -59,6 +62,8 @@ if TYPE_CHECKING:
     )
     from ambient_quality_agent.tools.trajectories.models import (
         InvestigationTrajectory,
+        TrajectoryAttachment,
+        TrajectoryFinding,
         TrajectoryManifest,
     )
 
@@ -250,6 +255,70 @@ class InMemoryTrajectoryReader:
             if bundle is not None:
                 found[trajectory_id] = bundle
         return found
+
+    def get_trajectory_attachments(
+        self, trajectory_ids: Sequence[str]
+    ) -> dict[str, list[TrajectoryAttachment]]:
+        """Retrieves the manifest `attachments` by trajectory ID.
+
+        Args:
+            trajectory_ids: Sequence of trajectory IDs to fetch.
+
+        Returns:
+            Dictionary mapping trajectory IDs to the attachments of their
+            stored copy.
+        """
+        return {
+            trajectory_id: list(bundle.manifest.attachments or [])
+            for trajectory_id, bundle in self.get_trajectory_bundles(
+                trajectory_ids
+            ).items()
+        }
+
+    def list_trajectory_findings(
+        self, trajectory_id: str, *, limit: int
+    ) -> list[TrajectoryFinding]:
+        """Lists the stored findings about a trajectory, across investigations.
+
+        Args:
+            trajectory_id: The trajectory to look up.
+            limit: Maximum occurrences to read, newest first.
+
+        Returns:
+            The findings of each occurrence of the agent that lists the
+            trajectory and names an insight, newest occurrence first and then
+            by occurrence ID.
+        """
+        listing = [
+            occurrence
+            for occurrence in self._store.insight_occurrences
+            if occurrence.observed_agent_key == self._observed_agent_key
+            and occurrence.insight_id is not None
+            and trajectory_id in occurrence.trajectory_ids
+        ]
+        listing.sort(key=lambda o: o.occurrence_id)
+        listing.sort(key=lambda o: o.created_at, reverse=True)
+        findings: list[TrajectoryFinding] = []
+        for occurrence in listing[:limit]:
+            named = self._store.insights.get(occurrence.insight_id or "")
+            # A merged duplicate counts for its target, as the insight reads
+            # resolve it.
+            owner_id = (
+                named.merged_into_insight_id
+                if named is not None and named.merged_into_insight_id
+                else occurrence.insight_id or ""
+            )
+            owner = self._store.insights.get(owner_id)
+            findings += build_trajectory_findings(
+                trajectory_id,
+                insight_id=owner_id,
+                insight_label=owner.label if owner is not None else "",
+                occurrence_id=occurrence.occurrence_id,
+                investigation_id=occurrence.investigation_id,
+                created_at=occurrence.created_at,
+                examples=occurrence.examples,
+            )
+        return findings
 
     def _list_matching_investigation_trajectories(
         self,

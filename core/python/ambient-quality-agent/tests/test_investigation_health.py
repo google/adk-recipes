@@ -445,3 +445,260 @@ def test_an_unparseable_finish_time_does_not_crash_the_verdict() -> None:
     ]
 
     assert assess(runs).verdict == health.WATCHING
+
+
+# --------------------------------------------------------------------------- #
+# The words of the reason                                                      #
+# --------------------------------------------------------------------------- #
+# The dashboard prints the reason under the verdict word for word, so it uses
+# the dashboard's word for the thing, "investigation", and real plurals.
+
+
+def _build_ongoing_runs(status: str, count: int) -> list[dict[str, Any]]:
+    """Builds investigations that are ongoing now.
+
+    Args:
+        status: ``running`` or ``scheduled``.
+        count: How many to build.
+
+    Returns:
+        The investigations; a scheduled one is due in 15 minutes.
+    """
+    due = (NOW + dt.timedelta(minutes=15)).isoformat()
+    return [
+        {
+            **run(
+                hours_ago=None, status=status, investigation_id=f"{status}{n}"
+            ),
+            **({"due_at": due} if status == "scheduled" else {}),
+        }
+        for n in range(count)
+    ]
+
+
+_PAST = daily(4, newest_hours_ago=2)
+
+_REASONS = [
+    (
+        [run(hours_ago=1, status="failed")],
+        {},
+        health.FAILING,
+        "The most recent investigation failed.",
+    ),
+    (
+        _PAST,
+        {"triggers_enabled": False},
+        health.DISABLED,
+        "Automatic investigations are off.",
+    ),
+    (
+        _build_ongoing_runs("running", 1),
+        {},
+        health.NEVER,
+        "1 investigation is running, but none has finished yet.",
+    ),
+    (
+        _build_ongoing_runs("running", 2),
+        {},
+        health.NEVER,
+        "2 investigations are running, but none has finished yet.",
+    ),
+    (
+        _build_ongoing_runs("scheduled", 1),
+        {},
+        health.NEVER,
+        "1 investigation is scheduled, and none has finished yet.",
+    ),
+    (
+        _build_ongoing_runs("scheduled", 3),
+        {},
+        health.NEVER,
+        "3 investigations are scheduled, and none has finished yet.",
+    ),
+    (
+        [],
+        {"standalone": True},
+        health.NEVER,
+        "No investigation has ever finished. A standalone run has no "
+        "scheduler: select Run investigation to start one.",
+    ),
+    (
+        [],
+        {},
+        health.NEVER,
+        "No investigation has ever finished. The scheduler may never have "
+        "fired.",
+    ),
+    (
+        [*_PAST, *_build_ongoing_runs("running", 1)],
+        {},
+        health.WATCHING,
+        "1 investigation running now.",
+    ),
+    (
+        [*_PAST, *_build_ongoing_runs("running", 2)],
+        {},
+        health.WATCHING,
+        "2 investigations running now.",
+    ),
+    (
+        [*_PAST, *_build_ongoing_runs("scheduled", 1)],
+        {},
+        health.WATCHING,
+        "1 investigation scheduled to run.",
+    ),
+    (
+        [*_PAST, *_build_ongoing_runs("scheduled", 2)],
+        {},
+        health.WATCHING,
+        "2 investigations scheduled to run.",
+    ),
+    (
+        [
+            *_PAST,
+            *_build_ongoing_runs("running", 1),
+            *_build_ongoing_runs("scheduled", 2),
+        ],
+        {},
+        health.WATCHING,
+        "1 investigation running now, and 2 scheduled.",
+    ),
+    (
+        [
+            *_PAST,
+            *_build_ongoing_runs("running", 2),
+            *_build_ongoing_runs("scheduled", 1),
+        ],
+        {},
+        health.WATCHING,
+        "2 investigations running now, and 1 scheduled.",
+    ),
+    (
+        daily(2, newest_hours_ago=500),
+        {},
+        health.WATCHING,
+        "Investigations are finishing. Too few scheduled investigations so "
+        "far to know how often to expect them, so lateness is not being "
+        "judged yet.",
+    ),
+    (
+        daily(5, newest_hours_ago=49),
+        {},
+        health.OVERDUE,
+        "The last scheduled investigation finished 49h ago, and they usually "
+        "arrive every 24h.",
+    ),
+    (
+        daily(5, newest_hours_ago=2),
+        {},
+        health.WATCHING,
+        "Scheduled investigations are arriving about every 24h.",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("runs", "options", "verdict", "reason"),
+    _REASONS,
+    ids=[reason for _, _, _, reason in _REASONS],
+)
+def test_every_reason_says_investigation_in_the_right_number(
+    runs: list[dict[str, Any]],
+    options: dict[str, Any],
+    verdict: str,
+    reason: str,
+) -> None:
+    assessed = health.assess(runs, [], now=NOW, **options)
+
+    assert assessed.verdict == verdict
+    assert assessed.reason == reason
+    assert "sweep" not in assessed.reason.lower()
+    assert "(s)" not in assessed.reason
+
+
+def _build_spaced_runs(
+    minutes: int, count: int, *, newest_minutes_ago: float
+) -> list:
+    """Builds scheduled investigations a fixed number of minutes apart.
+
+    Args:
+        minutes: The interval between them.
+        count: How many to build.
+        newest_minutes_ago: Age in minutes of the newest one.
+
+    Returns:
+        The investigations, newest first.
+    """
+    return [
+        run(
+            hours_ago=(newest_minutes_ago + minutes * n) / 60,
+            investigation_id=f"r{n}",
+        )
+        for n in range(count)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("hours", "text"),
+    [
+        (59.6 / 60, "1h"),
+        (59.4 / 60, "59 min"),
+        (20 / 3600, "1 min"),
+        (0.0, "1 min"),
+        (89 / 60, "1h"),
+        (0.25, "15 min"),
+        (6.0, "6h"),
+    ],
+)
+def test_a_duration_is_rounded_to_minutes_before_it_is_worded(
+    hours: float, text: str
+) -> None:
+    """Not "60 min" a breath before "1h", and not "0 min"."""
+    assert health._render_duration(hours) == text
+
+
+@pytest.mark.parametrize(
+    ("runs", "verdict", "reason"),
+    [
+        (
+            _build_spaced_runs(15, 6, newest_minutes_ago=5),
+            health.WATCHING,
+            "Scheduled investigations are arriving about every 15 min.",
+        ),
+        (
+            _build_spaced_runs(15, 6, newest_minutes_ago=40),
+            health.OVERDUE,
+            "The last scheduled investigation finished 40 min ago, and they "
+            "usually arrive every 15 min.",
+        ),
+        (
+            _build_spaced_runs(15, 6, newest_minutes_ago=200),
+            health.OVERDUE,
+            "The last scheduled investigation finished 3h ago, and they "
+            "usually arrive every 15 min.",
+        ),
+        (
+            _build_spaced_runs(1, 6, newest_minutes_ago=1),
+            health.WATCHING,
+            "Scheduled investigations are arriving about every 1 min.",
+        ),
+        (
+            _build_spaced_runs(30, 6, newest_minutes_ago=59),
+            health.WATCHING,
+            "Scheduled investigations are arriving about every 30 min.",
+        ),
+        (
+            _build_spaced_runs(60, 6, newest_minutes_ago=121),
+            health.OVERDUE,
+            "The last scheduled investigation finished 2h ago, and they "
+            "usually arrive every 1h.",
+        ),
+    ],
+)
+def test_a_duration_under_one_hour_is_worded_in_minutes(
+    runs: list[dict[str, Any]], verdict: str, reason: str
+) -> None:
+    """A schedule of every 15 minutes read "every 0h"."""
+    assessed = assess(runs)
+
+    assert (assessed.verdict, assessed.reason) == (verdict, reason)

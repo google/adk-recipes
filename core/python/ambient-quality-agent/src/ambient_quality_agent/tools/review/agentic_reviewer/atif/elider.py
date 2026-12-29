@@ -33,6 +33,7 @@ Wiring::
 from __future__ import annotations
 
 import json
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from ambient_quality_agent.tools.review.agentic_reviewer import (
@@ -42,7 +43,10 @@ from aqua_atif import AQUA_KEY
 
 
 def render_elided_atif(
-    document: dict[str, Any], *, count_string_lines: bool = False
+    document: dict[str, Any],
+    *,
+    count_string_lines: bool = False,
+    readable_links: Collection[str] = (),
 ) -> str:
     """Render an ATIF document as valid JSON with one step per line.
 
@@ -53,11 +57,16 @@ def render_elided_atif(
         document: The reviewer's document (`aqua_atif.build_reviewer_document`).
         count_string_lines: Whether a string stub includes `read` line counts
             and an instruction outline includes `read` line numbers.
+        readable_links: Stored `file_uri` links readable by `ask_about_file`.
+            Media parts carrying one stay unelided on `source.file_uri` so the
+            reviewer can copy the link exactly.
 
     Returns:
         Formatted JSON string without a trailing newline.
     """
-    elider = _AtifElider(count_string_lines=count_string_lines)
+    elider = _AtifElider(
+        count_string_lines=count_string_lines, readable_links=readable_links
+    )
     return "\n".join(_render_atif_trajectory(elider, document, "", ""))
 
 
@@ -159,14 +168,21 @@ class _AtifElider:
     of `agent.tool_definitions` a tool declaration.
     """
 
-    def __init__(self, *, count_string_lines: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        count_string_lines: bool = False,
+        readable_links: Collection[str] = (),
+    ) -> None:
         """Initialize the elider for one document.
 
         Args:
             count_string_lines: Whether string stubs include `read` line counts
                 and instruction outlines include `read` line numbers.
+            readable_links: Stored `file_uri` links never elided on media parts.
         """
         self._count_string_lines = count_string_lines
+        self._readable_links = frozenset(readable_links)
         self._deduplicator = elided_trajectory.TextDeduplicator()
 
     def elide_header(self, key: str, value: Any) -> Any:
@@ -262,29 +278,24 @@ class _AtifElider:
         elided = self.elide_other(producer) if producer else {}
         aqua = extra[AQUA_KEY]
         if isinstance(aqua, dict):
-            aqua = {
-                key: (
-                    {
+            elided_aqua: dict[str, Any] = {}
+            for key, value in aqua.items():
+                if key == "error" and isinstance(value, dict):
+                    elided_aqua[key] = {
                         name: self.elide_other(item)
                         for name, item in value.items()
                     }
-                    if key == "error" and isinstance(value, dict)
-                    else self.elide_other(value)
-                    if key == "error"
-                    else self._elide_message(
+                elif key == "error":
+                    elided_aqua[key] = self.elide_other(value)
+                elif key == "message" and step_path is not None:
+                    elided_aqua[key] = self._elide_message(
                         value, step_source, f"{step_path}.extra.aqua.message"
                     )
-                    if key == "message" and step_path is not None
-                    else elided_trajectory.elide_value(
-                        value,
-                        elided_trajectory.INLINE_RESULT_CHARS,
-                        count_string_lines=self._count_string_lines,
-                    )
-                    if key == "content" and is_result
-                    else value
-                )
-                for key, value in aqua.items()
-            }
+                elif key == "content" and is_result:
+                    elided_aqua[key] = self._elide_result_content(value)
+                else:
+                    elided_aqua[key] = value
+            aqua = elided_aqua
         return {**elided, AQUA_KEY: aqua}
 
     def _elide_tool(self, tool: Any) -> Any:
@@ -386,9 +397,122 @@ class _AtifElider:
                         for key, value in part.items()
                     }
                 )
+            elif self._is_readable_media_part(part):
+                parts.append(self._elide_media_part(part))
             else:
                 parts.append(self.elide_other(part))
         return parts
+
+    def _is_readable_media_part(self, part: Any) -> bool:
+        """Check whether `part` holds a `source.file_uri` in `_readable_links`.
+
+        Args:
+            part: Candidate content part of any type.
+
+        Returns:
+            True when `part` is a dict whose `source.file_uri` is readable.
+        """
+        if not isinstance(part, dict):
+            return False
+        source = part.get("source")
+        if not isinstance(source, dict):
+            return False
+        uri = source.get("file_uri")
+        return isinstance(uri, str) and uri in self._readable_links
+
+    def _elide_media_part(self, part: Mapping[str, Any]) -> Mapping[str, Any]:
+        """Elide a readable media part while keeping `source.file_uri` in full.
+
+        Args:
+            part: Media part mapping whose `source.file_uri` is readable.
+
+        Returns:
+            Part mapping with `type`, `source.media_type`, and `source.file_uri`
+            intact, and other fields (such as a large `data:` `source.path`)
+            elided by `elide_other`.
+        """
+        elided: dict[str, Any] = {}
+        for key, value in part.items():
+            if key == "type":
+                elided[key] = value
+            elif key == "source" and isinstance(value, Mapping):
+                elided[key] = {
+                    field: (
+                        item
+                        if field in ("file_uri", "media_type")
+                        else self.elide_other(item)
+                    )
+                    for field, item in value.items()
+                }
+            else:
+                elided[key] = self.elide_other(value)
+        return elided
+
+    def _elide_result_content(self, content: Any) -> Any:
+        """Elide a result's `content`, preserving any readable media parts.
+
+        When a list contains at least one readable media part, all non-media
+        items share one `elided_trajectory.INLINE_RESULT_CHARS` budget so
+        sibling text parts do not stay inline past the cap while every list
+        index stays aligned with the full document.
+
+        Args:
+            content: Native or bridge result content value.
+
+        Returns:
+            Elided content with every readable `source.file_uri` intact.
+        """
+        if isinstance(content, list):
+            tagged = [
+                (item, self._is_readable_media_part(item)) for item in content
+            ]
+            if any(is_media for _, is_media in tagged):
+                return self._elide_result_content_list(tagged)
+        return elided_trajectory.elide_value(
+            content,
+            elided_trajectory.INLINE_RESULT_CHARS,
+            count_string_lines=self._count_string_lines,
+        )
+
+    def _elide_result_content_list(
+        self, tagged: Sequence[tuple[Any, bool]]
+    ) -> list[Any]:
+        """Elide a result list that holds at least one readable media part.
+
+        Preserves 1-to-1 array indices so paths queried by `read` and `grep`
+        match the full document. Non-media items stay inline when their
+        combined compact JSON fits within
+        `elided_trajectory.INLINE_RESULT_CHARS`; otherwise each non-media item
+        is replaced in place with its `$elided` stub.
+
+        Args:
+            tagged: Sequence of `(item, is_readable_media)` pairs.
+
+        Returns:
+            Elided list preserving every index and readable `file_uri`.
+        """
+        other_items = [item for item, is_media in tagged if not is_media]
+        if not other_items:
+            return [self._elide_media_part(item) for item, _ in tagged]
+        other_block: Any = (
+            other_items[0] if len(other_items) == 1 else other_items
+        )
+        if (
+            len(elided_trajectory.format_compact_json(other_block))
+            <= elided_trajectory.INLINE_RESULT_CHARS
+        ):
+            return [
+                self._elide_media_part(item) if is_media else item
+                for item, is_media in tagged
+            ]
+        return [
+            self._elide_media_part(item)
+            if is_media
+            else elided_trajectory.build_stub(
+                item, count_string_lines=self._count_string_lines
+            )
+            for item, is_media in tagged
+        ]
 
     def _elide_text(self, text: str, source: Any, path: str) -> Any:
         """Elide one text of a step's message.
@@ -465,35 +589,42 @@ class _AtifElider:
                 elided[key] = self.elide_other(value)
                 continue
             elided[key] = [
-                {
-                    name: (
-                        elided_trajectory.elide_value(
-                            item,
-                            elided_trajectory.INLINE_RESULT_CHARS,
-                            count_string_lines=self._count_string_lines,
-                        )
-                        if name == "content"
-                        else item
-                        if name == "source_call_id"
-                        else self.elide_extra(item, is_result=True)
-                        if name == "extra"
-                        else [
-                            self._elide_holder_with_extra(ref)
-                            if isinstance(ref, dict)
-                            else self.elide_other(ref)
-                            for ref in item
-                        ]
-                        if name == "subagent_trajectory_ref"
-                        and isinstance(item, list)
-                        else self.elide_other(item)
-                    )
-                    for name, item in result.items()
-                }
+                self._elide_observation_result(result)
                 if isinstance(result, dict)
                 else self.elide_other(result)
                 for result in value
             ]
         return elided
+
+    def _elide_observation_result(
+        self, result: Mapping[str, Any]
+    ) -> Mapping[str, Any]:
+        """Elide a single observation result entry.
+
+        Args:
+            result: Observation result mapping.
+
+        Returns:
+            Result mapping with `content`, `extra`, and subagent refs elided.
+        """
+        elided_result: dict[str, Any] = {}
+        for name, item in result.items():
+            if name == "content":
+                elided_result[name] = self._elide_result_content(item)
+            elif name == "source_call_id":
+                elided_result[name] = item
+            elif name == "extra":
+                elided_result[name] = self.elide_extra(item, is_result=True)
+            elif name == "subagent_trajectory_ref" and isinstance(item, list):
+                elided_result[name] = [
+                    self._elide_holder_with_extra(ref)
+                    if isinstance(ref, dict)
+                    else self.elide_other(ref)
+                    for ref in item
+                ]
+            else:
+                elided_result[name] = self.elide_other(item)
+        return elided_result
 
     def elide_other(self, value: Any) -> Any:
         """Elide a value not covered by a specific rule.

@@ -56,7 +56,7 @@ def _resolve_last_active_at(
 ) -> dt.datetime | None:
     """Resolves when an in-flight investigation last showed activity.
 
-    Matches `ui/web/lib/investigation-state.ts`: takes the later of the start
+    Matches `ui/web/src/app/lib/investigation-state.ts`: takes the later of the start
     timestamp (`created_at`, falling back to `window_end`) and the newest stage
     heartbeat (`progress.updated_at`).
 

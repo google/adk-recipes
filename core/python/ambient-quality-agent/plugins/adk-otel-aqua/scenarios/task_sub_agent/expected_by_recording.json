@@ -1,0 +1,43 @@
+{
+  "adk2.12-genai0.7/schema2_semconv-experimental_upload-hook": {
+    "not_recorded": [],
+    "overrides": {
+      "steps[*].model_name": "gemini-2.5-flash",
+      "subagent_trajectories[*].steps[*].model_name": "gemini-2.5-flash"
+    }
+  },
+  "adk2.13-genai1.3/schema2_upload-hook": {
+    "not_recorded": [],
+    "overrides": {}
+  },
+  "adk2.16-genai1.3/schema2_upload-hook": {
+    "not_recorded": [],
+    "overrides": {}
+  },
+  "adk2.6-genai0.7/schema1_semconv-stable_content-capture_legacy-content": {
+    "not_recorded": [],
+    "overrides": {
+      "subagent_trajectories[*].steps[0].message": "Ask for the guest's name and booking reference, then finish the task.\n\nYou are an agent. Your internal name is \"check_in\". The description about you is \"Checks a guest in.\".\n\n\n\nDo NOT call `finish_task` prematurely. Use your available tools to\nfully complete every aspect of the delegated task first. If the\ntask is unclear, ask the user for clarification before proceeding.\nOnce the task is fully complete, call `finish_task` by itself with\nno accompanying text output.",
+      "subagent_trajectories[1].steps[1].observation.results[0]": {
+        "source_call_id": "${execute_tool[finish_task]#1.attr:gen_ai.tool.call.id}",
+        "content": "{\"result\": \"Task completed.\"}"
+      }
+    }
+  },
+  "adk2.6-genai0.7/schema2_semconv-experimental_upload-hook": {
+    "not_recorded": [],
+    "overrides": {
+      "steps[*].model_name": "gemini-2.5-flash",
+      "subagent_trajectories[*].steps[*].model_name": "gemini-2.5-flash",
+      "subagent_trajectories[*].steps[0].message": "Ask for the guest's name and booking reference, then finish the task.\n\nYou are an agent. Your internal name is \"check_in\". The description about you is \"Checks a guest in.\".\n\n\n\nDo NOT call `finish_task` prematurely. Use your available tools to\nfully complete every aspect of the delegated task first. If the\ntask is unclear, ask the user for clarification before proceeding.\nOnce the task is fully complete, call `finish_task` by itself with\nno accompanying text output."
+    }
+  },
+  "adk2.9-genai0.7/schema2_semconv-experimental_upload-hook": {
+    "not_recorded": [],
+    "overrides": {
+      "steps[*].model_name": "gemini-2.5-flash",
+      "subagent_trajectories[*].steps[*].model_name": "gemini-2.5-flash",
+      "subagent_trajectories[*].steps[0].message": "Ask for the guest's name and booking reference, then finish the task.\n\nYou are an agent. Your internal name is \"check_in\". The description about you is \"Checks a guest in.\".\n\n\n\nDo NOT call `finish_task` prematurely. Use your available tools to\nfully complete every aspect of the delegated task first. If the\ntask is unclear, ask the user for clarification before proceeding.\nOnce the task is fully complete, call `finish_task` by itself with\nno accompanying text output."
+    }
+  }
+}

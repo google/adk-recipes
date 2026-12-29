@@ -1,0 +1,5 @@
+# Top-level pins of the adk2.9-genai0.7 recorder pair.
+# After a change, recompile requirements.txt as its header shows.
+google-adk==2.9.2
+opentelemetry-instrumentation-google-genai==0.7b2
+fsspec

@@ -1,0 +1,259 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Motion for Angular Material overlays and controls, timed with the design
+// system's motion tokens (ui/web/DESIGN.md Section 3). Overlays enter over the
+// medium duration on the standard curve, growing from the fade scale, and
+// leave over the fast duration on the exit curve, shrinking back to it.
+//
+// Material finishes an overlay's show or hide on the `animationend` of its own
+// keyframes, by name, so those keep running. Where the animated element is the
+// panel, the design system's keyframes are listed after Material's and win for
+// the properties both set. Material also ends a menu, select or snackbar exit
+// after 200ms, which is the fast duration.
+@mixin motion-overrides() {
+  @keyframes aqua-overlay-enter {
+    from {
+      opacity: 0;
+      transform: scale(var(--app-motion-fade-scale));
+    }
+
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+
+  @keyframes aqua-overlay-exit {
+    from {
+      opacity: 1;
+    }
+
+    to {
+      opacity: 0;
+      transform: scale(var(--app-motion-fade-scale));
+    }
+  }
+
+  // The snackbar also rises by the small distance while it enters.
+  @keyframes aqua-toast-enter {
+    from {
+      opacity: 0;
+      transform: translateY(var(--app-motion-distance-small))
+        scale(var(--app-motion-fade-scale));
+    }
+
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+
+  // Menu, select and autocomplete panels.
+  .mat-mdc-menu-panel:not(.mat-menu-panel-animations-disabled) {
+    animation:
+      _mat-menu-enter var(--app-motion-duration-medium)
+        var(--app-motion-easing-standard),
+      aqua-overlay-enter var(--app-motion-duration-medium)
+        var(--app-motion-easing-standard) backwards;
+  }
+
+  .mat-mdc-menu-panel.mat-menu-panel-exit-animation:not(
+      .mat-menu-panel-animations-disabled
+    ) {
+    animation:
+      _mat-menu-exit var(--app-motion-duration-fast)
+        var(--app-motion-easing-exit) forwards,
+      aqua-overlay-exit var(--app-motion-duration-fast)
+        var(--app-motion-easing-exit) forwards;
+  }
+
+  div.mat-select-panel-animations-enabled {
+    animation:
+      _mat-select-enter var(--app-motion-duration-medium)
+        var(--app-motion-easing-standard) forwards,
+      aqua-overlay-enter var(--app-motion-duration-medium)
+        var(--app-motion-easing-standard) backwards;
+  }
+
+  div.mat-select-panel-animations-enabled.mat-select-panel-exit {
+    animation:
+      _mat-select-exit var(--app-motion-duration-fast)
+        var(--app-motion-easing-exit) forwards,
+      aqua-overlay-exit var(--app-motion-duration-fast)
+        var(--app-motion-easing-exit) forwards;
+  }
+
+  div.mat-autocomplete-panel-animations-enabled {
+    animation:
+      _mat-autocomplete-enter var(--app-motion-duration-medium)
+        var(--app-motion-easing-standard),
+      aqua-overlay-enter var(--app-motion-duration-medium)
+        var(--app-motion-easing-standard) backwards;
+  }
+
+  // Tooltip: Material's keyframes run on the tooltip element with a one-step
+  // curve (shown from the first frame, hidden on the last) and the surface
+  // inside plays the design system's frames.
+  .mat-mdc-tooltip.mat-mdc-tooltip-show:where(:not(._mat-animation-noopable)) {
+    animation-duration: var(--app-motion-duration-medium);
+    animation-timing-function: steps(1, jump-start);
+  }
+
+  .mat-mdc-tooltip.mat-mdc-tooltip-hide:where(:not(._mat-animation-noopable)) {
+    animation-duration: var(--app-motion-duration-fast);
+    animation-timing-function: steps(1, jump-end);
+  }
+
+  .mat-mdc-tooltip:where(.mat-mdc-tooltip-show:not(._mat-animation-noopable))
+    .mat-mdc-tooltip-surface {
+    animation: aqua-overlay-enter var(--app-motion-duration-medium)
+      var(--app-motion-easing-standard) backwards;
+  }
+
+  .mat-mdc-tooltip:where(.mat-mdc-tooltip-hide:not(._mat-animation-noopable))
+    .mat-mdc-tooltip-surface {
+    animation: aqua-overlay-exit var(--app-motion-duration-fast)
+      var(--app-motion-easing-exit) forwards;
+  }
+
+  // Dialog. The durations come from the dialog's default options
+  // (app.config.ts), which Material writes to its transition-duration
+  // property and waits on; the rules here set the scale and the curves.
+  .mat-mdc-dialog-container:not(._mat-animation-noopable) {
+    .mat-mdc-dialog-inner-container {
+      transition-timing-function: var(--app-motion-easing-standard);
+    }
+
+    .mat-mdc-dialog-surface {
+      transform: scale(var(--app-motion-fade-scale));
+      transition-timing-function: var(--app-motion-easing-standard);
+    }
+
+    &.mdc-dialog--open .mat-mdc-dialog-surface {
+      transform: none;
+    }
+
+    &.mdc-dialog--closing .mat-mdc-dialog-inner-container {
+      transition: opacity var(--app-motion-duration-fast)
+        var(--app-motion-easing-exit);
+    }
+
+    &.mdc-dialog--closing .mat-mdc-dialog-surface {
+      transform: scale(var(--app-motion-fade-scale));
+      transition: transform var(--app-motion-duration-fast)
+        var(--app-motion-easing-exit);
+    }
+  }
+
+  // The scrim fades with the dialog panel, in and out.
+  .cdk-overlay-backdrop.cdk-overlay-dark-backdrop {
+    transition-duration: var(--app-motion-duration-medium);
+    transition-timing-function: var(--app-motion-easing-standard);
+  }
+
+  .cdk-overlay-backdrop.cdk-overlay-dark-backdrop:not(
+      .cdk-overlay-backdrop-showing
+    ) {
+    transition-duration: var(--app-motion-duration-fast);
+    transition-timing-function: var(--app-motion-easing-exit);
+  }
+
+  // Snackbar.
+  .mat-mdc-snack-bar-container.mat-snack-bar-container-animations-enabled.mat-snack-bar-container-enter {
+    animation:
+      _mat-snack-bar-enter var(--app-motion-duration-medium)
+        var(--app-motion-easing-standard) forwards,
+      aqua-toast-enter var(--app-motion-duration-medium)
+        var(--app-motion-easing-standard) both;
+  }
+
+  .mat-mdc-snack-bar-container.mat-snack-bar-container-animations-enabled.mat-snack-bar-container-exit {
+    animation:
+      _mat-snack-bar-exit var(--app-motion-duration-fast)
+        var(--app-motion-easing-exit) forwards,
+      aqua-overlay-exit var(--app-motion-duration-fast)
+        var(--app-motion-easing-exit) forwards;
+  }
+
+  // Controls: state layers, fills and a segment's label ease on the fast
+  // duration, and a button's fill, ink and shadow on the control duration.
+  // The chip class stands twice so the rule outranks the transition that
+  // the chip component gives its own state layer.
+  .mat-mdc-button-persistent-ripple::before,
+  .mat-mdc-menu-item,
+  .mat-mdc-option,
+  .mat-mdc-chip-focus-overlay.mat-mdc-chip-focus-overlay,
+  .mat-button-toggle,
+  .mat-button-toggle-focus-overlay {
+    transition:
+      opacity var(--app-motion-duration-fast) var(--app-motion-easing-standard),
+      background-color var(--app-motion-duration-fast)
+        var(--app-motion-easing-standard),
+      color var(--app-motion-duration-fast) var(--app-motion-easing-standard);
+  }
+
+  // The segmented toggle's pill slides to the selected segment over the
+  // medium duration on the standard curve. Under reduced motion it does not
+  // slide: _accessibility.scss stops the movement of Material's parts.
+  .mat-button-toggle-group::before {
+    transition: translate var(--app-motion-duration-medium)
+      var(--app-motion-easing-standard);
+  }
+
+  // A navigation rail row drawn by a button eases like the rail's links.
+  .aqua-rail-row > .mat-mdc-button-persistent-ripple::before {
+    transition: opacity var(--app-duration-fast) var(--app-easing-standard);
+  }
+
+  // The class stands twice so the rule outranks the transition Material
+  // gives each button variant, which names the shadow or the border alone.
+  .mat-mdc-button-base.mat-mdc-button-base {
+    transition:
+      background-color var(--app-motion-duration-control)
+        var(--app-motion-easing-standard),
+      color var(--app-motion-duration-control)
+        var(--app-motion-easing-standard),
+      box-shadow var(--app-motion-duration-control)
+        var(--app-motion-easing-standard);
+  }
+
+  // Disclosure: an expansion panel opens and closes over the medium duration
+  // on the standard curve. Its content stays visible for the whole run.
+  .mat-expansion-panel.mat-expansion-panel-animations-enabled
+    .mat-expansion-panel-content-wrapper {
+    transition: grid-template-rows var(--app-motion-duration-medium)
+      var(--app-motion-easing-standard);
+  }
+
+  .mat-expansion-panel.mat-expansion-panel-animations-enabled
+    .mat-expansion-panel-content {
+    transition: visibility var(--app-motion-duration-medium)
+      var(--app-easing-linear);
+  }
+
+  // The chevron of the header turns with the panel, on its timing.
+  .mat-expansion-panel-header .mat-expansion-indicator {
+    transition: transform var(--app-motion-duration-medium)
+      var(--app-motion-easing-standard);
+  }
+
+  // Text field outline color.
+  .mdc-notched-outline__leading,
+  .mdc-notched-outline__notch,
+  .mdc-notched-outline__trailing {
+    transition: border-color var(--app-motion-duration-fast)
+      var(--app-motion-easing-standard);
+  }
+}
