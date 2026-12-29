@@ -39,6 +39,8 @@ On Vertex AI, each model routes to its required region automatically:
 
 See [docs/configuration.md](configuration.md) to override models or regions.
 
+Requests default to Priority billing for lower latency. Set `ADK_COMPUTER_USE_SERVICE_TIER=standard` on AI Studio or `ADK_COMPUTER_USE_VERTEX_PRIORITY=0` on Vertex AI to use standard rates.
+
 ## 2. Run on macOS
 
 `macos/build-app.sh` builds the Go server (with the prebuilt UI bundled in `internal/webui/dist/`), installs `~/Applications/adk-computer-use.app` and the `adk-computer-use` CLI, signs the app with a local certificate so macOS permissions survive rebuilds, and launches it:
@@ -78,6 +80,8 @@ Attach a host in a second terminal:
 ./bin/adk-computer-use host linux --doctor
 ./bin/adk-computer-use host linux --overlay
 ```
+
+GNOME Wayland and KDE Plasma Wayland lack a supported `window_tool` (`xdotool`, `swaymsg`, or `hyprctl`) and fail closed on mutating actions. Use an X11 session, Sway/Hyprland, or `host sandbox` instead.
 
 Set `ADK_COMPUTER_USE_NATIVE_OVERLAY=1` to turn on best-effort native X11 click-through overlays. Open `http://127.0.0.1:4848/` for live preview, runtime settings, host pairing, and redacted session replays.
 

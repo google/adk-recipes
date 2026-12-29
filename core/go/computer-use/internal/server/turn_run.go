@@ -687,18 +687,34 @@ func (tr *turnRun) finish(res live.TurnResult, err error) live.TurnResult {
 		}
 		if !errors.Is(err, context.Canceled) {
 			log.Printf("[adk-computer-use] turn error (%s): %v", tr.spec.Origin, err)
-			switch tr.spec.Origin {
-			case originUserDirectVoice:
-				if friendly, emitted := h.emitFriendlyHiccupNoticeDeduped(err, 4.0); emitted {
-					h.broadcastAll(map[string]any{"type": "error", "message": friendly})
+			errMsg := err.Error()
+			if live.IsCredentialOrAuthError(err) {
+				if isLatestTurn {
+					if fnl := tr.resolveFunnel(isLatestTurn, true); fnl != nil {
+						fnl.ClearGoal("credential_error")
+					}
 				}
-			case originUserFastHands, originDirectAudio, originProactive, originShadowRelaunch:
-				h.emitFriendlyHiccupNotice(err, 4.0)
+				errMsg = live.FriendlyHiccupMessage(err)
+				switch tr.spec.Origin {
+				case originUserDirectVoice, originUserFastHands, originDirectAudio, originProactive, originShadowRelaunch:
+					if friendly, emitted := h.emitFriendlyHiccupNoticeDeduped(err, 6.0); emitted {
+						h.broadcastAll(map[string]any{"type": "error", "message": friendly})
+					}
+				}
+			} else {
+				switch tr.spec.Origin {
+				case originUserDirectVoice:
+					if friendly, emitted := h.emitFriendlyHiccupNoticeDeduped(err, 4.0); emitted {
+						h.broadcastAll(map[string]any{"type": "error", "message": friendly})
+					}
+				case originUserFastHands, originDirectAudio, originProactive, originShadowRelaunch:
+					h.emitFriendlyHiccupNotice(err, 4.0)
+				}
 			}
 			h.sendHostJSON(map[string]any{
 				"type":   "turn_end",
 				"reason": "error",
-				"error":  err.Error(),
+				"error":  errMsg,
 			})
 		}
 		return res

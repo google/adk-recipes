@@ -113,8 +113,9 @@ struct APIKeyStore: Sendable {
     }
 }
 
-enum LocalServerError: Error, LocalizedError, Sendable {
+enum LocalServerError: Error, LocalizedError, Equatable, Sendable {
     case binaryNotFound([String])
+    case signatureMismatch(String)
     case portAllocationFailed(Int32)
     case randomGenerationFailed(OSStatus)
     case tempFileFailed(Int32)
@@ -126,6 +127,8 @@ enum LocalServerError: Error, LocalizedError, Sendable {
         switch self {
         case .binaryNotFound(let searched):
             return "Bundled ADK Computer Use server binary not found. Searched: \(searched.joined(separator: ", "))"
+        case .signatureMismatch(let path):
+            return "Server binary at \(path) has a different code signature than adk-computer-use.app. Rebuild with ./macos/build-app.sh so both share the same signing identity."
         case .portAllocationFailed(let code):
             return "Could not allocate a free loopback port (errno \(code))."
         case .randomGenerationFailed(let status):
@@ -617,7 +620,82 @@ final class LocalServerManager {
         serverDataDirectoryURL.appendingPathComponent("local-server.url", isDirectory: false)
     }
 
-    static func augmentedChildPATH(
+    private nonisolated static func isExistingDirectory(atPath path: String) -> Bool {
+        var isDir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue
+    }
+
+    private nonisolated static func parseSemverKey(
+        _ versionDirName: String
+    ) -> (major: Int, minor: Int, patch: Int, isStable: Bool, raw: String) {
+        var trimmed = versionDirName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("v") || trimmed.hasPrefix("V") {
+            trimmed.removeFirst()
+        }
+        let hasPrerelease: Bool
+        let core: Substring
+        if let dashIdx = trimmed.firstIndex(of: "-") {
+            hasPrerelease = true
+            core = trimmed[..<dashIdx]
+        } else {
+            hasPrerelease = false
+            core = trimmed[...]
+        }
+        let coreWithoutBuild: Substring
+        if let plusIdx = core.firstIndex(of: "+") {
+            coreWithoutBuild = core[..<plusIdx]
+        } else {
+            coreWithoutBuild = core
+        }
+        let rawParts = coreWithoutBuild.split(separator: ".", omittingEmptySubsequences: false)
+        guard !rawParts.isEmpty, let major = Int(rawParts[0]) else {
+            return (-1, -1, -1, false, versionDirName)
+        }
+        let minor = rawParts.count > 1 ? (Int(rawParts[1]) ?? -1) : 0
+        let patch = rawParts.count > 2 ? (Int(rawParts[2]) ?? -1) : 0
+        guard minor >= 0 && patch >= 0 else {
+            return (-1, -1, -1, false, versionDirName)
+        }
+        return (major, minor, patch, !hasPrerelease, versionDirName)
+    }
+
+    private nonisolated static func newestNvmNodeBinDirectory(home: String) -> String? {
+        let nvmRootURL = URL(fileURLWithPath: "\(home)/.nvm/versions/node", isDirectory: true)
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: nvmRootURL,
+            includingPropertiesForKeys: [.isSymbolicLinkKey, .isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ),
+              !entries.isEmpty
+        else {
+            return nil
+        }
+        var candidates: [(binPath: String, key: (major: Int, minor: Int, patch: Int, isStable: Bool, raw: String))] = []
+        for entryURL in entries {
+            // Ignore symlinks and non-directories to avoid traversing outside ~/.nvm.
+            guard let values = try? entryURL.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey]),
+                  values.isSymbolicLink != true,
+                  values.isDirectory == true
+            else {
+                continue
+            }
+            let key = parseSemverKey(entryURL.lastPathComponent)
+            guard key.major >= 0 else { continue }
+            let binPath = entryURL.appendingPathComponent("bin", isDirectory: true).path
+            guard isExistingDirectory(atPath: binPath) else { continue }
+            candidates.append((binPath, key))
+        }
+        let sorted = candidates.sorted { lhs, rhs in
+            if lhs.key.major != rhs.key.major { return lhs.key.major > rhs.key.major }
+            if lhs.key.minor != rhs.key.minor { return lhs.key.minor > rhs.key.minor }
+            if lhs.key.patch != rhs.key.patch { return lhs.key.patch > rhs.key.patch }
+            if lhs.key.isStable != rhs.key.isStable { return lhs.key.isStable && !rhs.key.isStable }
+            return lhs.key.raw > rhs.key.raw
+        }
+        return sorted.first?.binPath
+    }
+
+    nonisolated static func augmentedChildPATH(
         existing: String?,
         home: String = FileManager.default.homeDirectoryForCurrentUser.path
     ) -> String {
@@ -631,13 +709,23 @@ final class LocalServerManager {
             "/opt/homebrew/Caskroom/google-cloud-sdk/latest/google-cloud-sdk/bin",
             "/usr/local/Caskroom/google-cloud-sdk/latest/google-cloud-sdk/bin",
         ]
+        let versionManagerCandidates = [
+            "\(home)/.volta/bin",
+            "\(home)/.fnm/current/bin",
+            "\(home)/.local/share/mise/shims",
+            "\(home)/.asdf/shims",
+        ]
+        var versionManagerDirs = versionManagerCandidates.filter { isExistingDirectory(atPath: $0) }
+        if let newestNvmBin = newestNvmNodeBinDirectory(home: home) {
+            versionManagerDirs.append(newestNvmBin)
+        }
         let existingParts = (existing ?? "/usr/bin:/bin:/usr/sbin:/sbin")
             .split(separator: ":")
             .map(String.init)
             .filter { !$0.isEmpty }
         var seen = Set<String>()
         var merged: [String] = []
-        for dir in prefixDirs + existingParts {
+        for dir in prefixDirs + versionManagerDirs + existingParts {
             if seen.insert(dir).inserted {
                 merged.append(dir)
             }
@@ -745,11 +833,15 @@ final class LocalServerManager {
             homeDirectoryURL.appendingPathComponent(".local/share/adk-computer-use/adk-computer-use-server")
         )
 
+        var firstSignatureMismatchPath: String?
         for candidate in externalCandidates {
             searched.append(candidate.path)
             guard isExecutable(candidate) else { continue }
             if verifyExternalSignature(candidate) || devMode {
                 return candidate
+            }
+            if firstSignatureMismatchPath == nil {
+                firstSignatureMismatchPath = candidate.path
             }
             NSLog(
                 "[adk-computer-use-mac] Refusing unverified external server binary at %@",
@@ -757,6 +849,9 @@ final class LocalServerManager {
             )
         }
 
+        if let mismatchPath = firstSignatureMismatchPath {
+            throw LocalServerError.signatureMismatch(mismatchPath)
+        }
         throw LocalServerError.binaryNotFound(searched)
     }
 

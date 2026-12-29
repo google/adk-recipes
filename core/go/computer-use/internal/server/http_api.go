@@ -371,6 +371,7 @@ func (h *Hub) handleGetStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	wakeMode, wakeWord, wakeAwake := h.wakeHUDState()
+	nodeReady, nodeErr := h.checkNodeReady()
 	resp := map[string]any{
 		"enabled":                 st.Enabled,
 		"backend":                 live.ResolveBackendInfo(st).Backend,
@@ -384,6 +385,10 @@ func (h *Hub) handleGetStatus(w http.ResponseWriter, r *http.Request) {
 		"wake_awake":              wakeAwake,
 		"reactive_funnel_enabled": reactiveFunnelEnabled,
 		"direct_audio":            h.directAudioActive.Load(),
+		"node_ready":              nodeReady,
+	}
+	if nodeErr != "" {
+		resp["node_error"] = nodeErr
 	}
 	if h.isAuthorizedAdmin(r) {
 		hosts, _ := h.listHostsWithConnection()
@@ -643,13 +648,17 @@ func (h *Hub) handleRunCommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		errMsg := recorder.ScrubSecrets(err.Error())
+		if live.IsCredentialOrAuthError(err) {
+			errMsg = live.FriendlyHiccupMessage(err)
+		}
 		writeJSON(w, http.StatusInternalServerError, runCommandResponse{
 			OK:        false,
 			Reply:     reply,
 			Steps:     res.Steps,
 			Actions:   acts,
 			Cancelled: false,
-			Error:     recorder.ScrubSecrets(err.Error()),
+			Error:     errMsg,
 		})
 		return
 	}

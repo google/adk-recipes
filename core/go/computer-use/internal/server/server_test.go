@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -6791,5 +6792,190 @@ func TestBackendSwitchAndAPIKeyEndpointsHotReload(t *testing.T) {
 	}
 	if hub.decisionsClient.Enabled() {
 		t.Fatal("expected decisionsClient disabled after clearing API key in aistudio mode")
+	}
+}
+
+func TestAPIStatusNodeReadinessCachingAndLiveRecovery(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	hub, err := NewHub(HubConfig{
+		Store:  st,
+		Safety: safety.NewEngine(safety.EngineConfig{ChecksDisabled: true}),
+	})
+	if err != nil {
+		t.Fatalf("NewHub: %v", err)
+	}
+	t.Cleanup(func() { _ = hub.Close() })
+
+	var (
+		installed atomic.Bool
+		calls     atomic.Int32
+	)
+	hub.nodeReadyMu.Lock()
+	hub.nodeBinPath = ""
+	hub.resolveNodeFn = func(string) (string, error) {
+		calls.Add(1)
+		if !installed.Load() {
+			return "", errors.New("jscanvas requires node binary on PATH or in standard locations")
+		}
+		return "/opt/homebrew/bin/node", nil
+	}
+	hub.nodeReadyMu.Unlock()
+
+	ts := httptest.NewServer(hub.Handler())
+	t.Cleanup(ts.Close)
+
+	fetchStatus := func() map[string]any {
+		t.Helper()
+		resp, err := http.Get(ts.URL + "/api/status")
+		if err != nil {
+			t.Fatalf("GET /api/status: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /api/status = %d, want 200", resp.StatusCode)
+		}
+		var out map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatalf("decode /api/status: %v", err)
+		}
+		return out
+	}
+
+	// 1. Missing Node reports node_ready=false and non-empty node_error.
+	s1 := fetchStatus()
+	if s1["node_ready"] != false {
+		t.Fatalf("s1 node_ready = %v, want false", s1["node_ready"])
+	}
+	if errStr, _ := s1["node_error"].(string); !strings.Contains(errStr, "requires node binary") {
+		t.Fatalf("s1 node_error = %q, want node missing error", errStr)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("expected 1 resolver call, got %d", calls.Load())
+	}
+
+	// 2. Installing Node live is picked up on the next poll (missing state is not stuck cached).
+	installed.Store(true)
+	s2 := fetchStatus()
+	if s2["node_ready"] != true {
+		t.Fatalf("s2 node_ready = %v, want true after live install", s2["node_ready"])
+	}
+	if _, hasErr := s2["node_error"]; hasErr {
+		t.Fatalf("s2 must omit node_error when ready, got %v", s2["node_error"])
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("expected 2 resolver calls after live install, got %d", calls.Load())
+	}
+
+	// 3. Subsequent polls reuse cached resolved path without re-calling resolver.
+	s3 := fetchStatus()
+	if s3["node_ready"] != true {
+		t.Fatalf("s3 node_ready = %v, want true", s3["node_ready"])
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("expected cached node readiness (still 2 calls), got %d", calls.Load())
+	}
+}
+
+func TestTurnRunCredentialErrorEmitsTruthfulNoticeAndClearsGoal(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	hub, err := NewHub(HubConfig{
+		Store:  st,
+		Safety: safety.NewEngine(safety.EngineConfig{ChecksDisabled: true}),
+	})
+	if err != nil {
+		t.Fatalf("NewHub: %v", err)
+	}
+	t.Cleanup(func() { _ = hub.Close() })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	sess, err := live.Start(ctx, live.Config{
+		Mailbox:       hub.mailbox,
+		Executor:      hub.executor,
+		Overlays:      hub.overlays,
+		FastHandsMode: true,
+		FunnelConfig:  &live.FunnelConfig{},
+		Settings:      func() protocol.Settings { return protocol.DefaultSettings() },
+		LiveStarter: func(sctx context.Context, _ agent.Agent, _ agent.LiveRunConfig) (agent.LiveSession, iter.Seq2[*session.Event, error], error) {
+			seq := func(yield func(*session.Event, error) bool) { <-sctx.Done() }
+			return &noopLiveSession{sent: make(chan agent.LiveRequest, 4)}, seq, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("live.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = sess.Close() })
+	hub.mu.Lock()
+	hub.session = sess
+	hub.mu.Unlock()
+	sess.Funnel().SetGoal(1, "open settings", false)
+
+	obs := &observerClient{sendCh: make(chan []byte, 16), closed: make(chan struct{})}
+	hub.mu.Lock()
+	hub.observers[obs] = struct{}{}
+	hub.mu.Unlock()
+	t.Cleanup(func() {
+		hub.mu.Lock()
+		delete(hub.observers, obs)
+		hub.mu.Unlock()
+	})
+
+	tr := &turnRun{
+		hub:    hub,
+		spec:   turnSpec{Origin: originUserFastHands, Text: "open settings"},
+		clean:  "open settings",
+		funnel: sess.Funnel(),
+	}
+	credErr := errors.New("no Gemini credentials configured: set GEMINI_API_KEY (Google AI Studio) or GOOGLE_GENAI_USE_VERTEXAI=true and GOOGLE_CLOUD_PROJECT (Vertex AI)")
+	tr.finish(live.TurnResult{}, credErr)
+
+	if sess.Funnel().HasActiveGoal() {
+		t.Fatal("expected credential error to clear active Funnel goal instead of keeping 'continue' armed")
+	}
+
+	var errorCount, transcriptCount int
+	for {
+		select {
+		case raw := <-obs.sendCh:
+			var frame map[string]any
+			if err := json.Unmarshal(raw, &frame); err != nil {
+				continue
+			}
+			switch frame["type"] {
+			case "error":
+				msg, _ := frame["message"].(string)
+				if !strings.Contains(msg, "Settings") || !strings.Contains(msg, "GEMINI_API_KEY") {
+					t.Fatalf("error frame missing actionable credential hint: %q", msg)
+				}
+				if strings.Contains(strings.ToLower(msg), "hiccup") || strings.Contains(msg, "say 'continue'") {
+					t.Fatalf("error frame used hiccup/continue wording: %q", msg)
+				}
+				errorCount++
+			case "transcript":
+				text, _ := frame["text"].(string)
+				if !strings.Contains(text, "Settings") || !strings.Contains(text, "GEMINI_API_KEY") {
+					t.Fatalf("transcript frame missing actionable credential hint: %q", text)
+				}
+				transcriptCount++
+			}
+		default:
+			goto done
+		}
+	}
+done:
+	if errorCount != 1 || transcriptCount != 1 {
+		t.Fatalf("expected exactly 1 error and 1 transcript frame, got errorCount=%d transcriptCount=%d", errorCount, transcriptCount)
 	}
 }

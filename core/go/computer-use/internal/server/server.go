@@ -268,6 +268,10 @@ type Hub struct {
 	lastHiccupMsg string
 	lastHiccupAt  time.Time
 
+	nodeReadyMu   sync.RWMutex
+	nodeBinPath   string
+	resolveNodeFn func(string) (string, error)
+
 	turnWorkflowOnce sync.Once
 	turnWorkflow     agent.Agent
 
@@ -1577,4 +1581,31 @@ func (h *Hub) SubmitVoiceFinalForTest(ctx context.Context, text string) {
 	if h.sessionCtx != nil {
 		h.sessionCtx.RecordTurn("user", "voice", strings.TrimSpace(text), turnSeq)
 	}
+}
+
+// checkNodeReady caches a resolved Node.js binary path once found so repeated
+// /api/status polls avoid filesystem lookups, while re-checking whenever Node
+// was previously missing so installing Node fixes readiness live.
+func (h *Hub) checkNodeReady() (bool, string) {
+	h.nodeReadyMu.RLock()
+	cached := h.nodeBinPath
+	resolve := h.resolveNodeFn
+	h.nodeReadyMu.RUnlock()
+	if cached != "" {
+		return true, ""
+	}
+	if resolve == nil {
+		resolve = jscanvas.ResolveNodeBinary
+	}
+	p, err := resolve("")
+	if err == nil && strings.TrimSpace(p) != "" {
+		h.nodeReadyMu.Lock()
+		h.nodeBinPath = p
+		h.nodeReadyMu.Unlock()
+		return true, ""
+	}
+	if err == nil {
+		err = errors.New("Node.js binary not found")
+	}
+	return false, err.Error()
 }

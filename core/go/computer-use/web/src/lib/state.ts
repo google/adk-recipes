@@ -394,6 +394,8 @@ export interface ComputerUseState {
   hostName: string;
   hostPlatform: string;
   hostCapabilities: HostCapabilities | null;
+  nodeReady: boolean;
+  nodeError: string;
   mode: ComputerUseMode;
   micActive: boolean;
   micStarting: boolean;
@@ -487,6 +489,8 @@ export function createInitialState(): ComputerUseState {
     hostName: "",
     hostPlatform: "",
     hostCapabilities: null,
+    nodeReady: true,
+    nodeError: "",
     mode: "idle",
     micActive: false,
     micStarting: false,

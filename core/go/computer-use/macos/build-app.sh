@@ -205,6 +205,7 @@ resolve_codesign_identity() {
     printf '%s\n' "$detected"
     return 0
   fi
+  echo "build-app.sh: warning: falling back to ad-hoc code signing ('-'); macOS Screen Recording and Accessibility grants may need to be re-granted after Swift rebuilds." >&2
   printf '%s\n' "-"
 }
 
@@ -467,6 +468,100 @@ quit_running_app() {
     sleep 0.2
   fi
 }
+
+persist_shell_api_key_if_needed() {
+  # Do not persist a shell API key when Vertex AI is explicitly configured.
+  local backend_mode=""
+  if [[ -n "${ADK_COMPUTER_USE_BACKEND:-}" ]]; then
+    backend_mode="$(printf '%s' "$ADK_COMPUTER_USE_BACKEND" | tr '[:upper:]' '[:lower:]' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+  fi
+  if [[ "$backend_mode" == "vertex" || -n "${ADK_COMPUTER_USE_PROJECT:-}" ]]; then
+    return 0
+  fi
+  local use_vertex=""
+  if [[ -n "${GOOGLE_GENAI_USE_VERTEXAI:-}" ]]; then
+    use_vertex="$(printf '%s' "$GOOGLE_GENAI_USE_VERTEXAI" | tr '[:upper:]' '[:lower:]' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+  fi
+  case "$use_vertex" in
+    1|true|yes|on) return 0 ;;
+  esac
+
+  local key_val=""
+  if [[ -n "${GEMINI_API_KEY:-}" ]]; then
+    key_val="$GEMINI_API_KEY"
+  elif [[ -n "${GOOGLE_API_KEY:-}" ]]; then
+    key_val="$GOOGLE_API_KEY"
+  else
+    return 0
+  fi
+
+  key_val="$(printf '%s' "$key_val" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+  if [[ -z "$key_val" ]]; then
+    return 0
+  fi
+
+  local cfg_dir="$HOME/.config/adk-computer-use"
+  local key_file="$cfg_dir/api_key"
+
+  # Refuse symlinked config dir or api_key file (and any non-regular target).
+  if [[ -L "$cfg_dir" || -L "$key_file" ]]; then
+    return 0
+  fi
+  if [[ -e "$key_file" && ! -f "$key_file" ]]; then
+    return 0
+  fi
+
+  if [[ -f "$key_file" ]]; then
+    local existing_nonempty=""
+    existing_nonempty="$(tr -d '[:space:]' <"$key_file" 2>/dev/null || true)"
+    if [[ -n "$existing_nonempty" ]]; then
+      return 0
+    fi
+  fi
+
+  (
+    umask 077
+    mkdir -p "$cfg_dir"
+    chmod 0700 "$cfg_dir"
+    tmp_key="$(mktemp "$cfg_dir/.api_key.tmp.XXXXXX")"
+    trap 'rm -f "$tmp_key"' EXIT
+    chmod 0600 "$tmp_key"
+    printf '%s\n' "$key_val" >"$tmp_key"
+    mv -f "$tmp_key" "$key_file"
+    trap - EXIT
+  )
+  echo "Saved GEMINI_API_KEY to ~/.config/adk-computer-use/api_key (0600) for adk-computer-use.app" >&2
+}
+
+check_node_runtime() {
+  if command -v node >/dev/null 2>&1; then
+    return 0
+  fi
+  local candidate_dir
+  for candidate_dir in \
+    "/opt/homebrew/bin" \
+    "/usr/local/bin" \
+    "$HOME/.local/bin" \
+    "$HOME/.volta/bin" \
+    "$HOME/.fnm/current/bin" \
+    "$HOME/.local/share/mise/shims" \
+    "$HOME/.asdf/shims"; do
+    if [[ -x "$candidate_dir/node" ]]; then
+      return 0
+    fi
+  done
+  local nvm_node
+  for nvm_node in "$HOME"/.nvm/versions/node/*/bin/node; do
+    if [[ -x "$nvm_node" ]]; then
+      return 0
+    fi
+  done
+  echo "build-app.sh: warning: Node.js ('node') was not found in PATH or standard/version-manager paths. Install Node.js 22.13+ (e.g. 'brew install node') so the JS Canvas runtime can execute desktop actions." >&2
+  return 0
+}
+
+persist_shell_api_key_if_needed
+check_node_runtime
 
 if [[ "$skip_codesign" -eq 0 ]]; then
   probe_codesign

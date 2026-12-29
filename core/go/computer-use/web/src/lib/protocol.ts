@@ -424,6 +424,8 @@ export interface ComputerUseStatus {
   mode: ComputerUseMode;
   pending_pairs?: PairSession[];
   hosts?: PairedHost[];
+  node_ready?: boolean;
+  node_error?: string;
 }
 
 // --- `/ws` server frames ---

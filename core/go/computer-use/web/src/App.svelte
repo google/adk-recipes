@@ -75,7 +75,12 @@
   const hostStatus = $derived.by(() => {
     if (s.hostConnected) {
       const plat = s.hostPlatform.toLowerCase()
-      const prefix = plat === 'linux' ? 'Linux' : plat === 'sandbox' ? 'Sandbox' : 'Mac'
+      const prefix =
+        plat === 'linux'
+          ? 'Linux'
+          : plat === 'sandbox' || plat === 'chrome-cdp' || plat === 'cdp'
+            ? 'Sandbox'
+            : 'Mac'
       return { kind: 'connected' as const, label: s.hostName ? `${prefix} · ${s.hostName}` : `${prefix} host` }
     }
     if (computerUse.demoMode !== 'live') return { kind: 'preview' as const, label: 'Stage preview' }
@@ -206,6 +211,31 @@
     <div class="banner danger" role="alert">
       <ShieldAlert size={18} strokeWidth={1.85} />
       <span class="body-medium">{s.error}</span>
+    </div>
+  {/if}
+
+  {#if computerUse.nodeReady === false || s.nodeError}
+    <div class="banner danger" role="alert" data-testid="adkcu-node-banner">
+      <ShieldAlert size={18} strokeWidth={1.85} />
+      <span class="body-medium">
+        {#if s.nodeError}
+          Node.js 22.13+ required for the JS Canvas worker ({s.nodeError}). Install Node.js 22.13+ or set
+          <code>ADK_COMPUTER_USE_NODE_PATH</code>.
+        {:else}
+          Node.js 22.13+ is required for the JS Canvas worker. Install Node.js 22.13+ or set
+          <code>ADK_COMPUTER_USE_NODE_PATH</code>.
+        {/if}
+      </span>
+    </div>
+  {/if}
+
+  {#if s.backendInfo && !s.backendInfo.configured && activeTab !== 'settings' && activeTab !== 'setup'}
+    <div class="banner warn" role="status" data-testid="adkcu-credentials-banner">
+      <ShieldAlert size={18} strokeWidth={1.85} />
+      <span class="body-medium">
+        Credentials needed. Add a Gemini API key or Vertex AI project in Settings before running commands.
+      </span>
+      <button type="button" class="btn sm tonal" onclick={() => selectTab('settings')}>Configure credentials</button>
     </div>
   {/if}
 
@@ -381,7 +411,7 @@
   <div class="acc-canvas ui-canvas">
     <div class="page-inner">
       {#if activeTab === 'overview'}
-        <StageView banners={globalBanners} />
+        <StageView banners={globalBanners} onNavigate={selectTab} />
       {:else if activeTab === 'sessions'}
         <SessionsView banners={globalBanners} {headerStop} onSelectTab={selectTab} />
       {:else if activeTab === 'safety'}
@@ -397,7 +427,7 @@
           onSavePatch={savePatch}
         />
       {:else if activeTab === 'setup'}
-        <SetupView banners={globalBanners} {headerStop} />
+        <SetupView banners={globalBanners} {headerStop} onNavigate={selectTab} />
       {/if}
     </div>
   </div>

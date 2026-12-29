@@ -75,6 +75,9 @@ func makeTestDoctorDeps(t *testing.T, goos, home string, env map[string]string) 
 		probeDecision: func(_ context.Context, _ protocol.Settings, _ doctorBackendResolution, _ time.Duration) (string, error) {
 			return "gemini-decision-2", nil
 		},
+		probeLive: func(_ context.Context, _ protocol.Settings, _ doctorBackendResolution, _ time.Duration) (string, error) {
+			return "gemini-transcribe-live-1", nil
+		},
 		linuxDoctor: func(_ string) []linux.DoctorCheck {
 			return []linux.DoctorCheck{{Name: "display", OK: true, Detail: "X11 :0"}}
 		},
@@ -135,14 +138,177 @@ func TestDoctorDryRunAndApplyMacOSPersistsAndTightensAPIKey(t *testing.T) {
 		}
 	}
 
-	// 4. --apply on linux does NOT write ~/.config/adk-computer-use/api_key (macOS app only).
+	// 4. --apply on linux ALSO persists ~/.config/adk-computer-use/api_key (0600) because
+	// `adk-computer-use serve` reads the saved key file on all platforms.
 	linuxHome := t.TempDir()
-	depsLinux, _ := makeTestDoctorDeps(t, "linux", linuxHome, env)
+	depsLinux, bufLinux := makeTestDoctorDeps(t, "linux", linuxHome, env)
 	if err := runDoctorWithDeps(context.Background(), []string{"--apply"}, depsLinux); err != nil {
-		t.Fatalf("linux apply doctor failed: %v", err)
+		t.Fatalf("linux apply doctor failed: %v\n%s", err, bufLinux.String())
 	}
-	if _, err := os.Stat(filepath.Join(linuxHome, ".config", "adk-computer-use", "api_key")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("linux --apply must not write macOS-only api_key file, stat err=%v", err)
+	linuxKeyPath := filepath.Join(linuxHome, ".config", "adk-computer-use", "api_key")
+	linuxInfo, err := os.Stat(linuxKeyPath)
+	if err != nil {
+		t.Fatalf("expected api_key created by --apply on linux: %v", err)
+	}
+	if runtime.GOOS != "windows" && linuxInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("linux api_key mode = %04o, want 0600", linuxInfo.Mode().Perm())
+	}
+}
+
+func TestDoctorLinuxAndWindowsSavedAPIKeyFilePasses(t *testing.T) {
+	for _, goos := range []string{"linux", "windows"} {
+		t.Run(goos, func(t *testing.T) {
+			home := t.TempDir()
+			cfgDir := filepath.Join(home, ".config", "adk-computer-use")
+			if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+				t.Fatalf("mkdir: %v", err)
+			}
+			savedKey := "AIza-saved-cross-platform-key-999"
+			if err := os.WriteFile(filepath.Join(cfgDir, "api_key"), []byte(savedKey+"\n"), 0o600); err != nil {
+				t.Fatalf("write api_key: %v", err)
+			}
+
+			var plannerKey, decKey, liveKey string
+			deps, buf := makeTestDoctorDeps(t, goos, home, map[string]string{})
+			deps.probePlanner = func(_ context.Context, _ protocol.Settings, res doctorBackendResolution, _ time.Duration) (string, error) {
+				plannerKey = res.EffectiveAPIKey
+				return "gemini-helium", nil
+			}
+			deps.probeDecision = func(_ context.Context, _ protocol.Settings, res doctorBackendResolution, _ time.Duration) (string, error) {
+				decKey = res.EffectiveAPIKey
+				return "gemini-decision-2", nil
+			}
+			deps.probeLive = func(_ context.Context, _ protocol.Settings, res doctorBackendResolution, _ time.Duration) (string, error) {
+				liveKey = res.EffectiveAPIKey
+				return "gemini-transcribe-live-1", nil
+			}
+
+			if err := runDoctorWithDeps(context.Background(), []string{"--json"}, deps); err != nil {
+				t.Fatalf("doctor on %s with saved api_key failed: %v\n%s", goos, err, buf.String())
+			}
+			var rep doctorReport
+			if err := json.Unmarshal(buf.Bytes(), &rep); err != nil {
+				t.Fatalf("decode report: %v", err)
+			}
+			if !rep.OK {
+				t.Fatalf("expected OK=true on %s, got %+v", goos, rep)
+			}
+			if plannerKey != savedKey || decKey != savedKey || liveKey != savedKey {
+				t.Fatalf("probes did not receive saved key: planner=%q dec=%q live=%q", plannerKey, decKey, liveKey)
+			}
+			raw := buf.String()
+			if strings.Contains(raw, "macOS app only") || strings.Contains(raw, "macOS desktop app only") {
+				t.Fatalf("doctor emitted stale macOS-only message on %s:\n%s", goos, raw)
+			}
+			wantKeyPath := filepath.Join(cfgDir, "api_key")
+			var sawBackendPass, sawLivePass bool
+			for _, chk := range rep.Checks {
+				if chk.Name == "backend" {
+					if chk.Status != doctorPass || !strings.Contains(chk.Detail, wantKeyPath) {
+						t.Fatalf("unexpected backend check on %s: %+v", goos, chk)
+					}
+					sawBackendPass = true
+				}
+				if chk.Name == "llm_auth_live" {
+					if chk.Status != doctorPass {
+						t.Fatalf("unexpected llm_auth_live check on %s: %+v", goos, chk)
+					}
+					sawLivePass = true
+				}
+			}
+			if !sawBackendPass || !sawLivePass {
+				t.Fatalf("expected backend and llm_auth_live pass checks, got %+v", rep.Checks)
+			}
+		})
+	}
+}
+
+func TestDoctorKeyPrecedenceWarningSavedFileOverEnv(t *testing.T) {
+	home := t.TempDir()
+	cfgDir := filepath.Join(home, ".config", "adk-computer-use")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	savedKey := "AIza-saved-key-takes-precedence"
+	envKey := "AIza-env-key-lower-precedence"
+	if err := os.WriteFile(filepath.Join(cfgDir, "api_key"), []byte(savedKey+"\n"), 0o600); err != nil {
+		t.Fatalf("write api_key: %v", err)
+	}
+
+	var usedKey string
+	deps, buf := makeTestDoctorDeps(t, "linux", home, map[string]string{
+		"GEMINI_API_KEY": envKey,
+	})
+	deps.probePlanner = func(_ context.Context, _ protocol.Settings, res doctorBackendResolution, _ time.Duration) (string, error) {
+		usedKey = res.EffectiveAPIKey
+		return "gemini-helium", nil
+	}
+
+	if err := runDoctorWithDeps(context.Background(), []string{"--json"}, deps); err != nil {
+		t.Fatalf("doctor failed: %v\n%s", err, buf.String())
+	}
+	if usedKey != savedKey {
+		t.Fatalf("effective key = %q, want saved key %q (saved file takes precedence over env)", usedKey, savedKey)
+	}
+	var rep doctorReport
+	if err := json.Unmarshal(buf.Bytes(), &rep); err != nil {
+		t.Fatalf("decode report: %v", err)
+	}
+	var foundKeyWarn, foundBackend bool
+	for _, chk := range rep.Checks {
+		if chk.Name == "api_key_file" {
+			foundKeyWarn = true
+			if chk.Status != doctorWarn {
+				t.Fatalf("expected api_key_file warn when saved != env, got %+v", chk)
+			}
+			if !strings.Contains(chk.Detail, "prefers the saved key file over GEMINI_API_KEY env") {
+				t.Fatalf("expected accurate precedence warning, got %q", chk.Detail)
+			}
+			if strings.Contains(chk.Detail, "CLI `serve` uses env") {
+				t.Fatalf("found backwards precedence warning: %q", chk.Detail)
+			}
+		}
+		if chk.Name == "backend" {
+			foundBackend = true
+			wantKeyPath := filepath.Join(cfgDir, "api_key")
+			if chk.Status != doctorPass || !strings.Contains(chk.Detail, wantKeyPath) {
+				t.Fatalf("expected backend check to report saved key file source %q, got %+v", wantKeyPath, chk)
+			}
+		}
+	}
+	if !foundKeyWarn || !foundBackend {
+		t.Fatalf("missing expected checks: foundKeyWarn=%v foundBackend=%v checks=%+v", foundKeyWarn, foundBackend, rep.Checks)
+	}
+}
+
+func TestDoctorSanitizesAPIKeyFromLiveAuthFailure(t *testing.T) {
+	home := t.TempDir()
+	secretKey := "AIzaSyLiveProbeSecretKey123456789"
+	deps, buf := makeTestDoctorDeps(t, "linux", home, map[string]string{"GEMINI_API_KEY": secretKey})
+	deps.probeLive = func(_ context.Context, _ protocol.Settings, _ doctorBackendResolution, _ time.Duration) (string, error) {
+		return "gemini-transcribe-live-1", errors.New("401 unauthorized key=" + secretKey)
+	}
+	if err := runDoctorWithDeps(context.Background(), []string{"--json"}, deps); err != nil {
+		t.Fatalf("expected doctor OK with live auth warn, got %v", err)
+	}
+	if strings.Contains(buf.String(), secretKey) {
+		t.Fatalf("live auth probe leaked secret key:\n%s", buf.String())
+	}
+	var rep doctorReport
+	if err := json.Unmarshal(buf.Bytes(), &rep); err != nil {
+		t.Fatalf("decode report: %v", err)
+	}
+	found := false
+	for _, chk := range rep.Checks {
+		if chk.Name == "llm_auth_live" {
+			found = true
+			if chk.Status != doctorWarn {
+				t.Fatalf("expected llm_auth_live warn on failure, got %+v", chk)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected llm_auth_live check in report: %+v", rep.Checks)
 	}
 }
 

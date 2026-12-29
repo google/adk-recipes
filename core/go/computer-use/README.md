@@ -49,6 +49,8 @@ Note: on Vertex AI, `gemini-transcribe-live-1` and `gemini-transcribe-1` run on 
 
 </details>
 
+Requests default to Priority billing for lower latency; set `ADK_COMPUTER_USE_SERVICE_TIER=standard` (AI Studio) or `ADK_COMPUTER_USE_VERTEX_PRIORITY=0` (Vertex AI) for standard rates.
+
 ### 2. Install & run
 
 **macOS** (builds app + server + CLI; prompts for your key if unset; toggle with `Option+Space`):
@@ -63,13 +65,14 @@ git clone --depth 1 --filter=blob:none --sparse https://github.com/google/adk-re
 go install github.com/google/adk-recipes/core/go/computer-use/cmd/adk-computer-use@main
 adk-computer-use serve
 adk-computer-use host sandbox --fixture /2048   # second terminal (or: host linux --overlay)
+adk-computer-use run "Play 2048 for 20 seconds" # third terminal
 ```
 
 Verify credentials and OS permissions with `adk-computer-use doctor` (add `--apply`, or `doctor permissions --apply` to open OS panes).
 
 ### 3. Headless runs & coding-agent skill
 
-Drive any URL headlessly for CI or UX studies (replays saved under `~/.local/share/adk-computer-use/recordings/`):
+Drive any URL headlessly for CI or UX studies (pass `--record-session` or set `ADK_COMPUTER_USE_RECORD_SESSION=1` to save replays under `~/.local/share/adk-computer-use/recordings/`):
 
 ```bash
 adk-computer-use host sandbox --fixture https://your-app.local --headless

@@ -40,12 +40,16 @@ import (
 	"time"
 
 	"github.com/google/adk-recipes/core/go/computer-use/internal/decisions"
+	"github.com/google/adk-recipes/core/go/computer-use/internal/jscanvas"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/live"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/server"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/store"
 )
 
-const defaultLocalHostID = "local-desktop"
+const (
+	defaultLocalHostID   = "local-desktop"
+	serverNotRunningHint = "Is the server running? Start it with: adk-computer-use serve"
+)
 
 // Version is overridden at release build time via -ldflags "-X main.Version=...".
 var Version = "0.1.0-dev"
@@ -270,6 +274,28 @@ func discoverAdminToken() string {
 	return ""
 }
 
+func isServerDialError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return true
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "dial" {
+		return true
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "connection refused") || strings.Contains(low, "actively refused")
+}
+
+func wrapServerConnectError(action string, err error) error {
+	if isServerDialError(err) {
+		return fmt.Errorf("%s: %w (%s)", action, err, serverNotRunningHint)
+	}
+	return fmt.Errorf("%s: %w", action, err)
+}
+
 func runCommand(args []string) error {
 	return runCommandWithIO(args, os.Stdout)
 }
@@ -348,7 +374,7 @@ func runCommandWithIO(args []string, stdout io.Writer) error {
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("POST %s: %w", endpoint, err)
+		return wrapServerConnectError("POST "+endpoint, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -416,7 +442,7 @@ func runStop(args []string) error {
 	client := &http.Client{Timeout: 2 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("POST %s: %w", endpoint, err)
+		return wrapServerConnectError("POST "+endpoint, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -823,6 +849,13 @@ func runServeContext(ctx context.Context, args []string, onReady func(addr strin
 		)
 	}
 
+	if _, nodeErr := jscanvas.ResolveNodeBinary(""); nodeErr != nil {
+		log.Printf(
+			"adk-computer-use: warning: Node.js not found (%v); JS Canvas actions require Node.js 22.13+ (install Node.js or set ADK_COMPUTER_USE_NODE_PATH)",
+			nodeErr,
+		)
+	}
+
 	hub, err := server.NewHub(server.HubConfig{
 		Store:           st,
 		LocalHostID:     localHostID,
@@ -913,5 +946,9 @@ func runHost(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return fn(ctx, args[1:])
+	err := fn(ctx, args[1:])
+	if err != nil && isServerDialError(err) {
+		return fmt.Errorf("%w (%s)", err, serverNotRunningHint)
+	}
+	return err
 }
