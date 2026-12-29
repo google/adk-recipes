@@ -280,6 +280,40 @@ func TestBinaryVideoFraming(t *testing.T) {
 	if _, _, _, _, err := ParseBinaryVideoFrame(badPrefix); err == nil || !strings.Contains(err.Error(), "prefix") {
 		t.Fatalf("expected prefix error, got %v", err)
 	}
+
+	// 0x03 binary video frame with precomputed 64-bit dHash.
+	const wantHash uint64 = 0x0123456789abcdef
+	encodedWithHash, err := EncodeBinaryVideoFrameWithHash(99, 1280, 800, wantHash, jpegPayload)
+	if err != nil {
+		t.Fatalf("EncodeBinaryVideoFrameWithHash: %v", err)
+	}
+	if len(encodedWithHash) != videoHeaderWithHashLen+len(jpegPayload) || encodedWithHash[0] != FrameVideoJPEGWithHash {
+		t.Fatalf("unexpected 0x03 packet layout: len=%d prefix=0x%02x", len(encodedWithHash), encodedWithHash[0])
+	}
+	fid, w, h, gotHash, hasHash, gotJPEG, err := ParseBinaryVideoFrameWithHash(encodedWithHash)
+	if err != nil {
+		t.Fatalf("ParseBinaryVideoFrameWithHash(0x03): %v", err)
+	}
+	if fid != 99 || w != 1280 || h != 800 || !hasHash || gotHash != wantHash || !bytes.Equal(gotJPEG, jpegPayload) {
+		t.Fatalf("0x03 decoded mismatch: fid=%d w=%d h=%d hasHash=%v hash=%016x jpeg=%x", fid, w, h, hasHash, gotHash, gotJPEG)
+	}
+	// Legacy ParseBinaryVideoFrame must also accept 0x03 transparently.
+	fid, w, h, gotJPEG, err = ParseBinaryVideoFrame(encodedWithHash)
+	if err != nil || fid != 99 || w != 1280 || h != 800 || !bytes.Equal(gotJPEG, jpegPayload) {
+		t.Fatalf("ParseBinaryVideoFrame(0x03) mismatch: fid=%d w=%d h=%d err=%v", fid, w, h, err)
+	}
+	// 0x02 frame reports hasDiffHash=false.
+	_, _, _, gotHash, hasHash, _, err = ParseBinaryVideoFrameWithHash(encoded)
+	if err != nil || hasHash || gotHash != 0 {
+		t.Fatalf("expected hasDiffHash=false for 0x02, got hasHash=%v hash=%016x err=%v", hasHash, gotHash, err)
+	}
+	// Truncated or oversized 0x03 frames must be rejected.
+	if _, _, _, _, _, _, err := ParseBinaryVideoFrameWithHash(encodedWithHash[:videoHeaderWithHashLen+2]); err == nil {
+		t.Fatal("expected error for truncated 0x03 frame")
+	}
+	if _, err := EncodeBinaryVideoFrameWithHash(1, 100, 100, wantHash, huge); err == nil {
+		t.Fatal("expected error for oversized 0x03 JPEG")
+	}
 }
 
 func TestActionKindOpenURL(t *testing.T) {

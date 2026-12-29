@@ -47,8 +47,9 @@ const (
 	FramesPath = "/computer_use/frames"
 
 	// Binary WebSocket frame type prefixes (1-byte header + payload).
-	FrameAudioPCM  byte = 0x01
-	FrameVideoJPEG byte = 0x02
+	FrameAudioPCM          byte = 0x01
+	FrameVideoJPEG         byte = 0x02
+	FrameVideoJPEGWithHash byte = 0x03
 
 	// Payload caps for binary frames.
 	MaxAudioFrameBytes = 64 * 1024
@@ -60,8 +61,11 @@ const (
 	MaxCardWidth  = 420
 	MaxCardHeight = 420
 
-	// Binary video frame header size: 1B type + 4B frame_id + 2B width + 2B height.
-	videoHeaderLen = 9
+	// Binary video frame header sizes:
+	//   - 0x02: 1B type + 4B frame_id + 2B width + 2B height (9B)
+	//   - 0x03: 1B type + 4B frame_id + 2B width + 2B height + 8B dHash (17B)
+	videoHeaderLen         = 9
+	videoHeaderWithHashLen = 17
 )
 
 // ModelSpeed selects the planner/reasoning latency profile.
@@ -1177,34 +1181,61 @@ func IsValidJPEG(b []byte) bool {
 	return len(b) >= 3 && b[0] == 0xff && b[1] == 0xd8 && b[2] == 0xff
 }
 
-// ParseBinaryVideoFrame parses a 0x02 binary video frame.
+// ParseBinaryVideoFrame parses a 0x02 or 0x03 binary video frame.
 //
 // Supported layouts:
+//   - [0x03][4B big-endian frameID][2B width][2B height][8B big-endian dHash][JPEG bytes]
 //   - [0x02][4B big-endian frameID][2B width][2B height][JPEG bytes]
 //   - [0x02][JPEG bytes] (returns frameID=0, width=0, height=0)
 func ParseBinaryVideoFrame(b []byte) (frameID uint32, width, height uint16, jpeg []byte, err error) {
+	frameID, width, height, _, _, jpeg, err = ParseBinaryVideoFrameWithHash(b)
+	return frameID, width, height, jpeg, err
+}
+
+// ParseBinaryVideoFrameWithHash parses a 0x02 or 0x03 binary video frame,
+// returning the host-computed 64-bit FrameDiffHash when the 0x03 header is used.
+func ParseBinaryVideoFrameWithHash(b []byte) (
+	frameID uint32,
+	width, height uint16,
+	diffHash uint64,
+	hasDiffHash bool,
+	jpeg []byte,
+	err error,
+) {
 	if len(b) < 4 {
-		return 0, 0, 0, nil, errors.New("binary video frame too short")
-	}
-	if b[0] != FrameVideoJPEG {
-		return 0, 0, 0, nil, fmt.Errorf("unexpected video frame prefix 0x%02x", b[0])
+		return 0, 0, 0, 0, false, nil, errors.New("binary video frame too short")
 	}
 
-	if IsValidJPEG(b[1:]) {
-		jpeg = b[1:]
-	} else if len(b) >= videoHeaderLen+3 && IsValidJPEG(b[videoHeaderLen:]) {
+	switch b[0] {
+	case FrameVideoJPEG:
+		if IsValidJPEG(b[1:]) {
+			jpeg = b[1:]
+		} else if len(b) >= videoHeaderLen+3 && IsValidJPEG(b[videoHeaderLen:]) {
+			frameID = binary.BigEndian.Uint32(b[1:5])
+			width = binary.BigEndian.Uint16(b[5:7])
+			height = binary.BigEndian.Uint16(b[7:9])
+			jpeg = b[videoHeaderLen:]
+		} else {
+			return 0, 0, 0, 0, false, nil, errors.New("binary video frame does not contain valid JPEG payload")
+		}
+	case FrameVideoJPEGWithHash:
+		if len(b) < videoHeaderWithHashLen+3 || !IsValidJPEG(b[videoHeaderWithHashLen:]) {
+			return 0, 0, 0, 0, false, nil, errors.New("binary video frame does not contain valid JPEG payload")
+		}
 		frameID = binary.BigEndian.Uint32(b[1:5])
 		width = binary.BigEndian.Uint16(b[5:7])
 		height = binary.BigEndian.Uint16(b[7:9])
-		jpeg = b[videoHeaderLen:]
-	} else {
-		return 0, 0, 0, nil, errors.New("binary video frame does not contain valid JPEG payload")
+		diffHash = binary.BigEndian.Uint64(b[9:17])
+		hasDiffHash = true
+		jpeg = b[videoHeaderWithHashLen:]
+	default:
+		return 0, 0, 0, 0, false, nil, fmt.Errorf("unexpected video frame prefix 0x%02x", b[0])
 	}
 
 	if len(jpeg) > MaxJPEGFrameBytes {
-		return 0, 0, 0, nil, fmt.Errorf("JPEG payload %d exceeds %d byte cap", len(jpeg), MaxJPEGFrameBytes)
+		return 0, 0, 0, 0, false, nil, fmt.Errorf("JPEG payload %d exceeds %d byte cap", len(jpeg), MaxJPEGFrameBytes)
 	}
-	return frameID, width, height, jpeg, nil
+	return frameID, width, height, diffHash, hasDiffHash, jpeg, nil
 }
 
 // EncodeBinaryVideoFrame packs a JPEG frame with the 9-byte binary video header.
@@ -1221,5 +1252,24 @@ func EncodeBinaryVideoFrame(frameID uint32, width, height uint16, jpeg []byte) (
 	binary.BigEndian.PutUint16(out[5:7], width)
 	binary.BigEndian.PutUint16(out[7:9], height)
 	copy(out[videoHeaderLen:], jpeg)
+	return out, nil
+}
+
+// EncodeBinaryVideoFrameWithHash packs a JPEG frame with the 17-byte binary
+// video header carrying the host's precomputed 64-bit FrameDiffHash.
+func EncodeBinaryVideoFrameWithHash(frameID uint32, width, height uint16, diffHash uint64, jpeg []byte) ([]byte, error) {
+	if !IsValidJPEG(jpeg) {
+		return nil, errors.New("invalid JPEG payload")
+	}
+	if len(jpeg) > MaxJPEGFrameBytes {
+		return nil, fmt.Errorf("JPEG payload %d exceeds %d byte cap", len(jpeg), MaxJPEGFrameBytes)
+	}
+	out := make([]byte, videoHeaderWithHashLen+len(jpeg))
+	out[0] = FrameVideoJPEGWithHash
+	binary.BigEndian.PutUint32(out[1:5], frameID)
+	binary.BigEndian.PutUint16(out[5:7], width)
+	binary.BigEndian.PutUint16(out[7:9], height)
+	binary.BigEndian.PutUint64(out[9:17], diffHash)
+	copy(out[videoHeaderWithHashLen:], jpeg)
 	return out, nil
 }

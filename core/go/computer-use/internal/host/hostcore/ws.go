@@ -71,6 +71,19 @@ func DialAuthenticatedWS(
 	creds Creds,
 	hello map[string]any,
 ) (*websocket.Conn, error) {
+	conn, _, err := DialAuthenticatedWSWithAuthOK(ctx, wsURL, creds, hello)
+	return conn, err
+}
+
+// DialAuthenticatedWSWithAuthOK connects and authenticates like
+// DialAuthenticatedWS, also returning the parsed auth_ok payload so callers can
+// inspect negotiated server capabilities (such as "frame_hash").
+func DialAuthenticatedWSWithAuthOK(
+	ctx context.Context,
+	wsURL string,
+	creds Creds,
+	hello map[string]any,
+) (*websocket.Conn, map[string]any, error) {
 	opts := &websocket.DialOptions{
 		HTTPHeader: http.Header{
 			"X-ADK-CU-Host-Id": []string{creds.HostID},
@@ -78,7 +91,7 @@ func DialAuthenticatedWS(
 	}
 	conn, _, err := websocket.Dial(ctx, wsURL, opts)
 	if err != nil {
-		return nil, fmt.Errorf("dial %s: %w", wsURL, err)
+		return nil, nil, fmt.Errorf("dial %s: %w", wsURL, err)
 	}
 	conn.SetReadLimit(wsReadLimitBytes)
 
@@ -98,14 +111,14 @@ func DialAuthenticatedWS(
 
 	if err := writeWSJSON(authCtx, conn, helloMsg); err != nil {
 		_ = conn.CloseNow()
-		return nil, err
+		return nil, nil, err
 	}
 
 	for {
 		_, data, err := conn.Read(authCtx)
 		if err != nil {
 			_ = conn.CloseNow()
-			return nil, fmt.Errorf("auth read %s: %w", wsURL, err)
+			return nil, nil, fmt.Errorf("auth read %s: %w", wsURL, err)
 		}
 		var env map[string]any
 		if err := json.Unmarshal(data, &env); err != nil {
@@ -120,7 +133,7 @@ func DialAuthenticatedWS(
 			nonce = strings.TrimSpace(nonce)
 			if nonce == "" {
 				_ = conn.CloseNow()
-				return nil, errors.New("server sent empty authentication challenge nonce")
+				return nil, nil, errors.New("server sent empty authentication challenge nonce")
 			}
 			sig := protocol.SignChallenge(creds.HostID, creds.Secret, nonce)
 			if err := writeWSJSON(authCtx, conn, map[string]any{
@@ -129,13 +142,13 @@ func DialAuthenticatedWS(
 				"signature": sig,
 			}); err != nil {
 				_ = conn.CloseNow()
-				return nil, err
+				return nil, nil, err
 			}
 		case "auth_ok":
-			return conn, nil
+			return conn, env, nil
 		case "auth_error":
 			_ = conn.CloseNow()
-			return nil, ErrAuthRejected
+			return nil, nil, ErrAuthRejected
 		}
 	}
 }

@@ -89,15 +89,54 @@ func NewDecodedFrame(jpegBytes []byte) *DecodedFrame {
 	return &DecodedFrame{JPEG: jpegBytes}
 }
 
-func decodeJPEGChecked(data []byte) (image.Image, error) {
+// ValidateJPEGConfig parses only the JPEG header and enforces dimension/pixel safety caps.
+func ValidateJPEGConfig(data []byte) (image.Config, error) {
 	cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
-		return nil, err
+		return image.Config{}, err
 	}
 	if cfg.Width <= 0 || cfg.Height <= 0 ||
 		cfg.Width > maxJPEGDimension || cfg.Height > maxJPEGDimension ||
 		int64(cfg.Width)*int64(cfg.Height) > maxJPEGPixels {
-		return nil, fmt.Errorf("jpeg dimensions %dx%d exceed safety limits", cfg.Width, cfg.Height)
+		return image.Config{}, fmt.Errorf("jpeg dimensions %dx%d exceed safety limits", cfg.Width, cfg.Height)
+	}
+	return cfg, nil
+}
+
+// hasJPEGEOI reports whether data ends with the JPEG End-Of-Image marker (FF D9),
+// tolerating trailing NUL padding.
+func hasJPEGEOI(data []byte) bool {
+	end := len(data)
+	for end > 0 && data[end-1] == 0x00 {
+		end--
+	}
+	return end >= 2 && data[end-2] == 0xff && data[end-1] == 0xd9
+}
+
+// NewDecodedFrameWithHash wraps raw JPEG bytes with a host-computed 64-bit
+// FrameDiffHash after validating the JPEG header, EOI trailer, and safety bounds.
+// FrameDiffHash returns diffHash without decoding pixels; pixel operations still
+// lazily decode the JPEG on first demand.
+func NewDecodedFrameWithHash(jpegBytes []byte, diffHash uint64) (*DecodedFrame, error) {
+	if len(jpegBytes) == 0 {
+		return nil, errors.New("empty frame JPEG")
+	}
+	if !hasJPEGEOI(jpegBytes) {
+		return nil, errors.New("validate frame jpeg: truncated JPEG missing EOI marker")
+	}
+	if _, err := ValidateJPEGConfig(jpegBytes); err != nil {
+		return nil, fmt.Errorf("validate frame jpeg: %w", err)
+	}
+	f := &DecodedFrame{JPEG: jpegBytes}
+	f.hashOnce.Do(func() {
+		f.hashVal = diffHash
+	})
+	return f, nil
+}
+
+func decodeJPEGChecked(data []byte) (image.Image, error) {
+	if _, err := ValidateJPEGConfig(data); err != nil {
+		return nil, err
 	}
 	return jpeg.Decode(bytes.NewReader(data))
 }

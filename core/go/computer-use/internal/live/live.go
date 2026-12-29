@@ -515,11 +515,14 @@ func (f *LatestFrame) contentTime() time.Time {
 	return f.ContentTS
 }
 
-// FrameUpdateMeta carries optional host-reported frame timing and dirty/capture geometry.
+// FrameUpdateMeta carries optional host-reported frame timing, dirty/capture
+// geometry, and a host-computed 64-bit FrameDiffHash to avoid eager JPEG decode.
 type FrameUpdateMeta struct {
 	DisplayTimeMs int64
 	ChangedRect   []float64
 	CaptureRegion []float64
+	DiffHash      uint64
+	HasDiffHash   bool
 }
 
 func cloneFloat64Slice(in []float64) []float64 {
@@ -626,10 +629,23 @@ func (m *FrameMailbox) UpdateWithMeta(
 	buf := make([]byte, len(jpeg))
 	copy(buf, jpeg)
 
-	decoded := vision.NewDecodedFrame(buf)
-	hash, err := decoded.FrameDiffHash()
-	if err != nil {
-		return false, err
+	var (
+		decoded *vision.DecodedFrame
+		hash    uint64
+		err     error
+	)
+	if meta.HasDiffHash {
+		decoded, err = vision.NewDecodedFrameWithHash(buf, meta.DiffHash)
+		if err != nil {
+			return false, err
+		}
+		hash = meta.DiffHash
+	} else {
+		decoded = vision.NewDecodedFrame(buf)
+		hash, err = decoded.FrameDiffHash()
+		if err != nil {
+			return false, err
+		}
 	}
 
 	changed := prev == nil ||

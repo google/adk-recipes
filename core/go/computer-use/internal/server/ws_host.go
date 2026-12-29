@@ -1781,6 +1781,7 @@ func (h *Hub) handleFramesWS(w http.ResponseWriter, r *http.Request) {
 		"type":           "auth_ok",
 		"host_id":        paired.HostID,
 		"server_time_ms": h.clock().UnixMilli(),
+		"frame_hash":     true,
 	})
 	_ = conn.Write(r.Context(), websocket.MessageText, okRaw)
 
@@ -1810,7 +1811,7 @@ func (h *Hub) handleFramesWS(w http.ResponseWriter, r *http.Request) {
 		if msgType != websocket.MessageBinary {
 			continue
 		}
-		frameID, width, height, jpegBytes, err := protocol.ParseBinaryVideoFrame(data)
+		frameID, width, height, diffHash, hasDiffHash, jpegBytes, err := protocol.ParseBinaryVideoFrameWithHash(data)
 		if err != nil {
 			continue
 		}
@@ -1834,6 +1835,8 @@ func (h *Hub) handleFramesWS(w http.ResponseWriter, r *http.Request) {
 			DisplayTimeMs: snap.DisplayTimeMs,
 			ChangedRect:   snap.ChangedRect,
 			CaptureRegion: snap.CaptureRegion,
+			DiffHash:      diffHash,
+			HasDiffHash:   hasDiffHash,
 		}
 		_, _ = h.mailbox.UpdateWithMeta(fid, w, ht, jpegBytes, meta)
 		// Reconcile metadata that arrived on /host while this JPEG was decoding.
@@ -1848,6 +1851,8 @@ func (h *Hub) handleFramesWS(w http.ResponseWriter, r *http.Request) {
 					DisplayTimeMs: postSnap.DisplayTimeMs,
 					ChangedRect:   postSnap.ChangedRect,
 					CaptureRegion: postSnap.CaptureRegion,
+					DiffHash:      latest.Hash,
+					HasDiffHash:   true,
 				}
 				_, _ = h.mailbox.UpdateWithMeta(latest.FrameID, latest.Width, latest.Height, latest.JPEG, postMeta)
 			}

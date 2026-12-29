@@ -469,6 +469,105 @@ struct ScreenCaptureAndGeometryTests {
         }
     }
 
+    @Test("Dynamic SCStream minimumFrameInterval defaults to idleCaptureFps and raises on burst")
+    func dynamicStreamMinimumFrameIntervalIdleVsBurst() {
+        let idleCfg = ScreenCaptureEngine.makeStreamConfiguration(
+            displayWidth: 1728,
+            displayHeight: 1117,
+            privateRegion: nil
+        )
+        #expect(idleCfg.minimumFrameInterval.value == 1)
+        #expect(idleCfg.minimumFrameInterval.timescale == Int32(ScreenCaptureEngine.idleCaptureFps))
+
+        let burstCfg = ScreenCaptureEngine.makeStreamConfiguration(
+            displayWidth: 1728,
+            displayHeight: 1117,
+            privateRegion: nil,
+            fps: ScreenCaptureEngine.burstFps
+        )
+        #expect(burstCfg.minimumFrameInterval.value == 1)
+        #expect(burstCfg.minimumFrameInterval.timescale == Int32(ScreenCaptureEngine.burstFps))
+
+        // Verify H1 effective idle minInterval preserves 0.25s for non-churning shifts
+        // without escalating into burst mode, and verify desiredCaptureFps state transitions.
+        #expect(
+            ScreenCaptureEngine.effectiveIdleMinInterval(inBurst: false, nonChurningChanged: false)
+                == ScreenCaptureEngine.minFrameIntervalSeconds
+        )
+        #expect(
+            ScreenCaptureEngine.effectiveIdleMinInterval(inBurst: false, nonChurningChanged: true)
+                == ScreenCaptureEngine.nonChurningMinFrameIntervalSeconds
+        )
+        #expect(
+            ScreenCaptureEngine.effectiveIdleMinInterval(inBurst: true, nonChurningChanged: false)
+                == ScreenCaptureEngine.burstMinFrameIntervalSeconds
+        )
+
+        let engine = ScreenCaptureEngine()
+        #expect(engine.desiredCaptureFps == ScreenCaptureEngine.idleCaptureFps)
+        engine.triggerBurst(duration: 1.0)
+        #expect(engine.desiredCaptureFps == ScreenCaptureEngine.burstFps)
+        engine.stopBurst()
+        #expect(engine.desiredCaptureFps == ScreenCaptureEngine.idleCaptureFps)
+        engine.setActingBurst(true)
+        #expect(engine.desiredCaptureFps == ScreenCaptureEngine.burstFps)
+        engine.setActingBurst(false)
+        #expect(engine.desiredCaptureFps == ScreenCaptureEngine.idleCaptureFps)
+    }
+
+    @Test("Zero-copy CVPixelBuffer computeFrameDiffHash matches CGImage computeFrameDiffHash bit-for-bit")
+    func zeroCopyCVPixelBufferFrameDiffHashMatchesCGImageBitForBit() throws {
+        let pb = try makeBGRAPixelBuffer(width: 640, height: 400, fillR: 230, fillG: 235, fillB: 240)
+        try paintRect(in: pb, rect: CGRect(x: 40, y: 20, width: 220, height: 180), r: 30, g: 90, b: 200)
+        try paintRect(in: pb, rect: CGRect(x: 360, y: 200, width: 200, height: 150), r: 210, g: 50, b: 40)
+
+        let pbHash = try #require(ScreenCaptureEngine.computeFrameDiffHash(from: pb))
+        let cgImage = try #require(ScreenCaptureEngine.makeCGImage(from: pb))
+        let cgHash = try #require(ScreenCaptureEngine.computeFrameDiffHash(cgImage))
+        #expect(pbHash != 0)
+        #expect(pbHash == cgHash)
+    }
+
+    @Test("HostClient encodes 0x03 binary video frame when negotiated and diffHash is set, falling back to 0x02")
+    func hostClientEncodesBinaryVideoFrameWithAndWithoutHash() {
+        let fakeJPEG = Data([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10])
+        let hashVal: UInt64 = 0x0123_4567_89ab_cdef
+        let withHash = CapturedFrame(
+            frameId: 42,
+            displayId: 1,
+            width: 1280,
+            height: 800,
+            timestampMs: 1_700_000_000_000,
+            jpegData: fakeJPEG,
+            diffHash: hashVal
+        )
+        let pkt03 = HostClient.encodeBinaryVideoPacket(for: withHash, allowFrameHash: true)
+        #expect(pkt03.count == 17 + fakeJPEG.count)
+        #expect(pkt03[0] == HostClient.frameWithHashBinaryPrefix)
+        #expect(pkt03[1] == 0x00 && pkt03[2] == 0x00 && pkt03[3] == 0x00 && pkt03[4] == 42)
+        #expect(pkt03[9] == 0x01 && pkt03[10] == 0x23 && pkt03[15] == 0xcd && pkt03[16] == 0xef)
+        #expect(pkt03.subdata(in: 17..<pkt03.count) == fakeJPEG)
+
+        // Unnegotiated (legacy server) must fall back to 0x02 even when diffHash is populated.
+        let pktLegacy = HostClient.encodeBinaryVideoPacket(for: withHash, allowFrameHash: false)
+        #expect(pktLegacy.count == 9 + fakeJPEG.count)
+        #expect(pktLegacy[0] == HostClient.frameBinaryPrefix)
+        #expect(pktLegacy.subdata(in: 9..<pktLegacy.count) == fakeJPEG)
+
+        let withoutHash = CapturedFrame(
+            frameId: 42,
+            displayId: 1,
+            width: 1280,
+            height: 800,
+            timestampMs: 1_700_000_000_000,
+            jpegData: fakeJPEG
+        )
+        let pkt02 = HostClient.encodeBinaryVideoPacket(for: withoutHash, allowFrameHash: true)
+        #expect(pkt02.count == 9 + fakeJPEG.count)
+        #expect(pkt02[0] == HostClient.frameBinaryPrefix)
+        #expect(pkt02.subdata(in: 9..<pkt02.count) == fakeJPEG)
+    }
+
     @Test("S5-5: Loopback JPEG cap is 300 KB, remote cap stays 80 KB, and quality lock pins pre/post quality")
     func loopbackJpegCapAndActionQualityLockStability() throws {
         #expect(ScreenCaptureEngine.maxJpegBytes(forLoopback: true) == 300 * 1024)

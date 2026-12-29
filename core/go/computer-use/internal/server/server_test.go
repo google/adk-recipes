@@ -503,6 +503,42 @@ func TestHostAndFramesWSHMAC4403AndStreaming(t *testing.T) {
 	if latest == nil || latest.FrameID != 77 || !protocol.IsValidJPEG(latest.JPEG) {
 		t.Fatalf("expected valid frame 77 in FrameMailbox, got %+v", latest)
 	}
+
+	// 5. Binary 0x03 frame with precomputed dHash stores Hash without eager jpeg.Decode.
+	const wantPreHash uint64 = 0xf0e1d2c3b4a59687
+	distinctImg := image.NewRGBA(image.Rect(0, 0, 64, 64))
+	for i := 0; i < len(distinctImg.Pix); i += 4 {
+		distinctImg.Pix[i] = 180
+		distinctImg.Pix[i+1] = 60
+		distinctImg.Pix[i+2] = 20
+		distinctImg.Pix[i+3] = 255
+	}
+	var distinctBuf bytes.Buffer
+	if err := jpeg.Encode(&distinctBuf, distinctImg, &jpeg.Options{Quality: 75}); err != nil {
+		t.Fatalf("jpeg.Encode distinct: %v", err)
+	}
+	jpegBytes2 := distinctBuf.Bytes()
+	pkt03, err := protocol.EncodeBinaryVideoFrameWithHash(78, 64, 64, wantPreHash, jpegBytes2)
+	if err != nil {
+		t.Fatalf("EncodeBinaryVideoFrameWithHash: %v", err)
+	}
+	if err := framesConn.Write(ctx, websocket.MessageBinary, pkt03); err != nil {
+		t.Fatalf("write 0x03 binary video frame: %v", err)
+	}
+	deadline = time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if f := hub.Mailbox().Latest(); f != nil && f.FrameID == 78 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	latest03 := hub.Mailbox().Latest()
+	if latest03 == nil || latest03.FrameID != 78 || latest03.Hash != wantPreHash {
+		t.Fatalf("expected frame 78 with precomputed hash %016x, got %+v", wantPreHash, latest03)
+	}
+	if _, _, ok := latest03.Decoded.CachedBounds(); ok {
+		t.Fatal("expected 0x03 /frames ingest to skip eager jpeg.Decode")
+	}
 }
 
 func TestHostWSActionAckAndConfirmRespond(t *testing.T) {
