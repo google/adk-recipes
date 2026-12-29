@@ -111,6 +111,7 @@ final class SafetyMonitor: @unchecked Sendable {
     var onPhysicalMouseDown: (@MainActor (CGPoint, TimeInterval) -> Void)?
     var onPhysicalMouseUp: (@MainActor (CGPoint, TimeInterval) -> Void)?
     var onGlobalShortcutPressed: (@MainActor () -> Void)?
+    var onGlobalShortcutRegistrationChanged: (@MainActor (Bool, String) -> Void)?
     var onSessionShortcutPressed: (@MainActor () -> Void)?
 
     // Queries set by AppDelegate (invoked on MainActor).
@@ -1474,6 +1475,16 @@ final class SafetyMonitor: @unchecked Sendable {
         let carbonMods = _globalShortcutCarbonMods
         stateLock.unlock()
 
+        let displayLabel = PushToTalkShortcut(
+            keyCode: keyCode,
+            carbonModifiers: carbonMods
+        ).displayLabel
+
+        guard carbonEventHandler != nil else {
+            onGlobalShortcutRegistrationChanged?(false, displayLabel)
+            return
+        }
+
         let globalID = EventHotKeyID(
             signature: Self.hotKeySignature,
             id: Self.globalToggleHotKeyID
@@ -1490,6 +1501,7 @@ final class SafetyMonitor: @unchecked Sendable {
         if regStatus == noErr {
             globalHotKeyRef = hotKeyRef
         }
+        onGlobalShortcutRegistrationChanged?(globalHotKeyRef != nil, displayLabel)
     }
 
     @MainActor

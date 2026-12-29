@@ -965,8 +965,8 @@ struct HostClientHardeningTests {
         )
         #expect(pickedBundled == bundledBin)
 
-        // 2. Only unverified ~/.local/share exists (no bundled binary) -> must refuse & throw.
-        #expect(throws: LocalServerError.self) {
+        // 2. Only unverified ~/.local/share exists (no bundled binary) -> must refuse & throw signatureMismatch.
+        #expect(throws: LocalServerError.signatureMismatch(localShareBin.path)) {
             _ = try LocalServerManager.locateServerBinary(
                 environment: [:],
                 bundleURL: bundleURL,
@@ -976,6 +976,9 @@ struct HostClientHardeningTests {
                 verifyExternalSignature: { _ in false }
             )
         }
+        let mismatchDesc = LocalServerError.signatureMismatch(localShareBin.path).errorDescription ?? ""
+        #expect(mismatchDesc.contains(localShareBin.path))
+        #expect(mismatchDesc.contains("./macos/build-app.sh"))
 
         // 3. Verified external binary matching host signing cert succeeds when bundled binary is absent.
         let pickedVerified = try LocalServerManager.locateServerBinary(
@@ -1042,5 +1045,81 @@ struct HostClientHardeningTests {
                 candidateLeafCert: nil
             ) == false
         )
+    }
+
+    @Test("LocalServerManager.augmentedChildPATH includes existing version-manager dirs and newest nvm semver")
+    func augmentedChildPATHIncludesExistingNodeVersionManagersAndNewestNvm() throws {
+        let fm = FileManager.default
+        let tmpHome = fm.temporaryDirectory.appendingPathComponent(
+            "adkcu-path-test-\(UUID().uuidString)",
+            isDirectory: true
+        )
+        try fm.createDirectory(at: tmpHome, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmpHome) }
+
+        let voltaBin = tmpHome.appendingPathComponent(".volta/bin", isDirectory: true)
+        let miseShims = tmpHome.appendingPathComponent(".local/share/mise/shims", isDirectory: true)
+        let nvmOld = tmpHome.appendingPathComponent(".nvm/versions/node/v9.11.2/bin", isDirectory: true)
+        let nvmMid = tmpHome.appendingPathComponent(".nvm/versions/node/v22.9.0/bin", isDirectory: true)
+        let nvmPre = tmpHome.appendingPathComponent(".nvm/versions/node/v22.14.0-rc.1/bin", isDirectory: true)
+        let nvmNewest = tmpHome.appendingPathComponent(".nvm/versions/node/v22.14.0/bin", isDirectory: true)
+        let nvmNonSemver = tmpHome.appendingPathComponent(".nvm/versions/node/not-a-version/bin", isDirectory: true)
+        let outsideTarget = tmpHome.appendingPathComponent("outside-node/bin", isDirectory: true)
+        for dir in [voltaBin, miseShims, nvmOld, nvmMid, nvmPre, nvmNewest, nvmNonSemver, outsideTarget] {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        let nvmSymlink = tmpHome.appendingPathComponent(".nvm/versions/node/v99.0.0")
+        try fm.createSymbolicLink(
+            at: nvmSymlink,
+            withDestinationURL: tmpHome.appendingPathComponent("outside-node", isDirectory: true)
+        )
+
+        let path = LocalServerManager.augmentedChildPATH(
+            existing: "/usr/bin:/bin",
+            home: tmpHome.path
+        )
+        let parts = path.split(separator: ":").map(String.init)
+        #expect(parts.contains(voltaBin.path))
+        #expect(parts.contains(miseShims.path))
+        #expect(!parts.contains(tmpHome.appendingPathComponent(".fnm/current/bin").path))
+        #expect(!parts.contains(tmpHome.appendingPathComponent(".asdf/shims").path))
+        #expect(parts.contains(nvmNewest.path))
+        #expect(!parts.contains(nvmPre.path))
+        #expect(!parts.contains(nvmMid.path))
+        #expect(!parts.contains(nvmOld.path))
+        #expect(!parts.contains(nvmNonSemver.path))
+        #expect(!parts.contains(nvmSymlink.appendingPathComponent("bin").path))
+    }
+
+    @Test("PermissionsManager.buildRelaunchOpenArguments preserves Vertex env vars and remote --server args without leaking API keys")
+    func relaunchOpenArgumentsPreservesNonSecretEnvAndRemoteServer() {
+        let options = LaunchOptions.parse(arguments: [
+            "AdkComputerUseMac",
+            "--server", "https://remote.example.com:4848",
+            "--pair",
+            "--permissions",
+        ])
+        #expect(options.relaunchArguments == ["--server", "https://remote.example.com:4848"])
+
+        let openArgs = PermissionsManager.buildRelaunchOpenArguments(
+            appPath: "/Users/tester/Applications/adk-computer-use.app",
+            environment: [
+                "GOOGLE_GENAI_USE_VERTEXAI": "true",
+                "GOOGLE_CLOUD_PROJECT": "demo-project",
+                "ADK_COMPUTER_USE_LOCATION": "us-central1",
+                "GEMINI_API_KEY": "AIzaShouldNeverBeInOpenArgv",
+            ],
+            relaunchArgs: options.relaunchArguments
+        )
+        #expect(openArgs == [
+            "-n",
+            "--env", "GOOGLE_GENAI_USE_VERTEXAI=true",
+            "--env", "GOOGLE_CLOUD_PROJECT=demo-project",
+            "--env", "ADK_COMPUTER_USE_LOCATION=us-central1",
+            "/Users/tester/Applications/adk-computer-use.app",
+            "--args",
+            "--server", "https://remote.example.com:4848",
+        ])
+        #expect(!openArgs.contains(where: { $0.contains("AIzaShouldNeverBeInOpenArgv") }))
     }
 }

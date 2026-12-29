@@ -75,14 +75,16 @@ export function shouldShowStarterCard(
   embedded: boolean,
   nativeHud: boolean,
 ): boolean {
-  if (!standalone || embedded || dismissed || state.settings.starters_dismissed) return false;
+  if (!standalone || embedded || !nativeHud || dismissed || state.settings.starters_dismissed) {
+    return false;
+  }
   // Wait for server `ready`/`hud_ready` hydration so returning users never see a flash before `starters_dismissed` arrives.
   if (state.phase !== "ready") return false;
-  // Require a connected desktop/host (or native macOS HUD with screen/action capabilities ready).
-  const readyForDemo = nativeHud
-    ? Boolean(state.hostCapabilities?.screenReady && state.hostCapabilities?.canAct)
-    : state.hostConnected;
-  if (!readyForDemo) return false;
+  if (state.backendInfo && !state.backendInfo.configured) return false;
+  // Require native macOS HUD with screen/action capabilities ready.
+  if (!state.hostCapabilities?.screenReady || !state.hostCapabilities?.canAct) {
+    return false;
+  }
   if (state.sessionActive || state.micActive || state.micStarting || state.reconnecting) {
     return false;
   }

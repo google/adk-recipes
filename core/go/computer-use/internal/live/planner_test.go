@@ -30,6 +30,8 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -9792,4 +9794,132 @@ func TestPlannerWave11And12BrowserInspectEpisodeMemoryAndPreCommitGate(t *testin
 			t.Fatalf("expected browser_inspect dom count=1 (res=%+v)", res)
 		}
 	})
+}
+
+func TestPlannerCredentialAndAuthErrorsNeverRetryOrShowHiccup(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name      string
+		err       error
+		wantClass string
+		wantSub   string
+	}{
+		{
+			name:      "missing_credentials",
+			err:       errors.New("no Gemini credentials configured: set GEMINI_API_KEY (Google AI Studio) or GOOGLE_GENAI_USE_VERTEXAI=true and GOOGLE_CLOUD_PROJECT (Vertex AI)"),
+			wantClass: "configuration error",
+			wantSub:   "Settings",
+		},
+		{
+			name:      "http_401_unauthorized",
+			err:       errors.New("Error 401, Message: Request had invalid authentication credentials, Status: UNAUTHENTICATED"),
+			wantClass: "authentication error",
+			wantSub:   "GEMINI_API_KEY",
+		},
+		{
+			name:      "http_403_permission_denied",
+			err:       genai.APIError{Code: 403, Message: "Permission denied on resource"},
+			wantClass: "authentication error",
+			wantSub:   "Settings",
+		},
+		{
+			name:      "http_400_api_key_not_valid",
+			err:       errors.New("Error 400, Message: API key not valid. Please pass a valid API key., Status: INVALID_ARGUMENT"),
+			wantClass: "authentication error",
+			wantSub:   "GEMINI_API_KEY",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if !IsCredentialOrAuthError(tc.err) {
+				t.Fatalf("IsCredentialOrAuthError(%v) = false, want true", tc.err)
+			}
+			if shouldFailoverPlanner(tc.err) {
+				t.Fatalf("shouldFailoverPlanner(%v) = true, want false", tc.err)
+			}
+			if got := classifyRecoveryErrorClass(tc.err); got != tc.wantClass {
+				t.Fatalf("classifyRecoveryErrorClass(%v) = %q, want %q", tc.err, got, tc.wantClass)
+			}
+			msg := FriendlyHiccupMessage(tc.err)
+			if !strings.Contains(msg, tc.wantSub) || !strings.Contains(msg, "GEMINI_API_KEY") {
+				t.Fatalf("expected actionable Settings/GEMINI_API_KEY message, got %q", msg)
+			}
+			if strings.Contains(strings.ToLower(msg), "hiccup") || strings.Contains(msg, "retrying") || strings.Contains(msg, "say 'continue'") {
+				t.Fatalf("credential/auth error must never emit hiccup/retry/continue wording, got %q", msg)
+			}
+
+			bridge := &fakePlannerBridge{}
+			exec := actions.NewExecutor(actions.Config{
+				Bridge: bridge,
+				Safety: safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
+			})
+			ov := overlays.NewStore()
+			mb := NewFrameMailbox()
+			_, _ = mb.Update(1, 160, 100, makeTestPatternJPEG(t, 160, 100, 1))
+
+			var (
+				calls       atomic.Int32
+				mu          sync.Mutex
+				transcripts []string
+			)
+			runner := NewPlanner(Config{
+				Mailbox:  mb,
+				Executor: exec,
+				Overlays: ov,
+				OnTranscript: func(role, text string, final bool) {
+					if role == "computer_use" && final {
+						mu.Lock()
+						transcripts = append(transcripts, text)
+						mu.Unlock()
+					}
+				},
+			})
+			runner.generateStreamFn = func(
+				_ context.Context,
+				_ string,
+				_ []*genai.Content,
+				_ *genai.GenerateContentConfig,
+			) iter.Seq2[*genai.GenerateContentResponse, error] {
+				calls.Add(1)
+				return func(yield func(*genai.GenerateContentResponse, error) bool) {
+					yield(nil, tc.err)
+				}
+			}
+
+			_, err := runner.RunTurnWithOptions(context.Background(), "click submit", TurnOptions{})
+			if err == nil {
+				t.Fatalf("expected error from RunTurnWithOptions for %s", tc.name)
+			}
+			if got := calls.Load(); got != 1 {
+				t.Fatalf("expected 1 model attempt (zero retries on credential/auth error), got %d", got)
+			}
+
+			mu.Lock()
+			gotTranscripts := append([]string(nil), transcripts...)
+			mu.Unlock()
+			if len(gotTranscripts) != 0 {
+				t.Fatalf("expected 0 planner-emitted transcripts on credential/auth error (handled once by turnRun.finish), got %d: %v", len(gotTranscripts), gotTranscripts)
+			}
+		})
+	}
+}
+
+func TestIsAuthErrorIgnoresLocalOSPermissionErrors(t *testing.T) {
+	t.Parallel()
+
+	if IsAuthError(fmt.Errorf("fork/exec /usr/bin/node: %w", os.ErrPermission)) {
+		t.Fatal("IsAuthError returned true for wrapped os.ErrPermission")
+	}
+	if IsCredentialOrAuthError(&os.PathError{Op: "open", Path: "/tmp/x", Err: os.ErrPermission}) {
+		t.Fatal("IsCredentialOrAuthError returned true for *os.PathError with os.ErrPermission")
+	}
+	if IsAuthError(&os.SyscallError{Syscall: "execve", Err: errors.New("permission denied")}) {
+		t.Fatal("IsAuthError returned true for *os.SyscallError")
+	}
+	if IsAuthError(&exec.Error{Name: "node", Err: errors.New("permission denied")}) {
+		t.Fatal("IsAuthError returned true for *exec.Error")
+	}
 }

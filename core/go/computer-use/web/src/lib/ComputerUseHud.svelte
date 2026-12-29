@@ -108,6 +108,7 @@
   const isMac =
     typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)
   const native = $derived(standalone && isNativeBridge('hud'))
+  const observerHud = $derived(standalone && !native)
   const windowMode = $derived(computerUse.hudDisplayMode === 'window')
   const dockEdge = $derived<'bottom' | 'top'>(native && !windowMode ? computerUse.hudDockEdge : 'top')
   const effectiveSnapAnchor = $derived<SnapAnchor>(
@@ -185,6 +186,7 @@
   const showStarterCard = $derived(
     shouldShowStarterCard(s, startersDismissed, standalone, embedded, native),
   )
+  const needsCredentials = $derived(standalone && Boolean(s.backendInfo && !s.backendInfo.configured))
 
   function dismissStarters() {
     if (!startersDismissed) {
@@ -201,15 +203,15 @@
     computerUse.sendMessage(scenario.prompt)
   }
 
-  // Persist dismissal automatically once the user starts a session or sends their first turn.
+  // Persist dismissal automatically once the user sends their first turn or the agent acts.
   $effect(() => {
-    if (!standalone || embedded || startersDismissed || s.settings.starters_dismissed) return
-    if (s.sessionActive || s.transcript.length > 0) {
+    if (!standalone || embedded || !native || startersDismissed || s.settings.starters_dismissed) return
+    if (s.transcript.length > 0 || s.thinking || s.mode === 'acting') {
       dismissStarters()
     }
   })
   const showReadyKeys = $derived(
-    !s.sessionActive && !s.micStarting && !s.reconnecting && orbState === 'idle' && !!openKeys,
+    !needsCredentials && !s.sessionActive && !s.micStarting && !s.reconnecting && orbState === 'idle' && !!openKeys,
   )
   const isBargeInFlash = $derived(s.bargeInFlashTs > 0 && nowMs - s.bargeInFlashTs < BARGE_IN_FLASH_MS)
   const hasFreshActionTicker = $derived(
@@ -267,11 +269,13 @@
           ? 'Reconnecting...'
           : s.micStarting
             ? 'Starting mic...'
-            : isWakeStandby
-              ? `Say "${s.settings.wake_word || 'Hey ADK'}"`
-              : isWakeAwake
-                ? 'Listening…'
-                : statusLabel,
+            : needsCredentials && !s.sessionActive && orbState === 'idle'
+              ? 'Credentials needed'
+              : isWakeStandby
+                ? `Say "${s.settings.wake_word || 'Hey ADK'}"`
+                : isWakeAwake
+                  ? 'Listening…'
+                  : statusLabel,
   )
   const activePartialUserTranscript = $derived.by(() => {
     if (isBargeInFlash || pendingSafety || orbState === 'yielded' || s.reconnecting) return null
@@ -571,6 +575,7 @@
   }
 
   function openComposer() {
+    if (observerHud) return
     composerOpen = true
     postBridgeMessage('hud', { composerFocused: true })
     void tick().then(() => {
@@ -941,6 +946,8 @@
       banner ? '1' : '0',
       s.sessionNotice?.kind ?? '',
       s.error ? '1' : '0',
+      needsCredentials ? '1' : '0',
+      observerHud ? '1' : '0',
       showStarterCard ? '1' : '0',
       noticeIds,
       s.clipToast?.ts ?? 0,
@@ -1213,7 +1220,7 @@
             </button>
           {/if}
 
-          {#if !windowMode}
+          {#if !windowMode && !observerHud}
             <button
               type="button"
               class="hk-icon"
@@ -1459,6 +1466,8 @@
             <div class="window-empty">
               {#if s.micActive}
                 <span>Listening…</span>
+              {:else if observerHud}
+                <span>Waiting for commands from CLI</span>
               {:else if s.sessionActive}
                 <span>Press <kbd class="empty-kbd">⌘D</kbd> to talk, or type below</span>
               {:else}
@@ -1519,8 +1528,8 @@
         </div>
       {/if}
 
-      <!-- Expandable command bar (always pinned at bottom in Window Mode) -->
-      {#if composerOpen || windowMode}
+      <!-- Expandable command bar (always pinned at bottom in Window Mode; hidden on read-only observer browser HUD) -->
+      {#if !observerHud && (composerOpen || windowMode)}
         <div class="composer-bar" class:window-composer={windowMode} data-adkcu-hit="true" data-testid="adkcu-composer">
           <input
             bind:this={inputEl}
@@ -1739,6 +1748,46 @@
               </button>
             {/if}
           </div>
+        </div>
+      {/if}
+
+      <!-- Read-only observer browser HUD hint -->
+      {#if observerHud && !computerUse.hudMinimized}
+        <div
+          class="hk-card tone-info observer-hint"
+          data-adkcu-hit="true"
+          data-testid="adkcu-observer-hint"
+          role="note"
+        >
+          <span class="hk-copy">
+            Observer HUD · Run commands with <code class="inline-code">adk-computer-use run "..."</code>
+          </span>
+        </div>
+      {/if}
+
+      <!-- Missing credentials setup notice -->
+      {#if needsCredentials && !computerUse.hudMinimized}
+        <div
+          class="hk-card host-notice tone-warn"
+          data-adkcu-hit="true"
+          data-testid="adkcu-credentials-notice"
+          role="alert"
+        >
+          <span class="hk-chip" aria-hidden="true"><TriangleAlert size={13} strokeWidth={2.3} /></span>
+          <span class="hk-copy">Credentials needed · Add a Gemini API key or Vertex AI project in Settings</span>
+          {#if native}
+            <div class="hk-actions">
+              <button
+                type="button"
+                class="hk-act primary"
+                data-adkcu-hit="true"
+                data-testid="adkcu-credentials-open-settings"
+                onclick={() => computerUse.triggerHostAction('openSettings')}
+              >
+                Open Settings
+              </button>
+            </div>
+          {/if}
         </div>
       {/if}
 

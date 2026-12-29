@@ -23,6 +23,11 @@ struct LaunchOptions: Sendable {
 
     var isStandaloneLocalMode: Bool { serverURL == nil }
 
+    var relaunchArguments: [String] {
+        guard let serverURL else { return [] }
+        return ["--server", serverURL.absoluteString]
+    }
+
     static func parse(arguments: [String] = CommandLine.arguments) -> LaunchOptions {
         var serverString: String?
         var forcePair = false
@@ -735,6 +740,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func finishPermissionsOnboarding() {
         isOnboardingActive = false
         updateStatusBar()
+        let isFirstRun = !UserDefaults.standard.bool(forKey: Self.welcomeNoticeShownDefaultsKey)
         if !userMinimizedHud, !isAnyHudVisible,
            (hudPanel != nil || hudDisplayMode == .window)
         {
@@ -742,13 +748,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             showFirstRunWelcomeNoticeIfNeeded()
         }
         pushHostCapabilities()
-        maybeAutoStartVoice()
+        if isFirstRun {
+            // Let the HUD glide in showing Starter Scenarios and the welcome notice on first run
+            // without immediately auto-starting voice over it.
+            hasAutoStartedVoice = true
+        } else {
+            maybeAutoStartVoice()
+        }
     }
 
     private func showFirstRunWelcomeNoticeIfNeeded() {
         guard let hudPanel else { return }
         guard !UserDefaults.standard.bool(forKey: Self.welcomeNoticeShownDefaultsKey) else { return }
         UserDefaults.standard.set(true, forKey: Self.welcomeNoticeShownDefaultsKey)
+        hasAutoStartedVoice = true
         hudPanel.showBriefNotice(
             "Ready here · Click mic or press ⌥Space anytime",
             durationSeconds: 5.0
@@ -1121,6 +1134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func maybeAutoStartVoice() {
         guard !hasAutoStartedVoice else { return }
+        guard UserDefaults.standard.bool(forKey: Self.welcomeNoticeShownDefaultsKey) else { return }
         guard !pushToTalkController.isEnabled else { return }
         guard permissionsManager.allRequiredGranted else { return }
         guard permissionsManager.microphone != .denied else { return }
@@ -1294,8 +1308,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 alert.alertStyle = .critical
                 alert.messageText = "Could not start local ADK Computer Use server"
                 alert.informativeText = error.localizedDescription
-                alert.addButton(withTitle: "OK")
-                alert.runModal()
+                alert.addButton(withTitle: "Retry")
+                alert.addButton(withTitle: "Open Server Log")
+                alert.addButton(withTitle: "Dismiss")
+                let response = alert.runModal()
+                guard !Task.isCancelled else { return }
+                switch response {
+                case .alertFirstButtonReturn:
+                    self.localServerTask = nil
+                    self.launchLocalServer(apiKey: self.apiKeyStore.resolveAPIKey() ?? apiKey)
+                case .alertSecondButtonReturn:
+                    self.openServerLog(nil)
+                default:
+                    break
+                }
             }
         }
     }
@@ -1380,6 +1406,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // 1. PermissionsManager
+        permissionsManager.relaunchArgs = options.relaunchArguments
+        permissionsManager.onOpenSettingsRequested = { [weak self] in
+            self?.openSettings(nil)
+        }
+        permissionsManager.onSpeechRecognitionChanged = { [weak self] in
+            self?.syncLocalSpeechListening()
+        }
         permissionsManager.onPermissionsChanged = { [weak self] snapshot in
             guard let self else { return }
             self.hostClient?.sendPermissions(snapshot)
@@ -1585,6 +1618,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.userMinimizedHud = false
                 self.showActiveHud(glide: false)
             }
+        }
+        safetyMonitor.onGlobalShortcutRegistrationChanged = { [weak self] registered, displayLabel in
+            self?.permissionsManager.updateShortcutRegistration(
+                registered: registered,
+                displayLabel: displayLabel
+            )
         }
         safetyMonitor.onSessionShortcutPressed = { [weak self] in
             self?.pushHudJSON(["type": "session_shortcut", "key": "cmd+d"])

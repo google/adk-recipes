@@ -20,28 +20,55 @@
   import Laptop from '@lucide/svelte/icons/laptop'
   import Lock from '@lucide/svelte/icons/lock'
   import RefreshCw from '@lucide/svelte/icons/refresh-cw'
+  import ShieldAlert from '@lucide/svelte/icons/shield-alert'
   import Trash from '@lucide/svelte/icons/trash'
   import type { Snippet } from 'svelte'
   import { computerUse } from '../lib/client.svelte'
   import { BRAND_NAME, DEFAULT_SERVER_URL } from '../lib/protocol'
-  import { copyText, formatKeys } from './shared'
+  import { copyText, formatKeys, type TabId } from './shared'
 
   type SetupPlatform = 'macos' | 'linux' | 'sandbox'
 
   interface Props {
     banners?: Snippet
     headerStop?: Snippet
+    onNavigate?: (tab: TabId) => void
   }
 
-  let { banners, headerStop }: Props = $props()
+  let { banners, headerStop, onNavigate }: Props = $props()
 
-  let setupPlatform = $state<SetupPlatform>('macos')
+  function detectInitialSetupPlatform(): SetupPlatform {
+    if (typeof navigator === 'undefined') return 'macos'
+    const hint = `${navigator.platform ?? ''} ${navigator.userAgent ?? ''}`
+    if (/Mac|iPhone|iPad|iPod/i.test(hint)) return 'macos'
+    if (/Linux/i.test(hint) && !/Android/i.test(hint)) return 'linux'
+    return 'sandbox'
+  }
+
+  let setupPlatform = $state<SetupPlatform>(detectInitialSetupPlatform())
   let pairCode = $state('')
   let pendingCodes = $state<Record<string, string>>({})
   let pairingBusy = $state(false)
   let copiedKey = $state('')
 
   const s = $derived(computerUse.state)
+  const hostPlat = $derived(s.hostPlatform.toLowerCase())
+  const isMacHostConnected = $derived(
+    s.hostConnected && (hostPlat === 'macos' || hostPlat === 'darwin' || hostPlat === 'mac'),
+  )
+  const isLinuxHostConnected = $derived(s.hostConnected && hostPlat === 'linux')
+  const isSandboxHostConnected = $derived(
+    s.hostConnected && (hostPlat === 'sandbox' || hostPlat === 'chrome-cdp' || hostPlat === 'cdp'),
+  )
+  const macScreenReady = $derived(isMacHostConnected && Boolean(s.hostCapabilities?.screenReady))
+  const macCanAct = $derived(isMacHostConnected && Boolean(s.hostCapabilities?.canAct))
+  const macShortcutKeys = $derived.by(() => {
+    const raw = (s.settings.shortcut || '').trim()
+    if (!raw || raw.toLowerCase() === 'ctrl+space') {
+      return formatKeys('Alt+Space')
+    }
+    return formatKeys(raw)
+  })
 
   const serverOrigin = $derived(
     typeof window !== 'undefined' && window.location.origin.startsWith('http')
@@ -49,10 +76,13 @@
       : DEFAULT_SERVER_URL,
   )
 
+  const credentialsExportCmd = 'export GEMINI_API_KEY="YOUR_AI_STUDIO_API_KEY"'
   const macLaunchCmd = $derived(`cd macos && ./build-app.sh --server ${serverOrigin}`)
   const linuxDoctorCmd = 'adk-computer-use host linux --doctor'
   const linuxLaunchCmd = $derived(`adk-computer-use host linux --server ${serverOrigin}`)
+  const linuxFirstRunCmd = 'adk-computer-use run "Open a terminal and check disk usage"'
   const sandboxLaunchCmd = $derived(`adk-computer-use host sandbox --server ${serverOrigin}`)
+  const sandboxFirstRunCmd = 'adk-computer-use run "Play 2048 for 20 seconds"'
 
   function cleanPairDigits(raw: string | undefined): string {
     return (raw ?? '').replace(/\D/g, '').slice(0, 6)
@@ -187,26 +217,49 @@
 <main class="page-body">
   {@render banners?.()}
 
+  {#if s.backendInfo && !s.backendInfo.configured}
+    <section class="acc-card compact credentials-card" data-testid="adkcu-setup-credentials-card">
+      <div class="credentials-head">
+        <span class="credentials-title body-medium-emphasized">
+          <ShieldAlert size={16} strokeWidth={1.9} />
+          <span>Credentials required before running commands</span>
+        </span>
+        {#if onNavigate}
+          <button type="button" class="btn sm primary" onclick={() => onNavigate('settings')}>Open Settings</button>
+        {/if}
+      </div>
+      <p class="body-small muted">
+        Add a Gemini API key or Vertex AI project in Settings, or export <code>GEMINI_API_KEY</code> in the shell where
+        you run the server.
+      </p>
+      {@render cmd('credentials', credentialsExportCmd)}
+    </section>
+  {/if}
+
   <!-- SETUP: Platform quickstart + 6-digit numeric pairing + Connected computers -->
   <div class="setup-split" data-testid="adkcu-setup-card">
     <section class="acc-card">
       <ol class="steps">
         {#if setupPlatform === 'macos'}
-          <li class="step" class:done={s.hostConnected}>
+          <li class="step" class:done={isMacHostConnected}>
             <span class="step-n"><span>1</span><Check size={14} strokeWidth={2.4} /></span>
             <div class="step-body">
               <div class="body-medium-emphasized">Build and open {BRAND_NAME}.app</div>
+              <p class="body-small muted">
+                Standalone <code>./build-app.sh</code> auto-pairs locally; passing <code>--server</code> connects to
+                this server with a 6-digit pairing code.
+              </p>
               {@render cmd('mac', macLaunchCmd)}
             </div>
           </li>
-          <li class="step" class:done={s.hostConnected}>
+          <li class="step" class:done={macScreenReady}>
             <span class="step-n"><span>2</span><Check size={14} strokeWidth={2.4} /></span>
             <div class="step-body">
               <div class="body-medium-emphasized">Allow Screen Recording</div>
               <p class="body-small muted">System Settings › Privacy &amp; Security › Screen Recording.</p>
             </div>
           </li>
-          <li class="step" class:done={s.hostConnected}>
+          <li class="step" class:done={macCanAct}>
             <span class="step-n"><span>3</span><Check size={14} strokeWidth={2.4} /></span>
             <div class="step-body">
               <div class="body-medium-emphasized">Allow Accessibility</div>
@@ -219,9 +272,9 @@
             <span class="step-n"><span>4</span><Check size={14} strokeWidth={2.4} /></span>
             <div class="step-body">
               <div class="body-medium-emphasized">
-                Press <kbd>{formatKeys(s.settings.shortcut)}</kbd> to start
+                Press <kbd>{macShortcutKeys}</kbd> to start
               </div>
-              <p class="body-small muted">Microphone access is optional — you can type commands instead.</p>
+              <p class="body-small muted">Microphone access is optional; you can type commands instead.</p>
             </div>
           </li>
         {:else if setupPlatform === 'linux'}
@@ -237,32 +290,46 @@
             <span class="step-n"><span>2</span><Check size={14} strokeWidth={2.4} /></span>
             <div class="step-body">
               <div class="body-medium-emphasized">Start the host</div>
+              <p class="body-small muted">
+                Add <code>--overlay</code> to open the floating observer HUD and overlay window.
+              </p>
               {@render cmd('linux', linuxLaunchCmd)}
             </div>
           </li>
-          <li class="step" class:done={s.hostConnected}>
+          <li class="step" class:done={isLinuxHostConnected}>
             <span class="step-n"><span>3</span><Check size={14} strokeWidth={2.4} /></span>
             <div class="step-body">
               <div class="body-medium-emphasized">Enter the 6-digit pairing code</div>
               <p class="body-small muted">Type the code printed by the host into the pairing card.</p>
             </div>
           </li>
-        {:else}
           <li class="step">
+            <span class="step-n"><span>4</span><Check size={14} strokeWidth={2.4} /></span>
+            <div class="step-body">
+              <div class="body-medium-emphasized">Run your first command</div>
+              <p class="body-small muted">Send a task from any terminal once the host connects.</p>
+              {@render cmd('linux-first-run', linuxFirstRunCmd)}
+            </div>
+          </li>
+        {:else}
+          <li class="step" class:done={isSandboxHostConnected}>
             <span class="step-n"><span>1</span><Check size={14} strokeWidth={2.4} /></span>
             <div class="step-body">
               <div class="body-medium-emphasized">Start a sandbox host</div>
               <p class="body-small muted">
-                Isolated Chrome profile with test apps. Never touches your personal windows.
+                Isolated Chrome profile with test apps. Auto-pairs locally and never touches your personal windows.
               </p>
               {@render cmd('sandbox', sandboxLaunchCmd)}
             </div>
           </li>
-          <li class="step" class:done={s.hostConnected}>
+          <li class="step">
             <span class="step-n"><span>2</span><Check size={14} strokeWidth={2.4} /></span>
             <div class="step-body">
-              <div class="body-medium-emphasized">Enter the 6-digit pairing code</div>
-              <p class="body-small muted">Type the code printed by the sandbox into the pairing card.</p>
+              <div class="body-medium-emphasized">Run your first command</div>
+              <p class="body-small muted">
+                No pairing code is needed; once the sandbox connects, run a command in another terminal.
+              </p>
+              {@render cmd('sandbox-first-run', sandboxFirstRunCmd)}
             </div>
           </li>
         {/if}
@@ -277,7 +344,7 @@
     </section>
 
     <div class="setup-side">
-      {#if setupPlatform !== 'macos' || computerUse.pendingPairs.length > 0}
+      {#if setupPlatform !== 'sandbox' || computerUse.pendingPairs.length > 0}
         <section class="acc-card pair-card">
           <div class="card-head">
             <h2 class="headline-small">Pairing code</h2>
@@ -327,7 +394,14 @@
           {/if}
 
           <div class="pair-manual">
-            <p class="body-small muted">Enter the 6-digit code shown on the host computer.</p>
+            <p class="body-small muted">
+              {#if setupPlatform === 'macos'}
+                Standalone <code>adk-computer-use.app</code> auto-pairs automatically. When using <code>--server</code>,
+                enter the 6-digit code shown on the Mac.
+              {:else}
+                Enter the 6-digit code shown on the host computer.
+              {/if}
+            </p>
             {@render otp(
               pairCode,
               (v) => (pairCode = v),
@@ -383,6 +457,34 @@
 </main>
 
 <style>
+  .credentials-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    background: var(--sys-color-warning-container);
+    color: var(--sys-color-on-warning-container);
+  }
+
+  .credentials-card p {
+    margin: 0;
+    color: inherit;
+    opacity: 0.88;
+  }
+
+  .credentials-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .credentials-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+
   .setup-split {
     display: grid;
     grid-template-columns: minmax(0, 1.35fr) 360px;

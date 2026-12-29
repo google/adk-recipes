@@ -26,6 +26,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -152,14 +153,38 @@ func checkNodeExecutable(candidate string) (string, error) {
 }
 
 // ResolveNodeBinary locates the Node.js binary in deterministic order:
-// explicit Config.NodePath -> ADK_COMPUTER_USE_NODE_PATH -> PATH -> standard install locations.
+// explicit Config.NodePath -> ADK_COMPUTER_USE_NODE_PATH -> PATH -> standard install
+// and Node version-manager locations.
 func ResolveNodeBinary(explicit string) (string, error) {
 	return resolveNodeBinary(explicit)
 }
 
+var defaultSystemNodeFallbacks = []string{
+	"/opt/homebrew/bin/node",
+	"/usr/local/bin/node",
+}
+
 // resolveNodeBinary locates the Node.js binary in deterministic order:
-// explicit Config.NodePath -> ADK_COMPUTER_USE_NODE_PATH -> PATH -> standard install locations.
+// explicit Config.NodePath -> ADK_COMPUTER_USE_NODE_PATH -> PATH -> standard install
+// and Node version-manager locations.
 func resolveNodeBinary(explicit string) (string, error) {
+	home, _ := os.UserHomeDir()
+	return resolveNodeBinaryWith(
+		explicit,
+		os.Getenv("ADK_COMPUTER_USE_NODE_PATH"),
+		exec.LookPath,
+		defaultSystemNodeFallbacks,
+		home,
+	)
+}
+
+func resolveNodeBinaryWith(
+	explicit string,
+	envPath string,
+	lookPath func(string) (string, error),
+	systemFallbacks []string,
+	home string,
+) (string, error) {
 	if p := strings.TrimSpace(explicit); p != "" {
 		resolved, err := checkNodeExecutable(p)
 		if err != nil {
@@ -167,22 +192,22 @@ func resolveNodeBinary(explicit string) (string, error) {
 		}
 		return resolved, nil
 	}
-	if envPath := strings.TrimSpace(os.Getenv("ADK_COMPUTER_USE_NODE_PATH")); envPath != "" {
+	if envPath = strings.TrimSpace(envPath); envPath != "" {
 		resolved, err := checkNodeExecutable(envPath)
 		if err != nil {
 			return "", fmt.Errorf("jscanvas ADK_COMPUTER_USE_NODE_PATH %q invalid: %w", envPath, err)
 		}
 		return resolved, nil
 	}
-	if p, err := exec.LookPath("node"); err == nil {
-		return p, nil
+	if lookPath != nil {
+		if p, err := lookPath("node"); err == nil {
+			return p, nil
+		}
 	}
-	fallbacks := []string{
-		"/opt/homebrew/bin/node",
-		"/usr/local/bin/node",
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		fallbacks = append(fallbacks, filepath.Join(home, ".local", "bin", "node"))
+	fallbacks := make([]string, 0, len(systemFallbacks)+8)
+	fallbacks = append(fallbacks, systemFallbacks...)
+	if strings.TrimSpace(home) != "" {
+		fallbacks = append(fallbacks, homeNodeFallbacks(home)...)
 	}
 	for _, fb := range fallbacks {
 		if resolved, err := checkNodeExecutable(fb); err == nil {
@@ -190,6 +215,86 @@ func resolveNodeBinary(explicit string) (string, error) {
 		}
 	}
 	return "", errors.New("jscanvas requires node binary on PATH or in standard locations")
+}
+
+func homeNodeFallbacks(home string) []string {
+	candidates := []string{
+		filepath.Join(home, ".local", "bin", "node"),
+		filepath.Join(home, ".volta", "bin", "node"),
+		filepath.Join(home, ".fnm", "current", "bin", "node"),
+		filepath.Join(home, ".local", "share", "mise", "shims", "node"),
+		filepath.Join(home, ".asdf", "shims", "node"),
+	}
+	return append(candidates, nvmNodeCandidates(home)...)
+}
+
+type nvmVersionCandidate struct {
+	ver  [3]int
+	path string
+}
+
+// parseNodeSemver parses a strict "vMAJOR.MINOR.PATCH" directory name.
+func parseNodeSemver(name string) ([3]int, bool) {
+	if !strings.HasPrefix(name, "v") {
+		return [3]int{}, false
+	}
+	parts := strings.Split(name[1:], ".")
+	if len(parts) != 3 {
+		return [3]int{}, false
+	}
+	var ver [3]int
+	for i, part := range parts {
+		if part == "" {
+			return [3]int{}, false
+		}
+		for j := 0; j < len(part); j++ {
+			if part[j] < '0' || part[j] > '9' {
+				return [3]int{}, false
+			}
+		}
+		n, err := strconv.Atoi(part)
+		if err != nil || n < 0 {
+			return [3]int{}, false
+		}
+		ver[i] = n
+	}
+	return ver, true
+}
+
+func nvmNodeCandidates(home string) []string {
+	nvmRoot := filepath.Join(home, ".nvm", "versions", "node")
+	entries, err := os.ReadDir(nvmRoot)
+	if err != nil {
+		return nil
+	}
+	var parsed []nvmVersionCandidate
+	for _, entry := range entries {
+		// Ignore symlinks and non-directories to avoid traversing outside ~/.nvm.
+		if entry.Type()&os.ModeSymlink != 0 || !entry.IsDir() {
+			continue
+		}
+		ver, ok := parseNodeSemver(entry.Name())
+		if !ok {
+			continue
+		}
+		parsed = append(parsed, nvmVersionCandidate{
+			ver:  ver,
+			path: filepath.Join(nvmRoot, entry.Name(), "bin", "node"),
+		})
+	}
+	sort.Slice(parsed, func(i, j int) bool {
+		for k := 0; k < 3; k++ {
+			if parsed[i].ver[k] != parsed[j].ver[k] {
+				return parsed[i].ver[k] > parsed[j].ver[k]
+			}
+		}
+		return false
+	})
+	out := make([]string, 0, len(parsed))
+	for _, c := range parsed {
+		out = append(out, c.path)
+	}
+	return out
 }
 
 // minimalWorkerEnv returns a stripped environment containing only PATH/HOME/TMPDIR

@@ -57,6 +57,22 @@ test("shouldShowStarterCard appears only on ready, idle, fresh standalone HUDs",
   );
   assert.equal(shouldShowStarterCard(readyNative, false, false, false, true), false);
   assert.equal(shouldShowStarterCard(readyNative, false, true, true, true), false);
+  // Observer browser HUD on /ws cannot send user_text, so starters must never appear when nativeHud is false.
+  assert.equal(
+    shouldShowStarterCard({ ...readyNative, hostConnected: true }, false, true, false, false),
+    false,
+  );
+  // Hide when credentials are not configured.
+  assert.equal(
+    shouldShowStarterCard(
+      { ...readyNative, backendInfo: { backend: "unconfigured", configured: false } },
+      false,
+      true,
+      false,
+      true,
+    ),
+    false,
+  );
 
   // Hide once permissions are missing, an error is shown, or user has started a session/transcript.
   assert.equal(

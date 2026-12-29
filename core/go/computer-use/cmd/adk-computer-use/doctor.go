@@ -67,10 +67,9 @@ type doctorReport struct {
 }
 
 type doctorBackendResolution struct {
-	Info              protocol.BackendInfo
-	Err               error
-	DesktopAppKeyOnly bool
-	EffectiveAPIKey   string
+	Info            protocol.BackendInfo
+	Err             error
+	EffectiveAPIKey string
 }
 
 type doctorDeps struct {
@@ -84,6 +83,7 @@ type doctorDeps struct {
 	resolveBackend func(settings protocol.Settings) (protocol.BackendInfo, error)
 	probePlanner   func(ctx context.Context, settings protocol.Settings, resolved doctorBackendResolution, timeout time.Duration) (string, error)
 	probeDecision  func(ctx context.Context, settings protocol.Settings, resolved doctorBackendResolution, timeout time.Duration) (string, error)
+	probeLive      func(ctx context.Context, settings protocol.Settings, resolved doctorBackendResolution, timeout time.Duration) (string, error)
 	linuxDoctor    func(dataDir string) []linux.DoctorCheck
 }
 
@@ -105,6 +105,7 @@ func defaultDoctorDeps() doctorDeps {
 		},
 		probePlanner:  probePlannerAuth,
 		probeDecision: probeDecisionsAuth,
+		probeLive:     probeLiveAuth,
 		linuxDoctor: func(dataDir string) []linux.DoctorCheck {
 			return linux.New(linux.Config{DataDir: dataDir}).Doctor()
 		},
@@ -214,6 +215,9 @@ func doctorConfigPaths(deps doctorDeps) (configDir, apiKeyPath, dataDir string, 
 	}
 	configDir = filepath.Join(home, ".config", "adk-computer-use")
 	apiKeyPath = filepath.Join(configDir, "api_key")
+	if envKeyFile := strings.TrimSpace(deps.getenv("ADK_COMPUTER_USE_API_KEY_FILE")); envKeyFile != "" {
+		apiKeyPath = envKeyFile
+	}
 
 	if envData := strings.TrimSpace(deps.getenv("ADK_COMPUTER_USE_DATA_DIR")); envData != "" {
 		dataDir = envData
@@ -268,7 +272,8 @@ func evaluateDoctorChecks(ctx context.Context, deps doctorDeps, offline bool, ti
 	checks = append(checks, checkNodeRuntime(ctx, deps))
 	checks = append(checks, checkChromeBinary(deps))
 
-	_, _, dataDir, _ := doctorConfigPaths(deps)
+	_, apiKeyPath, dataDir, _ := doctorConfigPaths(deps)
+	displayKeyPath := firstNonEmptyStr(apiKeyPath, "~/.config/adk-computer-use/api_key")
 	settings := loadPersistedSettingsReadOnly(dataDir)
 
 	storageChecks, savedKey := checkStorageAndKeyFile(deps)
@@ -290,7 +295,7 @@ func evaluateDoctorChecks(ctx context.Context, deps doctorDeps, offline bool, ti
 			Name:    "llm_auth",
 			Status:  doctorFail,
 			Detail:  "Cannot probe LLMs without configured credentials.",
-			FixHint: "Set GEMINI_API_KEY (or save ~/.config/adk-computer-use/api_key on macOS) or set GOOGLE_GENAI_USE_VERTEXAI=true and GOOGLE_CLOUD_PROJECT.",
+			FixHint: fmt.Sprintf("Set GEMINI_API_KEY (or save %s via Settings) or set GOOGLE_GENAI_USE_VERTEXAI=true and GOOGLE_CLOUD_PROJECT.", displayKeyPath),
 		})
 	} else {
 		checks = append(checks, checkLLMAuth(ctx, deps, settings, resolved, timeout, envKey, savedKey)...)
@@ -388,7 +393,7 @@ func checkStorageAndKeyFile(deps doctorDeps) ([]doctorCheck, string) {
 			Name:    "api_key_file",
 			Status:  doctorFail,
 			Detail:  fmt.Sprintf("%s: %v", apiKeyPath, keyErr),
-			FixHint: "Remove any symlink/non-regular file and store a regular 0600 file at ~/.config/adk-computer-use/api_key.",
+			FixHint: fmt.Sprintf("Remove any symlink/non-regular file and store a regular 0600 file at %s.", apiKeyPath),
 		})
 		return out, ""
 	}
@@ -400,9 +405,9 @@ func checkStorageAndKeyFile(deps doctorDeps) ([]doctorCheck, string) {
 				Name:        "api_key_file",
 				Status:      doctorWarn,
 				Detail:      fmt.Sprintf("%s has mode %04o (should be 0600)", apiKeyPath, perm),
-				FixHint:     "Run `adk-computer-use doctor --apply` (or `chmod 600 ~/.config/adk-computer-use/api_key`).",
+				FixHint:     fmt.Sprintf("Run `adk-computer-use doctor --apply` (or `chmod 600 %s`).", apiKeyPath),
 				CanApply:    true,
-				ApplyAction: "Tighten ~/.config/adk-computer-use/api_key permissions to 0600",
+				ApplyAction: fmt.Sprintf("Tighten %s permissions to 0600", apiKeyPath),
 			})
 		} else if savedKey == "" {
 			chk := doctorCheck{
@@ -410,61 +415,71 @@ func checkStorageAndKeyFile(deps doctorDeps) ([]doctorCheck, string) {
 				Status: doctorWarn,
 				Detail: fmt.Sprintf("%s exists but is empty", apiKeyPath),
 			}
-			if deps.goos == "darwin" && envKey != "" {
-				chk.FixHint = "Run `adk-computer-use doctor --apply` to populate it from GEMINI_API_KEY for the macOS app."
+			if envKey != "" {
+				chk.FixHint = "Run `adk-computer-use doctor --apply` to populate it from GEMINI_API_KEY."
 				chk.CanApply = true
-				chk.ApplyAction = "Populate empty ~/.config/adk-computer-use/api_key from GEMINI_API_KEY (0600)"
+				chk.ApplyAction = fmt.Sprintf("Populate empty %s from GEMINI_API_KEY (0600)", apiKeyPath)
 			}
 			out = append(out, chk)
-		} else if deps.goos == "darwin" && envKey != "" && savedKey != envKey {
+		} else if envKey != "" && savedKey != envKey {
 			out = append(out, doctorCheck{
 				Name:    "api_key_file",
 				Status:  doctorWarn,
-				Detail:  fmt.Sprintf("Saved macOS app key (%s) differs from GEMINI_API_KEY in environment (macOS app prefers saved file; CLI `serve` uses env).", apiKeyPath),
-				FixHint: "Update or clear the saved key in ADK Computer Use Settings so desktop app and CLI use the same key.",
+				Detail:  fmt.Sprintf("Saved API key (%s) differs from GEMINI_API_KEY in environment (`adk-computer-use serve` prefers the saved key file over GEMINI_API_KEY env).", apiKeyPath),
+				FixHint: fmt.Sprintf("Update or clear the saved key in Settings (or remove %s) if you want GEMINI_API_KEY from your environment to take effect.", apiKeyPath),
 			})
 		} else {
 			out = append(out, doctorCheck{
 				Name:   "api_key_file",
 				Status: doctorPass,
-				Detail: fmt.Sprintf("Saved desktop app key present (%s, %04o; macOS app only)", apiKeyPath, perm),
+				Detail: fmt.Sprintf("Saved API key present (%s, %04o)", apiKeyPath, perm),
 			})
 		}
-	} else if deps.goos == "darwin" && envKey != "" {
+	} else if envKey != "" {
 		out = append(out, doctorCheck{
 			Name:        "api_key_file",
 			Status:      doctorPass,
-			Detail:      "Using GEMINI_API_KEY from environment (not yet saved to ~/.config/adk-computer-use/api_key for the macOS app).",
-			FixHint:     "Run `adk-computer-use doctor --apply` to also persist the key (0600) for adk-computer-use.app.",
+			Detail:      fmt.Sprintf("Using GEMINI_API_KEY from environment (not yet saved to %s).", apiKeyPath),
+			FixHint:     fmt.Sprintf("Run `adk-computer-use doctor --apply` to persist GEMINI_API_KEY to %s (0600).", apiKeyPath),
 			CanApply:    true,
-			ApplyAction: "Persist GEMINI_API_KEY to ~/.config/adk-computer-use/api_key (0600) for macOS app",
+			ApplyAction: fmt.Sprintf("Persist GEMINI_API_KEY to %s (0600)", apiKeyPath),
 		})
 	}
 	return out, savedKey
 }
 
 func resolveDoctorBackend(deps doctorDeps, settings protocol.Settings, envKey, savedKey string) doctorBackendResolution {
+	mode := strings.ToLower(strings.TrimSpace(settings.Backend))
+	if mode != live.BackendAIStudio && mode != live.BackendVertex {
+		mode = strings.ToLower(strings.TrimSpace(deps.getenv("ADK_COMPUTER_USE_BACKEND")))
+	}
+	if mode != "" && mode != live.BackendAuto && mode != live.BackendAIStudio && mode != live.BackendVertex {
+		info, err := deps.resolveBackend(settings)
+		return doctorBackendResolution{Info: info, Err: err}
+	}
+
+	// `adk-computer-use serve` reads ~/.config/adk-computer-use/api_key on all platforms
+	// and prefers the saved key file over GEMINI_API_KEY env whenever Vertex is not
+	// explicitly configured (matching main.go + live.resolveAPIKey).
+	if savedKey != "" {
+		useVertex := isTruthyEnv(deps.getenv("GOOGLE_GENAI_USE_VERTEXAI"))
+		explicitProj := firstNonEmptyStr(settings.Project, deps.getenv("ADK_COMPUTER_USE_PROJECT"))
+		if mode == live.BackendAIStudio || ((mode == "" || mode == live.BackendAuto) && !useVertex && explicitProj == "") {
+			return doctorBackendResolution{
+				Info: protocol.BackendInfo{
+					Backend:      live.BackendAIStudio,
+					Configured:   true,
+					HasAPIKey:    true,
+					APIKeySource: "file",
+				},
+				EffectiveAPIKey: savedKey,
+			}
+		}
+	}
+
 	info, err := deps.resolveBackend(settings)
 	if err != nil && info.Backend != live.BackendAIStudio {
 		return doctorBackendResolution{Info: info, Err: err}
-	}
-	// On macOS, adk-computer-use.app reads ~/.config/adk-computer-use/api_key first
-	// when Vertex is not explicitly configured. Mirror that only on darwin.
-	if deps.goos == "darwin" && savedKey != "" {
-		mode := strings.ToLower(strings.TrimSpace(deps.getenv("ADK_COMPUTER_USE_BACKEND")))
-		useVertex := isTruthyEnv(deps.getenv("GOOGLE_GENAI_USE_VERTEXAI"))
-		explicitProj := firstNonEmptyStr(settings.Project, deps.getenv("ADK_COMPUTER_USE_PROJECT"))
-		if mode != live.BackendVertex && !useVertex && explicitProj == "" {
-			desktopOnly := envKey == ""
-			return doctorBackendResolution{
-				Info: protocol.BackendInfo{
-					Backend:    live.BackendAIStudio,
-					Configured: true,
-				},
-				DesktopAppKeyOnly: desktopOnly,
-				EffectiveAPIKey:   savedKey,
-			}
-		}
 	}
 	if info.Backend == live.BackendAIStudio {
 		return doctorBackendResolution{
@@ -485,6 +500,9 @@ func buildBackendChecks(deps doctorDeps, resolved doctorBackendResolution, envKe
 		}}, false
 	}
 
+	_, apiKeyPath, _, _ := doctorConfigPaths(deps)
+	displayKeyPath := firstNonEmptyStr(apiKeyPath, "~/.config/adk-computer-use/api_key")
+
 	info := resolved.Info
 	switch info.Backend {
 	case live.BackendAIStudio:
@@ -492,21 +510,13 @@ func buildBackendChecks(deps doctorDeps, resolved doctorBackendResolution, envKe
 			return []doctorCheck{{
 				Name:    "backend",
 				Status:  doctorFail,
-				Detail:  "Google AI Studio selected, but GEMINI_API_KEY is not set.",
-				FixHint: "Export GEMINI_API_KEY (or save your key in macOS app Settings).",
+				Detail:  "Google AI Studio selected, but no Gemini API key is configured.",
+				FixHint: fmt.Sprintf("Export GEMINI_API_KEY or save your key in Settings (%s).", displayKeyPath),
 			}}, false
 		}
-		if resolved.DesktopAppKeyOnly {
-			return []doctorCheck{{
-				Name:    "backend",
-				Status:  doctorWarn,
-				Detail:  "Google AI Studio configured via ~/.config/adk-computer-use/api_key (macOS desktop app only; CLI `adk-computer-use serve` requires GEMINI_API_KEY env or --api-key-file).",
-				FixHint: "Export GEMINI_API_KEY in your shell as well if you plan to run `adk-computer-use serve` directly.",
-			}}, true
-		}
 		source := "environment"
-		if deps.goos == "darwin" && savedKey != "" && resolved.EffectiveAPIKey == savedKey {
-			source = "~/.config/adk-computer-use/api_key"
+		if savedKey != "" && resolved.EffectiveAPIKey == savedKey {
+			source = displayKeyPath
 		}
 		return []doctorCheck{{
 			Name:   "backend",
@@ -584,7 +594,71 @@ func checkLLMAuth(
 			Detail: fmt.Sprintf("Authenticated to decision gate %s", decModel),
 		})
 	}
+
+	if deps.probeLive != nil {
+		liveCtx, liveCancel := context.WithTimeout(ctx, timeout)
+		liveModel, liveErr := deps.probeLive(liveCtx, settings, resolved, timeout)
+		liveCancel()
+		if liveErr != nil {
+			clean := sanitizeDoctorError(liveErr, secrets...)
+			out = append(out, doctorCheck{
+				Name:    "llm_auth_live",
+				Status:  doctorWarn,
+				Detail:  fmt.Sprintf("Live voice auth probe failed (%s): %s", liveModel, clean),
+				FixHint: authFixHint(clean),
+			})
+		} else {
+			out = append(out, doctorCheck{
+				Name:   "llm_auth_live",
+				Status: doctorPass,
+				Detail: fmt.Sprintf("Authenticated to live model %s", liveModel),
+			})
+		}
+	}
 	return out
+}
+
+func probeLiveAuth(
+	ctx context.Context,
+	settings protocol.Settings,
+	resolved doctorBackendResolution,
+	_ time.Duration,
+) (string, error) {
+	var (
+		model string
+		cc    *genai.ClientConfig
+		err   error
+	)
+	if resolved.Info.Backend == live.BackendAIStudio && resolved.EffectiveAPIKey != "" {
+		model = firstNonEmptyStr(
+			settings.LiveModel,
+			os.Getenv("ADK_COMPUTER_USE_LIVE_MODEL"),
+			live.DefaultAIStudioLiveModel,
+		)
+		cc = &genai.ClientConfig{
+			Backend:     genai.BackendGeminiAPI,
+			APIKey:      resolved.EffectiveAPIKey,
+			HTTPOptions: genai.HTTPOptions{APIVersion: "v1beta"},
+		}
+	} else {
+		model, cc, err = live.ResolveLiveConfig(settings)
+		if err != nil {
+			return model, err
+		}
+	}
+	client, err := live.NewGenAIClient(ctx, cc)
+	if err != nil {
+		return model, err
+	}
+	sess, err := client.Live.Connect(ctx, model, &genai.LiveConnectConfig{
+		ResponseModalities:      []genai.Modality{genai.ModalityText},
+		InputAudioTranscription: &genai.AudioTranscriptionConfig{},
+	})
+	if err != nil {
+		return model, err
+	}
+	_ = sess.Close()
+	return model, nil
 }
 
 func probePlannerAuth(
@@ -873,8 +947,8 @@ func applyDoctorFixes(_ context.Context, deps doctorDeps) ([]string, error) {
 		}
 		_ = f.Close()
 
-		// Populate empty api_key file on darwin when GEMINI_API_KEY is in env.
-		if deps.goos == "darwin" && strings.TrimSpace(string(raw)) == "" {
+		// Populate empty api_key file when GEMINI_API_KEY is in env.
+		if strings.TrimSpace(string(raw)) == "" {
 			if envKey := firstNonEmptyStr(deps.getenv("GEMINI_API_KEY"), deps.getenv("GOOGLE_API_KEY")); envKey != "" {
 				if wrErr := writeSecretFileAtomic(apiKeyPath, []byte(envKey+"\n")); wrErr != nil {
 					return applied, fmt.Errorf("write %s: %w", apiKeyPath, wrErr)
@@ -889,14 +963,11 @@ func applyDoctorFixes(_ context.Context, deps doctorDeps) ([]string, error) {
 		return applied, fmt.Errorf("api_key file: %w", openErr)
 	}
 
-	// Only persist ~/.config/adk-computer-use/api_key on macOS (only adk-computer-use.app reads it).
-	if deps.goos == "darwin" {
-		if envKey := firstNonEmptyStr(deps.getenv("GEMINI_API_KEY"), deps.getenv("GOOGLE_API_KEY")); envKey != "" {
-			if wrErr := writeSecretFileAtomic(apiKeyPath, []byte(envKey+"\n")); wrErr != nil {
-				return applied, fmt.Errorf("write %s: %w", apiKeyPath, wrErr)
-			}
-			applied = append(applied, fmt.Sprintf("Saved GEMINI_API_KEY to %s (0600, macOS app)", apiKeyPath))
+	if envKey := firstNonEmptyStr(deps.getenv("GEMINI_API_KEY"), deps.getenv("GOOGLE_API_KEY")); envKey != "" {
+		if wrErr := writeSecretFileAtomic(apiKeyPath, []byte(envKey+"\n")); wrErr != nil {
+			return applied, fmt.Errorf("write %s: %w", apiKeyPath, wrErr)
 		}
+		applied = append(applied, fmt.Sprintf("Saved GEMINI_API_KEY to %s (0600)", apiKeyPath))
 	}
 	return applied, nil
 }

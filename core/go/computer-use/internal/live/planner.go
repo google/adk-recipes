@@ -21,6 +21,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -419,6 +420,99 @@ func (r *Planner) recordActiveMutation(gen uint64) {
 	r.turnMu.Unlock()
 }
 
+const (
+	missingCredentialsNotice = "No Gemini credentials configured. Add a Gemini API key or Vertex AI project in Settings (or set GEMINI_API_KEY)."
+	authFailureNotice        = "Gemini authentication failed. Check or configure your Gemini API key or Vertex AI project in Settings (or set GEMINI_API_KEY)."
+)
+
+func stripClientConfigDump(low string) string {
+	// Strip genai.ClientConfig struct dumps so field names like
+	// "Timeout:(*time.Duration)(nil)" never falsely match "timeout".
+	if idx := strings.Index(low, "clientconfig:"); idx >= 0 {
+		return low[:idx]
+	}
+	return low
+}
+
+func hasHTTPStatusToken(low, code string) bool {
+	start := 0
+	for {
+		idx := strings.Index(low[start:], code)
+		if idx < 0 {
+			return false
+		}
+		pos := start + idx
+		end := pos + len(code)
+		leftDigit := pos > 0 && low[pos-1] >= '0' && low[pos-1] <= '9'
+		rightDigit := end < len(low) && low[end] >= '0' && low[end] <= '9'
+		if !leftDigit && !rightDigit {
+			return true
+		}
+		start = end
+	}
+}
+
+// IsMissingCredentialError reports whether err indicates missing or
+// misconfigured Gemini/Vertex credentials rather than a transient failure.
+func IsMissingCredentialError(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := stripClientConfigDump(strings.ToLower(err.Error()))
+	return strings.Contains(low, "no gemini credentials configured") ||
+		strings.Contains(low, "api key must be set") ||
+		strings.Contains(low, "project/location or api key") ||
+		strings.Contains(low, "requires gemini_api_key") ||
+		strings.Contains(low, "invalid adk_computer_use_backend") ||
+		strings.Contains(low, "could not find default credentials")
+}
+
+// IsAuthError reports whether err indicates an authentication or authorization
+// failure (401/403, invalid/expired API key, unauthenticated, permission denied).
+func IsAuthError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var apiErr genai.APIError
+	if errors.As(err, &apiErr) && (apiErr.Code == http.StatusUnauthorized || apiErr.Code == http.StatusForbidden) {
+		return true
+	}
+	var apiErrPtr *genai.APIError
+	if errors.As(err, &apiErrPtr) && apiErrPtr != nil &&
+		(apiErrPtr.Code == http.StatusUnauthorized || apiErrPtr.Code == http.StatusForbidden) {
+		return true
+	}
+	if errors.Is(err, os.ErrPermission) {
+		return false
+	}
+	var (
+		pathErr    *os.PathError
+		syscallErr *os.SyscallError
+		execErr    *exec.Error
+	)
+	if errors.As(err, &pathErr) || errors.As(err, &syscallErr) || errors.As(err, &execErr) {
+		return false
+	}
+	low := stripClientConfigDump(strings.ToLower(err.Error()))
+	return hasHTTPStatusToken(low, "401") ||
+		hasHTTPStatusToken(low, "403") ||
+		strings.Contains(low, "unauthenticated") ||
+		strings.Contains(low, "unauthorized") ||
+		strings.Contains(low, "permission_denied") ||
+		strings.Contains(low, "permission denied") ||
+		strings.Contains(low, "api key not valid") ||
+		strings.Contains(low, "api_key_invalid") ||
+		strings.Contains(low, "invalid api key") ||
+		strings.Contains(low, "api key expired") ||
+		strings.Contains(low, "api_key_expired")
+}
+
+// IsCredentialOrAuthError reports whether err is a non-retryable configuration,
+// missing-credential, or authentication/authorization error.
+func IsCredentialOrAuthError(err error) bool {
+	return IsMissingCredentialError(err) || IsAuthError(err)
+}
+
 // FriendlyHiccupMessage maps raw HTTP/Go errors to a calm, human-friendly
 // single-line UX message (never exposing raw URLs, stack traces, or proto paths).
 func FriendlyHiccupMessage(err error) string {
@@ -428,10 +522,16 @@ func FriendlyHiccupMessage(err error) string {
 	if IsIdleInactivityError(err) {
 		return "Session paused after inactivity — ready when you speak."
 	}
+	if IsMissingCredentialError(err) {
+		return missingCredentialsNotice
+	}
+	if IsAuthError(err) {
+		return authFailureNotice
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "Brief connection timeout — retrying…"
 	}
-	low := strings.ToLower(err.Error())
+	low := stripClientConfigDump(strings.ToLower(err.Error()))
 	switch {
 	case strings.Contains(low, "ttft stall") || strings.Contains(low, "context deadline exceeded") || strings.Contains(low, "deadline_exceeded") || strings.Contains(low, "504") || strings.Contains(low, "timeout"):
 		return "Brief connection timeout — retrying…"
@@ -452,10 +552,13 @@ func friendlyFailoverMessage(err error) string {
 	if err == nil {
 		return "Taking longer than usual — retrying on a fresh connection…"
 	}
+	if IsCredentialOrAuthError(err) {
+		return FriendlyHiccupMessage(err)
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "Taking longer than usual — retrying on a fresh connection…"
 	}
-	low := strings.ToLower(err.Error())
+	low := stripClientConfigDump(strings.ToLower(err.Error()))
 	switch {
 	case strings.Contains(low, "ttft stall") || strings.Contains(low, "context deadline exceeded") || strings.Contains(low, "deadline_exceeded") || strings.Contains(low, "504") || strings.Contains(low, "timeout"):
 		return "Taking longer than usual — retrying on a fresh connection…"
@@ -472,20 +575,17 @@ func classifyRecoveryErrorClass(err error) string {
 	if err == nil {
 		return "transient stream error"
 	}
+	if IsMissingCredentialError(err) {
+		return "configuration error"
+	}
+	if IsAuthError(err) {
+		return "authentication error"
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "stream timeout"
 	}
-	low := strings.ToLower(err.Error())
-	// Strip genai.ClientConfig struct dumps so field names like
-	// "Timeout:(*time.Duration)(nil)" never falsely match "timeout".
-	if idx := strings.Index(low, "clientconfig:"); idx >= 0 {
-		low = low[:idx]
-	}
+	low := stripClientConfigDump(strings.ToLower(err.Error()))
 	switch {
-	case strings.Contains(low, "api key must be set") ||
-		strings.Contains(low, "project/location or api key") ||
-		strings.Contains(low, "no gemini credentials configured"):
-		return "configuration error"
 	case strings.Contains(low, "ttft stall") ||
 		strings.Contains(low, "context deadline exceeded") ||
 		strings.Contains(low, "deadline_exceeded") ||
@@ -507,8 +607,6 @@ func classifyRecoveryErrorClass(err error) string {
 		strings.Contains(low, "server error"):
 		return "server error (5xx)"
 	case strings.Contains(low, "400") ||
-		strings.Contains(low, "401") ||
-		strings.Contains(low, "403") ||
 		strings.Contains(low, "404") ||
 		strings.Contains(low, "422") ||
 		strings.Contains(low, "invalid_argument") ||

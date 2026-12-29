@@ -9,6 +9,7 @@ The app uses Swift 5.9+ and Apple system frameworks only, with zero third-party 
 - macOS 14.2 or newer
 - Xcode Command Line Tools (`xcode-select --install`) with Swift 5.9+
 - Go 1.26+ to build the local server binary (or a prebuilt binary passed with `--server-bin`, or an already running server passed with `--server`)
+- **Node.js 22.13+** to run the sandboxed `jscanvas` JS Canvas worker (`--permission` flag)
 
 ## Build and run
 
@@ -18,7 +19,7 @@ From `macos/`, build, sign into `~/Applications/adk-computer-use.app`, and launc
 ./build-app.sh
 ```
 
-The script installs the Go server binary at `~/.local/share/adk-computer-use/adk-computer-use-server` and the `adk-computer-use` CLI wrapper at `~/.local/bin/adk-computer-use` (plus a symlink in `/opt/homebrew/bin` or `/usr/local/bin` when writable). It also runs the Swift regression tests before packaging the app (set `ADK_COMPUTER_USE_SKIP_SWIFT_TEST=1` to skip them). In default standalone mode, the app launches its own local server on a free loopback port.
+The script installs the Go server binary at `~/.local/share/adk-computer-use/adk-computer-use-server` and the `adk-computer-use` CLI wrapper at `~/.local/bin/adk-computer-use` (plus a symlink in `/opt/homebrew/bin` or `/usr/local/bin` when writable). Pass `--test` (or set `ADK_COMPUTER_USE_RUN_SWIFT_TESTS=1`) to run the Swift regression tests before packaging the app. In default standalone mode, the app launches its own local server on a free loopback port.
 
 Common examples:
 
@@ -45,6 +46,7 @@ Common examples:
 | `--build-only` | Build and sign the `.app` bundle without launching it. |
 | `--debug` | Build the Swift app with the debug configuration (default). |
 | `--release` | Build the Swift app with the release configuration. |
+| `--test` | Run the Swift regression tests before packaging the app (opt-in; also enabled by `ADK_COMPUTER_USE_RUN_SWIFT_TESTS=1`). |
 | `--foreground` | Launch `AdkComputerUseMac` directly in the terminal instead of using `open`. |
 | `--force` | Rebuild and re-sign the `.app` bundle even when the Swift sources hash matches. |
 | `--logs`, `--dev` | Turn on session flight recording and stream `~/.local/share/adk-computer-use/server.log`. |
@@ -61,7 +63,7 @@ Common examples:
 
 On first launch, the app walks through four setup steps and polls their status every `1.5 s`. Code: `macos/Sources/AdkComputerUseMac/PermissionsManager.swift`.
 
-1. **Screen Recording**: lets the app view your displays and verify UI targets before acting. Checked with `CGPreflightScreenCaptureAccess` and verified with a `320x240` `SCScreenshotManager` capture.
+1. **Screen Recording**: lets the app view your displays and verify UI targets before acting. Checked with `CGPreflightScreenCaptureAccess` and verified with a `320x240` `SCScreenshotManager` capture. After toggling Screen Recording ON for the first time, macOS requires relaunching the app (click **Relaunch** in the setup window).
 2. **Accessibility**: lets the app move the cursor, click, type, and listen for emergency stops. Checked with `AXIsProcessTrusted()`, with a "Reveal App in Finder" button so you can drag `adk-computer-use.app` into System Settings.
 3. **Microphone**: lets you speak to the agent. `AVAudioEngine` enables hardware acoustic echo cancellation (`setVoiceProcessingEnabled(true)`) by default; set `ADK_COMPUTER_USE_VOICE_PROCESSING=0` to disable it.
 4. **Global Shortcut**: lets you press `Option+Space` to show or hide the HUD. Registered through Carbon `RegisterEventHotKey`, so it works even while macOS Secure Event Input is active.

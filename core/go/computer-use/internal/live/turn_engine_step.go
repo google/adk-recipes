@@ -1799,13 +1799,14 @@ func (e *TurnEngine) handleStepError(sc *stepRunCtx, err error) stepOutcome {
 		!sc.sl.StoppedForYield
 	allowPostDispatchRecovery := dispatchedBeforeErr && !e.tl.StoppedForGate && !sc.sl.StoppedForYield &&
 		!sc.commitGateRejected
-	if e.turnCtx.Err() == nil && !errors.Is(err, context.Canceled) && commitGateApproved &&
+	isCredErr := IsCredentialOrAuthError(err)
+	if !isCredErr && e.turnCtx.Err() == nil && !errors.Is(err, context.Canceled) && commitGateApproved &&
 		(canPreDispatchRecovery || allowPostDispatchRecovery) &&
 		e.totalStepRecoveries < plannerMaxStepRecoveries && time.Until(e.turnDeadline) > time.Second {
 		return e.recoverFromStepError(sc, err, dispatchedBeforeErr)
 	}
 
-	if e.turnCtx.Err() == nil && !errors.Is(err, context.Canceled) {
+	if !isCredErr && e.turnCtx.Err() == nil && !errors.Is(err, context.Canceled) {
 		e.r.emitHiccupNotice(
 			e.turnCtx,
 			e.opts.CommitGate,

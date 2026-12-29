@@ -1630,7 +1630,7 @@ func plannerFallbackChain(modelName string) []string {
 }
 
 func shouldFailoverPlanner(err error) bool {
-	if err == nil {
+	if err == nil || IsCredentialOrAuthError(err) {
 		return false
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errEmptyModelStream) {

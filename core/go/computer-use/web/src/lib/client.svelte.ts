@@ -439,6 +439,10 @@ class ComputerUseClient {
     return deriveStatusLabel(this.state);
   }
 
+  get nodeReady(): boolean {
+    return this.state.nodeReady;
+  }
+
   private usesNativeBridgeTransport(): boolean {
     return (
       this.standalone && (isNativeBridge("overlay") || isNativeBridge("hud"))
@@ -1041,6 +1045,16 @@ class ComputerUseClient {
       const status = await reqJson<ComputerUseStatus>(
         `${ADK_CU_API_PATH}/status`,
       );
+      const nodeReady =
+        typeof status.node_ready === "boolean"
+          ? status.node_ready
+          : this.state.nodeReady;
+      const nodeError =
+        typeof status.node_error === "string"
+          ? status.node_error.trim()
+          : status.node_ready === true
+            ? ""
+            : this.state.nodeError;
       this.state = {
         ...this.state,
         sessionActive: status.session_active,
@@ -1048,6 +1062,8 @@ class ComputerUseClient {
         hostName: status.host_name ?? "",
         hostPlatform: status.host_platform ?? this.state.hostPlatform,
         mode: status.mode ?? this.state.mode,
+        nodeReady,
+        nodeError,
       };
       if (Array.isArray(status.pending_pairs))
         this.pendingPairs = status.pending_pairs;
