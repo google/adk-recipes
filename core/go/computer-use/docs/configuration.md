@@ -133,6 +133,7 @@ Change these when running `adk-computer-use.app` on macOS to tune screen capture
 
 | Name | Default | What it does |
 |---|---|---|
+| `ADK_COMPUTER_USE_IDLE_FPS` | `5` | Sets the idle ScreenCaptureKit capture rate when not bursting, clamped to `1..30` fps. |
 | `ADK_COMPUTER_USE_BURST_FPS` | `30` | Sets the ScreenCaptureKit burst capture rate, clamped to `1..30` fps (sends changed frames only). |
 | `ADK_COMPUTER_USE_PRIVATE_APP` | empty | Filters screen capture to one app bundle ID for Single-App Private Capture. |
 | `ADK_COMPUTER_USE_AX_PRESS` | on | Uses native macOS Accessibility press (`AXPress`) before synthetic clicks; set `0`, `false`, or `no` to disable. |

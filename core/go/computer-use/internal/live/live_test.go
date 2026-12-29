@@ -1331,3 +1331,53 @@ func TestNewGenAIClientMissingCredentialsReturnsFriendlyError(t *testing.T) {
 		t.Fatalf("classifyRecoveryErrorClass = %q, want configuration error", kind)
 	}
 }
+
+func TestFrameMailboxUpdateWithMetaPrecomputedHashSkipsJPEGDecode(t *testing.T) {
+	t.Parallel()
+
+	mb := NewFrameMailbox()
+	jpegA := makeTestJPEG(t, 128, 96, 0)
+	jpegB := makeTestJPEG(t, 128, 96, 1)
+
+	const hashA uint64 = 0x1111222233334444
+	const hashB uint64 = 0x9999aaaabbbbcccc
+
+	changed, err := mb.UpdateWithMeta(1, 128, 96, jpegA, FrameUpdateMeta{
+		DiffHash:    hashA,
+		HasDiffHash: true,
+	})
+	if err != nil || !changed {
+		t.Fatalf("first UpdateWithMeta = (%v, %v), want (true, nil)", changed, err)
+	}
+	latest := mb.Latest()
+	if latest == nil || latest.Hash != hashA {
+		t.Fatalf("expected latest.Hash=%016x, got %+v", hashA, latest)
+	}
+	if _, _, ok := latest.Decoded.CachedBounds(); ok {
+		t.Fatal("expected UpdateWithMeta with HasDiffHash=true to skip eager jpeg.Decode")
+	}
+
+	// Distinct hash reports changed=true and still skips eager decode.
+	changed, err = mb.UpdateWithMeta(2, 128, 96, jpegB, FrameUpdateMeta{
+		DiffHash:    hashB,
+		HasDiffHash: true,
+	})
+	if err != nil || !changed {
+		t.Fatalf("second UpdateWithMeta = (%v, %v), want (true, nil)", changed, err)
+	}
+	latest = mb.Latest()
+	if latest == nil || latest.Hash != hashB {
+		t.Fatalf("expected latest.Hash=%016x, got %+v", hashB, latest)
+	}
+	if _, _, ok := latest.Decoded.CachedBounds(); ok {
+		t.Fatal("expected second UpdateWithMeta with HasDiffHash=true to skip eager jpeg.Decode")
+	}
+
+	// Corrupt JPEG must still be rejected even when HasDiffHash=true.
+	if _, err := mb.UpdateWithMeta(3, 128, 96, []byte{0xff, 0xd8, 0xff, 0x01, 0x02}, FrameUpdateMeta{
+		DiffHash:    0xdeadbeef,
+		HasDiffHash: true,
+	}); err == nil {
+		t.Fatal("expected error for corrupt JPEG with HasDiffHash=true")
+	}
+}

@@ -39,6 +39,7 @@ import (
 
 	"github.com/google/adk-recipes/core/go/computer-use/internal/actions"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/protocol"
+	"github.com/google/adk-recipes/core/go/computer-use/internal/vision"
 )
 
 type fakeHostDriver struct {
@@ -916,4 +917,128 @@ func TestExecuteCaptureClipAndRunWaitForChange(t *testing.T) {
 			t.Fatalf("expected guardErr, got %v", err)
 		}
 	})
+}
+
+func TestHostRuntimeNegotiatesFrameHashCapability(t *testing.T) {
+	t.Parallel()
+
+	for _, advertise := range []bool{false, true} {
+		name := "legacy_0x02"
+		if advertise {
+			name = "negotiated_0x03"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			gotPkt := make(chan []byte, 4)
+			const hostID = "host-cap"
+			const secret = "secret-cap"
+
+			authOK := map[string]any{"type": "auth_ok"}
+			if advertise {
+				authOK["frame_hash"] = true
+			}
+
+			mux := http.NewServeMux()
+			mux.HandleFunc("/host", func(w http.ResponseWriter, r *http.Request) {
+				c, err := websocket.Accept(w, r, nil)
+				if err != nil {
+					return
+				}
+				defer func() { _ = c.CloseNow() }()
+				ctx := r.Context()
+				if _, _, err := c.Read(ctx); err != nil {
+					return
+				}
+				_ = writeWSJSON(ctx, c, map[string]any{"type": "challenge", "challenge": "nonce-h"})
+				if _, _, err := c.Read(ctx); err != nil {
+					return
+				}
+				_ = writeWSJSON(ctx, c, map[string]any{"type": "auth_ok"})
+				for {
+					if _, _, err := c.Read(ctx); err != nil {
+						return
+					}
+				}
+			})
+			mux.HandleFunc("/frames", func(w http.ResponseWriter, r *http.Request) {
+				c, err := websocket.Accept(w, r, nil)
+				if err != nil {
+					return
+				}
+				defer func() { _ = c.CloseNow() }()
+				ctx := r.Context()
+				if _, _, err := c.Read(ctx); err != nil {
+					return
+				}
+				_ = writeWSJSON(ctx, c, map[string]any{"type": "challenge", "challenge": "nonce-f"})
+				if _, _, err := c.Read(ctx); err != nil {
+					return
+				}
+				_ = writeWSJSON(ctx, c, authOK)
+				for {
+					mt, data, err := c.Read(ctx)
+					if err != nil {
+						return
+					}
+					if mt == websocket.MessageBinary {
+						cp := append([]byte(nil), data...)
+						select {
+						case gotPkt <- cp:
+						default:
+						}
+					}
+				}
+			})
+			ts := httptest.NewServer(mux)
+			defer ts.Close()
+
+			jpegBytes := makeSolidTestJPEG(t, 64, 48, color.RGBA{R: 40, G: 120, B: 200, A: 255})
+			var rt *HostRuntime
+			drv := &fakeHostDriver{
+				captureFn: func(ctx context.Context, force bool) error {
+					return rt.PushFrame(ctx, FrameInput{
+						JPEG:   jpegBytes,
+						Width:  64,
+						Height: 48,
+						Force:  force,
+					})
+				},
+			}
+			rt = NewHostRuntime(drv, RuntimeConfig{
+				ServerURL:     ts.URL,
+				FrameInterval: time.Hour,
+				Heartbeat:     time.Hour,
+				Creds:         func() (Creds, error) { return Creds{HostID: hostID, Secret: secret}, nil },
+			})
+
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- rt.RunSession(ctx) }()
+
+			select {
+			case pkt := <-gotPkt:
+				_, _, _, gotHash, hasHash, _, err := protocol.ParseBinaryVideoFrameWithHash(pkt)
+				if err != nil {
+					t.Fatalf("ParseBinaryVideoFrameWithHash: %v", err)
+				}
+				if advertise {
+					if pkt[0] != protocol.FrameVideoJPEGWithHash || !hasHash {
+						t.Fatalf("expected 0x03 frame with hash when advertised, got prefix=0x%02x hasHash=%v", pkt[0], hasHash)
+					}
+					wantHash, err := vision.FrameDiffHash(jpegBytes)
+					if err != nil || gotHash != wantHash {
+						t.Fatalf("got hash=%016x want=%016x err=%v", gotHash, wantHash, err)
+					}
+				} else if pkt[0] != protocol.FrameVideoJPEG || hasHash {
+					t.Fatalf("expected legacy 0x02 frame without hash when unadvertised, got prefix=0x%02x hasHash=%v", pkt[0], hasHash)
+				}
+			case <-ctx.Done():
+				t.Fatal("timed out waiting for binary video frame")
+			}
+			cancel()
+			<-done
+		})
+	}
 }

@@ -163,6 +163,7 @@ type HostRuntime struct {
 	sessionCtx          context.Context
 	hostConn            *websocket.Conn
 	framesConn          *websocket.Conn
+	framesSupportsHash  bool
 	frameReqCh          chan struct{}
 	lastFrame           []byte
 	lastFrameID         int64
@@ -208,17 +209,18 @@ func (r *HostRuntime) RunSession(ctx context.Context) error {
 		return err
 	}
 
-	hostConn, err := r.dialWS(ctx, "/host", creds)
+	hostConn, _, err := r.dialWS(ctx, "/host", creds)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = hostConn.CloseNow() }()
 
-	framesConn, err := r.dialWS(ctx, "/frames", creds)
+	framesConn, framesAuthOK, err := r.dialWS(ctx, "/frames", creds)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = framesConn.CloseNow() }()
+	supportsFrameHash, _ := framesAuthOK["frame_hash"].(bool)
 
 	sessionCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -233,6 +235,7 @@ func (r *HostRuntime) RunSession(ctx context.Context) error {
 	gen := r.sessionGen
 	r.hostConn = hostConn
 	r.framesConn = framesConn
+	r.framesSupportsHash = supportsFrameHash
 	r.sessionCtx = sessionCtx
 	r.frameReqCh = frameReqCh
 	r.mu.Unlock()
@@ -248,6 +251,7 @@ func (r *HostRuntime) RunSession(ctx context.Context) error {
 			}
 			if r.framesConn == framesConn {
 				r.framesConn = nil
+				r.framesSupportsHash = false
 			}
 			if r.sessionCtx == sessionCtx {
 				r.sessionCtx = nil
@@ -341,12 +345,12 @@ func (r *HostRuntime) RunSession(ctx context.Context) error {
 	}
 }
 
-func (r *HostRuntime) dialWS(ctx context.Context, path string, creds Creds) (*websocket.Conn, error) {
+func (r *HostRuntime) dialWS(ctx context.Context, path string, creds Creds) (*websocket.Conn, map[string]any, error) {
 	wsURL, err := HTTPToWSURL(r.cfg.ServerURL, path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return DialAuthenticatedWS(ctx, wsURL, creds, r.driver.Hello())
+	return DialAuthenticatedWSWithAuthOK(ctx, wsURL, creds, r.driver.Hello())
 }
 
 // AttachSession binds already-dialed /host and /frames WebSockets to the runtime.
@@ -356,6 +360,7 @@ func (r *HostRuntime) AttachSession(sessionCtx context.Context, hostConn, frames
 	r.sessionCtx = sessionCtx
 	r.hostConn = hostConn
 	r.framesConn = framesConn
+	r.framesSupportsHash = false
 	r.frameReqCh = nil
 	r.mu.Unlock()
 }
@@ -540,9 +545,11 @@ func (r *HostRuntime) PushFrame(ctx context.Context, in FrameInput) error {
 
 	now := time.Now()
 	var (
-		frameID int64
-		fetched any
-		pkt     []byte
+		frameID            int64
+		fetched            any
+		pkt                []byte
+		pktSupportsHash    bool
+		framesSupportsHash bool
 	)
 	if in.FetchMeta != nil {
 		r.mu.Lock()
@@ -552,16 +559,29 @@ func (r *HostRuntime) PushFrame(ctx context.Context, in FrameInput) error {
 		}
 		r.lastFrameID++
 		frameID = r.lastFrameID
+		framesSupportsHash = r.framesSupportsHash
 		r.mu.Unlock()
 
 		fetched = in.FetchMeta(ctx)
+		pktSupportsHash = framesSupportsHash
 		var err error
-		if pkt, err = protocol.EncodeBinaryVideoFrame(
-			uint32(frameID),
-			uint16(in.Width),
-			uint16(in.Height),
-			jpegBytes,
-		); err != nil {
+		if framesSupportsHash {
+			pkt, err = protocol.EncodeBinaryVideoFrameWithHash(
+				uint32(frameID),
+				uint16(in.Width),
+				uint16(in.Height),
+				diffHash,
+				jpegBytes,
+			)
+		} else {
+			pkt, err = protocol.EncodeBinaryVideoFrame(
+				uint32(frameID),
+				uint16(in.Width),
+				uint16(in.Height),
+				jpegBytes,
+			)
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -585,16 +605,28 @@ func (r *HostRuntime) PushFrame(ctx context.Context, in FrameInput) error {
 		frameID = r.lastFrameID
 	}
 	hostConn, framesConn, writeBase := r.hostConn, r.framesConn, r.sessionCtx
+	framesSupportsHash = r.framesSupportsHash
 	r.mu.Unlock()
 
-	if pkt == nil {
+	if pkt == nil || pktSupportsHash != framesSupportsHash {
 		var err error
-		if pkt, err = protocol.EncodeBinaryVideoFrame(
-			uint32(frameID),
-			uint16(in.Width),
-			uint16(in.Height),
-			jpegBytes,
-		); err != nil {
+		if framesSupportsHash {
+			pkt, err = protocol.EncodeBinaryVideoFrameWithHash(
+				uint32(frameID),
+				uint16(in.Width),
+				uint16(in.Height),
+				diffHash,
+				jpegBytes,
+			)
+		} else {
+			pkt, err = protocol.EncodeBinaryVideoFrame(
+				uint32(frameID),
+				uint16(in.Width),
+				uint16(in.Height),
+				jpegBytes,
+			)
+		}
+		if err != nil {
 			return err
 		}
 	}
