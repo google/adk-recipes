@@ -4,6 +4,7 @@ from zoneinfo import ZoneInfo
 
 from google.adk.agents import LoopAgent, SequentialAgent
 from google.adk.agents.callback_context import CallbackContext
+from google.adk.apps import App
 
 from .checker_agent import checker_agent_instance
 from .sub_agents.image import image_generation_agent
@@ -64,3 +65,5 @@ on_brand_genmedia = LoopAgent(
     before_agent_callback=set_session,
 )
 root_agent = on_brand_genmedia
+
+app = App(root_agent=root_agent, name="app")
