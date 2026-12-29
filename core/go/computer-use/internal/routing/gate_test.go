@@ -975,3 +975,154 @@ func TestUtteranceGateRecentSingleWordEcho(t *testing.T) {
 		t.Fatalf("expected single word after 15s window -> GateProceed, got %+v", later)
 	}
 }
+
+func TestNonLatinShortCommandsRespectSTTLanguagesAndActiveTurn(t *testing.T) {
+	commands := []struct {
+		lang string
+		text string
+	}{
+		{"ru-RU", "Стоп!"},
+		{"ko-KR", "멈춰"},
+		{"zh-CN", "停下来"},
+		{"ar-SA", "توقف"},
+		{"hi-IN", "रुको"},
+		{"ja-JP", "送信しないで"},
+	}
+
+	// 1. Default English-only ("") while idle still drops stray Devanagari hallucinations.
+	t.Setenv("ADK_COMPUTER_USE_STT_LANGUAGES", "")
+	clk := newFakeClock()
+	gate := newTestGate(clk)
+	for _, noise := range []string{"हम्म", "यानी कि बुलडॉग।"} {
+		dec := gate.Evaluate(routing.UtteranceInput{
+			Text:          noise,
+			Source:        routing.SourceVoiceLive,
+			FilterAmbient: true,
+		})
+		if dec.Kind != routing.GateIgnore || dec.IgnoreReason != routing.IgnoreVoiceNoise {
+			t.Fatalf("default English idle %q: got %+v, want GateIgnore/voice_noise", noise, dec)
+		}
+	}
+
+	// 2. Latin-only multi-language config ("en-US,es-ES") still drops stray Devanagari when idle.
+	t.Setenv("ADK_COMPUTER_USE_STT_LANGUAGES", "en-US,es-ES")
+	decLatin := gate.Evaluate(routing.UtteranceInput{
+		Text:          "यानी कि बुलडॉग।",
+		Source:        routing.SourceVoiceLive,
+		FilterAmbient: true,
+	})
+	if decLatin.Kind != routing.GateIgnore || decLatin.IgnoreReason != routing.IgnoreVoiceNoise {
+		t.Fatalf("en-US,es-ES idle Devanagari: got %+v, want GateIgnore/voice_noise", decLatin)
+	}
+
+	// 3. ADK_COMPUTER_USE_STT_LANGUAGES=auto preserves all short non-Latin commands (idle & active).
+	t.Setenv("ADK_COMPUTER_USE_STT_LANGUAGES", "auto")
+	for _, tc := range commands {
+		for _, active := range []bool{false, true} {
+			g := routing.NewUtteranceGate(nil, clk.Now)
+			dec := g.Evaluate(routing.UtteranceInput{
+				Text:          tc.text,
+				Source:        routing.SourceVoiceLive,
+				FilterAmbient: true,
+				HasActiveGoal: active,
+			})
+			if dec.Kind != routing.GateProceed {
+				t.Fatalf("auto active=%v %q: got %+v, want GateProceed", active, tc.text, dec)
+			}
+		}
+	}
+	// Isolated vocal hesitations ("hmm", "uhh") are still filtered under auto.
+	if dec := gate.Evaluate(routing.UtteranceInput{
+		Text:          "uhh",
+		Source:        routing.SourceVoiceLive,
+		FilterAmbient: true,
+	}); dec.Kind != routing.GateIgnore || dec.IgnoreReason != routing.IgnoreVoiceNoise {
+		t.Fatalf("auto 'uhh': got %+v, want GateIgnore/voice_noise", dec)
+	}
+
+	// 4. Specific non-Latin STT language tags (and mixed en-US,<lang>) preserve short non-Latin commands.
+	for _, tc := range commands {
+		t.Setenv("ADK_COMPUTER_USE_STT_LANGUAGES", "en-US,"+tc.lang)
+		g := routing.NewUtteranceGate(nil, clk.Now)
+		dec := g.Evaluate(routing.UtteranceInput{
+			Text:          tc.text,
+			Source:        routing.SourceVoiceLive,
+			FilterAmbient: true,
+		})
+		if dec.Kind != routing.GateProceed {
+			t.Fatalf("STT_LANGUAGES=en-US,%s %q: got %+v, want GateProceed", tc.lang, tc.text, dec)
+		}
+	}
+
+	// 5. Under English-only STT, Devanagari hallucinations remain filtered as voice_noise
+	// even when HasActiveGoal or HasPendingConfirm is true (prevents interrupting active English turns).
+	t.Setenv("ADK_COMPUTER_USE_STT_LANGUAGES", "")
+	for _, noise := range []string{"हम्म", "यानी कि बुलडॉग।"} {
+		for _, flag := range []struct {
+			name    string
+			active  bool
+			confirm bool
+		}{
+			{"HasActiveGoal", true, false},
+			{"HasPendingConfirm", false, true},
+		} {
+			g := routing.NewUtteranceGate(nil, clk.Now)
+			dec := g.Evaluate(routing.UtteranceInput{
+				Text:              noise,
+				Source:            routing.SourceVoiceLive,
+				FilterAmbient:     true,
+				HasActiveGoal:     flag.active,
+				HasPendingConfirm: flag.confirm,
+			})
+			if dec.Kind != routing.GateIgnore || dec.IgnoreReason != routing.IgnoreVoiceNoise {
+				t.Fatalf("English-only %s %q: got %+v, want GateIgnore/voice_noise", flag.name, noise, dec)
+			}
+		}
+	}
+
+	// 6. Under auto or matching non-Latin STT tags, short non-Latin commands proceed during
+	// HasActiveGoal and HasPendingConfirm.
+	for _, tc := range commands {
+		for _, envVal := range []string{"auto", tc.lang, "en-US," + tc.lang} {
+			t.Setenv("ADK_COMPUTER_USE_STT_LANGUAGES", envVal)
+			for _, flag := range []struct {
+				name    string
+				active  bool
+				confirm bool
+			}{
+				{"HasActiveGoal", true, false},
+				{"HasPendingConfirm", false, true},
+			} {
+				g := routing.NewUtteranceGate(nil, clk.Now)
+				dec := g.Evaluate(routing.UtteranceInput{
+					Text:              tc.text,
+					Source:            routing.SourceVoiceLive,
+					FilterAmbient:     true,
+					HasActiveGoal:     flag.active,
+					HasPendingConfirm: flag.confirm,
+				})
+				if dec.Kind != routing.GateProceed {
+					t.Fatalf("STT_LANGUAGES=%s %s %q: got %+v, want GateProceed", envVal, flag.name, tc.text, dec)
+				}
+			}
+		}
+	}
+
+	// 7. BCP-47 explicit script subtag handling (sr-Latn-RS filters idle noise; sr-Cyrl-RS allows non-Latin).
+	t.Setenv("ADK_COMPUTER_USE_STT_LANGUAGES", "sr-Latn-RS")
+	if dec := routing.NewUtteranceGate(nil, clk.Now).Evaluate(routing.UtteranceInput{
+		Text:          "हम्म",
+		Source:        routing.SourceVoiceLive,
+		FilterAmbient: true,
+	}); dec.Kind != routing.GateIgnore || dec.IgnoreReason != routing.IgnoreVoiceNoise {
+		t.Fatalf("sr-Latn-RS idle Devanagari: got %+v, want GateIgnore/voice_noise", dec)
+	}
+	t.Setenv("ADK_COMPUTER_USE_STT_LANGUAGES", "sr-Cyrl-RS")
+	if dec := routing.NewUtteranceGate(nil, clk.Now).Evaluate(routing.UtteranceInput{
+		Text:          "Стоп!",
+		Source:        routing.SourceVoiceLive,
+		FilterAmbient: true,
+	}); dec.Kind != routing.GateProceed {
+		t.Fatalf("sr-Cyrl-RS 'Стоп!': got %+v, want GateProceed", dec)
+	}
+}

@@ -294,3 +294,345 @@ func TestHardeningResolveSessionDirRejectsSymlinks(t *testing.T) {
 		t.Fatalf("expected ErrInvalidSessionID for symlinked session dir, got %v", err)
 	}
 }
+
+func TestScrubSecretsEnvVarsAndIdentifiers(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name      string
+		in        string
+		forbidden []string
+		wantKeep  []string
+		wantExact string
+		validJSON bool
+	}{
+		{
+			name:      "prefixed env password",
+			in:        "DB_PASSWORD=hunter2222",
+			forbidden: []string{"hunter2222"},
+			wantExact: "[REDACTED]",
+		},
+		{
+			name:      "prefixed env api key",
+			in:        "GEMINI_API_KEY=abcd1234efgh",
+			forbidden: []string{"abcd1234efgh"},
+			wantExact: "[REDACTED]",
+		},
+		{
+			name:      "aws secret access key",
+			in:        "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", //gitleaks:allow
+			forbidden: []string{"wJalrXUtnFEMI", "bPxRfiCYEXAMPLEKEY"},
+			wantExact: "[REDACTED]",
+		},
+		{
+			name:      "prefixed auth token",
+			in:        "MY_AUTH_TOKEN=tok_secret_987654",
+			forbidden: []string{"tok_secret_987654"},
+			wantExact: "[REDACTED]",
+		},
+		{
+			name:      "client secret",
+			in:        "CLIENT_SECRET=my_client_secret_val",
+			forbidden: []string{"my_client_secret_val"},
+			wantExact: "[REDACTED]",
+		},
+		{
+			name:      "app token",
+			in:        "APP_TOKEN=app_tok_12345",
+			forbidden: []string{"app_tok_12345"},
+			wantExact: "[REDACTED]",
+		},
+		{
+			name:      "private key env",
+			in:        "SSH_PRIVATE_KEY=privkey_abcd1234",
+			forbidden: []string{"privkey_abcd1234"},
+			wantExact: "[REDACTED]",
+		},
+		{
+			name:      "double quoted with spaces",
+			in:        `export DB_PASSWORD="my secret pass 123"`,
+			forbidden: []string{"my secret pass 123"},
+			wantExact: "export [REDACTED]",
+		},
+		{
+			name:      "single quoted with spaces",
+			in:        `MY_AUTH_TOKEN='tok with spaces' APP_ENV=prod`,
+			forbidden: []string{"tok with spaces"},
+			wantKeep:  []string{"APP_ENV=prod"},
+			wantExact: "[REDACTED] APP_ENV=prod",
+		},
+		{
+			name:      "double quoted with escaped quote",
+			in:        `DB_PASSWORD="pa\"ss\\word123"`,
+			forbidden: []string{"word123"},
+			wantExact: "[REDACTED]",
+		},
+		{
+			name:      "colon separated headers and camelCase",
+			in:        "X-API-Key: abcd1234efgh\nclientSecret: superSecret99\npassword: hunter22",
+			forbidden: []string{"abcd1234efgh", "superSecret99", "hunter22"},
+			wantExact: "[REDACTED]\n[REDACTED]\n[REDACTED]",
+		},
+		{
+			name:      "cli flag with equals",
+			in:        "tool --api-key=abcd1234efgh --mode=fast",
+			forbidden: []string{"abcd1234efgh"},
+			wantKeep:  []string{"--mode=fast"},
+			wantExact: "tool --[REDACTED] --mode=fast",
+		},
+		{
+			name:      "semicolon and comma separated",
+			in:        "DB_PASSWORD=hunter2222;GEMINI_API_KEY=abcd1234efgh,PORT=8080",
+			forbidden: []string{"hunter2222", "abcd1234efgh"},
+			wantExact: "[REDACTED];[REDACTED],PORT=8080",
+		},
+		{
+			name:      "empty env var does not swallow next line",
+			in:        "DB_PASSWORD=\nPORT=8080",
+			wantExact: "DB_PASSWORD=\nPORT=8080",
+		},
+		{
+			name:      "colon separator allows newline before value",
+			in:        "password:\nhunter2222",
+			forbidden: []string{"hunter2222"},
+			wantExact: "[REDACTED]",
+		},
+		{
+			name:      "1-char quoted values still redacted",
+			in:        `DB_PASSWORD="x" MY_AUTH_TOKEN='y'`,
+			forbidden: []string{`"x"`, `'y'`},
+			wantExact: "[REDACTED] [REDACTED]",
+		},
+		{
+			name:      "unterminated double-quoted value",
+			in:        `password="hunter2222`,
+			forbidden: []string{"hunter2222"},
+			wantExact: "[REDACTED]",
+		},
+		{
+			name:      "unterminated single-quoted value",
+			in:        `password='hunter2222`,
+			forbidden: []string{"hunter2222"},
+			wantExact: "[REDACTED]",
+		},
+		{
+			name:      "truncated quoted api_key value",
+			in:        `api_key: "abcd1234efgh...`,
+			forbidden: []string{"abcd1234efgh"},
+			wantExact: "[REDACTED]",
+		},
+		{
+			name:      "multi-line quoted value",
+			in:        "password=\"hunter2222\nsecond line\"",
+			forbidden: []string{"hunter2222"},
+			wantExact: "[REDACTED]\nsecond line\"",
+		},
+		{
+			name:      "env var with escaped quotes inside JSON string",
+			in:        `{"cmd": "DB_PASSWORD=\"hunter2222\" ./run.sh"}`,
+			forbidden: []string{"hunter2222"},
+			wantExact: `{"cmd": "[REDACTED] ./run.sh"}`,
+			validJSON: true,
+		},
+		{
+			name:      "env var with escaped quotes and unicode escape inside JSON string",
+			in:        `{"cmd": "DB_PASSWORD=\"p\u0026ssw0rd99\" ./run.sh"}`,
+			forbidden: []string{"ssw0rd99"},
+			wantExact: `{"cmd": "[REDACTED] ./run.sh"}`,
+			validJSON: true,
+		},
+		{
+			name:      "unquoted env var inside escaped quotes preserves valid JSON",
+			in:        `{"cmd":"docker run -e \"DB_PASSWORD=hunter2222\" img"}`,
+			forbidden: []string{"hunter2222"},
+			wantExact: `{"cmd":"docker run -e \"[REDACTED]\" img"}`,
+			validJSON: true,
+		},
+		{
+			name:      "json escaped newline before env var preserves valid JSON",
+			in:        `{"stdout":"PORT=8080\nDB_PASSWORD=hunter2222"}`,
+			forbidden: []string{"hunter2222"},
+			wantExact: `{"stdout":"PORT=8080\n[REDACTED]"}`,
+			validJSON: true,
+		},
+		{
+			name:      "json escaped tab before password preserves valid JSON",
+			in:        `{"stdout":"a\tpassword: hunter2222"}`,
+			forbidden: []string{"hunter2222"},
+			wantExact: `{"stdout":"a\t[REDACTED]"}`,
+			validJSON: true,
+		},
+		{
+			name:      "json unicode escape before api_key preserves valid JSON",
+			in:        `{"url":"https://x.io/?q=1\u0026api_key=abcd1234efgh"}`,
+			forbidden: []string{"abcd1234efgh"},
+			wantExact: `{"url":"https://x.io/?q=1\u0026[REDACTED]"}`,
+			validJSON: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := ScrubSecrets(tc.in)
+			for _, f := range tc.forbidden {
+				if strings.Contains(got, f) {
+					t.Errorf("ScrubSecrets(%q) leaked %q -> %q", tc.in, f, got)
+				}
+			}
+			for _, keep := range tc.wantKeep {
+				if !strings.Contains(got, keep) {
+					t.Errorf("ScrubSecrets(%q) lost %q -> %q", tc.in, keep, got)
+				}
+			}
+			if tc.wantExact != "" && got != tc.wantExact {
+				t.Errorf("ScrubSecrets(%q) = %q, want %q", tc.in, got, tc.wantExact)
+			}
+			if tc.validJSON && !json.Valid([]byte(got)) {
+				t.Errorf("ScrubSecrets(%q) broke JSON validity: %q", tc.in, got)
+			}
+			if twice := ScrubSecrets(got); twice != got {
+				t.Errorf("ScrubSecrets not idempotent: first=%q second=%q", got, twice)
+			}
+		})
+	}
+}
+
+func TestScrubSecretsJSONPayloads(t *testing.T) {
+	t.Parallel()
+
+	jsonCases := []struct {
+		name      string
+		in        string
+		forbidden []string
+		wantExact string
+		validJSON bool
+	}{
+		{
+			name:      "compact password",
+			in:        `{"password":"hunter2222"}`,
+			forbidden: []string{"hunter2222"},
+			wantExact: `{"password":"[REDACTED]"}`,
+			validJSON: true,
+		},
+		{
+			name:      "spaced api_key",
+			in:        `{"api_key": "abcd1234efgh"}`,
+			forbidden: []string{"abcd1234efgh"},
+			wantExact: `{"api_key": "[REDACTED]"}`,
+			validJSON: true,
+		},
+		{
+			name:      "access_token with sibling fields",
+			in:        `{"access_token":"tok_12345678","token_type":"Bearer","expires_in":3600}`,
+			forbidden: []string{"tok_12345678"},
+			wantExact: `{"access_token":"[REDACTED]","token_type":"Bearer","expires_in":3600}`,
+			validJSON: true,
+		},
+		{
+			name:      "camelCase clientSecret and nested db_password",
+			in:        `{"clientId":"cid-42","clientSecret": "my-secret-val","nested":{"db.password":"hunter2222","AWS_SECRET_ACCESS_KEY":"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"}}`, //gitleaks:allow
+			forbidden: []string{"my-secret-val", "hunter2222", "wJalrXUtnFEMI"},
+			wantExact: `{"clientId":"cid-42","clientSecret": "[REDACTED]","nested":{"db.password":"[REDACTED]","AWS_SECRET_ACCESS_KEY":"[REDACTED]"}}`,
+			validJSON: true,
+		},
+		{
+			name:      "escaped quotes inside json value",
+			in:        `{"password": "p\"ss\\xyz99"}`,
+			forbidden: []string{"xyz99"},
+			wantExact: `{"password": "[REDACTED]"}`,
+			validJSON: true,
+		},
+		{
+			name:      "single quoted object literal",
+			in:        `{'password': 'hunter2222', 'user': 'alice'}`,
+			forbidden: []string{"hunter2222"},
+			wantExact: `{'password': '[REDACTED]', 'user': 'alice'}`,
+		},
+		{
+			name:      "escaped json inside outer json string",
+			in:        `{"raw": "{\"password\":\"hunter2222\",\"api_key\":\"abcd1234efgh\"}"}`,
+			forbidden: []string{"hunter2222", "abcd1234efgh"},
+			wantExact: `{"raw": "{\"password\":\"[REDACTED]\",\"api_key\":\"[REDACTED]\"}"}`,
+			validJSON: true,
+		},
+		{
+			name:      "escaped json with escaped inner quote",
+			in:        `{"raw": "{\"password\":\"a\\\"b1234\"}"}`,
+			forbidden: []string{"b1234"},
+			wantExact: `{"raw": "{\"password\":\"[REDACTED]\"}"}`,
+			validJSON: true,
+		},
+		{
+			name:      "escaped json with unicode escape",
+			in:        `{"raw":"{\"password\":\"p\u0026ssw0rd99\"}"}`,
+			forbidden: []string{"ssw0rd99"},
+			wantExact: `{"raw":"{\"password\":\"[REDACTED]\"}"}`,
+			validJSON: true,
+		},
+		{
+			name:      "escaped json with 1-char value",
+			in:        `{"raw":"{\"password\":\"x\"}"}`,
+			forbidden: []string{`\"x\"`},
+			wantExact: `{"raw":"{\"password\":\"[REDACTED]\"}"}`,
+			validJSON: true,
+		},
+		{
+			name:      "empty and non-string json values untouched",
+			in:        `{"password":"","has_password":true,"require_password":false,"api_key":null}`,
+			wantExact: `{"password":"","has_password":true,"require_password":false,"api_key":null}`,
+			validJSON: true,
+		},
+	}
+
+	for _, tc := range jsonCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := ScrubSecrets(tc.in)
+			for _, f := range tc.forbidden {
+				if strings.Contains(got, f) {
+					t.Errorf("ScrubSecrets(%q) leaked %q -> %q", tc.in, f, got)
+				}
+			}
+			if got != tc.wantExact {
+				t.Errorf("ScrubSecrets(%q) = %q, want %q", tc.in, got, tc.wantExact)
+			}
+			if tc.validJSON && !json.Valid([]byte(got)) {
+				t.Errorf("ScrubSecrets(%q) broke JSON validity: %q", tc.in, got)
+			}
+			if twice := ScrubSecrets(got); twice != got {
+				t.Errorf("ScrubSecrets not idempotent: first=%q second=%q", got, twice)
+			}
+		})
+	}
+}
+
+func TestScrubSecretsPreservesBenignText(t *testing.T) {
+	t.Parallel()
+
+	benign := []string{
+		"max_tokens=4096 prompt_tokens: 2048 token_count=42",
+		`{"maxOutputTokens":600,"token_type":"Bearer","temperature":0.1}`,
+		`{"maxOutputTokens":"600","secretary":"Jane Doe"}`,
+		"secretary: Jane Doe",
+		`<input type="password" name="api_key" placeholder="Enter password">`,
+		`Click "Forgot password?" then enter your username`,
+		"Error: invalid token",
+		"APP_ENV=production DB_HOST=localhost PORT=8080",
+		"Usage: --api-key <KEY>",
+		"tokenizer=tiktoken token_budget=2000",
+		`[#7 textfield "Password:" (500,300)], [#8 button "Delete account" (500,400)]`,
+		`{"label":"Password:","role":"textbox"}`,
+		`{"raw":"{\"label\":\"Password:\",\"role\":\"textbox\"}"}`,
+		`{'label':'Password:','role':'textbox'}`,
+	}
+
+	for _, s := range benign {
+		if got := ScrubSecrets(s); got != s {
+			t.Errorf("ScrubSecrets over-redacted benign input:\n in: %q\ngot: %q", s, got)
+		}
+		if strings.HasPrefix(s, "{") && !strings.HasPrefix(s, "{'") && !json.Valid([]byte(ScrubSecrets(s))) {
+			t.Errorf("ScrubSecrets broke JSON validity for benign input: %q", s)
+		}
+	}
+}

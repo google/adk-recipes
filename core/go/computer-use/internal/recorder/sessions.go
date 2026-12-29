@@ -27,6 +27,36 @@ import (
 	"time"
 )
 
+type secretRule struct {
+	re   *regexp.Regexp
+	repl string
+}
+
+// secretKeyIdentPattern matches bare, prefixed, suffixed, and camelCase secret
+// key names while avoiding benign words like max_tokens, token_type, or secretary.
+func secretKeyIdentPattern(charClass string) string {
+	return `(?:` +
+		charClass + `*(?:` +
+		`api[_-]?key|` +
+		`secret[_-]?key|` +
+		`private[_-]?key|` +
+		`(?:access|auth|refresh|session|id|api|bot|bearer|oauth|admin|csrf)[_-]?token|` +
+		`password|passwd` +
+		`)` + charClass + `*|` +
+		charClass + `*secret(?:s(?:[_-]` + charClass + `*)?|[_-]` + charClass + `*|` + `(?-i:[A-Z])` + charClass + `*)?|` +
+		charClass + `*token` +
+		`)`
+}
+
+const (
+	escapedJSONStrUnit   = `(?:[^"\\\r\n]|\\[^"\\\r\n]|\\\\(?:\\"|\\\\|[bfnrt/u]))`
+	escapedJSONStrBody   = escapedJSONStrUnit + `+`
+	escapedJSONStrBodyKV = `(?:[^"\\\s,;:\)\]}]|\\[^"\\\r\n]|\\\\(?:\\"|\\\\|[bfnrt/u]))` + escapedJSONStrUnit + `*`
+	doubleQuotedKV       = `"(?:[^"\\\s,;:\)\]}]|\\.)(?:[^"\\\r\n]|\\.)*"`
+	singleQuotedKV       = `'(?:[^'\\\s,;:\)\]}]|\\.)(?:[^'\\\r\n]|\\.)*'`
+	unquotedFallbackKV   = `(?:\\"|["'])?(?:[^\s"',;}{\\]|\\[^"\s]){4,}`
+)
+
 var (
 	// ErrInvalidSessionID is returned when a session id fails strict validation
 	// or attempts path traversal.
@@ -36,16 +66,40 @@ var (
 
 	validSessionIDRe = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
 
-	secretPatterns = []*regexp.Regexp{
-		regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}`),
-		regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{20,}\b`),
-		regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{16,}\b`),
-		regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{20,}\b`),
-		regexp.MustCompile(
-			`(?i)\b(api[_-]?key|access[_-]?token|auth[_-]?token|secret|password|passwd)\s*[:=]\s*["']?[^\s"',;}{]{4,}`,
-		),
-		regexp.MustCompile(`\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b`),
-		regexp.MustCompile(`\b(?:\d[ -]*?){13,19}\b`),
+	secretKeyIdent     = secretKeyIdentPattern(`[A-Za-z0-9_-]`)
+	secretJSONKeyIdent = secretKeyIdentPattern(`[A-Za-z0-9_.-]`)
+
+	secretTokenRules = []secretRule{
+		{re: regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}`), repl: "[REDACTED]"},
+		{re: regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{20,}\b`), repl: "[REDACTED]"},
+		{re: regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{16,}\b`), repl: "[REDACTED]"},
+		{re: regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{20,}\b`), repl: "[REDACTED]"},
+	}
+
+	secretKeyRules = []secretRule{
+		{
+			re:   regexp.MustCompile(`(?i)("(?:` + secretJSONKeyIdent + `)"\s*:\s*)"(?:[^"\\\r\n]|\\.)+"`),
+			repl: `${1}"[REDACTED]"`,
+		},
+		{
+			re:   regexp.MustCompile(`(?i)('(?:` + secretJSONKeyIdent + `)'\s*:\s*)'(?:[^'\\\r\n]|\\.)+'`),
+			repl: `${1}'[REDACTED]'`,
+		},
+		{
+			re:   regexp.MustCompile(`(?i)(\\"(?:` + secretJSONKeyIdent + `)\\"\s*:\s*)\\"` + escapedJSONStrBody + `\\"`),
+			repl: `${1}\"[REDACTED]\"`,
+		},
+		{
+			re: regexp.MustCompile(
+				`(?i)(\\(?:u[0-9a-f]{4}|[bfnrt])|\b)` + secretKeyIdent + `(?:[ \t]*=[ \t]*|[ \t]*:\s*)(?:\\"` + escapedJSONStrBodyKV + `\\"|` + doubleQuotedKV + `|` + singleQuotedKV + `|` + unquotedFallbackKV + `)`,
+			),
+			repl: "${1}[REDACTED]",
+		},
+	}
+
+	secretPIIRules = []secretRule{
+		{re: regexp.MustCompile(`\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b`), repl: "[REDACTED]"},
+		{re: regexp.MustCompile(`\b(?:\d[ -]*?){13,19}\b`), repl: "[REDACTED]"},
 	}
 )
 
@@ -92,6 +146,14 @@ func ValidSessionID(id string) bool {
 	return validSessionIDRe.MatchString(id)
 }
 
+func hasSecretKeyHint(s string) bool {
+	low := strings.ToLower(s)
+	return strings.Contains(low, "key") ||
+		strings.Contains(low, "token") ||
+		strings.Contains(low, "secret") ||
+		strings.Contains(low, "passw")
+}
+
 // ScrubSecrets redacts bearer tokens, API keys, passwords, emails, and
 // card-like digit sequences from free-form text.
 func ScrubSecrets(s string) string {
@@ -99,8 +161,16 @@ func ScrubSecrets(s string) string {
 		return ""
 	}
 	out := s
-	for _, re := range secretPatterns {
-		out = re.ReplaceAllString(out, "[REDACTED]")
+	for _, rule := range secretTokenRules {
+		out = rule.re.ReplaceAllString(out, rule.repl)
+	}
+	if hasSecretKeyHint(out) {
+		for _, rule := range secretKeyRules {
+			out = rule.re.ReplaceAllString(out, rule.repl)
+		}
+	}
+	for _, rule := range secretPIIRules {
+		out = rule.re.ReplaceAllString(out, rule.repl)
 	}
 	return out
 }

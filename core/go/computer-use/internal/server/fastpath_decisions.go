@@ -227,6 +227,12 @@ func (h *Hub) handleFastpathMatchWithSource(
 	started time.Time,
 	source string,
 ) {
+	if hc != nil {
+		if h.isStaleHost(hc) {
+			return
+		}
+		ctx = withHostBinding(ctx, hc)
+	}
 	h.sttShadowGen.Add(1)
 	h.setUserIntent(rawText)
 	withSource := func(extra map[string]any) map[string]any {
@@ -415,14 +421,22 @@ func (h *Hub) handleComposerFocus() {
 	h.mu.RLock()
 	alreadyActive := h.session != nil || h.sessionStartDone != nil
 	h.mu.RUnlock()
-	if alreadyActive {
+	if alreadyActive || !h.desiredMuted.Load() {
+		// a voice start is already pending or active
 		return
 	}
+	startStopEpoch := h.stopEpoch.Load()
 	go func() {
+		if h.stopEpoch.Load() != startStopEpoch {
+			return
+		}
 		startCtx, cancel := context.WithTimeout(context.Background(), defaultSessionConnectTimeout)
 		defer cancel()
 		if err := h.StartSession(startCtx, true); err != nil {
 			log.Printf("[adk-computer-use] composer_focus pre-connect skipped: %v", err)
+			return
+		}
+		if h.stopEpoch.Load() != startStopEpoch {
 			return
 		}
 		activeMsg := map[string]any{"type": "session_state", "active": true}

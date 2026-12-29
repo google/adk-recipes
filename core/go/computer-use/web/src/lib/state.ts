@@ -978,9 +978,42 @@ function basename(path: string): string {
 
 let nextTranscriptSeq = 0;
 
+export const CONFIRM_LOCAL_DISMISS_MS = 27_000;
+export const REVIEW_PAUSE_EXPIRY_GRACE_MS = 2_000;
+
+export function isPendingSafetyLocallyExpired(
+  pending: PendingSafety | null,
+  reviewFallbackS: number,
+  now: number,
+): boolean {
+  if (!pending) return false;
+  const elapsedMs = now - pending.receivedAt;
+  if (pending.verdict.tier === "confirm_required") {
+    return elapsedMs >= CONFIRM_LOCAL_DISMISS_MS;
+  }
+  if (pending.verdict.tier === "review_pause") {
+    const totalS = Math.max(
+      0.5,
+      pending.verdict.countdown_s || reviewFallbackS || 3.0,
+    );
+    return elapsedMs >= totalS * 1000 + REVIEW_PAUSE_EXPIRY_GRACE_MS;
+  }
+  return false;
+}
+
+export function dismissPendingSafetyLocally(
+  state: ComputerUseState,
+  actionId: string,
+): ComputerUseState {
+  if (state.pendingSafety?.verdict.action_id !== actionId) return state;
+  return { ...state, pendingSafety: null };
+}
+
 export function shouldStopBrowserMicForFrame(frame: WsServerFrame): boolean {
   switch (frame.type) {
     case "emergency_stop":
+    case "error":
+    case "audio_error":
       return true;
     case "session_state":
       return !frame.active && !frame.reconnecting;
@@ -999,6 +1032,19 @@ export function shouldStopBrowserMicForFrame(frame: WsServerFrame): boolean {
     default:
       return false;
   }
+}
+
+// On error/audio_error, only force micActive off when this client owned the stopped browser mic;
+// otherwise preserve the live host mic indicator during mid-session non-fatal errors.
+export function shouldForceMicOffAfterFrame(
+  frame: WsServerFrame,
+  stoppedOwnedBrowserMic: boolean,
+): boolean {
+  if (!shouldStopBrowserMicForFrame(frame)) return false;
+  if (frame.type === "error" || frame.type === "audio_error") {
+    return stoppedOwnedBrowserMic;
+  }
+  return true;
 }
 
 function normalizeVoiceActivation(
@@ -1224,7 +1270,8 @@ export function reduceComputerUseFrame(
         progressAt: keepProgress ? state.progressAt : 0,
         checkingSafety: frame.session_active ? state.checkingSafety : false,
         statusText: frame.session_active ? state.statusText : "",
-        pendingSafety: frame.session_active ? state.pendingSafety : null,
+        // Preserve pendingSafety across idle state frames; safety gates are independent of Live
+        // sessions and resolve via safety_resolved, emergency_stop, host disconnect, or local expiry.
         funnelBadge:
           frame.session_active && frame.mode !== "idle"
             ? state.funnelBadge
@@ -1689,6 +1736,7 @@ export function reduceComputerUseFrame(
         st === "reconnecting" ||
         statusLower.includes("reconnect") ||
         (st === "disconnected" && statusLower.length > 0);
+      const isDisconnected = st === "disconnected";
 
       if (isConnected) {
         return {
@@ -1706,6 +1754,7 @@ export function reduceComputerUseFrame(
           ...state,
           hostConnected: false,
           reconnecting: true,
+          pendingSafety: null,
           hostNotices: upsertHostNotice(state.hostNotices, {
             id: "notice-connection_state",
             kind: "connection_state",
@@ -1715,6 +1764,14 @@ export function reduceComputerUseFrame(
             severity: "warn",
             ts: now,
           }),
+        };
+      }
+      if (isDisconnected) {
+        return {
+          ...state,
+          hostConnected: false,
+          reconnecting: false,
+          pendingSafety: null,
         };
       }
       return state;

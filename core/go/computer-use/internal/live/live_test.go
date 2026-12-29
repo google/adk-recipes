@@ -690,7 +690,7 @@ func TestCompactInstructionAndPlannerWarmup(t *testing.T) {
 
 func TestBuildLiveRunConfigEarsOnlyVADAndSessionResumption(t *testing.T) {
 	t.Parallel()
-	cfg := buildLiveRunConfig(protocol.DefaultSettings())
+	cfg := buildLiveRunConfig(protocol.DefaultSettings(), genai.BackendGeminiAPI)
 	if len(cfg.ResponseModalities) != 1 || cfg.ResponseModalities[0] != genai.ModalityText {
 		t.Fatalf("expected TEXT-only ResponseModalities, got %+v", cfg.ResponseModalities)
 	}
@@ -715,8 +715,13 @@ func TestBuildLiveRunConfigEarsOnlyVADAndSessionResumption(t *testing.T) {
 	if aad.PrefixPaddingMs == nil || *aad.PrefixPaddingMs != transcribeLivePrefixPaddingMs {
 		t.Fatalf("expected PrefixPaddingMs=%d, got %v", transcribeLivePrefixPaddingMs, aad.PrefixPaddingMs)
 	}
-	if cfg.SessionResumption == nil || !cfg.SessionResumption.Transparent {
-		t.Fatalf("expected Transparent SessionResumption, got %+v", cfg.SessionResumption)
+	if cfg.SessionResumption == nil || cfg.SessionResumption.Transparent {
+		t.Fatalf("expected Transparent=false on BackendGeminiAPI, got %+v", cfg.SessionResumption)
+	}
+
+	vertexCfg := buildLiveRunConfig(protocol.DefaultSettings(), genai.BackendVertexAI)
+	if vertexCfg.SessionResumption == nil || !vertexCfg.SessionResumption.Transparent {
+		t.Fatalf("expected Transparent=true on BackendVertexAI, got %+v", vertexCfg.SessionResumption)
 	}
 }
 

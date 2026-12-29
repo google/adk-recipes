@@ -493,6 +493,8 @@ func TestShadowSTTCorrectionReplacesMisheardMemory(t *testing.T) {
 				1,
 				hub.sttShadowGen.Load(),
 				hub.CurrentGen(),
+				hub.stopEpoch.Load(),
+				0,
 				nil,
 				"test",
 				misheard,

@@ -325,7 +325,7 @@ func (a *computerUseLiveAgent) buildConnectConfig(resumeHandle string) *genai.Li
 		},
 		SessionResumption: &genai.SessionResumptionConfig{
 			Handle:      resumeHandle,
-			Transparent: true,
+			Transparent: a.cfg.ClientConfig != nil && a.cfg.ClientConfig.Backend == genai.BackendVertexAI,
 		},
 	}
 }

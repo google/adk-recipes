@@ -211,17 +211,85 @@ func (h *Hub) ingestDirectVoicePCM(pcm []byte) {
 			len(utterance),
 			float64(len(utterance))/32000.0,
 		)
-		go h.transcribeAndRouteDirectVoice(utterance)
+		startEpoch := h.stopEpoch.Load()
+		h.mu.RLock()
+		startHost := h.host
+		h.mu.RUnlock()
+		go h.transcribeAndRouteDirectVoiceAt(utterance, startEpoch, startHost)
+	}
+}
+
+func (h *Hub) directVoiceSTTContext() (context.Context, context.CancelFunc) {
+	parent := h.hubCtx
+	if parent == nil {
+		parent = context.Background()
+	}
+	h.vadMu.Lock()
+	if h.vadSTTCtx == nil || h.vadSTTCtx.Err() != nil {
+		h.vadSTTCtx, h.vadSTTCancel = context.WithCancel(parent)
+	}
+	base := h.vadSTTCtx
+	h.vadMu.Unlock()
+	return context.WithTimeout(base, 30*time.Second)
+}
+
+func (h *Hub) cancelDirectVoiceSTT() {
+	h.vadMu.Lock()
+	cancel := h.vadSTTCancel
+	h.vadSTTCtx = nil
+	h.vadSTTCancel = nil
+	h.vadMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (h *Hub) resetDirectVoiceVAD() {
+	h.vadMu.Lock()
+	h.vadListening = false
+	h.vadActive = false
+	h.vadBuf = h.vadBuf[:0]
+	h.vadPreRoll = h.vadPreRoll[:0]
+	h.vadPreRollBytes = 0
+	h.vadSilenceBytes = 0
+	cancel := h.vadSTTCancel
+	h.vadSTTCtx = nil
+	h.vadSTTCancel = nil
+	h.vadMu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
 }
 
 func (h *Hub) transcribeAndRouteDirectVoice(pcm16k []byte) {
+	h.mu.RLock()
+	startHost := h.host
+	h.mu.RUnlock()
+	h.transcribeAndRouteDirectVoiceAt(pcm16k, h.stopEpoch.Load(), startHost)
+}
+
+func (h *Hub) transcribeAndRouteDirectVoiceAt(pcm16k []byte, startEpoch uint64, startHost *hostConn) {
+	if h == nil || h.planner == nil || len(pcm16k) == 0 {
+		return
+	}
+	if h.stopEpoch.Load() != startEpoch {
+		return
+	}
 	t0 := time.Now()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := h.directVoiceSTTContext()
 	defer cancel()
+	if h.stopEpoch.Load() != startEpoch {
+		return
+	}
 	text, err := h.planner.TranscribePCM16k(ctx, pcm16k)
 	if err != nil {
+		if ctx.Err() != nil || h.stopEpoch.Load() != startEpoch {
+			return
+		}
 		log.Printf("[adk-computer-use] stt error: %v", err)
+		return
+	}
+	if ctx.Err() != nil || h.stopEpoch.Load() != startEpoch || h.isHostSafetyStopped() {
 		return
 	}
 	text = strings.TrimSpace(text)
@@ -239,7 +307,17 @@ func (h *Hub) transcribeAndRouteDirectVoice(pcm16k []byte) {
 	if hc == nil {
 		return
 	}
-	h.dispatchUserText(ctx, hc, text, routing.SourceVoiceSTT, true)
+	if startHost != nil && (hc.hostID != startHost.hostID || hc.epoch != startHost.epoch) {
+		return
+	}
+	h.OnFinal(ctx, FinalInput{
+		Host:           hc,
+		Text:           text,
+		Source:         routing.SourceVoiceSTT,
+		FilterAmbient:  true,
+		Started:        time.Now(),
+		StartStopEpoch: startEpoch,
+	})
 }
 
 const (
@@ -536,12 +614,19 @@ func (h *Hub) StartSession(ctx context.Context, textOnly bool) (retErr error) {
 		return err
 	}
 
-	var doneCh chan struct{}
+	var (
+		doneCh       chan struct{}
+		startMuteGen uint64
+	)
 	for {
 		h.mu.Lock()
 		if h.session != nil {
+			sess := h.session
 			h.sessionStartSeq.Add(1)
 			h.mu.Unlock()
+			if !textOnly && !h.desiredMuted.Load() && sess.IsMuted() {
+				sess.SetMuted(false)
+			}
 			return nil
 		}
 		if h.sessionStartDone != nil {
@@ -551,10 +636,13 @@ func (h *Hub) StartSession(ctx context.Context, textOnly bool) (retErr error) {
 			select {
 			case <-waitCh:
 				h.mu.RLock()
-				hasSess := h.session != nil
+				sess := h.session
 				startErr := h.sessionStartErr
 				h.mu.RUnlock()
-				if hasSess {
+				if sess != nil {
+					if !textOnly && !h.desiredMuted.Load() && sess.IsMuted() {
+						sess.SetMuted(false)
+					}
 					return nil
 				}
 				// If the prior in-flight StartSession was aborted by a StopSession
@@ -577,6 +665,10 @@ func (h *Hub) StartSession(ctx context.Context, textOnly bool) (retErr error) {
 		doneCh = make(chan struct{})
 		h.sessionStartDone = doneCh
 		h.sessionStartErr = nil
+		startMuteGen = h.desiredMutedGen.Load()
+		if !textOnly {
+			h.desiredMuted.Store(false)
+		}
 		h.mu.Unlock()
 		break
 	}
@@ -584,6 +676,9 @@ func (h *Hub) StartSession(ctx context.Context, textOnly bool) (retErr error) {
 	defer func() {
 		h.mu.Lock()
 		h.sessionStartErr = retErr
+		if retErr != nil && h.session == nil && h.desiredMutedGen.Load() == startMuteGen {
+			h.desiredMuted.Store(true)
+		}
 		if h.sessionStartDone == doneCh {
 			h.sessionStartDone = nil
 		}
@@ -839,6 +934,7 @@ func (h *Hub) StartSession(ctx context.Context, textOnly bool) (retErr error) {
 			h.mu.Lock()
 			cur := selfSess.Load()
 			cleared := false
+			canAutoReconnect := false
 			if cur != nil && h.session == cur {
 				h.session = nil
 				h.resetReplaceTurnSeq()
@@ -849,6 +945,11 @@ func (h *Hub) StartSession(ctx context.Context, textOnly bool) (retErr error) {
 					h.sessionCancel = nil
 				}
 				cleared = true
+				if isLiveIdleTimeoutErr(closeErr) && !h.desiredMuted.Load() && h.host != nil {
+					canAutoReconnect = true
+				} else {
+					h.desiredMuted.Store(true)
+				}
 			}
 			h.mu.Unlock()
 			if !cleared {
@@ -859,7 +960,7 @@ func (h *Hub) StartSession(ctx context.Context, textOnly bool) (retErr error) {
 			// transparently when unmuted with a paired host, or transition cleanly
 			// to idle without alarming error banners when muted.
 			if isLiveIdleTimeoutErr(closeErr) {
-				if !h.desiredMuted.Load() && h.IsConnected() && h.tryClaimIdleReconnect() {
+				if canAutoReconnect && h.tryClaimIdleReconnect() {
 					log.Printf(
 						"[adk-computer-use] live session hit inactivity timeout while unmuted — reconnecting transparently",
 					)
@@ -896,6 +997,8 @@ func (h *Hub) StartSession(ctx context.Context, textOnly bool) (retErr error) {
 				log.Printf(
 					"[adk-computer-use] live session closed after inactivity — ready to resume on unmute or text",
 				)
+				h.desiredMuted.Store(true)
+				h.clearPreConnectAudio()
 				h.sendHostJSON(map[string]any{
 					"type":   "session_state",
 					"active": false,
@@ -904,6 +1007,8 @@ func (h *Hub) StartSession(ctx context.Context, textOnly bool) (retErr error) {
 				h.broadcastState()
 				return
 			}
+			h.desiredMuted.Store(true)
+			h.clearPreConnectAudio()
 			reason := "session_closed"
 			if closeErr != nil {
 				reason = closeErr.Error()
@@ -982,7 +1087,7 @@ func (h *Hub) StartSession(ctx context.Context, textOnly bool) (retErr error) {
 	// If a text-only pre-warm (e.g. composer_focus) raced with mic_toggle(muted=false)
 	// while connecting, honor desiredMuted==false, unmute Live BEFORE replaying
 	// buffered cold-start PCM, and never drop the user's pre-connect audio.
-	wantVoice := !textOnly || !h.desiredMuted.Load()
+	wantVoice := !textOnly || !h.desiredMuted.Load() || h.hasPreConnectAudio()
 	if wantVoice {
 		if textOnly && sess.IsMuted() {
 			sess.SetMuted(false)
@@ -1174,6 +1279,9 @@ func (h *Hub) StopSession(reason string) {
 	h.distillSessionMemory()
 	h.stopEpoch.Add(1)
 	h.sttShadowGen.Add(1)
+	h.cancelDirectVoiceSTT()
+	h.desiredMuted.Store(true)
+	h.clearPreConnectAudio()
 	h.resetWakeWindow()
 	h.resetSpeculativePartial(true)
 	h.ResetSession()

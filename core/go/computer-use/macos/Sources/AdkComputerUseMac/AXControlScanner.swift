@@ -2179,8 +2179,74 @@ enum AXControlScanner {
         let bounds: CGRect
     }
 
+    static let systemChromeOwnerNames: Set<String> = [
+        "Window Server",
+        "WindowManager",
+        "Dock",
+        "ControlCenter",
+        "Control Center",
+        "SystemUIServer",
+        "Wallpaper",
+        "ScreenSaverEngine",
+    ]
+
+    static let systemChromeBundleIds: Set<String> = [
+        "com.apple.controlcenter",
+        "com.apple.dock",
+        "com.apple.systemuiserver",
+        "com.apple.WindowManager",
+        "com.apple.wallpaper.agent",
+        "com.apple.ScreenSaver.Engine",
+        "com.apple.ScreenSaver.Engine.legacyScreenSaver",
+        "com.apple.loginwindow",
+    ]
+
+    static func isSystemChromeWindow(ownerName: String?, bundleId: String?) -> Bool {
+        if let ownerName, systemChromeOwnerNames.contains(ownerName) {
+            return true
+        }
+        if let bundleId, systemChromeBundleIds.contains(bundleId) {
+            return true
+        }
+        return false
+    }
+
+    static func activeDisplayBoundsList() -> [CGRect] {
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else {
+            let main = CGDisplayBounds(CGMainDisplayID())
+            return main.isEmpty ? [] : [main]
+        }
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetActiveDisplayList(count, &ids, &count) == .success else {
+            let main = CGDisplayBounds(CGMainDisplayID())
+            return main.isEmpty ? [] : [main]
+        }
+        return ids.prefix(Int(count)).map { CGDisplayBounds($0) }.filter { !$0.isEmpty }
+    }
+
+    /// Returns `true` when `bounds` covers at least 90% of any active display's area
+    /// (used to skip display-spanning click-through overlays at `layer >= 20` while keeping
+    /// menus, popovers, and status-bar extras like `com.apple.Passwords.MenuBarExtra`).
+    static func isDisplaySpanningOverlay(
+        bounds: CGRect,
+        displayBoundsList: [CGRect]
+    ) -> Bool {
+        for display in displayBoundsList {
+            let displayArea = display.width * display.height
+            guard displayArea > 0 else { continue }
+            let overlap = bounds.intersection(display)
+            guard !overlap.isNull && !overlap.isEmpty else { continue }
+            if (overlap.width * overlap.height) >= (displayArea * 0.90) {
+                return true
+            }
+        }
+        return false
+    }
+
     /// Captures visible on-screen windows (including layers > 0 for menus/popovers/sheets) in
-    /// front-to-back Z-order, excluding our own app and Window Server compositor surfaces.
+    /// front-to-back Z-order, excluding our own app, system chrome, and non-denylisted
+    /// display-spanning backdrop overlays at `layer >= 20`.
     static func snapshotOnScreenWindows() -> [WindowListEntry] {
         let selfPid = ProcessInfo.processInfo.processIdentifier
         guard let infoList = CGWindowListCopyWindowInfo(
@@ -2194,8 +2260,14 @@ enum AXControlScanner {
 
     static func parseOnScreenWindows(
         _ infoList: [[String: Any]],
-        excludingPid selfPid: pid_t
+        excludingPid selfPid: pid_t,
+        displayBoundsList: [CGRect]? = nil,
+        bundleIdForPid: (pid_t) -> String? = { pid in
+            NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
+        }
     ) -> [WindowListEntry] {
+        let displays = displayBoundsList ?? AXControlScanner.activeDisplayBoundsList()
+        var pidBundleCache: [pid_t: String?] = [:]
         var result: [WindowListEntry] = []
         result.reserveCapacity(infoList.count)
         for info in infoList {
@@ -2211,24 +2283,29 @@ enum AXControlScanner {
             else {
                 continue
             }
-            if let ownerName = info[kCGWindowOwnerName as String] as? String,
-               (ownerName == "Window Server"
-                   || ownerName == "WindowManager"
-                   || ownerName == "Dock"
-                   || ownerName == "ControlCenter"
-                   || ownerName == "SystemUIServer"
-                   || ownerName == "Wallpaper"
-                   || ownerName == "ScreenSaverEngine")
-            {
-                continue
+            let ownerName = info[kCGWindowOwnerName as String] as? String
+            let bundleId: String?
+            if let cached = pidBundleCache[ownerPid] {
+                bundleId = cached
+            } else {
+                let resolved = bundleIdForPid(ownerPid)
+                pidBundleCache[ownerPid] = resolved
+                bundleId = resolved
             }
-            // Skip macOS Dock/status/capture-indicator/screen-saver overlay layers (>=20)
-            // that span the display without occluding normal app windows or modal panels (0..19).
-            if layer >= 20 {
+            if isSystemChromeWindow(ownerName: ownerName, bundleId: bundleId) {
                 continue
             }
             let alpha = (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
             guard alpha > 0.01 else { continue }
+            // Keep non-display-spanning app popovers/menus at layer >= 20 (e.g. Passwords
+            // MenuBarExtra at layer >= 25, pop-up menus at layer 101) and any denylisted vault,
+            // while skipping display-spanning click-through backdrop overlays at layer >= 20.
+            if layer >= 20 {
+                let isOwnerDenylisted = bundleId.map { InputInjector.denylistedBundleIds.contains($0) } ?? false
+                if !isOwnerDenylisted && isDisplaySpanningOverlay(bounds: bounds, displayBoundsList: displays) {
+                    continue
+                }
+            }
             result.append(WindowListEntry(pid: ownerPid, layer: layer, bounds: bounds))
         }
         return result
@@ -2252,7 +2329,7 @@ enum AXControlScanner {
         windows: [WindowListEntry]? = nil,
         stats: ScanRejectStats? = nil
     ) -> Bool {
-        // Resolve topmost window PID at (x, y) across interactive layers (0..<25)
+        // Resolve topmost window PID at (x, y) across all non-chrome layers (>= 0)
         // and query AXUIElementCopyElementAtPosition on that app element with a 0.06 s timeout.
         guard let topPid = resolveTopmostWindowPid(at: point, in: windows),
               topPid == ownerPid

@@ -823,6 +823,9 @@ func (r *Planner) runDecisionHub(ctx context.Context, cfg decisionHubConfig) dec
 	}
 
 	captureFreshPostOpFrame := func(preID int64) []byte {
+		if isSessionPrivacyPaused(r.cfg.SessionContext) {
+			return nil
+		}
 		if r.cfg.Mailbox != nil {
 			if r.cfg.HostBridge != nil && r.cfg.HostBridge.IsConnected() {
 				reqCtx, reqCancel := context.WithTimeout(ctx, 250*time.Millisecond)
@@ -830,11 +833,17 @@ func (r *Planner) runDecisionHub(ctx context.Context, cfg decisionHubConfig) dec
 				reqCancel()
 			}
 			if nf := r.cfg.Mailbox.WaitForFrameAfter(ctx, preID, 250*time.Millisecond); nf != nil && len(nf.JPEG) > 0 {
+				if isSessionPrivacyPaused(r.cfg.SessionContext) {
+					return nil
+				}
 				if frame := r.capturePostActionFrameBytes(cfg.StepHighRes); len(frame) > 0 {
 					return frame
 				}
 				return nf.JPEG
 			}
+		}
+		if isSessionPrivacyPaused(r.cfg.SessionContext) {
+			return nil
 		}
 		if frame := r.capturePostActionFrameBytes(cfg.StepHighRes); len(frame) > 0 {
 			return frame
@@ -1838,6 +1847,9 @@ func (r *Planner) runDecisionHub(ctx context.Context, cfg decisionHubConfig) dec
 							freshJPEG    []byte
 							retryFrameID int64
 						)
+						if isSessionPrivacyPaused(r.cfg.SessionContext) {
+							return handoff("privacy_paused", "privacy paused before 8x8 crop-zoom refinement")
+						}
 						if r.cfg.Mailbox != nil {
 							if r.cfg.HostBridge != nil && r.cfg.HostBridge.IsConnected() {
 								reqCtx, reqCancel := context.WithTimeout(ctx, 250*time.Millisecond)
@@ -1859,6 +1871,9 @@ func (r *Planner) runDecisionHub(ctx context.Context, cfg decisionHubConfig) dec
 								freshJPEG = lf.JPEG
 								retryFrameID = lf.FrameID
 							}
+						}
+						if isSessionPrivacyPaused(r.cfg.SessionContext) {
+							return handoff("privacy_paused", "privacy paused before 8x8 crop-zoom refinement")
 						}
 						if len(freshJPEG) == 0 {
 							freshJPEG = captureFreshPostOpFrame(waitAfterID)

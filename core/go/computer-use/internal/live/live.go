@@ -997,6 +997,26 @@ func (m *FrameMailbox) ResetSent() {
 	}
 }
 
+// Clear removes any buffered frame and resets tracking state so frames from a
+// prior host connection cannot be served to a subsequent host.
+func (m *FrameMailbox) Clear() {
+	if m == nil {
+		return
+	}
+	m.latest.Store(nil)
+	m.prevAutoJPEG.Store(nil)
+	m.waitAfterTarget.Store(0)
+	m.postActionTarget.Store(0)
+	m.autoMotionCount.Store(0)
+	m.lastAutoMotionNs.Store(0)
+	m.estTickMs.Store(0)
+	m.lastActionNs.Store(0)
+	m.hasSent.Store(false)
+	m.lastSentHash.Store(0)
+	m.lastSentBytes.Store(0)
+	m.lastSentFrameID.Store(0)
+}
+
 // --- Precision Locate ---
 
 // LocateResult is the structured JSON payload returned by precision_locate.
@@ -1313,7 +1333,6 @@ func Start(parentCtx context.Context, cfg Config) (*Session, error) {
 	}
 
 	settings := cfg.Settings()
-	runCfg := buildLiveRunConfig(settings)
 
 	var (
 		a        agent.Agent
@@ -1322,6 +1341,7 @@ func Start(parentCtx context.Context, cfg Config) (*Session, error) {
 		err      error
 	)
 	if cfg.LiveStarter != nil {
+		runCfg := buildLiveRunConfig(settings, genai.BackendGeminiAPI)
 		liveAgent, agentErr := newComputerUseLiveAgent(LiveAgentConfig{
 			ModelName: DefaultTranscribeLiveModel,
 		})
@@ -1338,6 +1358,11 @@ func Start(parentCtx context.Context, cfg Config) (*Session, error) {
 			cancel()
 			return nil, cfgErr
 		}
+		var backend genai.Backend
+		if clientCfg != nil {
+			backend = clientCfg.Backend
+		}
+		runCfg := buildLiveRunConfig(settings, backend)
 		s.isTranscribeLive = IsTranscribeLiveModel(modelName)
 		var vocabProvider func() []string
 		if s.sessionCtx != nil || s.cfg.CustomVocabularyExtra != nil {
@@ -1450,7 +1475,7 @@ func (s *Session) IsTranscribeLive() bool {
 }
 
 // buildLiveRunConfig configures the ears-only Gemini Transcribe Live session.
-func buildLiveRunConfig(_ protocol.Settings) agent.LiveRunConfig {
+func buildLiveRunConfig(_ protocol.Settings, backend genai.Backend) agent.LiveRunConfig {
 	silenceMs := transcribeLiveDefaultSilenceMs
 	if strings.TrimSpace(os.Getenv("ADK_COMPUTER_USE_VAD_SILENCE_MS")) != "" {
 		silenceMs = resolveVADSilenceMs()
@@ -1470,7 +1495,7 @@ func buildLiveRunConfig(_ protocol.Settings) agent.LiveRunConfig {
 			},
 		},
 		SessionResumption: &genai.SessionResumptionConfig{
-			Transparent: true,
+			Transparent: backend == genai.BackendVertexAI,
 		},
 	}
 }

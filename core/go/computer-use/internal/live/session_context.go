@@ -1178,6 +1178,19 @@ func (c *SessionContext) pruneExpiredInsightsLocked(now time.Time) {
 	c.insights = kept
 }
 
+// ClearHostPrivacy resets host-level privacy flags (called when a different OS
+// host registers on /host so stale flags from the prior host cannot wedge it).
+func (c *SessionContext) ClearHostPrivacy() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.denylisted = false
+	c.secureInput = false
+	c.screenLocked = false
+	c.mu.Unlock()
+}
+
 // Reset atomically clears all session context state (e.g. on StopAll).
 func (c *SessionContext) Reset() {
 	if c == nil {
@@ -1205,12 +1218,11 @@ func (c *SessionContext) Reset() {
 	c.activeWindow = ""
 	c.bundleID = ""
 	c.urlHost = ""
-	c.denylisted = false
 	c.userActive = false
 	c.userPointerOnly = false
 	c.composerFocused = false
-	c.secureInput = false
-	c.screenLocked = false
+	// Preserve host-level privacy flags (denylisted, secureInput, screenLocked):
+	// hosts deduplicate workspace updates and do not re-emit them on session stop.
 	c.bannerRect = ""
 	c.bannerExpiresAt = time.Time{}
 	c.axControlsSummary = ""

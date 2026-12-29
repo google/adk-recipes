@@ -674,39 +674,247 @@ final class LocalServerManager {
         try? FileManager.default.removeItem(at: localServerURLFile)
     }
 
-    static func locateServerBinary() throws -> URL {
-        let fm = FileManager.default
-        let home = fm.homeDirectoryForCurrentUser
-        let bundleURL = Bundle.main.bundleURL
-        var candidates: [URL] = []
-        if let rawDir = ProcessInfo.processInfo.environment["ADK_COMPUTER_USE_SERVER_DIR"]?
+    nonisolated static func isDevModeEnabled(environment: [String: String]) -> Bool {
+        guard let normalized = environment["ADK_COMPUTER_USE_DEV"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        else {
+            return false
+        }
+        return normalized == "1" || normalized == "true" || normalized == "yes" || normalized == "on"
+    }
+
+    /// Locates the `adk-computer-use-server` binary, preferring the app bundle's own
+    /// sealed binary by default so a user-writable binary in `~/.local/share/` can never
+    /// silently preempt the signed bundle and inherit TCC permissions. External binaries
+    /// are only accepted when their static code signature validates and matches the host
+    /// app's signing certificate (or when explicit `ADK_COMPUTER_USE_DEV=1` is set).
+    nonisolated static func locateServerBinary(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        bundleURL: URL = Bundle.main.bundleURL,
+        executableURL: URL? = Bundle.main.executableURL,
+        homeDirectoryURL: URL = FileManager.default.homeDirectoryForCurrentUser,
+        isExecutable: (URL) -> Bool = { FileManager.default.isExecutableFile(atPath: $0.path) },
+        verifyExternalSignature: (URL) -> Bool = { LocalServerManager.verifyExternalServerBinarySignature(at: $0) }
+    ) throws -> URL {
+        let devMode = isDevModeEnabled(environment: environment)
+        var searched: [String] = []
+
+        var overrideCandidate: URL?
+        if let rawDir = environment["ADK_COMPUTER_USE_SERVER_DIR"]?
             .trimmingCharacters(in: .whitespacesAndNewlines),
            !rawDir.isEmpty
         {
             let expanded = (rawDir as NSString).expandingTildeInPath
-            candidates.append(
-                URL(fileURLWithPath: expanded, isDirectory: true)
-                    .appendingPathComponent("adk-computer-use-server")
-            )
-        }
-        candidates.append(
-            // Primary: external binary so Go/Web UI updates never touch adk-computer-use.app's signature.
-            home.appendingPathComponent(".local/share/adk-computer-use/adk-computer-use-server")
-        )
-        candidates.append(
-            // Secondary fallback: bundled inside adk-computer-use.app.
-            bundleURL.appendingPathComponent("Contents/MacOS/adk-computer-use-server")
-        )
-        if let execDir = Bundle.main.executableURL?.deletingLastPathComponent() {
-            candidates.append(execDir.appendingPathComponent("adk-computer-use-server"))
+            overrideCandidate = URL(fileURLWithPath: expanded, isDirectory: true)
+                .appendingPathComponent("adk-computer-use-server")
         }
 
-        for candidate in candidates {
-            if fm.isExecutableFile(atPath: candidate.path) {
+        // Explicit dev override (`ADK_COMPUTER_USE_DEV=1` + `ADK_COMPUTER_USE_SERVER_DIR`).
+        if devMode, let overrideURL = overrideCandidate {
+            searched.append(overrideURL.path)
+            if isExecutable(overrideURL) {
+                return overrideURL
+            }
+        }
+
+        // Primary: bundled binary sealed inside adk-computer-use.app.
+        var bundledCandidates: [URL] = [
+            bundleURL.appendingPathComponent("Contents/MacOS/adk-computer-use-server")
+        ]
+        if let execDir = executableURL?.deletingLastPathComponent() {
+            let sibling = execDir.appendingPathComponent("adk-computer-use-server")
+            if sibling.standardizedFileURL.path != bundledCandidates[0].standardizedFileURL.path {
+                bundledCandidates.append(sibling)
+            }
+        }
+        for candidate in bundledCandidates {
+            searched.append(candidate.path)
+            if isExecutable(candidate) {
                 return candidate
             }
         }
-        throw LocalServerError.binaryNotFound(candidates.map(\.path))
+
+        // Secondary fallback: external server binary (e.g. `build-app.sh` signed binary),
+        // strictly gated on valid code signature matching the host app's certificate.
+        var externalCandidates: [URL] = []
+        if !devMode, let overrideURL = overrideCandidate {
+            externalCandidates.append(overrideURL)
+        }
+        externalCandidates.append(
+            homeDirectoryURL.appendingPathComponent(".local/share/adk-computer-use/adk-computer-use-server")
+        )
+
+        for candidate in externalCandidates {
+            searched.append(candidate.path)
+            guard isExecutable(candidate) else { continue }
+            if verifyExternalSignature(candidate) || devMode {
+                return candidate
+            }
+            NSLog(
+                "[adk-computer-use-mac] Refusing unverified external server binary at %@",
+                candidate.path
+            )
+        }
+
+        throw LocalServerError.binaryNotFound(searched)
+    }
+
+    enum HostSigningState: Equatable, Sendable {
+        case signedWithCertificate(Data)
+        case adhocOrUnsigned
+        case invalidSignature
+    }
+
+    /// Pure certificate-matching policy for external server binaries (exposed for unit tests).
+    /// - Signed host (`.signedWithCertificate`): external binary MUST carry the exact same
+    ///   validated leaf certificate.
+    /// - Truly unsigned or valid ad-hoc host (`.adhocOrUnsigned`, e.g. `--no-codesign` /
+    ///   `swift run`): returns `true` so callers that already verified file/parent ownership
+    ///   and non-symlink permissions can run cleanly.
+    /// - Damaged/invalid host signature (`.invalidSignature`): fails closed (`false`).
+    nonisolated static func matchesExternalSigningPolicy(
+        hostState: HostSigningState,
+        candidateLeafCert: Data?
+    ) -> Bool {
+        switch hostState {
+        case .signedWithCertificate(let hostLeafCert):
+            guard let candidateLeafCert else {
+                return false
+            }
+            return hostLeafCert == candidateLeafCert
+        case .adhocOrUnsigned:
+            return true
+        case .invalidSignature:
+            return false
+        }
+    }
+
+    /// Verifies that an external server binary is a non-symlink regular file owned by
+    /// the current user or root with safe permissions, and enforces code-signature matching
+    /// against the host app (allowing truly ad-hoc/unsigned dev builds with a warning,
+    /// while failing closed if the host app's signature is damaged or invalid).
+    nonisolated static func verifyExternalServerBinarySignature(at url: URL) -> Bool {
+        var st = Darwin.stat()
+        guard Darwin.lstat(url.path, &st) == 0 else { return false }
+        guard (st.st_mode & S_IFMT) == S_IFREG else { return false }
+        guard st.st_uid == Darwin.getuid() || st.st_uid == 0 else { return false }
+        guard (st.st_mode & (S_IWGRP | S_IWOTH)) == 0 else { return false }
+
+        var parentSt = Darwin.stat()
+        let parentPath = url.deletingLastPathComponent().path
+        guard Darwin.lstat(parentPath, &parentSt) == 0,
+              (parentSt.st_mode & S_IFMT) == S_IFDIR,
+              (parentSt.st_uid == Darwin.getuid() || parentSt.st_uid == 0),
+              (parentSt.st_mode & (S_IWGRP | S_IWOTH)) == 0
+        else {
+            return false
+        }
+
+        let hostState = inspectHostAppSigningState()
+        switch hostState {
+        case .adhocOrUnsigned:
+            NSLog(
+                "[adk-computer-use-mac] Host app is ad-hoc/unsigned; allowing owner-verified external server binary at %@",
+                url.path
+            )
+            return true
+        case .invalidSignature:
+            NSLog(
+                "[adk-computer-use-mac] Host app code signature failed validation; refusing external server binary at %@",
+                url.path
+            )
+            return false
+        case .signedWithCertificate:
+            let candidateLeafCert = extractValidatedLeafCertificate(at: url)
+            return matchesExternalSigningPolicy(
+                hostState: hostState,
+                candidateLeafCert: candidateLeafCert
+            )
+        }
+    }
+
+    private nonisolated static func extractValidatedLeafCertificate(from staticCode: SecStaticCode) -> Data? {
+        guard SecStaticCodeCheckValidity(staticCode, SecCSFlags(), nil) == errSecSuccess else {
+            return nil
+        }
+        var infoDict: CFDictionary?
+        let status = SecCodeCopySigningInformation(
+            staticCode,
+            SecCSFlags(rawValue: kSecCSSigningInformation),
+            &infoDict
+        )
+        guard status == errSecSuccess,
+              let info = infoDict as? [String: Any],
+              let certs = info[kSecCodeInfoCertificates as String] as? [SecCertificate],
+              let leaf = certs.first
+        else {
+            return nil
+        }
+        let data = SecCertificateCopyData(leaf) as Data
+        return data.isEmpty ? nil : data
+    }
+
+    private nonisolated static func inspectHostAppSigningState() -> HostSigningState {
+        var selfCode: SecCode?
+        guard SecCodeCopySelf(SecCSFlags(), &selfCode) == errSecSuccess,
+              let code = selfCode
+        else {
+            return .invalidSignature
+        }
+        var selfStatic: SecStaticCode?
+        guard SecCodeCopyStaticCode(code, SecCSFlags(), &selfStatic) == errSecSuccess,
+              let staticCode = selfStatic
+        else {
+            return .invalidSignature
+        }
+        // Inspect signing info BEFORE SecStaticCodeCheckValidity because Apple-silicon
+        // `--no-codesign` linker-signed .app bundles are ad-hoc yet return
+        // errSecCSResourcesNotFound (-67056) on full static validity checks.
+        var infoDict: CFDictionary?
+        let infoStatus = SecCodeCopySigningInformation(
+            staticCode,
+            SecCSFlags(rawValue: kSecCSSigningInformation),
+            &infoDict
+        )
+        if infoStatus == errSecCSUnsigned {
+            return .adhocOrUnsigned
+        }
+        guard infoStatus == errSecSuccess,
+              let info = infoDict as? [String: Any]
+        else {
+            return .invalidSignature
+        }
+        guard let identifier = info[kSecCodeInfoIdentifier as String] as? String,
+              !identifier.isEmpty
+        else {
+            return .adhocOrUnsigned
+        }
+        if let rawFlags = (info[kSecCodeInfoFlags as String] as? NSNumber)?.uint32Value {
+            let sigFlags = SecCodeSignatureFlags(rawValue: rawFlags)
+            if sigFlags.contains(.adhoc) {
+                return .adhocOrUnsigned
+            }
+        }
+        // Certificate-signed host: require full static code validity and a leaf certificate.
+        guard SecStaticCodeCheckValidity(staticCode, SecCSFlags(), nil) == errSecSuccess,
+              let certs = info[kSecCodeInfoCertificates as String] as? [SecCertificate],
+              let leaf = certs.first
+        else {
+            return .invalidSignature
+        }
+        let data = SecCertificateCopyData(leaf) as Data
+        return data.isEmpty ? .invalidSignature : .signedWithCertificate(data)
+    }
+
+    private nonisolated static func extractValidatedLeafCertificate(at url: URL) -> Data? {
+        var candidateCode: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(url as CFURL, SecCSFlags(), &candidateCode) == errSecSuccess,
+              let staticCode = candidateCode
+        else {
+            return nil
+        }
+        return extractValidatedLeafCertificate(from: staticCode)
     }
 
     static func pickFreeLoopbackPort() throws -> UInt16 {

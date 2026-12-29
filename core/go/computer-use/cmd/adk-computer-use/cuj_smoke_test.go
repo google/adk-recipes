@@ -1371,26 +1371,23 @@ func TestCUJOrchestrationSmokeAndPerf(t *testing.T) {
 			confirmRes.Verdict.Tier != protocol.TierConfirmRequired {
 			t.Fatalf("expected awaiting_user/confirm_required for cmd+q, got %+v", confirmRes)
 		}
+		// Non-native /computer-use.html#/hud renders a read-only confirm card with no clickable Deny/Allow buttons.
 		if err := uiChrome.WaitFor(
 			ctx,
-			`Boolean(document.querySelector('[data-testid="adkcu-confirm-card"] [data-testid="adkcu-confirm-deny"]'))`,
+			`(() => {
+				const card = document.querySelector('[data-testid="adkcu-confirm-card"]');
+				const ro = card && card.querySelector('[data-testid="adkcu-confirm-readonly"]');
+				const hasBtns = Boolean(
+					document.querySelector('[data-testid="adkcu-confirm-deny"], [data-testid="adkcu-confirm-allow"]'),
+				);
+				return Boolean(ro) && !hasBtns;
+			})()`,
 			3*time.Second,
 		); err != nil {
-			t.Fatalf("HUD confirm card / Deny button did not render on safety confirm_required frame: %v", err)
+			t.Fatalf("HUD read-only confirm card did not render on safety confirm_required frame: %v", err)
 		}
 
-		// Actually CLICK the DOM Deny button in Chrome -> confirm card must clear!
-		if err := uiChrome.ClickSelector(ctx, `[data-testid="adkcu-confirm-deny"]`); err != nil {
-			t.Fatalf("click DOM Deny button on HUD: %v", err)
-		}
-		if err := uiChrome.WaitFor(
-			ctx,
-			`!document.querySelector('[data-testid="adkcu-confirm-card"]')`,
-			3*time.Second,
-		); err != nil {
-			t.Fatalf("HUD confirm card did not clear after clicking DOM Deny button: %v", err)
-		}
-		// Cleanly close server-side confirmation state via /host confirm_respond and restore shipping default safety_probe=false.
+		// Close server-side confirmation state via /host confirm_respond -> authoritative safety_resolved clears the HUD card!
 		if err := hostProxy.SendHostJSON(ctx, map[string]any{
 			"type":      "confirm_respond",
 			"action_id": confirmRes.ActionID,
@@ -1399,18 +1396,27 @@ func TestCUJOrchestrationSmokeAndPerf(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("send /host confirm_respond: %v", err)
 		}
-		_, _ = waitObsFrame("safety_resolved", 2*time.Second, func(m map[string]any) bool {
+		if _, err := waitObsFrame("safety_resolved", 2*time.Second, func(m map[string]any) bool {
 			return m["action_id"] == confirmRes.ActionID
-		})
+		}); err != nil {
+			t.Fatalf("did not receive safety_resolved after /host confirm_respond: %v", err)
+		}
+		if err := uiChrome.WaitFor(
+			ctx,
+			`!document.querySelector('[data-testid="adkcu-confirm-card"]')`,
+			3*time.Second,
+		); err != nil {
+			t.Fatalf("HUD confirm card did not clear after /host safety_resolved: %v", err)
+		}
 		patchSettingsJSON(t, ts.URL, map[string]any{"safety_probe": false})
 
 		hudDur := time.Since(tHUD)
 		scorecard = append(scorecard, cujScoreRow{
 			ID:      "CUJ-1A",
-			Name:    "Chrome HUD + Practice + DOM Deny",
+			Name:    "Chrome HUD + Practice + Read-Only Confirm",
 			Pass:    true,
 			Latency: fmt.Sprintf("%.1f ms", float64(hudDur.Microseconds())/1000.0),
-			Details: "hud-pill ok, Practice badge toggled, DOM Deny click cleared confirm card",
+			Details: "hud-pill ok, Practice badge toggled, read-only confirm cleared on /host safety_resolved",
 		})
 
 		// 1B. Settings (/#/settings): verify all 6 active controls + actually CLICK DOM toggles & verify persistence!

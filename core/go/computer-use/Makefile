@@ -18,8 +18,10 @@ PKG := ./cmd/adk-computer-use
 LDFLAGS := -s -w
 AGENTS_CLI ?= agents-cli
 EVAL_CONTRACTS_QPS ?= 1000
+SMOKE_VERTEX_PROJECT ?= $(or $(GOOGLE_CLOUD_PROJECT),$(shell gcloud config get-value project 2>/dev/null))
+SMOKE_AISTUDIO_SECRET ?= adk-cu-aistudio-api-key
 
-.PHONY: all build build-web test test-fast race vet bench eval eval-contracts acc macos-app release clean
+.PHONY: all build build-web test test-fast race vet bench live-smoke live-smoke-aistudio live-smoke-vertex eval eval-contracts acc macos-app release clean
 
 all: build-web build
 
@@ -44,6 +46,40 @@ vet:
 
 bench:
 	go test -bench=. -benchmem ./internal/...
+
+# Dual-backend live smoke suite (AI Studio + Vertex AI): Live WebSocket + Decisions + Planner/CDP click.
+live-smoke: live-smoke-aistudio live-smoke-vertex
+
+live-smoke-aistudio:
+	@set -eu; \
+	KEY="$${GEMINI_API_KEY:-}"; \
+	if [ -z "$$KEY" ]; then \
+		PROJ="$(SMOKE_VERTEX_PROJECT)"; \
+		if [ -z "$$PROJ" ] || [ "$$PROJ" = "(unset)" ]; then \
+			echo "ERROR: GEMINI_API_KEY is unset and no GCP project is configured for Secret Manager ($(SMOKE_AISTUDIO_SECRET)). Export GEMINI_API_KEY or set GOOGLE_CLOUD_PROJECT / SMOKE_VERTEX_PROJECT." >&2; \
+			exit 1; \
+		fi; \
+		if ! command -v gcloud >/dev/null 2>&1; then \
+			echo "ERROR: GEMINI_API_KEY is unset and gcloud CLI is not on PATH to read Secret Manager secret $(SMOKE_AISTUDIO_SECRET)." >&2; \
+			exit 1; \
+		fi; \
+		if ! KEY=$$(gcloud secrets versions access latest --secret="$(SMOKE_AISTUDIO_SECRET)" --project="$$PROJ" 2>/dev/null) || [ -z "$$KEY" ]; then \
+			echo "ERROR: GEMINI_API_KEY is unset and Secret Manager secret '$(SMOKE_AISTUDIO_SECRET)' could not be read from project '$$PROJ'. Export GEMINI_API_KEY or grant Secret Manager access." >&2; \
+			exit 1; \
+		fi; \
+	fi; \
+	ADK_COMPUTER_USE_LIVE_EVAL=1 GEMINI_API_KEY="$$KEY" GOOGLE_GENAI_USE_VERTEXAI=false \
+		go test -v -count=1 -timeout=4m -run '^TestLiveBackendSmokeAIStudio$$' $(PKG)
+
+live-smoke-vertex:
+	@set -eu; \
+	PROJ="$(SMOKE_VERTEX_PROJECT)"; \
+	if [ -z "$$PROJ" ] || [ "$$PROJ" = "(unset)" ]; then \
+		echo "ERROR: SMOKE_VERTEX_PROJECT / GOOGLE_CLOUD_PROJECT is unset (and gcloud default project is empty). Set GOOGLE_CLOUD_PROJECT=<project>." >&2; \
+		exit 1; \
+	fi; \
+	ADK_COMPUTER_USE_LIVE_EVAL=1 GOOGLE_GENAI_USE_VERTEXAI=true GOOGLE_CLOUD_PROJECT="$$PROJ" \
+		go test -v -count=1 -timeout=4m -run '^TestLiveBackendSmokeVertex$$' $(PKG)
 
 # Default live eval: runs real Gemini models + headless Chrome CDP via agents-cli.
 eval:

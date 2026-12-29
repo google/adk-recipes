@@ -45,6 +45,7 @@
     BARGE_IN_FLASH_MS,
     deriveStatusLabel,
     isActiveMicListening,
+    isPendingSafetyLocallyExpired,
     LIVE_ACTION_TTL_MS,
     OPTIMISTIC_PLANNING_MS,
     PROGRESS_PULSE_TTL_MS,
@@ -75,7 +76,6 @@
   const CLIP_TOAST_MS = 5_000
   const BANNER_FADE_MS = 350
   const CONFIRM_EXPIRY_MS = 25_000
-  const CONFIRM_LOCAL_DISMISS_MS = 27_000
   let trackedBannerKey = ''
   let trackedBannerSeenAt = 0
 
@@ -494,17 +494,25 @@
     return Math.max(0, Math.ceil((CONFIRM_EXPIRY_MS - elapsedMs) / 1000))
   })
 
-  // Auto-dismiss locally after 27s so a confirm card can never hang forever even if a WS frame drops.
-  let autoDismissedConfirmId = ''
+  // Auto-dismiss locally past server expiry (27s for confirm, countdown_s + 2s for review pause)
+  // so a safety gate can never hang forever if a safety_resolved frame drops.
+  let autoDismissedSafetyId = ''
   $effect(() => {
-    if (!isConfirm || !pendingSafety) {
-      autoDismissedConfirmId = ''
+    if (computerUse.demoMode !== 'live' || !pendingSafety || (!isConfirm && !isReviewPause)) {
+      autoDismissedSafetyId = ''
       return
     }
     const actionId = pendingSafety.verdict.action_id
-    if (nowMs - pendingSafety.receivedAt >= CONFIRM_LOCAL_DISMISS_MS && autoDismissedConfirmId !== actionId) {
-      autoDismissedConfirmId = actionId
-      computerUse.decideSafety(actionId, 'deny', false)
+    if (
+      isPendingSafetyLocallyExpired(pendingSafety, s.settings.review_pause_s, nowMs) &&
+      autoDismissedSafetyId !== actionId
+    ) {
+      autoDismissedSafetyId = actionId
+      if (isConfirm) {
+        computerUse.expirePendingConfirm(actionId)
+      } else {
+        computerUse.expirePendingReviewPause(actionId)
+      }
     }
   })
 
@@ -746,10 +754,12 @@
   }
 
   function handleReviewCancel(actionId: string) {
+    if (!native) return
     computerUse.decideSafety(actionId, 'cancel')
   }
 
   function handleReviewSkip(actionId: string) {
+    if (!native) return
     computerUse.decideSafety(actionId, 'proceed', true)
   }
 
@@ -1174,32 +1184,34 @@
         <span class="pill-rule" aria-hidden="true"></span>
 
         <div class="pill-controls">
-          <button
-            type="button"
-            class="hk-icon"
-            class:active={s.micActive || s.micStarting}
-            class:mic-live={isActiveListening}
-            data-adkcu-hit="true"
-            data-testid="adkcu-mic-toggle"
-            aria-pressed={s.micActive || s.micStarting}
-            aria-label={s.micStarting
-              ? 'Starting microphone'
-              : s.micActive
-                ? s.sessionActive
-                  ? 'Mute microphone (Cmd+D)'
-                  : 'Mute microphone'
-                : s.sessionActive
-                  ? 'Start microphone (Cmd+D)'
-                  : 'Start microphone'}
-            title={micTooltip}
-            onclick={() => computerUse.toggleMic()}
-          >
-            {#if s.micActive || s.micStarting}
-              <Mic size={15} strokeWidth={2.1} />
-            {:else}
-              <MicOff size={15} strokeWidth={2.1} />
-            {/if}
-          </button>
+          {#if native}
+            <button
+              type="button"
+              class="hk-icon"
+              class:active={s.micActive || s.micStarting}
+              class:mic-live={isActiveListening}
+              data-adkcu-hit="true"
+              data-testid="adkcu-mic-toggle"
+              aria-pressed={s.micActive || s.micStarting}
+              aria-label={s.micStarting
+                ? 'Starting microphone'
+                : s.micActive
+                  ? s.sessionActive
+                    ? 'Mute microphone (Cmd+D)'
+                    : 'Mute microphone'
+                  : s.sessionActive
+                    ? 'Start microphone (Cmd+D)'
+                    : 'Start microphone'}
+              title={micTooltip}
+              onclick={() => computerUse.toggleMic()}
+            >
+              {#if s.micActive || s.micStarting}
+                <Mic size={15} strokeWidth={2.1} />
+              {:else}
+                <MicOff size={15} strokeWidth={2.1} />
+              {/if}
+            </button>
+          {/if}
 
           {#if !windowMode}
             <button
@@ -1343,30 +1355,37 @@
               </div>
             </div>
           {/if}
-          <div class="gate-actions">
-            <button
-              type="button"
-              class="gate-btn ghost"
-              data-testid="adkcu-confirm-deny"
-              onclick={() => computerUse.decideSafety(pendingSafety.verdict.action_id, 'deny', true)}
-            >
-              Deny
-            </button>
-            <button
-              bind:this={allowBtnEl}
-              type="button"
-              class="gate-btn allow"
-              data-adkcu-hit="true"
-              data-testid="adkcu-confirm-allow"
-              onclick={() => computerUse.decideSafety(pendingSafety.verdict.action_id, 'confirm', true)}
-            >
-              Allow once
-            </button>
-          </div>
-          <p class="shield-foot">
-            Only a mouse click can allow this. Voice and the model cannot. · Auto-cancels in
-            <span class="tabular">{confirmRemainingS}s</span>
-          </p>
+          {#if native}
+            <div class="gate-actions">
+              <button
+                type="button"
+                class="gate-btn ghost"
+                data-testid="adkcu-confirm-deny"
+                onclick={() => computerUse.decideSafety(pendingSafety.verdict.action_id, 'deny', true)}
+              >
+                Deny
+              </button>
+              <button
+                bind:this={allowBtnEl}
+                type="button"
+                class="gate-btn allow"
+                data-adkcu-hit="true"
+                data-testid="adkcu-confirm-allow"
+                onclick={() => computerUse.decideSafety(pendingSafety.verdict.action_id, 'confirm', true)}
+              >
+                Allow once
+              </button>
+            </div>
+            <p class="shield-foot">
+              Only a mouse click can allow this. Voice and the model cannot. · Auto-cancels in
+              <span class="tabular">{confirmRemainingS}s</span>
+            </p>
+          {:else}
+            <p class="shield-foot" data-testid="adkcu-confirm-readonly">
+              Confirm or deny on the host. · Auto-cancels in
+              <span class="tabular">{confirmRemainingS}s</span>
+            </p>
+          {/if}
         </div>
       {/if}
 
@@ -1405,24 +1424,30 @@
               <p class="gate-reason">{pendingSafety.verdict.reason}</p>
             </div>
           </div>
-          <div class="gate-actions">
-            <button
-              type="button"
-              class="gate-btn cancel"
-              data-testid="adkcu-rp-cancel"
-              onclick={() => handleReviewCancel(pendingSafety.verdict.action_id)}
-            >
-              Cancel <span class="hk-key dark">Esc ×2</span>
-            </button>
-            <button
-              type="button"
-              class="gate-btn ghost"
-              data-testid="adkcu-rp-proceed"
-              onclick={() => handleReviewSkip(pendingSafety.verdict.action_id)}
-            >
-              Proceed now
-            </button>
-          </div>
+          {#if native}
+            <div class="gate-actions">
+              <button
+                type="button"
+                class="gate-btn cancel"
+                data-testid="adkcu-rp-cancel"
+                onclick={() => handleReviewCancel(pendingSafety.verdict.action_id)}
+              >
+                Cancel <span class="hk-key dark">Esc ×2</span>
+              </button>
+              <button
+                type="button"
+                class="gate-btn ghost"
+                data-testid="adkcu-rp-proceed"
+                onclick={() => handleReviewSkip(pendingSafety.verdict.action_id)}
+              >
+                Proceed now
+              </button>
+            </div>
+          {:else}
+            <p class="shield-foot" data-testid="adkcu-rp-readonly">
+              Cancel or proceed on the host.
+            </p>
+          {/if}
           <span class="rp-bar" style:transform="scaleX({reviewProgress})" aria-hidden="true"></span>
         </div>
       {/if}
@@ -1509,20 +1534,22 @@
             onblur={onComposerBlur}
             onkeydown={onComposerKeydown}
           />
-          <button
-            type="button"
-            class="composer-icon"
-            class:active={s.micActive}
-            aria-label="Toggle microphone"
-            aria-pressed={s.micActive}
-            onclick={() => computerUse.toggleMic()}
-          >
-            {#if s.micActive}
-              <Mic size={14} strokeWidth={2.1} />
-            {:else}
-              <MicOff size={14} strokeWidth={2.1} />
-            {/if}
-          </button>
+          {#if native}
+            <button
+              type="button"
+              class="composer-icon"
+              class:active={s.micActive}
+              aria-label="Toggle microphone"
+              aria-pressed={s.micActive}
+              onclick={() => computerUse.toggleMic()}
+            >
+              {#if s.micActive}
+                <Mic size={14} strokeWidth={2.1} />
+              {:else}
+                <MicOff size={14} strokeWidth={2.1} />
+              {/if}
+            </button>
+          {/if}
           <button
             type="button"
             class="composer-send"
@@ -1680,15 +1707,17 @@
               >
                 Continue
               </button>
-              <button
-                type="button"
-                class="hk-act primary"
-                data-adkcu-hit="true"
-                data-testid="adkcu-session-resume-mic"
-                onclick={() => computerUse.continueSession({ resumeMic: true })}
-              >
-                Resume mic
-              </button>
+              {#if native}
+                <button
+                  type="button"
+                  class="hk-act primary"
+                  data-adkcu-hit="true"
+                  data-testid="adkcu-session-resume-mic"
+                  onclick={() => computerUse.continueSession({ resumeMic: true })}
+                >
+                  Resume mic
+                </button>
+              {/if}
             {:else}
               <button
                 type="button"

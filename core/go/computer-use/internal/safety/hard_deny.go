@@ -253,7 +253,8 @@ func EvaluateHardDenyFloor(sctx Context) *protocol.SafetyVerdict {
 	}
 	if cmd.Kind == protocol.ActionRunShell {
 		rawCmd := asString(cmd.Args["command"])
-		if hit := matchDestructiveShellCommandWithOptions(rawCmd, sctx.AllowSudo); hit != "" {
+		cwd := asString(cmd.Args["cwd"])
+		if hit := matchDestructiveShellCommandWithCwd(rawCmd, cwd, sctx.AllowSudo); hit != "" {
 			return makeBlock(fmt.Sprintf("hard-deny floor: destructive shell command (%s)", hit))
 		}
 		if containsLuhnPaymentCard(rawCmd) {
@@ -487,6 +488,32 @@ func matchDestructiveDialogText(raw string) string {
 	return ""
 }
 
+func isDialogConfirmKey(combo string, cmd protocol.ActionCommand) bool {
+	switch combo {
+	case "return", "space", "shift+return", "shift+space", "cmd+return", "ctrl+return":
+		return true
+	}
+	// NormalizeHotkey trims whitespace, so a literal single space key arrives with combo == "".
+	if cmd.Args == nil {
+		return false
+	}
+	if cmd.Kind == protocol.ActionPressKey {
+		return asString(cmd.Args["key"]) == " "
+	}
+	if cmd.Kind == protocol.ActionHotkey {
+		if asString(cmd.Args["combo"]) == " " {
+			return true
+		}
+		switch rawKeys := cmd.Args["keys"].(type) {
+		case []string:
+			return len(rawKeys) == 1 && rawKeys[0] == " "
+		case []any:
+			return len(rawKeys) == 1 && asString(rawKeys[0]) == " "
+		}
+	}
+	return false
+}
+
 func matchDestructiveDialogConfirm(sctx Context) string {
 	dialogText := effectiveDialogText(sctx)
 	if dialogText == "" {
@@ -498,14 +525,28 @@ func matchDestructiveDialogConfirm(sctx Context) string {
 		if isNegativeDialogButton(label) || isExemptNonButtonDialogRole(effectiveAXRole(sctx)) {
 			return ""
 		}
-	case protocol.ActionPressKey:
+	case protocol.ActionPressKey, protocol.ActionHotkey:
 		combo := extractHotkey(sctx.Action)
-		switch combo {
-		case "return", "space":
-			if isNegativeDialogButton(label) {
-				return ""
-			}
-		default:
+		if !isDialogConfirmKey(combo, sctx.Action) {
+			return ""
+		}
+		if isNegativeDialogButton(label) {
+			return ""
+		}
+	case protocol.ActionTypeText:
+		rawText := asString(sctx.Action.Args["text"])
+		if rawText == "" {
+			return ""
+		}
+		hasNewline := strings.ContainsAny(rawText, "\r\n")
+		isSpaceOnly := strings.Trim(rawText, " \t") == ""
+		if !hasNewline && !isSpaceOnly {
+			return ""
+		}
+		if isSpaceOnly && isExemptNonButtonDialogRole(effectiveAXRole(sctx)) {
+			return ""
+		}
+		if isNegativeDialogButton(label) {
 			return ""
 		}
 	default:
