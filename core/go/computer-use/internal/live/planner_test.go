@@ -7084,8 +7084,8 @@ func TestPlannerKillSilenceCircuitBreakerAndZeroSilentExits(t *testing.T) {
 		if got := stepTimeoutForModel("gemini-3.5-flash-lite", plannerStepTimeout); got != 8*time.Second {
 			t.Fatalf("stepTimeoutForModel(flash-lite, 15s) = %s, want 8s", got)
 		}
-		if got := stepTimeoutForModel("gemini-3.8-flash", plannerLongStepTimeout); got != 20*time.Second {
-			t.Fatalf("stepTimeoutForModel(3.8-flash, 20s) = %s, want 20s", got)
+		if got := stepTimeoutForModel("gemini-3.8-flash", plannerLongStepTimeout); got != plannerLongStepTimeout {
+			t.Fatalf("stepTimeoutForModel(3.8-flash, %s) = %s, want %s", plannerLongStepTimeout, got, plannerLongStepTimeout)
 		}
 	})
 }
