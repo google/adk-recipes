@@ -465,6 +465,75 @@ func cloneDefaultHTTPTransport() *http.Transport {
 
 var errEmptyModelStream = errors.New("empty model stream (0 parts)")
 
+type emptyModelStreamError struct {
+	FinishReason genai.FinishReason
+}
+
+func (e emptyModelStreamError) Error() string {
+	if e.FinishReason != "" {
+		return fmt.Sprintf("%s (finish_reason=%s)", errEmptyModelStream.Error(), e.FinishReason)
+	}
+	return errEmptyModelStream.Error()
+}
+
+func (e emptyModelStreamError) Unwrap() error {
+	return errEmptyModelStream
+}
+
+func wrapEmptyModelStreamError(fr genai.FinishReason) error {
+	if fr == "" {
+		return errEmptyModelStream
+	}
+	return emptyModelStreamError{FinishReason: fr}
+}
+
+func finishReasonFromEmptyStreamErr(err error) genai.FinishReason {
+	var e emptyModelStreamError
+	if errors.As(err, &e) {
+		return e.FinishReason
+	}
+	return ""
+}
+
+func isDeterministicEmptyStreamReason(err error) bool {
+	if !errors.Is(err, errEmptyModelStream) {
+		return false
+	}
+	switch finishReasonFromEmptyStreamErr(err) {
+	case genai.FinishReasonMaxTokens,
+		genai.FinishReasonSafety,
+		genai.FinishReasonRecitation,
+		genai.FinishReasonProhibitedContent,
+		genai.FinishReasonBlocklist,
+		genai.FinishReasonSPII:
+		return true
+	default:
+		return false
+	}
+}
+
+func fallbackStepTimeout(
+	model string,
+	baseStepTimeout time.Duration,
+	cfg *genai.GenerateContentConfig,
+	turnDeadline time.Time,
+) time.Duration {
+	if baseStepTimeout <= 0 {
+		baseStepTimeout = plannerFallbackStepTimeout
+	}
+	timeout := stepTimeoutForTurnStep(model, baseStepTimeout, cfg)
+	if !turnDeadline.IsZero() {
+		rem := time.Until(turnDeadline)
+		if rem <= 0 {
+			return 0
+		}
+		if rem < timeout {
+			timeout = rem
+		}
+	}
+	return timeout
+}
+
 func isRateLimit429Error(err error) bool {
 	if err == nil {
 		return false
@@ -955,6 +1024,7 @@ type plannerStreamResult struct {
 	WinnerModel      string
 	BaseContents     []*genai.Content
 	Usage            *genai.GenerateContentResponseUsageMetadata
+	FinishReason     genai.FinishReason
 }
 
 func formatRaceLog(raceLanes, winnerLane int) string {
@@ -1654,6 +1724,7 @@ type plannerDualFireOpts struct {
 	Enabled                    bool
 	VetoEscalated              bool
 	ThinkingLevel              genai.ThinkingLevel
+	BaseStepTimeout            time.Duration
 	PreferSameTierHedge        bool
 	DisableFlashLiteHedge      bool
 	DisableBufferedFlashBackup bool
@@ -1829,6 +1900,10 @@ func (r *Planner) streamModelWithFallback(
 	canFallback func() bool,
 	onFailover func(fromModel, toModel string, cause error),
 ) (plannerStreamResult, error) {
+	baseStepTimeout := dualFire.BaseStepTimeout
+	if baseStepTimeout <= 0 {
+		baseStepTimeout = primaryTimeout
+	}
 	runOneOnLane := func(
 		laneIdx int,
 		m string,
@@ -1884,6 +1959,7 @@ func (r *Planner) streamModelWithFallback(
 			ttftMs             float64
 			sawFirst           bool
 			usage              *genai.GenerateContentResponseUsageMetadata
+			finishReason       genai.FinishReason
 			postToolTailCutoff atomic.Bool
 			postToolTailMu     sync.Mutex
 			postToolTailTimer  *time.Timer
@@ -1941,8 +2017,10 @@ func (r *Planner) streamModelWithFallback(
 						TTFTMs:         ttftMs,
 						StreamDuration: time.Since(start),
 						FailedOver:     failedOver,
+						WinnerLane:     laneIdx,
 						BaseContents:   reqContents,
 						Usage:          usage,
+						FinishReason:   finishReason,
 					}, nil
 				}
 				if ttftTimedOut.Load() {
@@ -1954,14 +2032,22 @@ func (r *Planner) streamModelWithFallback(
 					TTFTMs:         ttftMs,
 					StreamDuration: time.Since(start),
 					FailedOver:     failedOver,
+					WinnerLane:     laneIdx,
 					BaseContents:   reqContents,
 					Usage:          usage,
+					FinishReason:   finishReason,
 				}, err
 			}
 			if resp != nil && resp.UsageMetadata != nil {
 				usage = resp.UsageMetadata
 			}
-			if resp == nil || len(resp.Candidates) == 0 || resp.Candidates[0].Content == nil {
+			if resp == nil || len(resp.Candidates) == 0 || resp.Candidates[0] == nil {
+				continue
+			}
+			if fr := resp.Candidates[0].FinishReason; fr != "" {
+				finishReason = fr
+			}
+			if resp.Candidates[0].Content == nil {
 				continue
 			}
 			for _, p := range resp.Candidates[0].Content.Parts {
@@ -1980,8 +2066,10 @@ func (r *Planner) streamModelWithFallback(
 						TTFTMs:         ttftMs,
 						StreamDuration: time.Since(start),
 						FailedOver:     failedOver,
+						WinnerLane:     laneIdx,
 						BaseContents:   reqContents,
 						Usage:          usage,
+						FinishReason:   finishReason,
 					}, nil
 				}
 				if !p.Thought && p.FunctionCall != nil {
@@ -1991,18 +2079,7 @@ func (r *Planner) streamModelWithFallback(
 				}
 			}
 		}
-		if ttftTimedOut.Load() && len(parts) == 0 {
-			return plannerStreamResult{
-				Model:          m,
-				Parts:          parts,
-				TTFTMs:         ttftMs,
-				StreamDuration: time.Since(start),
-				FailedOver:     failedOver,
-				BaseContents:   reqContents,
-				Usage:          usage,
-			}, fmt.Errorf("ttft stall (>%s): %w", ttftLimit, context.DeadlineExceeded)
-		}
-		return plannerStreamResult{
+		res := plannerStreamResult{
 			Model:          m,
 			Parts:          parts,
 			TTFTMs:         ttftMs,
@@ -2011,7 +2088,18 @@ func (r *Planner) streamModelWithFallback(
 			WinnerLane:     laneIdx,
 			BaseContents:   reqContents,
 			Usage:          usage,
-		}, nil
+			FinishReason:   finishReason,
+		}
+		if ttftTimedOut.Load() && len(parts) == 0 {
+			return res, fmt.Errorf("ttft stall (>%s): %w", ttftLimit, context.DeadlineExceeded)
+		}
+		if ctxErr := attemptCtx.Err(); ctxErr != nil && finishReason == "" && len(parts) == 0 && !postToolTailCutoff.Load() {
+			return res, ctxErr
+		}
+		if len(parts) == 0 {
+			return res, wrapEmptyModelStreamError(finishReason)
+		}
+		return res, nil
 	}
 	runOne := func(
 		m string,
@@ -2117,17 +2205,19 @@ func (r *Planner) streamModelWithFallback(
 		}
 
 		type laneRacer struct {
-			lane       int
-			model      string
-			reqs       []*genai.Content
-			isPrimary  bool
-			isShadow   bool
-			failedOver bool
-			partCh     chan *genai.Part
-			cancel     context.CancelFunc
-			err        error
-			usage      atomic.Pointer[genai.GenerateContentResponseUsageMetadata]
-			done       bool
+			lane               int
+			model              string
+			reqs               []*genai.Content
+			isPrimary          bool
+			isShadow           bool
+			failedOver         bool
+			partCh             chan *genai.Part
+			cancel             context.CancelFunc
+			err                error
+			usage              atomic.Pointer[genai.GenerateContentResponseUsageMetadata]
+			finishReason       atomic.Pointer[genai.FinishReason]
+			done               bool
+			cancelledBySibling bool
 		}
 
 		overallStart := time.Now()
@@ -2212,6 +2302,7 @@ func (r *Planner) streamModelWithFallback(
 				}
 
 				sentFirst := false
+				var lastFinishReason genai.FinishReason
 				for resp, err := range seq {
 					if err != nil {
 						if m == DefaultComplexModel && isBackendOverload503Error(err) {
@@ -2226,7 +2317,15 @@ func (r *Planner) streamModelWithFallback(
 					if resp != nil && resp.UsageMetadata != nil {
 						lr.usage.Store(resp.UsageMetadata)
 					}
-					if resp == nil || len(resp.Candidates) == 0 || resp.Candidates[0].Content == nil {
+					if resp == nil || len(resp.Candidates) == 0 || resp.Candidates[0] == nil {
+						continue
+					}
+					if fr := resp.Candidates[0].FinishReason; fr != "" {
+						lastFinishReason = fr
+						frCopy := fr
+						lr.finishReason.Store(&frCopy)
+					}
+					if resp.Candidates[0].Content == nil {
 						continue
 					}
 					for _, p := range resp.Candidates[0].Content.Parts {
@@ -2253,7 +2352,11 @@ func (r *Planner) streamModelWithFallback(
 				}
 				if !sentFirst {
 					if lr.err == nil {
-						lr.err = errEmptyModelStream
+						if ctxErr := rCtx.Err(); ctxErr != nil && lastFinishReason == "" {
+							lr.err = ctxErr
+						} else {
+							lr.err = wrapEmptyModelStreamError(lastFinishReason)
+						}
 					}
 					doneCh <- idx
 				}
@@ -2332,6 +2435,12 @@ func (r *Planner) streamModelWithFallback(
 				if !lr.isPrimary {
 					continue
 				}
+				if lr.cancelledBySibling {
+					if firstErr == nil {
+						firstErr = context.Canceled
+					}
+					continue
+				}
 				if !lr.done || lr.err == nil {
 					return false, nil
 				}
@@ -2351,8 +2460,32 @@ func (r *Planner) streamModelWithFallback(
 			return true
 		}
 
-		bestError := func() error {
+		bestError := func() (error, genai.FinishReason, int) {
+			errRank := func(err error) int {
+				if errors.Is(err, context.Canceled) {
+					return 5
+				}
+				if IsCredentialOrAuthError(err) || !shouldFailoverPlanner(err) {
+					return 1
+				}
+				if isDeterministicEmptyStreamReason(err) {
+					return 2
+				}
+				if fr := finishReasonFromEmptyStreamErr(err); fr != "" && fr != genai.FinishReasonStop {
+					return 3
+				}
+				return 4
+			}
+			var (
+				bestErr  error
+				bestFR   genai.FinishReason
+				bestRank int
+				bestIdx  = -1
+			)
 			for i := len(racers) - 1; i >= 0; i-- {
+				if racers[i].cancelledBySibling {
+					continue
+				}
 				err := racers[i].err
 				if err == nil {
 					continue
@@ -2363,238 +2496,288 @@ func (r *Planner) streamModelWithFallback(
 				if parentCtx.Err() == nil && errors.Is(err, context.Canceled) {
 					continue
 				}
-				return err
+				var fr genai.FinishReason
+				if p := racers[i].finishReason.Load(); p != nil {
+					fr = *p
+				}
+				rank := errRank(err)
+				if bestErr == nil || rank < bestRank {
+					bestErr = err
+					bestFR = fr
+					bestRank = rank
+					bestIdx = i
+				}
+			}
+			if bestErr != nil {
+				return bestErr, bestFR, bestIdx
 			}
 			if parentCtx.Err() != nil {
-				return parentCtx.Err()
+				return parentCtx.Err(), "", -1
 			}
-			return fmt.Errorf("ttft stall (>%s): %w", hedgeDelay, context.DeadlineExceeded)
+			return fmt.Errorf("ttft stall (>%s): %w", hedgeDelay, context.DeadlineExceeded), "", -1
 		}
 
-		for {
-			select {
-			case winIdx := <-firstReadyCh:
-				stopAllTimers()
-				w := racers[winIdx]
-				ttftMs := float64(time.Since(overallStart).Microseconds()) / 1000.0
-				r.clearComplexOverloadIfHealthy(w.model, ttftMs)
-				keepShadowForVerify := w.isPrimary && shadowIdx >= 0 && !racers[shadowIdx].done &&
-					shadowParent.Err() == nil && dualFire.SupWg != nil && dualFire.OnShadowClick != nil
+		handleWinner := func(winIdx int) (plannerStreamResult, string, error) {
+			stopAllTimers()
+			w := racers[winIdx]
+			ttftMs := float64(time.Since(overallStart).Microseconds()) / 1000.0
+			r.clearComplexOverloadIfHealthy(w.model, ttftMs)
+			keepShadowForVerify := w.isPrimary && shadowIdx >= 0 && !racers[shadowIdx].done &&
+				shadowParent.Err() == nil && dualFire.SupWg != nil && dualFire.OnShadowClick != nil
 
-				for i, lr := range racers {
-					if i == winIdx || (i == shadowIdx && keepShadowForVerify) {
-						continue
-					}
-					lr.cancel()
+			for i, lr := range racers {
+				if i == winIdx || (i == shadowIdx && keepShadowForVerify) {
+					continue
 				}
+				lr.cancel()
+			}
 
-				primaryFailed, primaryErr := allPrimaryDoneAndFailed()
-				if w.isShadow {
-					log.Printf(
-						"[adk-computer-use] fast_hands dual_fire winner=%s (beat %s at %.0fms)",
-						w.model,
-						primaryModel,
-						ttftMs,
-					)
-					if onFailover != nil && primaryFailed {
-						onFailover(primaryModel, w.model, primaryErr)
-					}
-				}
-
-				var (
-					parts             []*genai.Part
-					stoppedEarly      bool
-					stoppedByCallback bool
-					tailToolName      string
-					tailGraceUsed     time.Duration
-					tailGraceTimer    *time.Timer
-					tailGraceC        <-chan time.Time
-					sawEndsStreamCall bool
+			primaryFailed, primaryErr := allPrimaryDoneAndFailed()
+			if w.isShadow {
+				log.Printf(
+					"[adk-computer-use] fast_hands dual_fire winner=%s (beat %s at %.0fms)",
+					w.model,
+					primaryModel,
+					ttftMs,
 				)
-				defer func() {
-					if tailGraceTimer != nil {
-						tailGraceTimer.Stop()
+				if onFailover != nil && primaryFailed {
+					onFailover(primaryModel, w.model, primaryErr)
+				}
+			}
+
+			var (
+				parts             []*genai.Part
+				stoppedEarly      bool
+				stoppedByCallback bool
+				tailToolName      string
+				tailGraceUsed     time.Duration
+				tailGraceTimer    *time.Timer
+				tailGraceC        <-chan time.Time
+				sawEndsStreamCall bool
+			)
+			defer func() {
+				if tailGraceTimer != nil {
+					tailGraceTimer.Stop()
+				}
+			}()
+			wakeCh := r.directiveWakeSignal()
+		partDrainLoop:
+			for {
+				select {
+				case p, ok := <-w.partCh:
+					if !ok {
+						break partDrainLoop
 					}
-				}()
-				wakeCh := r.directiveWakeSignal()
-			partDrainLoop:
-				for {
+					parts = append(parts, p)
+					if p.FunctionCall != nil && tailGraceTimer != nil {
+						tailGraceTimer.Stop() // running this call is not idle stream time
+						tailGraceC = nil
+					}
+					if onPart != nil && !onPart(p) {
+						stoppedEarly = true
+						stoppedByCallback = true
+						break partDrainLoop
+					}
+					if !p.Thought && p.FunctionCall != nil {
+						if endsStreamWait(p.FunctionCall.Name) {
+							sawEndsStreamCall = true
+							if r.hasPendingUserDirectives(r.currentTurnGen()) {
+								log.Printf("[adk-computer-use] fast_hands post_tool_tail_cutoff model=%s tool=%s reason=live_user_directive", w.model, p.FunctionCall.Name)
+								stoppedEarly = true
+								break partDrainLoop
+							}
+						}
+						grace := r.postToolTailGraceForModelCall(w.model, p.FunctionCall)
+						if grace == 0 && tailGraceTimer != nil {
+							if isGemini4ImplicitCacheOnlyModel(w.model) {
+								grace = plannerImplicitCacheTailGrace
+							} else {
+								grace = singleToolTailGrace
+							}
+						}
+						if grace > 0 {
+							tailToolName = p.FunctionCall.Name
+							tailGraceUsed = grace
+							if tailGraceTimer == nil {
+								tailGraceTimer = time.NewTimer(grace)
+								tailGraceC = tailGraceTimer.C
+							} else {
+								if !tailGraceTimer.Stop() {
+									select {
+									case <-tailGraceTimer.C:
+									default:
+									}
+								}
+								tailGraceTimer.Reset(grace)
+								tailGraceC = tailGraceTimer.C
+							}
+						}
+					}
+				case <-wakeCh:
+					if (tailGraceC != nil || sawEndsStreamCall) && r.hasPendingUserDirectives(r.currentTurnGen()) {
+						stoppedEarly = true
+						break partDrainLoop
+					}
+				case <-tailGraceC:
 					select {
 					case p, ok := <-w.partCh:
 						if !ok {
 							break partDrainLoop
 						}
 						parts = append(parts, p)
-						if p.FunctionCall != nil && tailGraceTimer != nil {
-							tailGraceTimer.Stop() // running this call is not idle stream time
-							tailGraceC = nil
-						}
 						if onPart != nil && !onPart(p) {
 							stoppedEarly = true
 							stoppedByCallback = true
 							break partDrainLoop
 						}
-						if !p.Thought && p.FunctionCall != nil {
-							if endsStreamWait(p.FunctionCall.Name) {
-								sawEndsStreamCall = true
-								if r.hasPendingUserDirectives(r.currentTurnGen()) {
-									log.Printf("[adk-computer-use] fast_hands post_tool_tail_cutoff model=%s tool=%s reason=live_user_directive", w.model, p.FunctionCall.Name)
-									stoppedEarly = true
-									break partDrainLoop
-								}
-							}
-							grace := r.postToolTailGraceForModelCall(w.model, p.FunctionCall)
-							if grace == 0 && tailGraceTimer != nil {
-								if isGemini4ImplicitCacheOnlyModel(w.model) {
-									grace = plannerImplicitCacheTailGrace
-								} else {
-									grace = singleToolTailGrace
-								}
-							}
-							if grace > 0 {
-								tailToolName = p.FunctionCall.Name
-								tailGraceUsed = grace
-								if tailGraceTimer == nil {
-									tailGraceTimer = time.NewTimer(grace)
-									tailGraceC = tailGraceTimer.C
-								} else {
-									if !tailGraceTimer.Stop() {
-										select {
-										case <-tailGraceTimer.C:
-										default:
-										}
-									}
-									tailGraceTimer.Reset(grace)
-									tailGraceC = tailGraceTimer.C
-								}
-							}
-						}
-					case <-wakeCh:
-						if (tailGraceC != nil || sawEndsStreamCall) && r.hasPendingUserDirectives(r.currentTurnGen()) {
-							stoppedEarly = true
-							break partDrainLoop
-						}
-					case <-tailGraceC:
-						select {
-						case p, ok := <-w.partCh:
-							if !ok {
-								break partDrainLoop
-							}
-							parts = append(parts, p)
-							if onPart != nil && !onPart(p) {
-								stoppedEarly = true
-								stoppedByCallback = true
-								break partDrainLoop
-							}
-						default:
-						}
-						log.Printf("[adk-computer-use] fast_hands post_tool_tail_cutoff model=%s tool=%s grace=%s", w.model, tailToolName, tailGraceUsed)
-						stoppedEarly = true
-						break partDrainLoop
+					default:
 					}
+					log.Printf("[adk-computer-use] fast_hands post_tool_tail_cutoff model=%s tool=%s grace=%s", w.model, tailToolName, tailGraceUsed)
+					stoppedEarly = true
+					break partDrainLoop
 				}
-				if tailGraceTimer != nil {
-					tailGraceTimer.Stop()
-				}
-				if stoppedEarly {
-					w.cancel()
-				}
+			}
+			if tailGraceTimer != nil {
+				tailGraceTimer.Stop()
+			}
+			if stoppedEarly {
+				w.cancel()
+			}
 
-				if keepShadowForVerify {
-					shadow := racers[shadowIdx]
-					if !stoppedByCallback && w.err == nil {
-						if primCoords := r.extractClickCoordsFromParts(parts); len(primCoords) > 0 {
-							shadowHandedOff = true
-							dualFire.SupWg.Add(1)
-							go func(pCoords [][2]int, sr *laneRacer) {
-								defer func() {
-									sr.cancel()
-									shadowWg.Wait()
-									dualFire.SupWg.Done()
-								}()
-								verifyTimer := time.NewTimer(plannerShadowVerifyTimeout)
-								defer verifyTimer.Stop()
-								var shadowParts []*genai.Part
-								reportShadow := func() {
-									sCoords := r.extractClickCoordsFromParts(shadowParts)
-									px, py, sx, sy, found := closestShadowClickPair(pCoords, sCoords)
-									if !found {
-										return
-									}
-									if absInt(sx-px) > plannerShadowDisagreementRadius ||
-										absInt(sy-py) > plannerShadowDisagreementRadius {
-										dualFire.OnShadowClick(px, py, sx, sy)
-									} else if dualFire.OnShadowAgree != nil {
-										dualFire.OnShadowAgree()
-									}
+			if keepShadowForVerify {
+				shadow := racers[shadowIdx]
+				if !stoppedByCallback && w.err == nil {
+					if primCoords := r.extractClickCoordsFromParts(parts); len(primCoords) > 0 {
+						shadowHandedOff = true
+						dualFire.SupWg.Add(1)
+						go func(pCoords [][2]int, sr *laneRacer) {
+							defer func() {
+								sr.cancel()
+								shadowWg.Wait()
+								dualFire.SupWg.Done()
+							}()
+							verifyTimer := time.NewTimer(plannerShadowVerifyTimeout)
+							defer verifyTimer.Stop()
+							var shadowParts []*genai.Part
+							reportShadow := func() {
+								sCoords := r.extractClickCoordsFromParts(shadowParts)
+								px, py, sx, sy, found := closestShadowClickPair(pCoords, sCoords)
+								if !found {
+									return
 								}
-								for {
-									select {
-									case sp, ok := <-sr.partCh:
-										if !ok {
-											reportShadow()
-											return
-										}
-										shadowParts = append(shadowParts, sp)
-										if sCoords := r.extractClickCoordsFromParts(shadowParts); len(sCoords) > 0 {
-											if px, py, sx, sy, found := closestShadowClickPair(
-												pCoords,
-												sCoords,
-											); found &&
-												absInt(sx-px) <= plannerShadowDisagreementRadius &&
-												absInt(sy-py) <= plannerShadowDisagreementRadius {
-												if dualFire.OnShadowAgree != nil {
-													dualFire.OnShadowAgree()
-												}
-												return
-											}
-										}
-									case <-verifyTimer.C:
+								if absInt(sx-px) > plannerShadowDisagreementRadius ||
+									absInt(sy-py) > plannerShadowDisagreementRadius {
+									dualFire.OnShadowClick(px, py, sx, sy)
+								} else if dualFire.OnShadowAgree != nil {
+									dualFire.OnShadowAgree()
+								}
+							}
+							for {
+								select {
+								case sp, ok := <-sr.partCh:
+									if !ok {
 										reportShadow()
 										return
-									case <-shadowParent.Done():
-										return
 									}
+									shadowParts = append(shadowParts, sp)
+									if sCoords := r.extractClickCoordsFromParts(shadowParts); len(sCoords) > 0 {
+										if px, py, sx, sy, found := closestShadowClickPair(
+											pCoords,
+											sCoords,
+										); found &&
+											absInt(sx-px) <= plannerShadowDisagreementRadius &&
+											absInt(sy-py) <= plannerShadowDisagreementRadius {
+											if dualFire.OnShadowAgree != nil {
+												dualFire.OnShadowAgree()
+											}
+											return
+										}
+									}
+								case <-verifyTimer.C:
+									reportShadow()
+									return
+								case <-shadowParent.Done():
+									return
 								}
-							}(primCoords, shadow)
-						} else {
-							shadow.cancel()
-						}
+							}
+						}(primCoords, shadow)
 					} else {
 						shadow.cancel()
 					}
+				} else {
+					shadow.cancel()
 				}
+			}
 
-				// Keep active modelName for subsequent steps whenever a non-primary
-				// hedge/shadow lane won purely on latency or via same-model Helium failover
-				// on an alternate HTTP/2 lane (zero cross-model KV cache flush).
-				primaryHardFailed := primaryFailed &&
-					(parentCtx.Err() != nil || !errors.Is(primaryErr, context.Canceled))
-				keepPrimary := (!w.isPrimary && !primaryHardFailed) || (w.failedOver && w.model == primaryModel)
-				var drainErr error
-				if !stoppedEarly {
-					drainErr = w.err
-				}
-				return plannerStreamResult{
-					Model:            w.model,
-					Parts:            parts,
-					TTFTMs:           ttftMs,
-					StreamDuration:   time.Since(overallStart),
-					FailedOver:       w.failedOver,
-					KeepPrimaryModel: keepPrimary,
-					RaceLanes:        len(racers),
-					WinnerLane:       w.lane,
-					BaseContents:     w.reqs,
-					Usage:            w.usage.Load(),
-				}, hedgedModel, drainErr
+			// Keep active modelName for subsequent steps whenever a non-primary
+			// hedge/shadow lane won purely on latency or via same-model Helium failover
+			// on an alternate HTTP/2 lane (zero cross-model KV cache flush).
+			primaryHardFailed := primaryFailed &&
+				(parentCtx.Err() != nil || !errors.Is(primaryErr, context.Canceled))
+			keepPrimary := (!w.isPrimary && !primaryHardFailed) || (w.failedOver && w.model == primaryModel)
+			var drainErr error
+			if !stoppedEarly {
+				drainErr = w.err
+			}
+			var winFinishReason genai.FinishReason
+			if p := w.finishReason.Load(); p != nil {
+				winFinishReason = *p
+			}
+			return plannerStreamResult{
+				Model:            w.model,
+				Parts:            parts,
+				TTFTMs:           ttftMs,
+				StreamDuration:   time.Since(overallStart),
+				FailedOver:       w.failedOver,
+				KeepPrimaryModel: keepPrimary,
+				RaceLanes:        len(racers),
+				WinnerLane:       w.lane,
+				BaseContents:     w.reqs,
+				Usage:            w.usage.Load(),
+				FinishReason:     winFinishReason,
+			}, hedgedModel, drainErr
+		}
+
+		for {
+			select {
+			case winIdx := <-firstReadyCh:
+				return handleWinner(winIdx)
 
 			case doneIdx := <-doneCh:
 				racers[doneIdx].done = true
+				// Prefer any simultaneously ready winner before cancelling siblings or returning errors.
+				select {
+				case winIdx := <-firstReadyCh:
+					return handleWinner(winIdx)
+				default:
+				}
+				doneRacer := racers[doneIdx]
+				if !doneRacer.isShadow && isDeterministicEmptyStreamReason(doneRacer.err) {
+					// Cancel active same-model siblings immediately on deterministic empty finishes
+					// so we do not wait out a hedge timeout; keep cross-model siblings racing.
+					for i, lr := range racers {
+						if i == doneIdx || lr.done {
+							continue
+						}
+						if lr.model == doneRacer.model {
+							lr.cancel()
+							lr.cancelledBySibling = true
+							lr.done = true
+						}
+					}
+				}
 				if allLaunchedDone() {
 					stopAllTimers()
 					winLane := 0
+					var winUsage *genai.GenerateContentResponseUsageMetadata
 					if len(racers) > 0 {
 						winLane = racers[0].lane
+						winUsage = racers[0].usage.Load()
+					}
+					bErr, bFR, bIdx := bestError()
+					if bIdx >= 0 && bIdx < len(racers) {
+						winLane = racers[bIdx].lane
+						winUsage = racers[bIdx].usage.Load()
 					}
 					return plannerStreamResult{
 						Model:          primaryModel,
@@ -2602,24 +2785,15 @@ func (r *Planner) streamModelWithFallback(
 						RaceLanes:      len(racers),
 						WinnerLane:     winLane,
 						BaseContents:   primaryReqs,
-						Usage:          racers[0].usage.Load(),
-					}, hedgedModel, bestError()
+						Usage:          winUsage,
+						FinishReason:   bFR,
+					}, hedgedModel, bErr
 				}
 
 			case <-hedgeC:
 				hedgeC = nil
 				if parentCtx.Err() != nil || (canFallback != nil && !canFallback()) {
 					continue
-				}
-				fbTimeout := plannerFallbackStepTimeout
-				if !turnDeadline.IsZero() {
-					rem := time.Until(turnDeadline)
-					if rem <= 0 {
-						continue
-					}
-					if rem < fbTimeout {
-						fbTimeout = rem
-					}
 				}
 				hedgeErrReason := fmt.Errorf(
 					"%w (>%s): %w",
@@ -2630,6 +2804,11 @@ func (r *Planner) streamModelWithFallback(
 				launchedCrossModelHedge := false
 				if isFastTierModel(primaryModel) {
 					hm := ResolveComplexModel()
+					hedgeCfg := buildModelCfg(hm)
+					fbTimeout := fallbackStepTimeout(hm, baseStepTimeout, hedgeCfg, turnDeadline)
+					if fbTimeout <= 0 {
+						continue
+					}
 					hedgedModel = hm
 					launchedCrossModelHedge = hm != primaryModel
 					hedgeReqs := r.flattenForModelSwitch(contents)
@@ -2647,7 +2826,7 @@ func (r *Planner) streamModelWithFallback(
 						plannerMaxParallelLanes-1,
 						hm,
 						hedgeReqs,
-						buildModelCfg(hm),
+						hedgeCfg,
 						hCtx,
 						hCancel,
 						false,
@@ -2655,6 +2834,10 @@ func (r *Planner) streamModelWithFallback(
 						true,
 					)
 				} else if !deepThinkingComplex {
+					fbTimeout := fallbackStepTimeout(primaryModel, baseStepTimeout, primaryCfg, turnDeadline)
+					if fbTimeout <= 0 {
+						continue
+					}
 					// Same-model Helium hedge on an alternate warmed HTTP/2 lane
 					// (KeepPrimaryModel=true, zero cross-model KV cache flush).
 					sameLane := nextAltLane(1)
@@ -2726,6 +2909,11 @@ func (r *Planner) streamModelWithFallback(
 		lastErr := err
 		for fbIdx, fb := range fallbacks {
 			sameModelRetry := fb == modelName
+			if sameModelRetry && isDeterministicEmptyStreamReason(lastErr) {
+				// Deterministic truncation/policy blocks won't resolve on an identical same-model
+				// retry; let the step loop nudge the model to emit a shorter or safer response.
+				continue
+			}
 			if !sameModelRetry && hedgedAlready && (fb == hedgedModel || fb == dualFire.ShadowModel) {
 				continue
 			}
@@ -2781,7 +2969,11 @@ func (r *Planner) streamModelWithFallback(
 					fbCfg = &cp
 				}
 			}
-			fbRes, fbErr := runOneOnLane(altLane, fb, fbContents, fbCfg, plannerFallbackStepTimeout, 0, true)
+			fbTimeout := fallbackStepTimeout(fb, baseStepTimeout, fbCfg, turnDeadline)
+			if fbTimeout <= 0 {
+				break
+			}
+			fbRes, fbErr := runOneOnLane(altLane, fb, fbContents, fbCfg, fbTimeout, 0, true)
 			if sameModelRetry {
 				fbRes.KeepPrimaryModel = true
 			}
@@ -2791,7 +2983,13 @@ func (r *Planner) streamModelWithFallback(
 			if canFallback != nil && !canFallback() {
 				return fbRes, fbErr // calls already ran: the caller needs them for the history
 			}
+			if res.FinishReason == "" && fbRes.FinishReason != "" {
+				res.FinishReason = fbRes.FinishReason
+			}
 			lastErr = fbErr
+			if isDeterministicEmptyStreamReason(fbErr) {
+				return fbRes, fbErr
+			}
 			if !shouldFailoverPlanner(fbErr) {
 				break
 			}
