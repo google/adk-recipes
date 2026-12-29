@@ -40,11 +40,16 @@ import (
 	"time"
 
 	"github.com/google/adk-recipes/core/go/computer-use/internal/decisions"
+	"github.com/google/adk-recipes/core/go/computer-use/internal/jscanvas"
+	"github.com/google/adk-recipes/core/go/computer-use/internal/live"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/server"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/store"
 )
 
-const defaultLocalHostID = "local-desktop"
+const (
+	defaultLocalHostID   = "local-desktop"
+	serverNotRunningHint = "Is the server running? Start it with: adk-computer-use serve"
+)
 
 // Version is overridden at release build time via -ldflags "-X main.Version=...".
 var Version = "0.1.0-dev"
@@ -95,6 +100,8 @@ func run(args []string) error {
 		err = runCommand(args[1:])
 	case "stop":
 		err = runStop(args[1:])
+	case "doctor":
+		err = runDoctor(args[1:])
 	case "bench", "bench-v2":
 		return fmt.Errorf(
 			"%q subcommand was removed; run evaluations with `make eval` or `make eval-contracts`",
@@ -124,6 +131,8 @@ Usage:
   adk-computer-use host <target> [flags]  Run a local desktop or sandbox host client
   adk-computer-use run [flags] "<task>"   Execute a desktop instruction against the local server
   adk-computer-use stop [flags]           Emergency-stop the active adk-computer-use session
+  adk-computer-use doctor [flags]         Check runtime, credentials, LLM auth, and permissions (dry-run; --apply to fix)
+  adk-computer-use doctor permissions     Inspect or open OS desktop permission setup (--apply to open)
   adk-computer-use version                Print version information
 
 Serve flags:
@@ -265,6 +274,28 @@ func discoverAdminToken() string {
 	return ""
 }
 
+func isServerDialError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return true
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "dial" {
+		return true
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "connection refused") || strings.Contains(low, "actively refused")
+}
+
+func wrapServerConnectError(action string, err error) error {
+	if isServerDialError(err) {
+		return fmt.Errorf("%s: %w (%s)", action, err, serverNotRunningHint)
+	}
+	return fmt.Errorf("%s: %w", action, err)
+}
+
 func runCommand(args []string) error {
 	return runCommandWithIO(args, os.Stdout)
 }
@@ -343,7 +374,7 @@ func runCommandWithIO(args []string, stdout io.Writer) error {
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("POST %s: %w", endpoint, err)
+		return wrapServerConnectError("POST "+endpoint, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -411,7 +442,7 @@ func runStop(args []string) error {
 	client := &http.Client{Timeout: 2 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("POST %s: %w", endpoint, err)
+		return wrapServerConnectError("POST "+endpoint, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -739,14 +770,29 @@ func runServeContext(ctx context.Context, args []string, onReady func(addr strin
 		log.Printf("adk-computer-use: warning: failed to write admin token file %q: %v", adminTokenPath, err)
 	}
 
+	var explicitBackend string
 	if b := strings.ToLower(strings.TrimSpace(*backend)); b != "" {
 		switch b {
 		case "auto", "aistudio", "vertex":
+			explicitBackend = b
 			if err := os.Setenv("ADK_COMPUTER_USE_BACKEND", b); err != nil {
 				return fmt.Errorf("set ADK_COMPUTER_USE_BACKEND: %w", err)
 			}
 		default:
 			return fmt.Errorf("invalid --backend %q (expected auto, aistudio, or vertex)", *backend)
+		}
+	}
+
+	apiKeyStorePath := strings.TrimSpace(os.Getenv("ADK_COMPUTER_USE_API_KEY_FILE"))
+	if apiKeyStorePath == "" {
+		apiKeyStorePath = store.DefaultAPIKeyFilePath()
+	}
+	if strings.TrimSpace(*apiKeyFile) == "" && apiKeyStorePath != "" {
+		if savedKey, readErr := store.ReadAPIKeyFile(apiKeyStorePath); readErr == nil && savedKey != "" {
+			live.SetSavedAPIKey(savedKey)
+			defer live.SetSavedAPIKey("")
+		} else if readErr != nil {
+			log.Printf("adk-computer-use: warning: failed to read saved API key file %q: %v", apiKeyStorePath, readErr)
 		}
 	}
 
@@ -764,6 +810,9 @@ func runServeContext(ctx context.Context, args []string, onReady func(addr strin
 
 	// Persist explicit CLI overrides into settings if provided.
 	patch := map[string]any{}
+	if explicitBackend != "" {
+		patch["backend"] = explicitBackend
+	}
 	if *project != "" {
 		patch["project"] = *project
 	}
@@ -800,6 +849,13 @@ func runServeContext(ctx context.Context, args []string, onReady func(addr strin
 		)
 	}
 
+	if _, nodeErr := jscanvas.ResolveNodeBinary(""); nodeErr != nil {
+		log.Printf(
+			"adk-computer-use: warning: Node.js not found (%v); JS Canvas actions require Node.js 22.13+ (install Node.js or set ADK_COMPUTER_USE_NODE_PATH)",
+			nodeErr,
+		)
+	}
+
 	hub, err := server.NewHub(server.HubConfig{
 		Store:           st,
 		LocalHostID:     localHostID,
@@ -807,6 +863,7 @@ func runServeContext(ctx context.Context, args []string, onReady func(addr strin
 		AdminToken:      adminToken,
 		DisableUICookie: containerBind || !boundLoopback,
 		RecordingsDir:   resolveRecordingsDir(*dbPath, *recordSession),
+		APIKeyFilePath:  apiKeyStorePath,
 	})
 	if err != nil {
 		return fmt.Errorf("init server hub: %w", err)
@@ -889,5 +946,9 @@ func runHost(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return fn(ctx, args[1:])
+	err := fn(ctx, args[1:])
+	if err != nil && isServerDialError(err) {
+		return fmt.Errorf("%w (%s)", err, serverNotRunningHint)
+	}
+	return err
 }

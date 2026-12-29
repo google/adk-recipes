@@ -215,4 +215,22 @@ struct HudModesAndLongTextTests {
         #expect(expandedLeft.minX == droppedLeft.minX)
         #expect(expandedLeft.maxY == droppedLeft.maxY)
     }
+
+    @Test("OverlayWindow and HudPanel stay strictly below macOS TCC modalPanel level to prevent Allow/Don't Allow click occlusion")
+    func overlayAndHudWindowLevelsStayBelowTCCModalPanel() {
+        let floating = Int(CGWindowLevelForKey(.floatingWindow))
+        let modalPanel = Int(CGWindowLevelForKey(.modalPanelWindow))
+        #expect(OverlayManager.overlayWindowLevel.rawValue >= floating)
+        #expect(HudPanel.hudWindowLevel.rawValue > OverlayManager.overlayWindowLevel.rawValue)
+        #expect(HudPanel.hudWindowLevel.rawValue < modalPanel)
+
+        #expect(OverlayManager.classifyOverlayContentTransition(jsonString: #"{"type":"add_annotation","annotation":{"id":"a1"}}"#) == .show)
+        #expect(OverlayManager.classifyOverlayContentTransition(jsonString: #"{"type":"show_numbers","badges":[{"id":"1","x":100,"y":100}]}"#) == .show)
+        #expect(OverlayManager.classifyOverlayContentTransition(jsonString: #"{"type":"show_numbers","badges":[]}"#) == .unchanged)
+        #expect(OverlayManager.classifyOverlayContentTransition(jsonString: #"{"type":"clear","include_pinned":true}"#) == .hide)
+        #expect(OverlayManager.classifyOverlayContentTransition(jsonString: #"{"type":"clear"}"#) == .unchanged)
+        #expect(OverlayManager.classifyOverlayContentTransition(jsonString: #"{"type":"clear","ids":["a1"]}"#) == .unchanged)
+        #expect(OverlayManager.classifyOverlayContentTransition(jsonString: #"{"type":"snapshot","snapshot":{"annotations":[],"cards":[]}}"#) == .hide)
+        #expect(OverlayManager.classifyOverlayContentTransition(jsonString: #"{"type":"snapshot","snapshot":{"annotations":[{"id":"a1"}],"cards":[]}}"#) == .show)
+    }
 }

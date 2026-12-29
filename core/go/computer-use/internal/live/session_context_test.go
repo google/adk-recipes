@@ -232,12 +232,89 @@ func TestSessionContextDenylistAtomicWipeAndPromptRender(t *testing.T) {
 		t.Fatalf("expected untrusted screen data omitted while denylisted:\n%s", renderedDenied)
 	}
 
-	// Reset clears all state atomically.
+	// Reset clears session state atomically while preserving host-level privacy flags.
 	sc.Reset()
 	resetSnap := sc.Snapshot()
-	if resetSnap.TurnSeq != 0 || resetSnap.ActiveApp != "" || resetSnap.Denylisted || len(resetSnap.Turns) != 0 ||
-		len(resetSnap.Actions) != 0 {
-		t.Fatalf("expected completely empty snapshot after Reset(), got %+v", resetSnap)
+	if resetSnap.TurnSeq != 0 || resetSnap.ActiveApp != "" || !resetSnap.Denylisted || !sc.PrivacyPaused() ||
+		len(resetSnap.Turns) != 0 || len(resetSnap.Actions) != 0 {
+		t.Fatalf("expected session state cleared and Denylisted preserved after Reset(), got %+v", resetSnap)
+	}
+}
+
+func TestSessionContextResetPreservesPrivacyFlagsAndMemoryExclusion(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		setup func(sc *SessionContext)
+		check func(t *testing.T, snap SessionContextSnapshot)
+	}{
+		{
+			name: "denylisted",
+			setup: func(sc *SessionContext) {
+				sc.UpdateWorkspace("1Password", "com.1password.1password", "", true)
+			},
+			check: func(t *testing.T, snap SessionContextSnapshot) {
+				if !snap.Denylisted {
+					t.Fatalf("expected Denylisted preserved across Reset(), got %+v", snap)
+				}
+			},
+		},
+		{
+			name: "secure_input",
+			setup: func(sc *SessionContext) {
+				sc.UpdateUserActivity(false, false, true, false)
+			},
+			check: func(t *testing.T, snap SessionContextSnapshot) {
+				if !snap.SecureInput {
+					t.Fatalf("expected SecureInput preserved across Reset(), got %+v", snap)
+				}
+			},
+		},
+		{
+			name: "screen_locked",
+			setup: func(sc *SessionContext) {
+				sc.UpdateUserActivity(false, false, false, true)
+			},
+			check: func(t *testing.T, snap SessionContextSnapshot) {
+				if !snap.ScreenLocked {
+					t.Fatalf("expected ScreenLocked preserved across Reset(), got %+v", snap)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sc := NewSessionContext()
+			sc.SetGoal(1, "Open vault", false, nil)
+			sc.RecordTurn("user", "voice", "before privacy", 1)
+			tc.setup(sc)
+			if !sc.PrivacyPaused() {
+				t.Fatal("expected PrivacyPaused()==true before Reset()")
+			}
+
+			sc.Reset()
+
+			if !sc.PrivacyPaused() {
+				t.Fatal("expected PrivacyPaused()==true after Reset()")
+			}
+			snap := sc.Snapshot()
+			tc.check(t, snap)
+			if snap.ActiveGoal != "" || len(snap.Turns) != 0 {
+				t.Fatalf("expected session goal/turns cleared by Reset(), got %+v", snap)
+			}
+
+			// Spoken passphrases recorded after Reset() while vault/privacy is still active
+			// must be marked MemoryExcluded and stay out of UserUtterances().
+			sc.RecordTurn("user", "voice", "correct horse battery staple", 2)
+			if utts, _ := sc.UserUtterances(); len(utts) != 0 {
+				t.Fatalf("expected spoken utterance during post-Reset privacy to be excluded from UserUtterances(), got %+v", utts)
+			}
+			snapAfter := sc.Snapshot()
+			if len(snapAfter.Turns) != 1 || !snapAfter.Turns[0].MemoryExcluded {
+				t.Fatalf("expected recorded turn to carry MemoryExcluded=true, got %+v", snapAfter.Turns)
+			}
+		})
 	}
 }
 

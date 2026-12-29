@@ -493,7 +493,7 @@ func (c *Canvas) ApplyDecision(ctx context.Context, op DecisionCanvasOp, opts Un
 			PersistBindings: true,
 			DryRun:          opts.DryRun,
 			CommitGate:      opts.CommitGate,
-			PointOnly:       opts.PointOnly,
+			PointOnly:       opts.PointOnly || runStage.PointOnly,
 			Goal:            firstNonEmpty(runStage.Goal, opts.Goal),
 			EpisodeID:       firstNonEmpty(runStage.EpisodeID, opts.EpisodeID),
 		}
@@ -528,6 +528,11 @@ func (c *Canvas) ApplyDecision(ctx context.Context, op DecisionCanvasOp, opts Un
 		}
 	}
 
+	if ctx != nil {
+		spec.Context = ctx
+	} else if opts.Context != nil {
+		spec.Context = opts.Context
+	}
 	blockID := c.enqueueLocked(spec, false)
 	c.mu.Unlock()
 

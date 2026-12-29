@@ -266,7 +266,13 @@ final class InputInjector: @unchecked Sendable {
         "com.1password.1password",
         "com.bitwarden.desktop",
         "com.lastpass.LastPass",
+        "com.lastpass.lastpassmacdesktop",
         "com.dashlane.Dashlane",
+        "com.dashlane.dashlanephonefinal",
+        "com.nordsec.nordpass",
+        "com.nordpass.safari.app.password.manager",
+        "com.keepersecurity.passwordmanager",
+        "com.callpod.keepermac.lite",
         "org.keepassxc.keepassxc",
         "me.proton.pass.electron",
         "in.sinew.Enpass-Desktop",
@@ -306,7 +312,6 @@ final class InputInjector: @unchecked Sendable {
     var isBlockedTargetPoint: (@Sendable (CGPoint) -> Bool)?
     var withHudParkedIfNeeded: (@Sendable ([CGPoint], @escaping @Sendable () async throws -> Void) async throws -> Void)?
     var isComposerFocused: (@Sendable () -> Bool)?
-    var isGhostCursorVisible: (@Sendable () -> Bool)?
     var isScreenLocked: (@Sendable () -> Bool)?
     var isSecureInputEnabled: (@Sendable () -> Bool)?
     var shouldAbortAction: (@Sendable () -> String?)?
@@ -465,6 +470,47 @@ final class InputInjector: @unchecked Sendable {
             return nil
         }
         return Self.extractInfo(from: element)
+    }
+
+    /// Returns the focused AX element for a specific PID (used by background_ax
+    /// preflight) or falls back to that application's metadata without ever mutating
+    /// `AXUIElementCreateSystemWide()`.
+    func inspectSummary(for pid: pid_t) -> AXElementInfo {
+        if pid > 0, pid != ProcessInfo.processInfo.processIdentifier {
+            let appElement = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(appElement, Self.axMessagingTimeoutSeconds)
+            var focusedRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(
+                appElement,
+                kAXFocusedUIElementAttribute as CFString,
+                &focusedRef
+            ) == .success,
+               let raw = focusedRef,
+               CFGetTypeID(raw) == AXUIElementGetTypeID()
+            {
+                let focusedEl = unsafeBitCast(raw, to: AXUIElement.self)
+                return Self.extractInfo(from: focusedEl)
+            }
+        }
+        let targetApp = NSRunningApplication(processIdentifier: pid)
+        let bundleId = targetApp?.bundleIdentifier
+        var winTitle: String?
+        var paneContext: String?
+        if let bundleId, Self.systemSettingsBundleIds.contains(bundleId), pid > 0 {
+            let inspected = Self.inspectSystemSettingsPaneContext(pid: pid, windowElement: nil, targetElement: nil)
+            winTitle = inspected.windowTitle
+            paneContext = inspected.paneContext
+        }
+        return AXElementInfo(
+            role: nil,
+            subrole: nil,
+            title: nil,
+            appName: targetApp?.localizedName,
+            appBundleId: bundleId,
+            windowTitle: winTitle,
+            isSecureField: false,
+            paneContext: paneContext
+        )
     }
 
     /// Returns the focused AX element when readable, falling back to frontmost
@@ -1004,11 +1050,39 @@ final class InputInjector: @unchecked Sendable {
         return false
     }
 
+    enum AXSelectedTextInsertOutcome: String, Equatable, Sendable {
+        case inserted
+        case notSupported
+        case uncertain
+    }
+
+    /// Maps an `AXUIElementSetAttributeValue(kAXSelectedTextAttribute)` status and
+    /// post-write character-count observation into a 3-state outcome mirroring `AXPressOutcome`.
+    /// Callers fall back to HID keystrokes ONLY on `.notSupported` so queued/slow AX writes
+    /// (`.cannotComplete` or `.success` with stale count reads) never double-type long text.
+    static func classifyAXSelectedTextSetResult(
+        setStatus: AXError,
+        countChanged: Bool
+    ) -> AXSelectedTextInsertOutcome {
+        switch setStatus {
+        case .success:
+            return countChanged ? .inserted : .uncertain
+        case .attributeUnsupported, .actionUnsupported, .notImplemented, .noValue,
+             .illegalArgument, .invalidUIElement, .apiDisabled:
+            return .notSupported
+        case .cannotComplete, .failure:
+            return .uncertain
+        default:
+            return .uncertain
+        }
+    }
+
     /// Attempts an instant native `AXSelectedText` insertion for long plain text in Cocoa text controls,
-    /// verifying `kAXNumberOfCharactersAttribute` changed before accepting.
-    private static func tryAXSelectedTextInsert(_ text: String, utf16Count: Int) -> Bool {
+    /// returning `.inserted`, `.notSupported`, or `.uncertain` so callers never double-type on
+    /// ambiguous/timed-out AX writes.
+    private static func tryAXSelectedTextInsert(_ text: String, utf16Count: Int) -> AXSelectedTextInsertOutcome {
         guard let el = copyFocusedUIElement() else {
-            return false
+            return .notSupported
         }
         AXUIElementSetMessagingTimeout(el, Self.axMessagingTimeoutSeconds)
 
@@ -1025,7 +1099,7 @@ final class InputInjector: @unchecked Sendable {
               cfArrayString(values, at: 1) != "AXSecureTextField",
               let beforeCount = cfArrayInt(values, at: 2)
         else {
-            return false
+            return .notSupported
         }
 
         var pid: pid_t = 0
@@ -1033,13 +1107,13 @@ final class InputInjector: @unchecked Sendable {
         let bundleId = (pid > 0 ? NSRunningApplication(processIdentifier: pid)?.bundleIdentifier : nil)
             ?? NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         guard !isExcludedFromAXSelectedText(bundleId: bundleId) else {
-            return false
+            return .notSupported
         }
 
         // Skip fast path if a selection of identical length would make the post-write char delta 0.
         let selectedLen = copySelectedRangeLength(el) ?? 0
         guard selectedLen != utf16Count else {
-            return false
+            return .notSupported
         }
 
         var isSettable: DarwinBoolean = false
@@ -1050,29 +1124,30 @@ final class InputInjector: @unchecked Sendable {
         ) == .success,
               isSettable.boolValue
         else {
-            return false
+            return .notSupported
         }
 
-        guard AXUIElementSetAttributeValue(
+        let setStatus = AXUIElementSetAttributeValue(
             el,
             kAXSelectedTextAttribute as CFString,
             text as CFString
-        ) == .success else {
-            return false
+        )
+        guard setStatus == .success else {
+            return classifyAXSelectedTextSetResult(setStatus: setStatus, countChanged: false)
         }
 
-        // Poll briefly (up to 50 ms) for async AX tree updates before falling back to keystrokes.
+        // Poll briefly (up to 50 ms) for async AX tree updates to confirm insertion.
         for attempt in 0..<5 {
             if let afterCount = copyIntAttribute(el, kAXNumberOfCharactersAttribute as CFString),
                afterCount != beforeCount
             {
-                return true
+                return classifyAXSelectedTextSetResult(setStatus: setStatus, countChanged: true)
             }
             if attempt < 4 {
                 usleep(10_000)
             }
         }
-        return false
+        return classifyAXSelectedTextSetResult(setStatus: setStatus, countChanged: false)
     }
 
     static func denylistedReason(for info: AXElementInfo) -> String? {
@@ -1192,6 +1267,11 @@ final class InputInjector: @unchecked Sendable {
         if let denied = Self.denylistedReason(for: info) {
             throw InputInjectionError.denylistedApplication(denied)
         }
+        // Resolve the topmost PID BEFORE pressing so closing a modal/dialog during the press
+        // never records the unrelated app exposed behind it.
+        let targetPidBeforePress: pid_t? = BackgroundAXExecutor.isEnabled
+            ? AXControlScanner.resolveTopmostWindowPid(at: target)
+            : nil
         let pressResult = AXControlScanner.tryAXPressWithState(
             atNormalizedX: normalizedX * 1000.0,
             y: normalizedY * 1000.0,
@@ -1200,7 +1280,12 @@ final class InputInjector: @unchecked Sendable {
             captureRegion: screenCapture.activeCaptureRegion
         )
         switch pressResult.outcome {
-        case .pressed, .uncertain, .drifted:
+        case .pressed:
+            if let pressedPid = targetPidBeforePress {
+                BackgroundAXExecutor.recordBackgroundTargetPid(pressedPid)
+            }
+            return (pressResult.outcome, info, pressResult.axStateChanged)
+        case .uncertain, .drifted:
             return (pressResult.outcome, info, pressResult.axStateChanged)
         case .notEligible:
             // Return already-inspected AX info so CGEvent fallback skips duplicate AX IPC.
@@ -1219,9 +1304,10 @@ final class InputInjector: @unchecked Sendable {
     ) async throws -> AXElementInfo {
         try await runWithHudPark(targets: [target]) {
             let preflightInfo = try self.preflightPointerAction(at: target, preinspectedAXInfo: preinspectedAXInfo)
+            let preflightPid = AXControlScanner.resolveTopmostWindowPid(at: target)
             return try await self.withSyntheticBurst {
                 if BackgroundAXExecutor.isEnabled,
-                   let hit = BackgroundAXExecutor.resolveWindowAt(point: target),
+                   let hit = BackgroundAXExecutor.resolveWindowAt(point: target, pid: preflightPid),
                    BackgroundAXExecutor.postMouseToPid(
                        pid: hit.pid,
                        point: target,
@@ -1233,6 +1319,7 @@ final class InputInjector: @unchecked Sendable {
                 {
                     return preflightInfo
                 }
+                BackgroundAXExecutor.clearBackgroundTargetPid()
 
                 let source = try self.makeEventSource()
                 let moved = try await self.animateBezierMove(to: target, pace: pace, drag: false, source: source)
@@ -1306,10 +1393,11 @@ final class InputInjector: @unchecked Sendable {
         try await runWithHudPark(targets: [start, end]) {
             try self.preflightPointerAction(at: start)
             try self.preflightPointerAction(at: end)
+            let startPid = AXControlScanner.resolveTopmostWindowPid(at: start)
 
             try await self.withSyntheticBurst {
                 if BackgroundAXExecutor.isEnabled,
-                   let hit = BackgroundAXExecutor.resolveWindowAt(point: start),
+                   let hit = BackgroundAXExecutor.resolveWindowAt(point: start, pid: startPid),
                    BackgroundAXExecutor.postDragToPid(
                        pid: hit.pid,
                        from: start,
@@ -1319,6 +1407,7 @@ final class InputInjector: @unchecked Sendable {
                 {
                     return
                 }
+                BackgroundAXExecutor.clearBackgroundTargetPid()
 
                 let source = try self.makeEventSource()
                 let approachPace: MotionPace = (pace == .fast) ? .fast : .balanced
@@ -1372,14 +1461,21 @@ final class InputInjector: @unchecked Sendable {
     func scroll(at target: CGPoint?, deltaX: Int, deltaY: Int, pace: MotionPace = .fast) async throws {
         let targets = target.map { [$0] } ?? []
         try await runWithHudPark(targets: targets) {
+            let preflightPid: pid_t?
             if let target {
                 try self.preflightPointerAction(at: target)
+                preflightPid = AXControlScanner.resolveTopmostWindowPid(at: target)
             } else {
                 try self.preflightCommon()
-                let summary = self.inspectFrontmostSummary()
+                let bgTargetPid = BackgroundAXExecutor.isEnabled
+                    ? BackgroundAXExecutor.currentBackgroundTargetPid()
+                    : nil
+                let summary = bgTargetPid.map { self.inspectSummary(for: $0) }
+                    ?? self.inspectFrontmostSummary()
                 if let denied = Self.denylistedReason(for: summary) {
                     throw InputInjectionError.denylistedApplication(denied)
                 }
+                preflightPid = bgTargetPid
             }
 
             try await self.withSyntheticBurst {
@@ -1389,6 +1485,7 @@ final class InputInjector: @unchecked Sendable {
                 if BackgroundAXExecutor.isEnabled,
                    BackgroundAXExecutor.scrollViaAX(
                        at: target,
+                       pid: preflightPid,
                        deltaX: deltaX,
                        deltaY: deltaY
                    )
@@ -1398,7 +1495,7 @@ final class InputInjector: @unchecked Sendable {
 
                 if BackgroundAXExecutor.isEnabled,
                    let target,
-                   let hit = BackgroundAXExecutor.resolveWindowAt(point: target),
+                   let hit = BackgroundAXExecutor.resolveWindowAt(point: target, pid: preflightPid),
                    BackgroundAXExecutor.postScrollToPid(
                        pid: hit.pid,
                        point: target,
@@ -1462,7 +1559,10 @@ final class InputInjector: @unchecked Sendable {
         holdTimeoutSeconds: TimeInterval = 15.0
     ) async throws {
         try await waitWhileComposerFocused(timeoutSeconds: holdTimeoutSeconds)
-        try preflightKeyboardAction()
+        let bgTargetPid = BackgroundAXExecutor.isEnabled
+            ? BackgroundAXExecutor.currentBackgroundTargetPid()
+            : nil
+        try preflightKeyboardAction(targetPid: bgTargetPid)
 
         let utf16Units = Array(text.utf16)
         guard !utf16Units.isEmpty else { return }
@@ -1472,18 +1572,86 @@ final class InputInjector: @unchecked Sendable {
         try await withSyntheticBurst {
             try checkAbort()
             if BackgroundAXExecutor.isEnabled,
-               let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
-               let focusedEl = BackgroundAXExecutor.focusedElement(for: frontPid),
-               BackgroundAXExecutor.typeTextViaAX(text, pid: frontPid, element: focusedEl)
+               let targetPid = bgTargetPid ?? NSWorkspace.shared.frontmostApplication?.processIdentifier,
+               let focusedEl = BackgroundAXExecutor.focusedElement(for: targetPid)
             {
+                switch BackgroundAXExecutor.typeTextViaAX(text, pid: targetPid, element: focusedEl) {
+                case .inserted, .uncertain:
+                    return
+                case .notSupported:
+                    break
+                }
+            }
+
+            // When targeting a background-clicked app, route fallback chunks directly to
+            // that PID via `CGEvent.postToPid` so keystrokes never leak into the user's
+            // unrelated frontmost application.
+            if let targetPid = bgTargetPid {
+                var offset = 0
+                while offset < utf16Units.count {
+                    try checkAbort()
+                    if isComposerFocused?() == true {
+                        try await waitWhileComposerFocused(timeoutSeconds: holdTimeoutSeconds)
+                        try preflightKeyboardAction(targetPid: targetPid)
+                    }
+                    if isSecureInputEnabled?() == true {
+                        throw InputInjectionError.secureInputActive
+                    }
+                    let unit = utf16Units[offset]
+                    if unit == 0x000A || unit == 0x000D || unit == 0x0009 {
+                        let vk: CGKeyCode = (unit == 0x0009) ? CGKeyCode(kVK_Tab) : CGKeyCode(kVK_Return)
+                        guard BackgroundAXExecutor.postKeyToPid(vk, flags: [], pid: targetPid) else {
+                            throw InputInjectionError.eventCreationFailed
+                        }
+                        if unit == 0x000D && offset + 1 < utf16Units.count && utf16Units[offset + 1] == 0x000A {
+                            offset += 2
+                        } else {
+                            offset += 1
+                        }
+                        if offset < utf16Units.count {
+                            try await Task.sleep(nanoseconds: chunkDelayNs)
+                        }
+                        continue
+                    }
+
+                    let maxEnd = min(offset + Self.maxUnicodeChunkUTF16, utf16Units.count)
+                    var end = offset
+                    while end < maxEnd {
+                        let u = utf16Units[end]
+                        if u == 0x000A || u == 0x000D || u == 0x0009 {
+                            break
+                        }
+                        end += 1
+                    }
+                    if end < utf16Units.count && end > offset && UTF16.isLeadSurrogate(utf16Units[end - 1]) {
+                        if end - offset > 1 {
+                            end -= 1
+                        } else if end + 1 <= utf16Units.count {
+                            end += 1
+                        }
+                    }
+                    let chunk = Array(utf16Units[offset..<end])
+                    guard BackgroundAXExecutor.postUnicodeChunkToPid(chunk, pid: targetPid) else {
+                        throw InputInjectionError.eventCreationFailed
+                    }
+                    offset = end
+                    if offset < utf16Units.count {
+                        try await Task.sleep(nanoseconds: chunkDelayNs)
+                    }
+                }
                 return
             }
+
             if pace != .deliberate,
                utf16Units.count >= 40,
-               !utf16Units.contains(where: { $0 == 0x000A || $0 == 0x000D || $0 == 0x0009 }),
-               Self.tryAXSelectedTextInsert(text, utf16Count: utf16Units.count)
+               !utf16Units.contains(where: { $0 == 0x000A || $0 == 0x000D || $0 == 0x0009 })
             {
-                return
+                switch Self.tryAXSelectedTextInsert(text, utf16Count: utf16Units.count) {
+                case .inserted, .uncertain:
+                    return
+                case .notSupported:
+                    break
+                }
             }
 
             let source = try makeEventSource()
@@ -1583,7 +1751,10 @@ final class InputInjector: @unchecked Sendable {
         holdTimeoutSeconds: TimeInterval = 15.0
     ) async throws {
         try await waitWhileComposerFocused(timeoutSeconds: holdTimeoutSeconds)
-        try preflightKeyboardAction()
+        let bgTargetPid = BackgroundAXExecutor.isEnabled
+            ? BackgroundAXExecutor.currentBackgroundTargetPid()
+            : nil
+        try preflightKeyboardAction(targetPid: bgTargetPid)
 
         if let nxKeyType = Self.nxMediaKeyType(for: keyCode) {
             try await withSyntheticBurst {
@@ -1628,10 +1799,16 @@ final class InputInjector: @unchecked Sendable {
 
         try await withSyntheticBurst {
             if BackgroundAXExecutor.isEnabled,
-               let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
-               BackgroundAXExecutor.postKeyToPid(keyCode, flags: modifiers, pid: frontPid)
+               let targetPid = bgTargetPid ?? NSWorkspace.shared.frontmostApplication?.processIdentifier
             {
-                return
+                if BackgroundAXExecutor.postKeyToPid(keyCode, flags: modifiers, pid: targetPid) {
+                    return
+                }
+                if bgTargetPid != nil,
+                   targetPid != NSWorkspace.shared.frontmostApplication?.processIdentifier
+                {
+                    throw InputInjectionError.eventCreationFailed
+                }
             }
             let source = try makeEventSource()
             guard let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
@@ -1696,6 +1873,7 @@ final class InputInjector: @unchecked Sendable {
 
         let config = NSWorkspace.OpenConfiguration()
         config.activates = true
+        BackgroundAXExecutor.clearBackgroundTargetPid()
         _ = try await NSWorkspace.shared.openApplication(at: resolvedURL, configuration: config)
     }
 
@@ -1901,10 +2079,10 @@ final class InputInjector: @unchecked Sendable {
 
         let eventType: CGEventType = drag ? .leftMouseDragged : .mouseMoved
 
-        // In `.fast` mode (non-drag) or when the ghost cursor is hidden (non-drag),
-        // perform an instant 1-hop snap with zero pre/post sleep (saving 8 ms wake ticks
-        // per move) while preserving full `computerUseEventTag` tagging + abort checks.
-        let skipAnimation = !drag && (pace == .fast || isGhostCursorVisible?() == false)
+        // In `.fast` mode (non-drag), perform an instant 1-hop snap with zero pre/post sleep
+        // (saving 8 ms wake ticks per move) while preserving `computerUseEventTag` tagging + abort checks.
+        // `.balanced` and `.deliberate` always animate the Bezier move even when the ghost cursor is hidden.
+        let skipAnimation = !drag && pace == .fast
         if distance < 1.5 || skipAnimation {
             try checkAbort()
             guard let ev = CGEvent(
@@ -2084,12 +2262,12 @@ final class InputInjector: @unchecked Sendable {
         return info
     }
 
-    private func preflightKeyboardAction() throws {
+    private func preflightKeyboardAction(targetPid: pid_t? = nil) throws {
         try preflightCommon()
         if isSecureInputEnabled?() == true {
             throw InputInjectionError.secureInputActive
         }
-        let summary = inspectFrontmostSummary()
+        let summary = targetPid.map { inspectSummary(for: $0) } ?? inspectFrontmostSummary()
         if summary.isSecureField {
             throw InputInjectionError.secureTextFieldBlocked
         }

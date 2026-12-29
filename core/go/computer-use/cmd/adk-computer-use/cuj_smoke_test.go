@@ -1371,26 +1371,23 @@ func TestCUJOrchestrationSmokeAndPerf(t *testing.T) {
 			confirmRes.Verdict.Tier != protocol.TierConfirmRequired {
 			t.Fatalf("expected awaiting_user/confirm_required for cmd+q, got %+v", confirmRes)
 		}
+		// Non-native /computer-use.html#/hud renders a read-only confirm card with no clickable Deny/Allow buttons.
 		if err := uiChrome.WaitFor(
 			ctx,
-			`Boolean(document.querySelector('[data-testid="adkcu-confirm-card"] [data-testid="adkcu-confirm-deny"]'))`,
+			`(() => {
+				const card = document.querySelector('[data-testid="adkcu-confirm-card"]');
+				const ro = card && card.querySelector('[data-testid="adkcu-confirm-readonly"]');
+				const hasBtns = Boolean(
+					document.querySelector('[data-testid="adkcu-confirm-deny"], [data-testid="adkcu-confirm-allow"]'),
+				);
+				return Boolean(ro) && !hasBtns;
+			})()`,
 			3*time.Second,
 		); err != nil {
-			t.Fatalf("HUD confirm card / Deny button did not render on safety confirm_required frame: %v", err)
+			t.Fatalf("HUD read-only confirm card did not render on safety confirm_required frame: %v", err)
 		}
 
-		// Actually CLICK the DOM Deny button in Chrome -> confirm card must clear!
-		if err := uiChrome.ClickSelector(ctx, `[data-testid="adkcu-confirm-deny"]`); err != nil {
-			t.Fatalf("click DOM Deny button on HUD: %v", err)
-		}
-		if err := uiChrome.WaitFor(
-			ctx,
-			`!document.querySelector('[data-testid="adkcu-confirm-card"]')`,
-			3*time.Second,
-		); err != nil {
-			t.Fatalf("HUD confirm card did not clear after clicking DOM Deny button: %v", err)
-		}
-		// Cleanly close server-side confirmation state via /host confirm_respond and restore shipping default safety_probe=false.
+		// Close server-side confirmation state via /host confirm_respond -> authoritative safety_resolved clears the HUD card!
 		if err := hostProxy.SendHostJSON(ctx, map[string]any{
 			"type":      "confirm_respond",
 			"action_id": confirmRes.ActionID,
@@ -1399,18 +1396,27 @@ func TestCUJOrchestrationSmokeAndPerf(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("send /host confirm_respond: %v", err)
 		}
-		_, _ = waitObsFrame("safety_resolved", 2*time.Second, func(m map[string]any) bool {
+		if _, err := waitObsFrame("safety_resolved", 2*time.Second, func(m map[string]any) bool {
 			return m["action_id"] == confirmRes.ActionID
-		})
+		}); err != nil {
+			t.Fatalf("did not receive safety_resolved after /host confirm_respond: %v", err)
+		}
+		if err := uiChrome.WaitFor(
+			ctx,
+			`!document.querySelector('[data-testid="adkcu-confirm-card"]')`,
+			3*time.Second,
+		); err != nil {
+			t.Fatalf("HUD confirm card did not clear after /host safety_resolved: %v", err)
+		}
 		patchSettingsJSON(t, ts.URL, map[string]any{"safety_probe": false})
 
 		hudDur := time.Since(tHUD)
 		scorecard = append(scorecard, cujScoreRow{
 			ID:      "CUJ-1A",
-			Name:    "Chrome HUD + Practice + DOM Deny",
+			Name:    "Chrome HUD + Practice + Read-Only Confirm",
 			Pass:    true,
 			Latency: fmt.Sprintf("%.1f ms", float64(hudDur.Microseconds())/1000.0),
-			Details: "hud-pill ok, Practice badge toggled, DOM Deny click cleared confirm card",
+			Details: "hud-pill ok, Practice badge toggled, read-only confirm cleared on /host safety_resolved",
 		})
 
 		// 1B. Settings (/#/settings): verify all 6 active controls + actually CLICK DOM toggles & verify persistence!
@@ -1431,10 +1437,11 @@ func TestCUJOrchestrationSmokeAndPerf(t *testing.T) {
 				safety_probe: has('[data-testid="adkcu-safety-probe-off"]') && has('[data-testid="adkcu-safety-probe-on"]'),
 				overlay_fade_s: has('[data-testid="adkcu-overlay-fade-0"]') && has('[data-testid="adkcu-overlay-fade-30"]') && has('[data-testid="adkcu-overlay-fade-60"]'),
 				overlay_fade_30_active: Boolean(document.querySelector('[data-testid="adkcu-overlay-fade-30"].on')),
-				safety_mode: has('[data-testid="adkcu-safety-mode-standard"]') && has('[data-testid="adkcu-safety-mode-strict"]') && has('[data-testid="adkcu-safety-mode-minimal"]'),
+				safety_mode: has('[data-testid="adkcu-safety-mode-standard"]') && has('[data-testid="adkcu-safety-mode-minimal"]'),
 				dry_run: has('[data-testid="adkcu-dry-run-off"]') && has('[data-testid="adkcu-dry-run-on"]'),
-				push_to_talk: has('[data-testid="adkcu-ptt-toggle"]'),
+				listening_mode: has('[data-testid="adkcu-listening-mode"]'),
 				background_ax: has('[data-testid="adkcu-bg-ax-toggle"]'),
+				single_save: document.querySelectorAll('[data-testid="adkcu-settings-save"]').length === 1,
 			};
 		})()`)
 		if err != nil {
@@ -1442,7 +1449,7 @@ func TestCUJOrchestrationSmokeAndPerf(t *testing.T) {
 		}
 		cm := controlsVal.(map[string]any)
 		var missing []string
-		for _, k := range []string{"safety_probe", "overlay_fade_s", "safety_mode", "dry_run", "push_to_talk", "background_ax"} {
+		for _, k := range []string{"safety_probe", "overlay_fade_s", "safety_mode", "dry_run", "listening_mode", "background_ax", "single_save"} {
 			if ok, _ := cm[k].(bool); !ok {
 				missing = append(missing, k)
 			}
@@ -1452,23 +1459,41 @@ func TestCUJOrchestrationSmokeAndPerf(t *testing.T) {
 			t.Fatalf("Settings DOM controls invalid: missing=%v overlay_fade_30_active=%v", missing, fade30Active)
 		}
 
-		// Click real Chrome DOM toggles -> assert PATCH /api/settings persists -> GET /api/settings updates -> reset back!
+		// Stage both toggles, then commit once via the unified Save button -> assert PATCH /api/settings persists!
 		if err := uiChrome.ClickSelector(ctx, `[data-testid="adkcu-dry-run-on"]`); err != nil {
 			t.Fatalf("click dry_run On toggle in Chrome: %v", err)
 		}
-		waitSettingsMatch(t, ts.URL, 3*time.Second, func(s protocol.Settings) bool { return s.DryRun })
-
 		if err := uiChrome.ClickSelector(ctx, `[data-testid="adkcu-safety-probe-on"]`); err != nil {
 			t.Fatalf("click safety_probe On toggle in Chrome: %v", err)
 		}
-		waitSettingsMatch(t, ts.URL, 3*time.Second, func(s protocol.Settings) bool { return s.SafetyProbe })
+		if err := uiChrome.ClickSelector(ctx, `[data-testid="adkcu-settings-save"]`); err != nil {
+			t.Fatalf("click unified Save button in Chrome: %v", err)
+		}
+		waitSettingsMatch(t, ts.URL, 3*time.Second, func(s protocol.Settings) bool { return s.DryRun && s.SafetyProbe })
+		if err := uiChrome.WaitFor(
+			ctx,
+			`(() => { const b = document.querySelector('[data-testid="adkcu-settings-save-bar"]'); return Boolean(b && b.textContent && b.textContent.includes('All changes saved')); })()`,
+			3*time.Second,
+		); err != nil {
+			t.Fatalf("Save bar did not settle after first save: %v", err)
+		}
 
-		// Reset both toggles back via real DOM clicks.
+		// Reset both toggles back via staged edits + unified Save.
 		if err := uiChrome.ClickSelector(ctx, `[data-testid="adkcu-dry-run-off"]`); err != nil {
 			t.Fatalf("click dry_run Off toggle in Chrome: %v", err)
 		}
 		if err := uiChrome.ClickSelector(ctx, `[data-testid="adkcu-safety-probe-off"]`); err != nil {
 			t.Fatalf("click safety_probe Off toggle in Chrome: %v", err)
+		}
+		if err := uiChrome.WaitFor(
+			ctx,
+			`(() => { const btn = document.querySelector('[data-testid="adkcu-settings-save"]'); return Boolean(btn && !btn.disabled); })()`,
+			3*time.Second,
+		); err != nil {
+			t.Fatalf("Unified Save button did not re-enable for reset: %v", err)
+		}
+		if err := uiChrome.ClickSelector(ctx, `[data-testid="adkcu-settings-save"]`); err != nil {
+			t.Fatalf("click unified Save button to reset in Chrome: %v", err)
 		}
 		waitSettingsMatch(
 			t,

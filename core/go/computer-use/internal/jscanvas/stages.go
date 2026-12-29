@@ -15,6 +15,7 @@
 package jscanvas
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -68,6 +69,7 @@ type CommentedStage struct {
 	RunsExecuted      int      `json:"runs_executed,omitempty"`
 	FailureCount      int      `json:"failure_count,omitempty"`
 	Withheld          bool     `json:"withheld,omitempty"`
+	PointOnly         bool     `json:"point_only,omitempty"`
 	Goal              string   `json:"goal,omitempty"`
 	EpisodeID         string   `json:"episode_id,omitempty"`
 	SourceBlockID     string   `json:"source_block_id"`
@@ -97,6 +99,7 @@ type UncommentOpts struct {
 	Goal       string
 	EpisodeID  string
 	HostTools  *HostTools
+	Context    context.Context
 }
 
 type checklistItem struct {
@@ -767,13 +770,32 @@ func (c *Canvas) applyHeadGrammarLocked(spec BlockSpec, clearedCanvas bool) bool
 			}
 		case strings.HasPrefix(upper, "PLAN:"):
 			if plan := scrubSingleLine(after[len("PLAN:"):], maxPlanRunes); plan != "" {
-				_, _, oldClean := ParsePlanWatchSpec(c.head.plan)
-				_, _, newClean := ParsePlanWatchSpec(plan)
+				oldWatchMode, _, oldClean := ParsePlanWatchSpec(c.head.plan)
+				newWatchMode, _, newClean := ParsePlanWatchSpec(plan)
+				g := strings.TrimSpace(spec.Goal)
 				if c.head.plan != "" && !strings.EqualFold(oldClean, newClean) {
 					c.head.items = nil
+					if oldWatchMode != "" && !goalsCompatible(c.head.planGoal, g) {
+						kept := c.head.stages[:0]
+						for _, st := range c.head.stages {
+							if st.SourceBlockID == spec.ID || !c.stageBelongsToStandingWatchLocked(st) {
+								kept = append(kept, st)
+							}
+						}
+						c.head.stages = kept
+					}
+					c.head.planGoal = ""
+				} else if oldWatchMode != "" && newWatchMode != "" && g != "" {
+					// Restating or retuning the same standing watch plan under a new goal
+					// re-anchors its stages before planGoal is updated.
+					for k := range c.head.stages {
+						if c.stageBelongsToStandingWatchLocked(c.head.stages[k]) {
+							c.head.stages[k].Goal = g
+						}
+					}
 				}
 				c.head.plan = plan
-				if g := strings.TrimSpace(spec.Goal); g != "" {
+				if g != "" {
 					c.head.planGoal = g
 				}
 				c.head.planDone = false
@@ -866,6 +888,7 @@ func (c *Canvas) applyHeadGrammarLocked(spec BlockSpec, clearedCanvas bool) bool
 			st, ok, endIdx := parseStageAt(spec.ID, comments, i)
 			i = endIdx
 			if ok {
+				st.PointOnly = spec.PointOnly
 				st.Goal = firstNonEmpty(strings.TrimSpace(spec.Goal), c.head.goal)
 				st.EpisodeID = firstNonEmpty(strings.TrimSpace(spec.EpisodeID), c.episodeID)
 				st.SlotID = c.head.allocSlotID()
@@ -887,12 +910,48 @@ func (c *Canvas) applyHeadGrammarLocked(spec BlockSpec, clearedCanvas bool) bool
 	return wrotePlan
 }
 
-func (c *Canvas) stageEligibleLocked(st CommentedStage) bool {
-	if c.head.goal != "" && st.Goal != "" && st.Goal != c.head.goal {
+// goalsCompatible reports whether candidate is the same goal as base
+// (case-insensitive) or a mid-turn continuation extending base (base + " " + revision).
+func goalsCompatible(base, candidate string) bool {
+	b := strings.TrimSpace(base)
+	cand := strings.TrimSpace(candidate)
+	if b == "" || cand == "" {
 		return false
 	}
+	if strings.EqualFold(b, cand) {
+		return true
+	}
+	return strings.HasPrefix(strings.ToLower(cand), strings.ToLower(b)+" ")
+}
+
+func (c *Canvas) stageBelongsToStandingWatchLocked(st CommentedStage) bool {
+	if c.head.plan == "" {
+		return false
+	}
+	watchMode, _, cleanPlan := ParsePlanWatchSpec(c.head.plan)
+	if watchMode == "" {
+		return false
+	}
+	if st.Goal == "" {
+		return true
+	}
+	if c.head.planGoal != "" &&
+		(goalsCompatible(c.head.planGoal, st.Goal) || goalsCompatible(st.Goal, c.head.planGoal)) {
+		return true
+	}
+	if cleanPlan != "" &&
+		(goalsCompatible(cleanPlan, st.Goal) || goalsCompatible(st.Goal, cleanPlan)) {
+		return true
+	}
+	return false
+}
+
+func (c *Canvas) stageEligibleLocked(st CommentedStage) bool {
 	if c.episodeID != "" && st.EpisodeID != "" && st.EpisodeID != c.episodeID {
 		return false
+	}
+	if c.head.goal != "" && st.Goal != "" && !goalsCompatible(st.Goal, c.head.goal) {
+		return c.stageBelongsToStandingWatchLocked(st)
 	}
 	return true
 }
@@ -965,12 +1024,10 @@ func (c *Canvas) OpenItemCountForGoal(goal string) int {
 		_, _, headPlan := ParsePlanWatchSpec(c.head.plan)
 		headPlan = strings.TrimSpace(headPlan)
 		if headGoal != "" {
-			if !strings.EqualFold(headGoal, want) &&
-				!strings.EqualFold(headPlan, want) &&
-				!strings.HasPrefix(strings.ToLower(want), strings.ToLower(headGoal)+" ") {
+			if !goalsCompatible(headGoal, want) && !goalsCompatible(headPlan, want) {
 				return 0
 			}
-		} else if !strings.EqualFold(headPlan, want) && !strings.EqualFold(strings.TrimSpace(c.head.plan), want) {
+		} else if !goalsCompatible(headPlan, want) && !goalsCompatible(c.head.plan, want) {
 			return 0
 		}
 	}
@@ -1135,10 +1192,11 @@ func (c *Canvas) UncommentStage(ref StageRef, opts UncommentOpts) (string, error
 		PersistBindings: true,
 		DryRun:          opts.DryRun,
 		CommitGate:      opts.CommitGate,
-		PointOnly:       opts.PointOnly,
+		PointOnly:       opts.PointOnly || found.PointOnly,
 		Goal:            firstNonEmpty(found.Goal, opts.Goal),
 		EpisodeID:       firstNonEmpty(found.EpisodeID, opts.EpisodeID),
 		HostTools:       stageHostTools,
+		Context:         opts.Context,
 	}
 	id := c.enqueueLocked(spec, opts.Preempt)
 	c.mu.Unlock()

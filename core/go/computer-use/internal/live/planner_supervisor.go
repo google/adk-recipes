@@ -696,7 +696,7 @@ func (r *Planner) callSupervisorWithDeltaOpts(
 		genCfg := &genai.GenerateContentConfig{
 			MediaResolution: medRes,
 			ThinkingConfig:  &genai.ThinkingConfig{ThinkingLevel: thinking},
-			ServiceTier:     serviceTierForModel(m),
+			ServiceTier:     r.serviceTierForModel(m),
 			Temperature:     genai.Ptr[float32](0.0),
 			MaxOutputTokens: maxOutTokens,
 		}
@@ -728,6 +728,7 @@ func (r *Planner) callSupervisorWithDeltaOpts(
 		if err != nil {
 			return "", nil, err
 		}
+		genCfg.ServiceTier = serviceTierForBackend(client.ClientConfig().Backend)
 		var (
 			b         strings.Builder
 			lastUsage *genai.GenerateContentResponseUsageMetadata

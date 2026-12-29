@@ -75,6 +75,9 @@ func TestDetectTools(t *testing.T) {
 		if ts.InputTool != "ydotool" {
 			t.Fatalf("InputTool = %q, want ydotool", ts.InputTool)
 		}
+		if ts.WindowTool != "" {
+			t.Fatalf("WindowTool = %q, want empty (gdbus has no working focused-window query)", ts.WindowTool)
+		}
 		if ts.BrowserBin != "/usr/bin/google-chrome" {
 			t.Fatalf("BrowserBin = %q, want /usr/bin/google-chrome", ts.BrowserBin)
 		}
@@ -262,6 +265,14 @@ func (f *fakeRunner) Run(_ context.Context, name string, args ...string) ([]byte
 		if args[1] == "getwindowclassname" {
 			return []byte(f.activeApp + "\n"), nil
 		}
+	}
+	if name == "hyprctl" && len(args) >= 2 && args[0] == "activewindow" {
+		b, _ := json.Marshal(map[string]string{"class": f.activeApp, "title": f.activeTitle})
+		return b, nil
+	}
+	if name == "swaymsg" && len(args) >= 2 && args[0] == "-t" && args[1] == "get_tree" {
+		b, _ := json.Marshal(map[string]any{"focused": true, "app_id": f.activeApp, "name": f.activeTitle})
+		return b, nil
 	}
 	return nil, nil
 }
@@ -455,7 +466,7 @@ type captureFakeRunner struct {
 }
 
 func (c *captureFakeRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
-	_, _ = c.fakeRunner.Run(ctx, name, args...)
+	out, err := c.fakeRunner.Run(ctx, name, args...)
 	if name == "scrot" && len(args) >= 2 {
 		outPath := args[len(args)-1]
 		if err := os.WriteFile(outPath, c.shotBytes, 0o600); err != nil {
@@ -474,7 +485,7 @@ func (c *captureFakeRunner) Run(ctx context.Context, name string, args ...string
 		}
 		return []byte("('file://" + path + "',)\n"), nil
 	}
-	return nil, nil
+	return out, err
 }
 
 func TestHiResNativePointerScaling(t *testing.T) {
@@ -575,22 +586,23 @@ func TestPressKeyModifierCombos(t *testing.T) {
 	})
 
 	t.Run("rejects_invalid_keysym_flags", func(t *testing.T) {
-		runner := &fakeRunner{}
+		runner := &fakeRunner{activeApp: "Code", activeTitle: "editor"}
 		h := New(Config{DataDir: t.TempDir(), Runner: runner})
-		h.SetTools(ToolSet{DisplayServer: DisplayX11, InputTool: "xdotool"})
-		if _, err := h.ExecuteAction(context.Background(), protocol.ActionCommand{
+		h.SetTools(ToolSet{DisplayServer: DisplayX11, InputTool: "xdotool", WindowTool: "xdotool"})
+		_, err := h.ExecuteAction(context.Background(), protocol.ActionCommand{
 			ID:   "bad-key",
 			Kind: protocol.ActionPressKey,
 			Args: map[string]any{"key": "--window"},
-		}); err == nil {
-			t.Fatal("expected flag-like keysym --window to be rejected")
+		})
+		if err == nil || !strings.Contains(err.Error(), "invalid keysym") {
+			t.Fatalf("expected flag-like keysym --window to be rejected, got: %v", err)
 		}
 	})
 
 	t.Run("ydotool evdev combos", func(t *testing.T) {
-		runner := &fakeRunner{}
+		runner := &fakeRunner{activeApp: "Code", activeTitle: "editor"}
 		h := New(Config{DataDir: t.TempDir(), Runner: runner})
-		h.SetTools(ToolSet{DisplayServer: DisplayWayland, InputTool: "ydotool"})
+		h.SetTools(ToolSet{DisplayServer: DisplayWayland, InputTool: "ydotool", WindowTool: "swaymsg"})
 
 		_, err := h.ExecuteAction(context.Background(), protocol.ActionCommand{
 			ID:   "yd-1",
@@ -603,17 +615,26 @@ func TestPressKeyModifierCombos(t *testing.T) {
 		runner.mu.Lock()
 		defer runner.mu.Unlock()
 		want := []string{"ydotool", "key", "--", "29:1", "46:1", "46:0", "29:0"}
-		if len(runner.calls) != 1 || strings.Join(runner.calls[0], " ") != strings.Join(want, " ") {
-			t.Fatalf("ydotool call = %v, want %v", runner.calls, want)
+		var ydotoolCalls [][]string
+		for _, c := range runner.calls {
+			if len(c) > 0 && c[0] == "ydotool" {
+				ydotoolCalls = append(ydotoolCalls, c)
+			}
+		}
+		if len(ydotoolCalls) != 1 || strings.Join(ydotoolCalls[0], " ") != strings.Join(want, " ") {
+			t.Fatalf("ydotool calls = %v, want [%v]", ydotoolCalls, want)
 		}
 	})
 }
 
 func TestOpenAppSecurityAndPortalCapture(t *testing.T) {
 	hiResJPEG := makeTestJPEG(t, 320, 180, color.RGBA{10, 20, 30, 255}, color.RGBA{40, 50, 60, 255})
-	runner := &captureFakeRunner{shotBytes: hiResJPEG}
+	runner := &captureFakeRunner{
+		fakeRunner: fakeRunner{activeApp: "Firefox", activeTitle: "Docs"},
+		shotBytes:  hiResJPEG,
+	}
 	h := New(Config{DataDir: t.TempDir(), Runner: runner})
-	h.SetTools(ToolSet{DisplayServer: DisplayWayland, CaptureTool: "gdbus", InputTool: "ydotool"})
+	h.SetTools(ToolSet{DisplayServer: DisplayWayland, CaptureTool: "gdbus", InputTool: "ydotool", WindowTool: "swaymsg"})
 
 	// 1. Valid desktop app launches via gtk-launch (never xdg-open).
 	_, err := h.ExecuteAction(context.Background(), protocol.ActionCommand{
@@ -1325,6 +1346,14 @@ func (s *stdinSpyRunner) Run(ctx context.Context, name string, args ...string) (
 	if name == "xdotool" && len(args) >= 1 && args[0] == "mousedown" && cancel != nil {
 		cancel()
 	}
+	if name == "xdotool" && len(args) >= 2 && args[0] == "getactivewindow" {
+		if args[1] == "getwindowname" {
+			return []byte("Editor\n"), nil
+		}
+		if args[1] == "getwindowclassname" {
+			return []byte("Code\n"), nil
+		}
+	}
 	return nil, nil
 }
 
@@ -1553,7 +1582,7 @@ func TestLinuxActionTripleClick(t *testing.T) {
 		t.Run(tc.tool, func(t *testing.T) {
 			spy := &stdinSpyRunner{}
 			h := New(Config{DataDir: t.TempDir(), Runner: spy})
-			h.SetTools(ToolSet{DisplayServer: DisplayX11, InputTool: tc.tool})
+			h.SetTools(ToolSet{DisplayServer: DisplayX11, InputTool: tc.tool, WindowTool: "xdotool"})
 			h.SetLastFrame(nil, 1280, 720)
 
 			ack, err := h.ExecuteActionAck(context.Background(), protocol.ActionCommand{
@@ -1594,7 +1623,7 @@ func TestLinuxActionHover(t *testing.T) {
 		t.Run(tc.tool, func(t *testing.T) {
 			spy := &stdinSpyRunner{}
 			h := New(Config{DataDir: t.TempDir(), Runner: spy})
-			h.SetTools(ToolSet{DisplayServer: DisplayX11, InputTool: tc.tool})
+			h.SetTools(ToolSet{DisplayServer: DisplayX11, InputTool: tc.tool, WindowTool: "xdotool"})
 			h.SetLastFrame(nil, 1280, 720)
 
 			ack, err := h.ExecuteActionAck(context.Background(), protocol.ActionCommand{

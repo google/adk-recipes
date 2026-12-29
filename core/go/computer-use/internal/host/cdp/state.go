@@ -101,7 +101,7 @@ func (a *AttachedInspector) InspectState(
 		err error
 	)
 	if tabIdx < 0 {
-		tabs, terr := a.InspectTabs(ctx)
+		tabs, terr := a.listPageTargets(ctx)
 		if terr != nil {
 			return BrowserStateSnapshot{}, terr
 		}

@@ -372,4 +372,41 @@ struct VoiceLifecycleAndHostClientAudioTests {
         state.completeVoiceStart()
         #expect(state.isVoiceMuted == false)
     }
+
+    @Test("VoiceLifecycleState.handleSessionStartFailed resets pending voice start without disrupting active sessions")
+    func voiceLifecycleSessionStartFailureResetsPendingStart() {
+        var state = VoiceLifecycleState()
+        state.beginVoiceStart()
+        state.completeVoiceStart()
+        #expect(state.pendingVoiceStart == true)
+        #expect(state.isVoiceMuted == false)
+        #expect(state.isSessionActive == false)
+
+        // Server error before session_active becomes true must clear pending start and re-mute.
+        #expect(state.handleSessionStartFailed() == true)
+        #expect(state.pendingVoiceStart == false)
+        #expect(state.isVoiceMuted == true)
+
+        // Idempotent when already muted and idle.
+        #expect(state.handleSessionStartFailed() == false)
+
+        // Mid-session error after session_active == true must NOT tear down an active voice session.
+        state.beginVoiceStart()
+        state.completeVoiceStart()
+        #expect(state.handleSessionActiveChanged(active: true) == .clearPendingVoiceStart)
+        #expect(state.handleSessionStartFailed() == false)
+        #expect(state.isVoiceMuted == false)
+        #expect(state.isSessionActive == true)
+    }
+
+    @Test("AppDelegate.shouldSkipAPIKeyPrompt requires explicit Vertex project or opt-in rather than ambient ADC alone")
+    @MainActor
+    func shouldSkipAPIKeyPromptRequiresExplicitVertexConfigOrDismissal() {
+        #expect(AppDelegate.shouldSkipAPIKeyPrompt(environment: [:], dismissed: false) == false)
+        #expect(AppDelegate.shouldSkipAPIKeyPrompt(environment: [:], dismissed: true) == true)
+        #expect(AppDelegate.shouldSkipAPIKeyPrompt(environment: ["GOOGLE_CLOUD_PROJECT": "my-proj"], dismissed: false) == true)
+        #expect(AppDelegate.shouldSkipAPIKeyPrompt(environment: ["ADK_COMPUTER_USE_PROJECT": "my-proj"], dismissed: false) == true)
+        #expect(AppDelegate.shouldSkipAPIKeyPrompt(environment: ["GOOGLE_GENAI_USE_VERTEXAI": "true"], dismissed: false) == true)
+        #expect(AppDelegate.shouldSkipAPIKeyPrompt(environment: ["GOOGLE_GENAI_USE_VERTEXAI": "false"], dismissed: false) == false)
+    }
 }

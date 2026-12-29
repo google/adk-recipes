@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import ApplicationServices
 import CoreGraphics
 import Foundation
 import Testing
@@ -704,5 +705,421 @@ struct HostClientHardeningTests {
             mouseLocation: CGPoint(x: 600, y: 132),
             interactiveHitRects: [orbHitRect]
         ) == false)
+    }
+
+    // MARK: - Vault Denylist, AXSelectedText Outcome, Background AX, LocalServerManager
+
+    @Test("Vault denylist includes current shipping macOS bundle IDs alongside legacy IDs")
+    func vaultDenylistIncludesCurrentShippingBundleIDs() {
+        let required: [String] = [
+            "com.dashlane.Dashlane",
+            "com.dashlane.dashlanephonefinal",
+            "com.nordsec.nordpass",
+            "com.nordpass.safari.app.password.manager",
+            "com.keepersecurity.passwordmanager",
+            "com.callpod.keepermac.lite",
+            "com.lastpass.LastPass",
+            "com.lastpass.lastpassmacdesktop",
+            "com.apple.Passwords",
+            "com.apple.Passwords.MenuBarExtra",
+        ]
+        for bid in required {
+            #expect(InputInjector.denylistedBundleIds.contains(bid))
+        }
+    }
+
+    @Test("AXSelectedText 3-state outcome avoids double-typing on timeout or stale count reads")
+    func axSelectedTextInsertOutcomePreventsDoubleTypingOnAmbiguousWrite() {
+        #expect(
+            InputInjector.classifyAXSelectedTextSetResult(setStatus: .success, countChanged: true) == .inserted
+        )
+        #expect(
+            InputInjector.classifyAXSelectedTextSetResult(setStatus: .success, countChanged: false) == .uncertain
+        )
+        #expect(
+            InputInjector.classifyAXSelectedTextSetResult(setStatus: .cannotComplete, countChanged: false) == .uncertain
+        )
+        #expect(
+            InputInjector.classifyAXSelectedTextSetResult(setStatus: .attributeUnsupported, countChanged: false) == .notSupported
+        )
+        #expect(
+            InputInjector.classifyAXSelectedTextSetResult(setStatus: .actionUnsupported, countChanged: false) == .notSupported
+        )
+        #expect(
+            InputInjector.classifyAXSelectedTextSetResult(setStatus: .noValue, countChanged: false) == .notSupported
+        )
+    }
+
+    @Test("BackgroundAXExecutor.parseTopmostWindowAt targets modal/floating panels and fails closed on mismatch or denylist")
+    func backgroundAXResolveWindowAllowsPanelsAndNeverClicksThrough() {
+        let panelBounds: [String: Any] = ["X": 100.0, "Y": 100.0, "Width": 300.0, "Height": 200.0]
+        let baseBounds: [String: Any] = ["X": 0.0, "Y": 0.0, "Width": 1200.0, "Height": 800.0]
+
+        // Modal panel (layer 8, pid 200, win 88) above layer-0 window (pid 100, win 11).
+        let modalOverBase: [[String: Any]] = [
+            [
+                kCGWindowLayer as String: NSNumber(value: 8),
+                kCGWindowOwnerPID as String: NSNumber(value: 200),
+                kCGWindowNumber as String: NSNumber(value: 88),
+                kCGWindowBounds as String: panelBounds,
+                kCGWindowAlpha as String: NSNumber(value: 1.0),
+            ],
+            [
+                kCGWindowLayer as String: NSNumber(value: 0),
+                kCGWindowOwnerPID as String: NSNumber(value: 100),
+                kCGWindowNumber as String: NSNumber(value: 11),
+                kCGWindowBounds as String: baseBounds,
+                kCGWindowAlpha as String: NSNumber(value: 1.0),
+            ],
+        ]
+        let modalHit = BackgroundAXExecutor.parseTopmostWindowAt(
+            point: CGPoint(x: 150, y: 150),
+            in: modalOverBase,
+            excludingPid: 999,
+            expectedPid: 200,
+            displayBoundsList: [CGRect(x: 0, y: 0, width: 1440, height: 900)],
+            bundleIdForPid: { _ in nil },
+            isAllowedPid: { _ in true }
+        )
+        #expect(modalHit?.pid == 200)
+        #expect(modalHit?.windowID == 88)
+
+        // Preflight PID mismatch (expected 100, topmost is 200) must fail closed (never click through).
+        let mismatchHit = BackgroundAXExecutor.parseTopmostWindowAt(
+            point: CGPoint(x: 150, y: 150),
+            in: modalOverBase,
+            excludingPid: 999,
+            expectedPid: 100,
+            displayBoundsList: [CGRect(x: 0, y: 0, width: 1440, height: 900)],
+            bundleIdForPid: { _ in nil },
+            isAllowedPid: { _ in true }
+        )
+        #expect(mismatchHit == nil)
+
+        // Denylisted topmost window (pid 200 disallowed) must fail closed (never click through to pid 100).
+        let denylistedHit = BackgroundAXExecutor.parseTopmostWindowAt(
+            point: CGPoint(x: 150, y: 150),
+            in: modalOverBase,
+            excludingPid: 999,
+            expectedPid: nil,
+            displayBoundsList: [CGRect(x: 0, y: 0, width: 1440, height: 900)],
+            bundleIdForPid: { _ in nil },
+            isAllowedPid: { $0 != 200 }
+        )
+        #expect(denylistedHit == nil)
+
+        // Status-bar popover (layer 25) above layer-0 window must return nil (never click through).
+        let popoverOverBase: [[String: Any]] = [
+            [
+                kCGWindowLayer as String: NSNumber(value: 25),
+                kCGWindowOwnerPID as String: NSNumber(value: 300),
+                kCGWindowNumber as String: NSNumber(value: 3001),
+                kCGWindowBounds as String: panelBounds,
+                kCGWindowAlpha as String: NSNumber(value: 1.0),
+            ],
+            [
+                kCGWindowLayer as String: NSNumber(value: 0),
+                kCGWindowOwnerPID as String: NSNumber(value: 100),
+                kCGWindowNumber as String: NSNumber(value: 11),
+                kCGWindowBounds as String: baseBounds,
+                kCGWindowAlpha as String: NSNumber(value: 1.0),
+            ],
+        ]
+        let popoverHit = BackgroundAXExecutor.parseTopmostWindowAt(
+            point: CGPoint(x: 150, y: 150),
+            in: popoverOverBase,
+            excludingPid: 999,
+            expectedPid: nil,
+            displayBoundsList: [CGRect(x: 0, y: 0, width: 1440, height: 900)],
+            bundleIdForPid: { _ in nil },
+            isAllowedPid: { _ in true }
+        )
+        #expect(popoverHit == nil)
+
+        // Non-denylisted display-spanning overlay at layer >= 20 and localized system chrome
+        // (by bundle ID) are skipped so the real app window underneath still resolves.
+        let fullDisplayBounds: [String: Any] = ["X": 0.0, "Y": 0.0, "Width": 1440.0, "Height": 900.0]
+        let overlayAndChromeOverBase: [[String: Any]] = [
+            [
+                kCGWindowLayer as String: NSNumber(value: 25),
+                kCGWindowOwnerPID as String: NSNumber(value: 400),
+                kCGWindowOwnerName as String: "Kontrollzentrum",
+                kCGWindowNumber as String: NSNumber(value: 4001),
+                kCGWindowBounds as String: panelBounds,
+                kCGWindowAlpha as String: NSNumber(value: 1.0),
+            ],
+            [
+                kCGWindowLayer as String: NSNumber(value: 25),
+                kCGWindowOwnerPID as String: NSNumber(value: 401),
+                kCGWindowOwnerName as String: "OverlayHelper",
+                kCGWindowNumber as String: NSNumber(value: 4002),
+                kCGWindowBounds as String: fullDisplayBounds,
+                kCGWindowAlpha as String: NSNumber(value: 1.0),
+            ],
+            [
+                kCGWindowLayer as String: NSNumber(value: 0),
+                kCGWindowOwnerPID as String: NSNumber(value: 100),
+                kCGWindowNumber as String: NSNumber(value: 11),
+                kCGWindowBounds as String: baseBounds,
+                kCGWindowAlpha as String: NSNumber(value: 1.0),
+            ],
+        ]
+        let underOverlayHit = BackgroundAXExecutor.parseTopmostWindowAt(
+            point: CGPoint(x: 150, y: 150),
+            in: overlayAndChromeOverBase,
+            excludingPid: 999,
+            expectedPid: 100,
+            displayBoundsList: [CGRect(x: 0, y: 0, width: 1440, height: 900)],
+            bundleIdForPid: { pid in
+                switch pid {
+                case 400: return "com.apple.controlcenter"
+                case 401: return "com.example.backdrop"
+                default: return "com.apple.Safari"
+                }
+            },
+            isAllowedPid: { _ in true }
+        )
+        #expect(underOverlayHit?.pid == 100)
+        #expect(underOverlayHit?.windowID == 11)
+    }
+
+    @Test("BackgroundAXExecutor.classifyAXWriteResult avoids double-typing on timeout or unreadable read-back")
+    func backgroundAXClassifyWriteResultThreeStateOutcome() {
+        #expect(
+            BackgroundAXExecutor.classifyAXWriteResult(
+                setStatus: .success,
+                verifiedChanged: true,
+                confirmedUnchanged: false
+            ) == .inserted
+        )
+        // Chromium/Electron silently ignored write (read-back confirmed unchanged) -> safe to fall back.
+        #expect(
+            BackgroundAXExecutor.classifyAXWriteResult(
+                setStatus: .success,
+                verifiedChanged: false,
+                confirmedUnchanged: true
+            ) == .notSupported
+        )
+        // Read-back unreadable/inconclusive after .success -> uncertain (never double-type).
+        #expect(
+            BackgroundAXExecutor.classifyAXWriteResult(
+                setStatus: .success,
+                verifiedChanged: false,
+                confirmedUnchanged: false
+            ) == .uncertain
+        )
+        #expect(
+            BackgroundAXExecutor.classifyAXWriteResult(
+                setStatus: .cannotComplete,
+                verifiedChanged: false,
+                confirmedUnchanged: false
+            ) == .uncertain
+        )
+        #expect(
+            BackgroundAXExecutor.classifyAXWriteResult(
+                setStatus: .attributeUnsupported,
+                verifiedChanged: false,
+                confirmedUnchanged: false
+            ) == .notSupported
+        )
+    }
+
+    @Test("BackgroundAXExecutor keyboard routing prefers background-clicked PID over frontmost app")
+    func backgroundAXKeyboardRoutingPrefersBackgroundTargetOverFrontmost() {
+        let routed = BackgroundAXExecutor.resolveKeyboardTargetPid(
+            backgroundPid: 456,
+            frontmostPid: 123,
+            isAllowed: { $0 > 0 }
+        )
+        #expect(routed?.pid == 456)
+        #expect(routed?.isBackgroundTarget == true)
+
+        // When background target exited or became disallowed, falls back cleanly to frontmost.
+        let fallback = BackgroundAXExecutor.resolveKeyboardTargetPid(
+            backgroundPid: 456,
+            frontmostPid: 123,
+            isAllowed: { $0 == 123 }
+        )
+        #expect(fallback?.pid == 123)
+        #expect(fallback?.isBackgroundTarget == false)
+    }
+
+    @Test("LocalServerManager prefers bundled signed binary and refuses unverified external binaries")
+    func localServerManagerPrefersBundledBinaryAndRejectsUnverifiedExternal() throws {
+        let bundleURL = URL(fileURLWithPath: "/Applications/adk-computer-use.app", isDirectory: true)
+        let bundledBin = bundleURL.appendingPathComponent("Contents/MacOS/adk-computer-use-server")
+        let homeURL = URL(fileURLWithPath: "/Users/tester", isDirectory: true)
+        let localShareBin = homeURL.appendingPathComponent(".local/share/adk-computer-use/adk-computer-use-server")
+        let overrideDir = "/tmp/custom-server-dir"
+        let overrideBin = URL(fileURLWithPath: overrideDir, isDirectory: true)
+            .appendingPathComponent("adk-computer-use-server")
+
+        // 1. Both bundled and ~/.local/share exist -> bundled ALWAYS wins by default.
+        let pickedBundled = try LocalServerManager.locateServerBinary(
+            environment: ["ADK_COMPUTER_USE_SERVER_DIR": overrideDir],
+            bundleURL: bundleURL,
+            executableURL: bundleURL.appendingPathComponent("Contents/MacOS/AdkComputerUseMac"),
+            homeDirectoryURL: homeURL,
+            isExecutable: { $0 == bundledBin || $0 == localShareBin || $0 == overrideBin },
+            verifyExternalSignature: { _ in true }
+        )
+        #expect(pickedBundled == bundledBin)
+
+        // 2. Only unverified ~/.local/share exists (no bundled binary) -> must refuse & throw signatureMismatch.
+        #expect(throws: LocalServerError.signatureMismatch(localShareBin.path)) {
+            _ = try LocalServerManager.locateServerBinary(
+                environment: [:],
+                bundleURL: bundleURL,
+                executableURL: bundleURL.appendingPathComponent("Contents/MacOS/AdkComputerUseMac"),
+                homeDirectoryURL: homeURL,
+                isExecutable: { $0 == localShareBin },
+                verifyExternalSignature: { _ in false }
+            )
+        }
+        let mismatchDesc = LocalServerError.signatureMismatch(localShareBin.path).errorDescription ?? ""
+        #expect(mismatchDesc.contains(localShareBin.path))
+        #expect(mismatchDesc.contains("./macos/build-app.sh"))
+
+        // 3. Verified external binary matching host signing cert succeeds when bundled binary is absent.
+        let pickedVerified = try LocalServerManager.locateServerBinary(
+            environment: [:],
+            bundleURL: bundleURL,
+            executableURL: bundleURL.appendingPathComponent("Contents/MacOS/AdkComputerUseMac"),
+            homeDirectoryURL: homeURL,
+            isExecutable: { $0 == localShareBin },
+            verifyExternalSignature: { $0 == localShareBin }
+        )
+        #expect(pickedVerified == localShareBin)
+
+        // 4. Explicit ADK_COMPUTER_USE_DEV=1 + ADK_COMPUTER_USE_SERVER_DIR overrides bundled binary.
+        let pickedDev = try LocalServerManager.locateServerBinary(
+            environment: [
+                "ADK_COMPUTER_USE_DEV": "1",
+                "ADK_COMPUTER_USE_SERVER_DIR": overrideDir,
+            ],
+            bundleURL: bundleURL,
+            executableURL: bundleURL.appendingPathComponent("Contents/MacOS/AdkComputerUseMac"),
+            homeDirectoryURL: homeURL,
+            isExecutable: { $0 == bundledBin || $0 == overrideBin },
+            verifyExternalSignature: { _ in false }
+        )
+        #expect(pickedDev == overrideBin)
+
+        // 5. External signing policy: signed host requires matching cert; ad-hoc/unsigned host allows
+        //    owner-checked fallback; damaged/invalid host signature fails closed.
+        let certA = Data([0x01, 0x02, 0x03])
+        let certB = Data([0x04, 0x05, 0x06])
+        #expect(
+            LocalServerManager.matchesExternalSigningPolicy(
+                hostState: .signedWithCertificate(certA),
+                candidateLeafCert: certA
+            ) == true
+        )
+        #expect(
+            LocalServerManager.matchesExternalSigningPolicy(
+                hostState: .signedWithCertificate(certA),
+                candidateLeafCert: certB
+            ) == false
+        )
+        #expect(
+            LocalServerManager.matchesExternalSigningPolicy(
+                hostState: .signedWithCertificate(certA),
+                candidateLeafCert: nil
+            ) == false
+        )
+        #expect(
+            LocalServerManager.matchesExternalSigningPolicy(
+                hostState: .adhocOrUnsigned,
+                candidateLeafCert: nil
+            ) == true
+        )
+        #expect(
+            LocalServerManager.matchesExternalSigningPolicy(
+                hostState: .invalidSignature,
+                candidateLeafCert: certA
+            ) == false
+        )
+        #expect(
+            LocalServerManager.matchesExternalSigningPolicy(
+                hostState: .invalidSignature,
+                candidateLeafCert: nil
+            ) == false
+        )
+    }
+
+    @Test("LocalServerManager.augmentedChildPATH includes existing version-manager dirs and newest nvm semver")
+    func augmentedChildPATHIncludesExistingNodeVersionManagersAndNewestNvm() throws {
+        let fm = FileManager.default
+        let tmpHome = fm.temporaryDirectory.appendingPathComponent(
+            "adkcu-path-test-\(UUID().uuidString)",
+            isDirectory: true
+        )
+        try fm.createDirectory(at: tmpHome, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmpHome) }
+
+        let voltaBin = tmpHome.appendingPathComponent(".volta/bin", isDirectory: true)
+        let miseShims = tmpHome.appendingPathComponent(".local/share/mise/shims", isDirectory: true)
+        let nvmOld = tmpHome.appendingPathComponent(".nvm/versions/node/v9.11.2/bin", isDirectory: true)
+        let nvmMid = tmpHome.appendingPathComponent(".nvm/versions/node/v22.9.0/bin", isDirectory: true)
+        let nvmPre = tmpHome.appendingPathComponent(".nvm/versions/node/v22.14.0-rc.1/bin", isDirectory: true)
+        let nvmNewest = tmpHome.appendingPathComponent(".nvm/versions/node/v22.14.0/bin", isDirectory: true)
+        let nvmNonSemver = tmpHome.appendingPathComponent(".nvm/versions/node/not-a-version/bin", isDirectory: true)
+        let outsideTarget = tmpHome.appendingPathComponent("outside-node/bin", isDirectory: true)
+        for dir in [voltaBin, miseShims, nvmOld, nvmMid, nvmPre, nvmNewest, nvmNonSemver, outsideTarget] {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        let nvmSymlink = tmpHome.appendingPathComponent(".nvm/versions/node/v99.0.0")
+        try fm.createSymbolicLink(
+            at: nvmSymlink,
+            withDestinationURL: tmpHome.appendingPathComponent("outside-node", isDirectory: true)
+        )
+
+        let path = LocalServerManager.augmentedChildPATH(
+            existing: "/usr/bin:/bin",
+            home: tmpHome.path
+        )
+        let parts = path.split(separator: ":").map(String.init)
+        #expect(parts.contains(voltaBin.path))
+        #expect(parts.contains(miseShims.path))
+        #expect(!parts.contains(tmpHome.appendingPathComponent(".fnm/current/bin").path))
+        #expect(!parts.contains(tmpHome.appendingPathComponent(".asdf/shims").path))
+        #expect(parts.contains(nvmNewest.path))
+        #expect(!parts.contains(nvmPre.path))
+        #expect(!parts.contains(nvmMid.path))
+        #expect(!parts.contains(nvmOld.path))
+        #expect(!parts.contains(nvmNonSemver.path))
+        #expect(!parts.contains(nvmSymlink.appendingPathComponent("bin").path))
+    }
+
+    @Test("PermissionsManager.buildRelaunchOpenArguments preserves Vertex env vars and remote --server args without leaking API keys")
+    func relaunchOpenArgumentsPreservesNonSecretEnvAndRemoteServer() {
+        let options = LaunchOptions.parse(arguments: [
+            "AdkComputerUseMac",
+            "--server", "https://remote.example.com:4848",
+            "--pair",
+            "--permissions",
+        ])
+        #expect(options.relaunchArguments == ["--server", "https://remote.example.com:4848"])
+
+        let openArgs = PermissionsManager.buildRelaunchOpenArguments(
+            appPath: "/Users/tester/Applications/adk-computer-use.app",
+            environment: [
+                "GOOGLE_GENAI_USE_VERTEXAI": "true",
+                "GOOGLE_CLOUD_PROJECT": "demo-project",
+                "ADK_COMPUTER_USE_LOCATION": "us-central1",
+                "GEMINI_API_KEY": "AIzaShouldNeverBeInOpenArgv",
+            ],
+            relaunchArgs: options.relaunchArguments
+        )
+        #expect(openArgs == [
+            "-n",
+            "--env", "GOOGLE_GENAI_USE_VERTEXAI=true",
+            "--env", "GOOGLE_CLOUD_PROJECT=demo-project",
+            "--env", "ADK_COMPUTER_USE_LOCATION=us-central1",
+            "/Users/tester/Applications/adk-computer-use.app",
+            "--args",
+            "--server", "https://remote.example.com:4848",
+        ])
+        #expect(!openArgs.contains(where: { $0.contains("AIzaShouldNeverBeInOpenArgv") }))
     }
 }

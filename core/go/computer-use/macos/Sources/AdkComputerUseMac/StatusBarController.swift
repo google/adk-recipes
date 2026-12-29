@@ -41,19 +41,22 @@ struct StatusBarSnapshot: Equatable, Sendable {
     let isVoiceActive: Bool
     let allPermissionsGranted: Bool
     let displayMode: HudDisplayMode
+    let actionSpeed: ActionSpeed
 
     init(
         state: StatusBarState,
         isHudVisible: Bool,
         isVoiceActive: Bool,
         allPermissionsGranted: Bool,
-        displayMode: HudDisplayMode = .pill
+        displayMode: HudDisplayMode = .pill,
+        actionSpeed: ActionSpeed = .fast
     ) {
         self.state = state
         self.isHudVisible = isHudVisible
         self.isVoiceActive = isVoiceActive
         self.allPermissionsGranted = allPermissionsGranted
         self.displayMode = displayMode
+        self.actionSpeed = actionSpeed
     }
 }
 
@@ -64,6 +67,7 @@ final class StatusBarController: NSObject {
     var onToggleHud: (@MainActor () -> Void)?
     var onToggleDisplayMode: (@MainActor () -> Void)?
     var onToggleVoice: (@MainActor () -> Void)?
+    var onSelectActionSpeed: (@MainActor (ActionSpeed) -> Void)?
     var onEmergencyStop: (@MainActor () -> Void)?
     var onOpenPermissions: (@MainActor () -> Void)?
     var onOpenSettings: (@MainActor () -> Void)?
@@ -78,6 +82,9 @@ final class StatusBarController: NSObject {
     private let toggleHudItem: NSMenuItem
     private let toggleDisplayModeItem: NSMenuItem
     private let toggleVoiceItem: NSMenuItem
+    private let speedMenuItem: NSMenuItem
+    private let speedSubmenu: NSMenu
+    private let speedItems: [(speed: ActionSpeed, item: NSMenuItem)]
     private let emergencyStopItem: NSMenuItem
     private let permissionsItem: NSMenuItem
     private let settingsItem: NSMenuItem
@@ -115,6 +122,25 @@ final class StatusBarController: NSObject {
             keyEquivalent: "d"
         )
         self.toggleVoiceItem.keyEquivalentModifierMask = [.command]
+
+        self.speedSubmenu = NSMenu(title: "Speed")
+        self.speedSubmenu.autoenablesItems = false
+        let orderedSpeeds: [ActionSpeed] = [.fast, .balanced, .deliberate]
+        self.speedItems = orderedSpeeds.map { speed in
+            let item = NSMenuItem(
+                title: Self.actionSpeedTitle(speed),
+                action: #selector(handleSelectActionSpeed(_:)),
+                keyEquivalent: ""
+            )
+            item.representedObject = speed.rawValue
+            return (speed: speed, item: item)
+        }
+        self.speedMenuItem = NSMenuItem(
+            title: Self.speedMenuTitle(.fast),
+            action: nil,
+            keyEquivalent: ""
+        )
+        self.speedMenuItem.submenu = self.speedSubmenu
 
         self.emergencyStopItem = NSMenuItem(
             title: "Emergency Stop (Esc ×2)",
@@ -172,11 +198,19 @@ final class StatusBarController: NSObject {
             item.isEnabled = true
         }
 
+        for entry in speedItems {
+            entry.item.target = self
+            entry.item.isEnabled = true
+            speedSubmenu.addItem(entry.item)
+        }
+        speedMenuItem.isEnabled = true
+
         menu.addItem(headerItem)
         menu.addItem(NSMenuItem.separator())
         menu.addItem(toggleHudItem)
         menu.addItem(toggleDisplayModeItem)
         menu.addItem(toggleVoiceItem)
+        menu.addItem(speedMenuItem)
         menu.addItem(emergencyStopItem)
         menu.addItem(NSMenuItem.separator())
         menu.addItem(permissionsItem)
@@ -215,6 +249,10 @@ final class StatusBarController: NSObject {
             toggleDisplayModeItem.title = "Switch to Floating Pill"
         }
         toggleVoiceItem.title = snapshot.isVoiceActive ? "Mute Voice" : "Start Voice"
+        speedMenuItem.title = Self.speedMenuTitle(snapshot.actionSpeed)
+        for entry in speedItems {
+            entry.item.state = (entry.speed == snapshot.actionSpeed) ? .on : .off
+        }
         permissionsItem.title = snapshot.allPermissionsGranted
             ? "Permissions…  ✓ All granted"
             : "Permissions…  ⚠ Action needed"
@@ -243,6 +281,27 @@ final class StatusBarController: NSObject {
 
     @objc private func handleToggleVoice(_ sender: Any?) {
         onToggleVoice?()
+    }
+
+    @objc private func handleSelectActionSpeed(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let speed = ActionSpeed(rawValue: raw)
+        else {
+            return
+        }
+        onSelectActionSpeed?(speed)
+    }
+
+    static func actionSpeedTitle(_ speed: ActionSpeed) -> String {
+        switch speed {
+        case .fast: return "Fast"
+        case .balanced: return "Balanced"
+        case .deliberate: return "Slow"
+        }
+    }
+
+    static func speedMenuTitle(_ speed: ActionSpeed) -> String {
+        "Speed: \(actionSpeedTitle(speed))"
     }
 
     @objc private func handleEmergencyStop(_ sender: Any?) {

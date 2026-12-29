@@ -102,7 +102,7 @@ type ToolSet struct {
 	DisplayServer DisplayServer
 	CaptureTool   string // "gdbus", "grim", "import", "scrot", or ""
 	InputTool     string // "ydotool", "wtype", "xdotool", or ""
-	WindowTool    string // "xdotool", "gdbus", "swaymsg", "hyprctl", or ""
+	WindowTool    string // "xdotool", "swaymsg", "hyprctl", or ""
 	BrowserBin    string // Chrome/Chromium path for optional --overlay window
 }
 
@@ -263,6 +263,8 @@ func DetectTools(getenv func(string) string, lookPath func(string) (string, erro
 	}
 
 	// Focused window detection tool preference.
+	// Only advertise tools with a working focused-window implementation so
+	// denylist protection never silently fails open.
 	switch {
 	case wayland && has("hyprctl") && strings.Contains(desktop, "hyprland"):
 		ts.WindowTool = "hyprctl"
@@ -270,8 +272,6 @@ func DetectTools(getenv func(string) string, lookPath func(string) (string, erro
 		ts.WindowTool = "swaymsg"
 	case x11 && has("xdotool"):
 		ts.WindowTool = "xdotool"
-	case has("gdbus"):
-		ts.WindowTool = "gdbus"
 	}
 
 	// Browser binary for optional frameless --overlay HUD window.
@@ -525,18 +525,26 @@ func (h *Host) Doctor() []DoctorCheck {
 	}
 
 	// 4. Focused window tool (for denylist protection).
-	if h.tools.WindowTool == "" {
-		checks = append(checks, DoctorCheck{
-			Name:    "window_tool",
-			OK:      false,
-			Detail:  "no focused-window detector found (denylist checks limited)",
-			FixHint: "Install xdotool (X11), swaymsg (Sway), or hyprctl (Hyprland).",
-		})
-	} else {
+	switch h.tools.WindowTool {
+	case "xdotool", "swaymsg", "hyprctl":
 		checks = append(checks, DoctorCheck{
 			Name:   "window_tool",
 			OK:     true,
 			Detail: h.tools.WindowTool,
+		})
+	default:
+		detail := "no focused-window detector found (mutating actions fail closed)"
+		if h.tools.WindowTool != "" {
+			detail = fmt.Sprintf(
+				"unsupported focused-window tool %q (mutating actions fail closed)",
+				h.tools.WindowTool,
+			)
+		}
+		checks = append(checks, DoctorCheck{
+			Name:    "window_tool",
+			OK:      false,
+			Detail:  detail,
+			FixHint: "Install xdotool (X11), swaymsg (Sway), or hyprctl (Hyprland).",
 		})
 	}
 
@@ -888,7 +896,10 @@ func (h *Host) onSessionStart(sessionCtx context.Context) (func(), error) {
 					case <-sessionCtx.Done():
 						return
 					case <-ticker.C:
-						app, title := h.FocusedWindow(sessionCtx)
+						app, title, winErr := h.focusedWindow(sessionCtx)
+						if winErr != nil {
+							continue
+						}
 						if denied, _ := IsDenylistedWindow(app, title); denied {
 							continue
 						}
@@ -1341,9 +1352,6 @@ func (h *Host) captureScreenDecoded(ctx context.Context) ([]byte, int, int, *vis
 	default:
 		return nil, 0, 0, nil, fmt.Errorf("unsupported capture tool %q", h.tools.CaptureTool)
 	}
-	if cleanupPortalFile != "" {
-		defer func() { _ = os.Remove(cleanupPortalFile) }()
-	}
 	if err != nil {
 		return nil, 0, 0, nil, fmt.Errorf("capture screen (%s): %w", h.tools.CaptureTool, err)
 	}
@@ -1360,6 +1368,10 @@ func (h *Host) captureScreenDecoded(ctx context.Context) ([]byte, int, int, *vis
 	if err != nil {
 		return nil, 0, 0, nil, err
 	}
+	if cleanupPortalFile != "" {
+		// Only remove the portal screenshot file after verifying it decodes as a valid image.
+		_ = os.Remove(cleanupPortalFile)
+	}
 	h.mu.Lock()
 	if nativeW > 0 && nativeH > 0 {
 		h.nativeW = nativeW
@@ -1375,8 +1387,17 @@ var (
 )
 
 // captureViaPortal uses org.freedesktop.portal.Screenshot instead of the
-// restricted org.gnome.Shell.Screenshot interface.
+// restricted org.gnome.Shell.Screenshot interface. On real runtimes it uses a
+// single D-Bus session connection so xdg-desktop-portal's unicast
+// Request.Response signal reaches the caller's unique sender name.
 func (h *Host) captureViaPortal(ctx context.Context) (filePath string, cleanupPath string, err error) {
+	if _, isDefault := h.runner.(execRunner); isDefault {
+		p, dbusErr := capturePortalScreenshotDBus(ctx, "")
+		if dbusErr != nil {
+			return "", "", dbusErr
+		}
+		return p, p, nil
+	}
 	out, err := h.runner.Run(ctx, "gdbus", "call", "--session",
 		"--dest", "org.freedesktop.portal.Desktop",
 		"--object-path", "/org/freedesktop/portal/desktop",
@@ -1388,25 +1409,10 @@ func (h *Host) captureViaPortal(ctx context.Context) (filePath string, cleanupPa
 	if p, ok := extractPortalFilePath(string(out)); ok {
 		return p, p, nil
 	}
-	reqPath := portalObjectPathRe.FindString(string(out))
-	if reqPath == "" {
-		return "", "", fmt.Errorf(
-			"portal Screenshot returned neither file URI nor request path: %s",
-			strings.TrimSpace(string(out)),
-		)
-	}
-	monCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	monOut, monErr := h.runner.Run(monCtx, "gdbus", "monitor", "--session",
-		"--dest", "org.freedesktop.portal.Desktop",
-		"--object-path", reqPath)
-	if p, ok := extractPortalFilePath(string(monOut)); ok {
-		return p, p, nil
-	}
-	if monErr != nil {
-		return "", "", monErr
-	}
-	return "", "", errors.New("portal Screenshot response did not contain a file URI")
+	return "", "", fmt.Errorf(
+		"portal Screenshot response did not contain a file URI: %s",
+		strings.TrimSpace(string(out)),
+	)
 }
 
 func extractPortalFilePath(output string) (string, bool) {
@@ -1455,7 +1461,13 @@ func (h *Host) pushDecodedFrame(ctx context.Context, jpegBytes []byte, w, hgt in
 		Height:      hgt,
 		Force:       force,
 		FetchMeta: func(fctx context.Context) any {
-			app, title := h.FocusedWindow(fctx)
+			app, title, winErr := h.focusedWindow(fctx)
+			if winErr != nil {
+				// Fail closed on unknown focused window so frames never claim SecureInput=false.
+				return linuxFetchedMeta{
+					denied: true,
+				}
+			}
 			denied, _ := IsDenylistedWindow(app, title)
 			return linuxFetchedMeta{
 				focusedApp:   app,
@@ -1485,37 +1497,111 @@ func (h *Host) pushDecodedFrame(ctx context.Context, jpegBytes []byte, w, hgt in
 // FocusedWindow returns the active application name and window title when
 // detectable on the current Linux desktop.
 func (h *Host) FocusedWindow(ctx context.Context) (string, string) {
+	app, title, err := h.focusedWindow(ctx)
+	if err != nil {
+		return "", ""
+	}
+	return app, title
+}
+
+func (h *Host) focusedWindow(ctx context.Context) (string, string, error) {
 	switch h.tools.WindowTool {
 	case "xdotool":
 		out, err := h.runner.Run(ctx, "xdotool", "getactivewindow", "getwindowname")
 		if err != nil {
-			return "", ""
+			return "", "", fmt.Errorf("xdotool getwindowname: %w", err)
 		}
 		title := strings.TrimSpace(string(out))
-		classOut, err := h.runner.Run(ctx, "xdotool", "getactivewindow", "getwindowclassname")
-		if err == nil {
-			return strings.TrimSpace(string(classOut)), title
+		classOut, classErr := h.runner.Run(ctx, "xdotool", "getactivewindow", "getwindowclassname")
+		var app string
+		if classErr == nil {
+			app = strings.TrimSpace(string(classOut))
+		} else {
+			// Stock Debian/Ubuntu xdotool 3.20160805.1 lacks getwindowclassname;
+			// fall back to xprop WM_CLASS and fail closed if class still cannot be resolved.
+			widOut, widErr := h.runner.Run(ctx, "xdotool", "getactivewindow")
+			if widErr != nil {
+				return "", "", fmt.Errorf(
+					"xdotool getwindowclassname (%v) and getactivewindow fallback: %w",
+					classErr,
+					widErr,
+				)
+			}
+			wid := strings.TrimSpace(string(widOut))
+			if wid == "" {
+				return "", "", fmt.Errorf("xdotool getwindowclassname (%v) and empty active window id", classErr)
+			}
+			xpropOut, xpropErr := h.runner.Run(ctx, "xprop", "-id", wid, "WM_CLASS")
+			if xpropErr != nil {
+				return "", "", fmt.Errorf(
+					"xdotool getwindowclassname (%v) and xprop WM_CLASS fallback: %w",
+					classErr,
+					xpropErr,
+				)
+			}
+			app = parseXpropWMClass(string(xpropOut))
+			if app == "" {
+				return "", "", fmt.Errorf(
+					"xdotool getwindowclassname (%v) and xprop WM_CLASS empty: %q",
+					classErr,
+					strings.TrimSpace(string(xpropOut)),
+				)
+			}
 		}
-		return "", title
+		if app == "" && title == "" {
+			return "", "", errors.New("xdotool returned empty focused window identity")
+		}
+		return app, title, nil
 	case "hyprctl":
 		out, err := h.runner.Run(ctx, "hyprctl", "activewindow", "-j")
 		if err != nil {
-			return "", ""
+			return "", "", fmt.Errorf("hyprctl activewindow: %w", err)
 		}
 		var info struct {
 			Class string `json:"class"`
 			Title string `json:"title"`
 		}
-		if json.Unmarshal(out, &info) == nil {
-			return info.Class, info.Title
+		if err := json.Unmarshal(out, &info); err != nil {
+			return "", "", fmt.Errorf("parse hyprctl activewindow: %w", err)
 		}
+		app := strings.TrimSpace(info.Class)
+		title := strings.TrimSpace(info.Title)
+		if app == "" && title == "" {
+			return "", "", errors.New("hyprctl returned empty focused window identity")
+		}
+		return app, title, nil
 	case "swaymsg":
 		out, err := h.runner.Run(ctx, "swaymsg", "-t", "get_tree")
-		if err == nil {
-			return parseSwayFocused(out)
+		if err != nil {
+			return "", "", fmt.Errorf("swaymsg get_tree: %w", err)
 		}
+		app, title, ok, parseErr := parseSwayFocusedStrict(out)
+		if parseErr != nil {
+			return "", "", fmt.Errorf("parse swaymsg get_tree: %w", parseErr)
+		}
+		if !ok || (app == "" && title == "") {
+			return "", "", errors.New("swaymsg get_tree: no identifiable focused window")
+		}
+		return app, title, nil
+	case "":
+		return "", "", errors.New("no focused-window detector configured")
+	default:
+		return "", "", fmt.Errorf("unsupported focused-window tool %q", h.tools.WindowTool)
 	}
-	return "", ""
+}
+
+// requiresFocusedWindowGuard reports whether an action injects input into the
+// currently focused window and must fail closed if focused-window lookup fails.
+// open_app and open_url do not inject input into the focused window and are
+// independently checked by validateDesktopAppName / ValidateSafeURL.
+func requiresFocusedWindowGuard(kind string) bool {
+	switch kind {
+	case "wait", "wait_for_change", string(protocol.ActionCaptureClip),
+		string(protocol.ActionOpenApp), string(protocol.ActionOpenURL):
+		return false
+	default:
+		return true
+	}
 }
 
 // ExecuteAction runs a single ActionCommand on the Linux desktop after checking
@@ -1532,8 +1618,13 @@ func (h *Host) ExecuteActionAck(ctx context.Context, cmd protocol.ActionCommand)
 		return actions.ActionAck{}, errors.New("expired: action passed deadline_ms before execution")
 	}
 
-	app, title := h.FocusedWindow(ctx)
-	if denied, match := IsDenylistedWindow(app, title); denied {
+	kind := string(cmd.Kind)
+	app, title, winErr := h.focusedWindow(ctx)
+	if winErr != nil {
+		if requiresFocusedWindowGuard(kind) {
+			return actions.ActionAck{}, fmt.Errorf("blocked: cannot verify focused window for denylist check: %w", winErr)
+		}
+	} else if denied, match := IsDenylistedWindow(app, title); denied {
 		return actions.ActionAck{}, fmt.Errorf("blocked: focused window matches denylisted pattern %q", match)
 	}
 
@@ -1561,7 +1652,6 @@ func (h *Host) ExecuteActionAck(ctx context.Context, cmd protocol.ActionCommand)
 	}
 
 	var ack actions.ActionAck
-	kind := string(cmd.Kind)
 	switch kind {
 	case "wait":
 		ms := 500
@@ -2201,7 +2291,25 @@ func (h *Host) checkWaitForChangeInputGuard(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	app, title := h.FocusedWindow(ctx)
+	app, title, winErr := h.focusedWindow(ctx)
+	if winErr != nil {
+		return fmt.Errorf("blocked: cannot verify focused window for denylist check: %w", winErr)
+	}
+	if denied, match := IsDenylistedWindow(app, title); denied {
+		return fmt.Errorf("blocked: focused window matches denylisted pattern %q", match)
+	}
+	return nil
+}
+
+func (h *Host) checkWaitForChangeObserveGuard(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	app, title, winErr := h.focusedWindow(ctx)
+	if winErr != nil {
+		// Observation-only wait_for_change injects no input, so lookup errors do not fail closed.
+		return nil
+	}
 	if denied, match := IsDenylistedWindow(app, title); denied {
 		return fmt.Errorf("blocked: focused window matches denylisted pattern %q", match)
 	}
@@ -2239,6 +2347,11 @@ func (h *Host) dispatchWaitForChange(
 		}
 		return fallbackSleep()
 	}
+	if spec.HasActionOptions() {
+		if err := h.checkWaitForChangeInputGuard(ctx); err != nil {
+			return err
+		}
+	}
 
 	sizePx := spec.Radius * 2
 	baseImg, err := h.captureRawImage(ctx)
@@ -2260,10 +2373,15 @@ func (h *Host) dispatchWaitForChange(
 	pollInterval := h.waitPollInterval
 	h.mu.Unlock()
 
+	guardFn := h.checkWaitForChangeInputGuard
+	if !spec.HasActionOptions() {
+		guardFn = h.checkWaitForChangeObserveGuard
+	}
+
 	return hostcore.RunWaitForChange(ctx, spec, hostcore.WaitForChangeHooks{
 		Baseline:     &baseStats,
 		PollInterval: pollInterval,
-		Guard:        h.checkWaitForChangeInputGuard,
+		Guard:        guardFn,
 		Sample: func(sctx context.Context, watchX, watchY, sampleSize int) (hostcore.RegionStats, error) {
 			img, capErr := h.captureRawImage(sctx)
 			if capErr != nil {
@@ -2354,22 +2472,88 @@ func defaultConfigDir() string {
 	return filepath.Join(os.TempDir(), "adk-computer-use")
 }
 
+func parseXpropWMClass(raw string) string {
+	_, rhs, ok := strings.Cut(raw, "=")
+	if !ok {
+		return ""
+	}
+	var vals []string
+	for i := 0; i < len(rhs); i++ {
+		if rhs[i] != '"' {
+			continue
+		}
+		var sb strings.Builder
+		closed := false
+		for i++; i < len(rhs); i++ {
+			if rhs[i] == '\\' && i+1 < len(rhs) {
+				i++
+				sb.WriteByte(rhs[i])
+				continue
+			}
+			if rhs[i] == '"' {
+				closed = true
+				break
+			}
+			sb.WriteByte(rhs[i])
+		}
+		if closed {
+			if s := strings.TrimSpace(sb.String()); s != "" {
+				vals = append(vals, s)
+			}
+		}
+	}
+	switch len(vals) {
+	case 0:
+		return ""
+	case 1:
+		return vals[0]
+	default:
+		if strings.EqualFold(vals[0], vals[1]) {
+			return vals[1]
+		}
+		return vals[0] + " " + vals[1]
+	}
+}
+
 func parseSwayFocused(treeJSON []byte) (string, string) {
+	app, title, _, _ := parseSwayFocusedStrict(treeJSON)
+	return app, title
+}
+
+func parseSwayFocusedStrict(treeJSON []byte) (string, string, bool, error) {
+	type swayWindowProps struct {
+		Class    string `json:"class"`
+		Instance string `json:"instance"`
+	}
 	type swayNode struct {
-		Name    string     `json:"name"`
-		AppID   string     `json:"app_id"`
-		Focused bool       `json:"focused"`
-		Nodes   []swayNode `json:"nodes"`
-		Float   []swayNode `json:"floating_nodes"`
+		Name             string          `json:"name"`
+		AppID            string          `json:"app_id"`
+		WindowProperties swayWindowProps `json:"window_properties"`
+		Focused          bool            `json:"focused"`
+		Nodes            []swayNode      `json:"nodes"`
+		Float            []swayNode      `json:"floating_nodes"`
 	}
 	var root swayNode
 	if err := json.Unmarshal(treeJSON, &root); err != nil {
-		return "", ""
+		return "", "", false, err
 	}
 	var walk func(n swayNode) (string, string, bool)
 	walk = func(n swayNode) (string, string, bool) {
 		if n.Focused {
-			return n.AppID, n.Name, true
+			app := strings.TrimSpace(n.AppID)
+			if app == "" {
+				cls := strings.TrimSpace(n.WindowProperties.Class)
+				inst := strings.TrimSpace(n.WindowProperties.Instance)
+				switch {
+				case cls != "" && inst != "" && !strings.EqualFold(cls, inst):
+					app = inst + " " + cls
+				case cls != "":
+					app = cls
+				default:
+					app = inst
+				}
+			}
+			return app, strings.TrimSpace(n.Name), true
 		}
 		for _, c := range n.Nodes {
 			if a, t, ok := walk(c); ok {
@@ -2383,8 +2567,8 @@ func parseSwayFocused(treeJSON []byte) (string, string) {
 		}
 		return "", "", false
 	}
-	app, title, _ := walk(root)
-	return app, title
+	app, title, ok := walk(root)
+	return app, title, ok, nil
 }
 
 func parseKeyCombo(key string, extraMods []string) (string, []string) {

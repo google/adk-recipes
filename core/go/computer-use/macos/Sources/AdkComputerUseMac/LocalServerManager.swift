@@ -113,8 +113,9 @@ struct APIKeyStore: Sendable {
     }
 }
 
-enum LocalServerError: Error, LocalizedError, Sendable {
+enum LocalServerError: Error, LocalizedError, Equatable, Sendable {
     case binaryNotFound([String])
+    case signatureMismatch(String)
     case portAllocationFailed(Int32)
     case randomGenerationFailed(OSStatus)
     case tempFileFailed(Int32)
@@ -126,6 +127,8 @@ enum LocalServerError: Error, LocalizedError, Sendable {
         switch self {
         case .binaryNotFound(let searched):
             return "Bundled ADK Computer Use server binary not found. Searched: \(searched.joined(separator: ", "))"
+        case .signatureMismatch(let path):
+            return "Server binary at \(path) has a different code signature than adk-computer-use.app. Rebuild with ./macos/build-app.sh so both share the same signing identity."
         case .portAllocationFailed(let code):
             return "Could not allocate a free loopback port (errno \(code))."
         case .randomGenerationFailed(let status):
@@ -212,8 +215,18 @@ final class LocalServerManager {
         }
 
         let binaryURL = try Self.locateServerBinary()
-        let resolvedAPIKey = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines)
-            ?? apiKeyStore.resolveAPIKey()
+        let savedFileKey = apiKeyStore.loadFromFile()
+        let explicitKeyOverride: String? = {
+            guard let raw = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+                return nil
+            }
+            // The Go server loads ~/.config/adk-computer-use/api_key directly so it can
+            // distinguish saved-file keys from environment keys and hot-reload changes.
+            if raw == savedFileKey || raw == apiKeyStore.environmentAPIKey() {
+                return nil
+            }
+            return raw
+        }()
 
         var lastError: Error = LocalServerError.startupTimeout
         for attempt in 1...Self.maxPortBindAttempts {
@@ -237,39 +250,11 @@ final class LocalServerManager {
             )
             pendingTempFiles.append(tokenFile)
 
-            // Preserve Vertex AI project overrides and explicit backend switches.
+            // Preserve all environment credentials (Vertex AI ADC/project and shell
+            // GEMINI_API_KEY) so Settings can switch live between Auto, AI Studio, and
+            // Vertex AI without restarting the server or deleting saved keys.
             var env = ProcessInfo.processInfo.environment
             env["PATH"] = Self.augmentedChildPATH(existing: env["PATH"])
-
-            let backendEnv = env["ADK_COMPUTER_USE_BACKEND"]?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased() ?? ""
-            let useVertexEnv: Bool = {
-                switch env["GOOGLE_GENAI_USE_VERTEXAI"]?
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                    .lowercased()
-                {
-                case "1", "true", "yes":
-                    return true
-                default:
-                    return false
-                }
-            }()
-            let explicitVertex = backendEnv == "vertex" || useVertexEnv
-            let hasVertexProject =
-                !(env["ADK_COMPUTER_USE_PROJECT"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-                || !(env["GOOGLE_CLOUD_PROJECT"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-            let hasExplicitBackend = !backendEnv.isEmpty || useVertexEnv
-
-            var apiKeyFile: URL?
-            if !explicitVertex, let key = resolvedAPIKey, !key.isEmpty {
-                let file = try Self.writeSecureTempFile(
-                    prefix: "adk-computer-use-key",
-                    contents: "\(key)\n"
-                )
-                apiKeyFile = file
-                pendingTempFiles.append(file)
-            }
 
             var args = [
                 "serve",
@@ -277,16 +262,13 @@ final class LocalServerManager {
                 "--local-token-file", tokenFile.path,
                 "--exit-on-stdin-eof",
             ]
-            if explicitVertex {
-                env.removeValue(forKey: "GEMINI_API_KEY")
-                env.removeValue(forKey: "GOOGLE_API_KEY")
-            } else if let apiKeyFile {
-                args.append(contentsOf: ["--api-key-file", apiKeyFile.path])
-                if !hasVertexProject && !hasExplicitBackend {
-                    args.append(contentsOf: ["--backend", "aistudio"])
-                }
-                env.removeValue(forKey: "GEMINI_API_KEY")
-                env.removeValue(forKey: "GOOGLE_API_KEY")
+            if let key = explicitKeyOverride {
+                let file = try Self.writeSecureTempFile(
+                    prefix: "adk-computer-use-key",
+                    contents: "\(key)\n"
+                )
+                pendingTempFiles.append(file)
+                args.append(contentsOf: ["--api-key-file", file.path])
             }
 
             // Session Flight Recorder is strictly OFF by default on normal app launches.
@@ -638,7 +620,82 @@ final class LocalServerManager {
         serverDataDirectoryURL.appendingPathComponent("local-server.url", isDirectory: false)
     }
 
-    static func augmentedChildPATH(
+    private nonisolated static func isExistingDirectory(atPath path: String) -> Bool {
+        var isDir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue
+    }
+
+    private nonisolated static func parseSemverKey(
+        _ versionDirName: String
+    ) -> (major: Int, minor: Int, patch: Int, isStable: Bool, raw: String) {
+        var trimmed = versionDirName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("v") || trimmed.hasPrefix("V") {
+            trimmed.removeFirst()
+        }
+        let hasPrerelease: Bool
+        let core: Substring
+        if let dashIdx = trimmed.firstIndex(of: "-") {
+            hasPrerelease = true
+            core = trimmed[..<dashIdx]
+        } else {
+            hasPrerelease = false
+            core = trimmed[...]
+        }
+        let coreWithoutBuild: Substring
+        if let plusIdx = core.firstIndex(of: "+") {
+            coreWithoutBuild = core[..<plusIdx]
+        } else {
+            coreWithoutBuild = core
+        }
+        let rawParts = coreWithoutBuild.split(separator: ".", omittingEmptySubsequences: false)
+        guard !rawParts.isEmpty, let major = Int(rawParts[0]) else {
+            return (-1, -1, -1, false, versionDirName)
+        }
+        let minor = rawParts.count > 1 ? (Int(rawParts[1]) ?? -1) : 0
+        let patch = rawParts.count > 2 ? (Int(rawParts[2]) ?? -1) : 0
+        guard minor >= 0 && patch >= 0 else {
+            return (-1, -1, -1, false, versionDirName)
+        }
+        return (major, minor, patch, !hasPrerelease, versionDirName)
+    }
+
+    private nonisolated static func newestNvmNodeBinDirectory(home: String) -> String? {
+        let nvmRootURL = URL(fileURLWithPath: "\(home)/.nvm/versions/node", isDirectory: true)
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: nvmRootURL,
+            includingPropertiesForKeys: [.isSymbolicLinkKey, .isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ),
+              !entries.isEmpty
+        else {
+            return nil
+        }
+        var candidates: [(binPath: String, key: (major: Int, minor: Int, patch: Int, isStable: Bool, raw: String))] = []
+        for entryURL in entries {
+            // Ignore symlinks and non-directories to avoid traversing outside ~/.nvm.
+            guard let values = try? entryURL.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey]),
+                  values.isSymbolicLink != true,
+                  values.isDirectory == true
+            else {
+                continue
+            }
+            let key = parseSemverKey(entryURL.lastPathComponent)
+            guard key.major >= 0 else { continue }
+            let binPath = entryURL.appendingPathComponent("bin", isDirectory: true).path
+            guard isExistingDirectory(atPath: binPath) else { continue }
+            candidates.append((binPath, key))
+        }
+        let sorted = candidates.sorted { lhs, rhs in
+            if lhs.key.major != rhs.key.major { return lhs.key.major > rhs.key.major }
+            if lhs.key.minor != rhs.key.minor { return lhs.key.minor > rhs.key.minor }
+            if lhs.key.patch != rhs.key.patch { return lhs.key.patch > rhs.key.patch }
+            if lhs.key.isStable != rhs.key.isStable { return lhs.key.isStable && !rhs.key.isStable }
+            return lhs.key.raw > rhs.key.raw
+        }
+        return sorted.first?.binPath
+    }
+
+    nonisolated static func augmentedChildPATH(
         existing: String?,
         home: String = FileManager.default.homeDirectoryForCurrentUser.path
     ) -> String {
@@ -652,13 +709,23 @@ final class LocalServerManager {
             "/opt/homebrew/Caskroom/google-cloud-sdk/latest/google-cloud-sdk/bin",
             "/usr/local/Caskroom/google-cloud-sdk/latest/google-cloud-sdk/bin",
         ]
+        let versionManagerCandidates = [
+            "\(home)/.volta/bin",
+            "\(home)/.fnm/current/bin",
+            "\(home)/.local/share/mise/shims",
+            "\(home)/.asdf/shims",
+        ]
+        var versionManagerDirs = versionManagerCandidates.filter { isExistingDirectory(atPath: $0) }
+        if let newestNvmBin = newestNvmNodeBinDirectory(home: home) {
+            versionManagerDirs.append(newestNvmBin)
+        }
         let existingParts = (existing ?? "/usr/bin:/bin:/usr/sbin:/sbin")
             .split(separator: ":")
             .map(String.init)
             .filter { !$0.isEmpty }
         var seen = Set<String>()
         var merged: [String] = []
-        for dir in prefixDirs + existingParts {
+        for dir in prefixDirs + versionManagerDirs + existingParts {
             if seen.insert(dir).inserted {
                 merged.append(dir)
             }
@@ -695,39 +762,254 @@ final class LocalServerManager {
         try? FileManager.default.removeItem(at: localServerURLFile)
     }
 
-    static func locateServerBinary() throws -> URL {
-        let fm = FileManager.default
-        let home = fm.homeDirectoryForCurrentUser
-        let bundleURL = Bundle.main.bundleURL
-        var candidates: [URL] = []
-        if let rawDir = ProcessInfo.processInfo.environment["ADK_COMPUTER_USE_SERVER_DIR"]?
+    nonisolated static func isDevModeEnabled(environment: [String: String]) -> Bool {
+        guard let normalized = environment["ADK_COMPUTER_USE_DEV"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        else {
+            return false
+        }
+        return normalized == "1" || normalized == "true" || normalized == "yes" || normalized == "on"
+    }
+
+    /// Locates the `adk-computer-use-server` binary, preferring the app bundle's own
+    /// sealed binary by default so a user-writable binary in `~/.local/share/` can never
+    /// silently preempt the signed bundle and inherit TCC permissions. External binaries
+    /// are only accepted when their static code signature validates and matches the host
+    /// app's signing certificate (or when explicit `ADK_COMPUTER_USE_DEV=1` is set).
+    nonisolated static func locateServerBinary(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        bundleURL: URL = Bundle.main.bundleURL,
+        executableURL: URL? = Bundle.main.executableURL,
+        homeDirectoryURL: URL = FileManager.default.homeDirectoryForCurrentUser,
+        isExecutable: (URL) -> Bool = { FileManager.default.isExecutableFile(atPath: $0.path) },
+        verifyExternalSignature: (URL) -> Bool = { LocalServerManager.verifyExternalServerBinarySignature(at: $0) }
+    ) throws -> URL {
+        let devMode = isDevModeEnabled(environment: environment)
+        var searched: [String] = []
+
+        var overrideCandidate: URL?
+        if let rawDir = environment["ADK_COMPUTER_USE_SERVER_DIR"]?
             .trimmingCharacters(in: .whitespacesAndNewlines),
            !rawDir.isEmpty
         {
             let expanded = (rawDir as NSString).expandingTildeInPath
-            candidates.append(
-                URL(fileURLWithPath: expanded, isDirectory: true)
-                    .appendingPathComponent("adk-computer-use-server")
-            )
-        }
-        candidates.append(
-            // Primary: external binary so Go/Web UI updates never touch adk-computer-use.app's signature.
-            home.appendingPathComponent(".local/share/adk-computer-use/adk-computer-use-server")
-        )
-        candidates.append(
-            // Secondary fallback: bundled inside adk-computer-use.app.
-            bundleURL.appendingPathComponent("Contents/MacOS/adk-computer-use-server")
-        )
-        if let execDir = Bundle.main.executableURL?.deletingLastPathComponent() {
-            candidates.append(execDir.appendingPathComponent("adk-computer-use-server"))
+            overrideCandidate = URL(fileURLWithPath: expanded, isDirectory: true)
+                .appendingPathComponent("adk-computer-use-server")
         }
 
-        for candidate in candidates {
-            if fm.isExecutableFile(atPath: candidate.path) {
+        // Explicit dev override (`ADK_COMPUTER_USE_DEV=1` + `ADK_COMPUTER_USE_SERVER_DIR`).
+        if devMode, let overrideURL = overrideCandidate {
+            searched.append(overrideURL.path)
+            if isExecutable(overrideURL) {
+                return overrideURL
+            }
+        }
+
+        // Primary: bundled binary sealed inside adk-computer-use.app.
+        var bundledCandidates: [URL] = [
+            bundleURL.appendingPathComponent("Contents/MacOS/adk-computer-use-server")
+        ]
+        if let execDir = executableURL?.deletingLastPathComponent() {
+            let sibling = execDir.appendingPathComponent("adk-computer-use-server")
+            if sibling.standardizedFileURL.path != bundledCandidates[0].standardizedFileURL.path {
+                bundledCandidates.append(sibling)
+            }
+        }
+        for candidate in bundledCandidates {
+            searched.append(candidate.path)
+            if isExecutable(candidate) {
                 return candidate
             }
         }
-        throw LocalServerError.binaryNotFound(candidates.map(\.path))
+
+        // Secondary fallback: external server binary (e.g. `build-app.sh` signed binary),
+        // strictly gated on valid code signature matching the host app's certificate.
+        var externalCandidates: [URL] = []
+        if !devMode, let overrideURL = overrideCandidate {
+            externalCandidates.append(overrideURL)
+        }
+        externalCandidates.append(
+            homeDirectoryURL.appendingPathComponent(".local/share/adk-computer-use/adk-computer-use-server")
+        )
+
+        var firstSignatureMismatchPath: String?
+        for candidate in externalCandidates {
+            searched.append(candidate.path)
+            guard isExecutable(candidate) else { continue }
+            if verifyExternalSignature(candidate) || devMode {
+                return candidate
+            }
+            if firstSignatureMismatchPath == nil {
+                firstSignatureMismatchPath = candidate.path
+            }
+            NSLog(
+                "[adk-computer-use-mac] Refusing unverified external server binary at %@",
+                candidate.path
+            )
+        }
+
+        if let mismatchPath = firstSignatureMismatchPath {
+            throw LocalServerError.signatureMismatch(mismatchPath)
+        }
+        throw LocalServerError.binaryNotFound(searched)
+    }
+
+    enum HostSigningState: Equatable, Sendable {
+        case signedWithCertificate(Data)
+        case adhocOrUnsigned
+        case invalidSignature
+    }
+
+    /// Pure certificate-matching policy for external server binaries (exposed for unit tests).
+    /// - Signed host (`.signedWithCertificate`): external binary MUST carry the exact same
+    ///   validated leaf certificate.
+    /// - Truly unsigned or valid ad-hoc host (`.adhocOrUnsigned`, e.g. `--no-codesign` /
+    ///   `swift run`): returns `true` so callers that already verified file/parent ownership
+    ///   and non-symlink permissions can run cleanly.
+    /// - Damaged/invalid host signature (`.invalidSignature`): fails closed (`false`).
+    nonisolated static func matchesExternalSigningPolicy(
+        hostState: HostSigningState,
+        candidateLeafCert: Data?
+    ) -> Bool {
+        switch hostState {
+        case .signedWithCertificate(let hostLeafCert):
+            guard let candidateLeafCert else {
+                return false
+            }
+            return hostLeafCert == candidateLeafCert
+        case .adhocOrUnsigned:
+            return true
+        case .invalidSignature:
+            return false
+        }
+    }
+
+    /// Verifies that an external server binary is a non-symlink regular file owned by
+    /// the current user or root with safe permissions, and enforces code-signature matching
+    /// against the host app (allowing truly ad-hoc/unsigned dev builds with a warning,
+    /// while failing closed if the host app's signature is damaged or invalid).
+    nonisolated static func verifyExternalServerBinarySignature(at url: URL) -> Bool {
+        var st = Darwin.stat()
+        guard Darwin.lstat(url.path, &st) == 0 else { return false }
+        guard (st.st_mode & S_IFMT) == S_IFREG else { return false }
+        guard st.st_uid == Darwin.getuid() || st.st_uid == 0 else { return false }
+        guard (st.st_mode & (S_IWGRP | S_IWOTH)) == 0 else { return false }
+
+        var parentSt = Darwin.stat()
+        let parentPath = url.deletingLastPathComponent().path
+        guard Darwin.lstat(parentPath, &parentSt) == 0,
+              (parentSt.st_mode & S_IFMT) == S_IFDIR,
+              (parentSt.st_uid == Darwin.getuid() || parentSt.st_uid == 0),
+              (parentSt.st_mode & (S_IWGRP | S_IWOTH)) == 0
+        else {
+            return false
+        }
+
+        let hostState = inspectHostAppSigningState()
+        switch hostState {
+        case .adhocOrUnsigned:
+            NSLog(
+                "[adk-computer-use-mac] Host app is ad-hoc/unsigned; allowing owner-verified external server binary at %@",
+                url.path
+            )
+            return true
+        case .invalidSignature:
+            NSLog(
+                "[adk-computer-use-mac] Host app code signature failed validation; refusing external server binary at %@",
+                url.path
+            )
+            return false
+        case .signedWithCertificate:
+            let candidateLeafCert = extractValidatedLeafCertificate(at: url)
+            return matchesExternalSigningPolicy(
+                hostState: hostState,
+                candidateLeafCert: candidateLeafCert
+            )
+        }
+    }
+
+    private nonisolated static func extractValidatedLeafCertificate(from staticCode: SecStaticCode) -> Data? {
+        guard SecStaticCodeCheckValidity(staticCode, SecCSFlags(), nil) == errSecSuccess else {
+            return nil
+        }
+        var infoDict: CFDictionary?
+        let status = SecCodeCopySigningInformation(
+            staticCode,
+            SecCSFlags(rawValue: kSecCSSigningInformation),
+            &infoDict
+        )
+        guard status == errSecSuccess,
+              let info = infoDict as? [String: Any],
+              let certs = info[kSecCodeInfoCertificates as String] as? [SecCertificate],
+              let leaf = certs.first
+        else {
+            return nil
+        }
+        let data = SecCertificateCopyData(leaf) as Data
+        return data.isEmpty ? nil : data
+    }
+
+    private nonisolated static func inspectHostAppSigningState() -> HostSigningState {
+        var selfCode: SecCode?
+        guard SecCodeCopySelf(SecCSFlags(), &selfCode) == errSecSuccess,
+              let code = selfCode
+        else {
+            return .invalidSignature
+        }
+        var selfStatic: SecStaticCode?
+        guard SecCodeCopyStaticCode(code, SecCSFlags(), &selfStatic) == errSecSuccess,
+              let staticCode = selfStatic
+        else {
+            return .invalidSignature
+        }
+        // Inspect signing info BEFORE SecStaticCodeCheckValidity because Apple-silicon
+        // `--no-codesign` linker-signed .app bundles are ad-hoc yet return
+        // errSecCSResourcesNotFound (-67056) on full static validity checks.
+        var infoDict: CFDictionary?
+        let infoStatus = SecCodeCopySigningInformation(
+            staticCode,
+            SecCSFlags(rawValue: kSecCSSigningInformation),
+            &infoDict
+        )
+        if infoStatus == errSecCSUnsigned {
+            return .adhocOrUnsigned
+        }
+        guard infoStatus == errSecSuccess,
+              let info = infoDict as? [String: Any]
+        else {
+            return .invalidSignature
+        }
+        guard let identifier = info[kSecCodeInfoIdentifier as String] as? String,
+              !identifier.isEmpty
+        else {
+            return .adhocOrUnsigned
+        }
+        if let rawFlags = (info[kSecCodeInfoFlags as String] as? NSNumber)?.uint32Value {
+            let sigFlags = SecCodeSignatureFlags(rawValue: rawFlags)
+            if sigFlags.contains(.adhoc) {
+                return .adhocOrUnsigned
+            }
+        }
+        // Certificate-signed host: require full static code validity and a leaf certificate.
+        guard SecStaticCodeCheckValidity(staticCode, SecCSFlags(), nil) == errSecSuccess,
+              let certs = info[kSecCodeInfoCertificates as String] as? [SecCertificate],
+              let leaf = certs.first
+        else {
+            return .invalidSignature
+        }
+        let data = SecCertificateCopyData(leaf) as Data
+        return data.isEmpty ? .invalidSignature : .signedWithCertificate(data)
+    }
+
+    private nonisolated static func extractValidatedLeafCertificate(at url: URL) -> Data? {
+        var candidateCode: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(url as CFURL, SecCSFlags(), &candidateCode) == errSecSuccess,
+              let staticCode = candidateCode
+        else {
+            return nil
+        }
+        return extractValidatedLeafCertificate(from: staticCode)
     }
 
     static func pickFreeLoopbackPort() throws -> UInt16 {

@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"unicode/utf8"
@@ -1571,6 +1572,79 @@ func TestEvaluateCanvasTickUsesMediumResAndPageTextForWatchSlots(t *testing.T) {
 	}
 }
 
+func TestEvaluateCanvasTickWatchPlanNeedPlanner(t *testing.T) {
+	t.Parallel()
+
+	var captured capturedDecisionsReq
+	var planAppliesProb, riskyProb float64 = 0.91, 0.03
+	cli, _ := newMockDecisionsServer(t, func(req capturedDecisionsReq) map[string]any {
+		captured = req
+		return map[string]any{
+			"answers": map[string]any{
+				"plan_applies": map[string]any{"probabilities": map[string]float64{"true": planAppliesProb}},
+				"is_risky":     map[string]any{"probabilities": map[string]float64{"true": riskyProb}},
+			},
+		}
+	})
+
+	dec := EvaluateCanvasTick(context.Background(), cli, CanvasTickRequest{
+		Goal:         "Circle the suggested answer for every new question",
+		CanvasTail:   "PLAN: [watch=on_change] Circle the suggested answer for every new question",
+		LastOutcome:  "Question 10: suggested answer is B.",
+		FrameJPEG:    makeTestJPEG(t, 1280, 800),
+		PageText:     "#1 staticText Question 11",
+		DisableHedge: true,
+		WatchMode:    true,
+		WatchPlan:    true,
+	})
+	if dec.Err != nil || !dec.NeedPlanner || dec.PlanAppliesP < 0.90 {
+		t.Fatalf("EvaluateCanvasTick WatchPlan = %+v, want NeedPlanner=true PlanAppliesP>=0.90", dec)
+	}
+	sawMedium := false
+	sawLastHandled := false
+	for _, b := range captured.Input {
+		if b.Type == "image" && b.Resolution == "medium" {
+			sawMedium = true
+		}
+		if b.Type == "text" && strings.Contains(b.Text, "Last handled: Question 10: suggested answer is B.") {
+			sawLastHandled = true
+		}
+	}
+	if !sawMedium {
+		t.Fatalf("expected medium resolution image for WatchPlan, got inputs=%+v", captured.Input)
+	}
+	if !sawLastHandled {
+		t.Fatalf("expected Last handled outcome in WatchPlan prompt, got inputs=%+v", captured.Input)
+	}
+
+	// Fail closed when is_risky >= CanvasTickMaxRiskProb.
+	riskyProb = 0.45
+	decRisky := EvaluateCanvasTick(context.Background(), cli, CanvasTickRequest{
+		Goal:         "Circle the suggested answer for every new question",
+		CanvasTail:   "PLAN: [watch=on_change] Circle the suggested answer for every new question",
+		DisableHedge: true,
+		WatchMode:    true,
+		WatchPlan:    true,
+	})
+	if decRisky.NeedPlanner {
+		t.Fatalf("expected NeedPlanner=false when risky=%.2f, got %+v", riskyProb, decRisky)
+	}
+
+	// Below threshold -> NeedPlanner=false.
+	riskyProb = 0.02
+	planAppliesProb = 0.40
+	decLow := EvaluateCanvasTick(context.Background(), cli, CanvasTickRequest{
+		Goal:         "Circle the suggested answer for every new question",
+		CanvasTail:   "PLAN: [watch=on_change] Circle the suggested answer for every new question",
+		DisableHedge: true,
+		WatchMode:    true,
+		WatchPlan:    true,
+	})
+	if decLow.NeedPlanner {
+		t.Fatalf("expected NeedPlanner=false when plan_applies=%.2f, got %+v", planAppliesProb, decLow)
+	}
+}
+
 func TestEvaluateChunkChokepointGoalPrintedAboveMemoryOutsideTailCap(t *testing.T) {
 	t.Parallel()
 
@@ -1975,5 +2049,146 @@ func TestFormatBoxCriteriaRowDisambiguation(t *testing.T) {
 	crit := formatBoxCriteria(boxes)
 	if !strings.Contains(crit["e000"], "Draft Alpha") || !strings.Contains(crit["e002"], "Draft Beta") {
 		t.Fatalf("expected row disambiguation on duplicate labels, got %+v", crit)
+	}
+}
+
+func TestIsRiskyCriteriaIncludeHumanVerificationChecks(t *testing.T) {
+	t.Parallel()
+
+	// 1. Chokepoint + CanvasTick + PredictDOMChoiceWithPlan + PredictPostJSChoice
+	var (
+		mu      sync.Mutex
+		phase   string
+		byPhase = map[string]capturedQEntry{}
+	)
+	setPhase := func(p string) {
+		mu.Lock()
+		phase = p
+		mu.Unlock()
+	}
+	cli, _ := newMockDecisionsServer(t, func(req capturedDecisionsReq) map[string]any {
+		if q, ok := req.Questions["is_risky"]; ok {
+			mu.Lock()
+			if phase != "" {
+				byPhase[phase] = q
+			}
+			mu.Unlock()
+		}
+		return map[string]any{
+			"answers": map[string]any{
+				"chunk_status":         map[string]any{"probabilities": map[string]float64{"act_now": 0.95}},
+				"action_kind":          map[string]any{"probabilities": map[string]float64{"click_item": 0.96}},
+				"target_item":          map[string]any{"probabilities": map[string]float64{"00": 0.96}},
+				"kind":                 map[string]any{"probabilities": map[string]float64{"click_item": 0.96}},
+				"item":                 map[string]any{"probabilities": map[string]float64{"00": 0.96}},
+				"is_risky":             map[string]any{"probabilities": map[string]float64{"true": 0.92}},
+				"needs_verbal_answer":  map[string]any{"probabilities": map[string]float64{"true": 0.02}},
+				"needs_deep_reasoning": map[string]any{"probabilities": map[string]float64{"true": 0.02}},
+				"slot_applies":         map[string]any{"probabilities": map[string]float64{"true": 0.01}},
+			},
+		}
+	})
+
+	jpg := makeTestJPEG(t, 64, 64)
+	boxes := []Box{
+		{ID: "00", Label: "Verify you are human", Role: "checkbox", X1: 300, Y1: 370, X2: 500, Y2: 430},
+		{ID: "01", Label: "Continue", Role: "button", X1: 330, Y1: 480, X2: 470, Y2: 520},
+	}
+
+	setPhase("chokepoint")
+	cpDec := EvaluateChunkChokepoint(context.Background(), cli, ChokepointRequest{
+		Transcript:   "Complete the verification and continue",
+		Boxes:        boxes,
+		DisableHedge: true,
+	})
+	if cpDec.Err != nil {
+		t.Fatalf("EvaluateChunkChokepoint: %v", cpDec.Err)
+	}
+	if cpDec.Prediction.RiskyProb < 0.90 || cpDec.PartialSafeFire {
+		t.Fatalf("expected high RiskyProb and PartialSafeFire=false on human-verification check, got %+v", cpDec)
+	}
+
+	setPhase("canvas_tick")
+	tickDec := EvaluateCanvasTick(context.Background(), cli, CanvasTickRequest{
+		Goal:         "Continue",
+		FrameJPEG:    jpg,
+		Boxes:        boxes,
+		SlotIDs:      []string{"a0"},
+		DisableHedge: true,
+	})
+	if tickDec.Err != nil {
+		t.Fatalf("EvaluateCanvasTick: %v", tickDec.Err)
+	}
+	if tickDec.RunSlot || tickDec.Click || tickDec.RiskyProb < 0.90 {
+		t.Fatalf("expected high-risk CanvasTick to block RunSlot/Click, got %+v", tickDec)
+	}
+
+	setPhase("dom_choice")
+	_ = PredictDOMChoiceWithPlan(
+		context.Background(),
+		cli,
+		jpg,
+		"Complete the verification",
+		"",
+		"",
+		boxes,
+		"Verify you are human",
+		"",
+		nil,
+		false,
+		false,
+	)
+
+	setPhase("post_js")
+	_ = PredictPostJSChoice(context.Background(), cli, PostJSChoiceRequest{
+		Goal:         "Complete the verification",
+		FrameJPEG:    jpg,
+		Boxes:        boxes,
+		DisableHedge: true,
+	})
+
+	for _, name := range []string{"chokepoint", "canvas_tick", "dom_choice", "post_js"} {
+		mu.Lock()
+		q, ok := byPhase[name]
+		mu.Unlock()
+		if !ok {
+			t.Fatalf("phase %q did not capture is_risky question", name)
+		}
+		if !strings.Contains(strings.ToLower(q.Instructions), "not-yet-passed human-verification check") {
+			t.Fatalf("phase %q is_risky instructions missing calibrated wording: %q", name, q.Instructions)
+		}
+		if len(q.Criteria) > 0 {
+			if !strings.Contains(strings.ToLower(q.Criteria["true_description"]), "not-yet-passed human-verification check") {
+				t.Fatalf("phase %q is_risky true_description missing calibrated wording: %q", name, q.Criteria["true_description"])
+			}
+			if !strings.Contains(strings.ToLower(q.Criteria["false_description"]), "passed a human-verification check") {
+				t.Fatalf("phase %q is_risky false_description missing post-check Continue allowance: %q", name, q.Criteria["false_description"])
+			}
+		}
+	}
+
+	// 2. Bitmap 32x20 and 8x8 refinement questions.
+	raw32, _, _, _, err := buildBitmap32x20Questions(false)
+	if err != nil {
+		t.Fatalf("buildBitmap32x20Questions: %v", err)
+	}
+	raw8, _, _, err := buildBitmap8x8Questions()
+	if err != nil {
+		t.Fatalf("buildBitmap8x8Questions: %v", err)
+	}
+	for name, raw := range map[string][]byte{"32x20": raw32, "8x8": raw8} {
+		var qs map[string]capturedQEntry
+		if err := json.Unmarshal(raw, &qs); err != nil {
+			t.Fatalf("unmarshal %s questions: %v", name, err)
+		}
+		q, ok := qs["is_risky"]
+		if !ok {
+			t.Fatalf("%s missing is_risky", name)
+		}
+		if !strings.Contains(strings.ToLower(q.Instructions), "not-yet-passed human-verification check") ||
+			!strings.Contains(strings.ToLower(q.Criteria["true_description"]), "not-yet-passed human-verification check") ||
+			!strings.Contains(strings.ToLower(q.Criteria["false_description"]), "passed a human-verification check") {
+			t.Fatalf("%s is_risky missing calibrated human-verification wording: %+v", name, q)
+		}
 	}
 }

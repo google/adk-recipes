@@ -15,6 +15,8 @@
 -->
 
 <script lang="ts">
+  import Check from '@lucide/svelte/icons/check'
+  import Copy from '@lucide/svelte/icons/copy'
   import Paperclip from '@lucide/svelte/icons/paperclip'
   import Square from '@lucide/svelte/icons/square'
   import SquarePen from '@lucide/svelte/icons/square-pen'
@@ -32,13 +34,25 @@
     OPTIMISTIC_PLANNING_MS,
     splitStreamWords,
   } from '../lib/state'
-  import { formatKeys } from './shared'
+  import { copyText, formatKeys, type TabId } from './shared'
 
   interface Props {
     banners?: Snippet
+    onNavigate?: (tab: TabId) => void
   }
 
-  let { banners }: Props = $props()
+  let { banners, onNavigate }: Props = $props()
+
+  const stageQuickStartCmd = 'adk-computer-use run "Describe what is on screen"'
+  let copiedQuickStart = $state(false)
+
+  function copyQuickStart() {
+    copyText(stageQuickStartCmd)
+    copiedQuickStart = true
+    setTimeout(() => {
+      copiedQuickStart = false
+    }, 1800)
+  }
 
   const STAGE_W = 1120
   const STAGE_H = 700
@@ -312,9 +326,47 @@
               <span>Emergency stop</span>
             </button>
           {:else}
-            <p class="body-small muted observer-note">
-              Read-only observer view. Start sessions and send commands from the floating HUD or CLI.
-            </p>
+            {#if s.backendInfo && !s.backendInfo.configured}
+              <div class="rail-callout warn" data-testid="adkcu-stage-credentials-callout">
+                <p class="body-small">Credentials needed before running commands.</p>
+                {#if onNavigate}
+                  <button type="button" class="btn sm tonal full" onclick={() => onNavigate('settings')}>
+                    Open Settings
+                  </button>
+                {/if}
+              </div>
+            {/if}
+            {#if !s.hostConnected}
+              <div class="rail-callout" data-testid="adkcu-stage-setup-callout">
+                <p class="body-small muted">No host connected yet. Connect a computer or sandbox to control it.</p>
+                {#if onNavigate}
+                  <button type="button" class="btn sm primary full" onclick={() => onNavigate('setup')}>
+                    Open Setup
+                  </button>
+                {/if}
+              </div>
+            {:else}
+              <p class="body-small muted observer-note">
+                Read-only observer view. Start sessions from the floating HUD or CLI.
+              </p>
+              <button
+                type="button"
+                class="rail-cmd ui-state-layer"
+                data-testid="adkcu-stage-quickstart-cmd"
+                aria-label="Copy command: {stageQuickStartCmd}"
+                title={stageQuickStartCmd}
+                onclick={copyQuickStart}
+              >
+                <code class="code-text rail-cmd-code">{stageQuickStartCmd}</code>
+                <span class="rail-cmd-icon" aria-hidden="true">
+                  {#if copiedQuickStart}
+                    <Check size={14} strokeWidth={2.2} />
+                  {:else}
+                    <Copy size={14} strokeWidth={1.85} />
+                  {/if}
+                </span>
+              </button>
+            {/if}
           {/if}
         </div>
       </section>
@@ -459,6 +511,53 @@
 
   .observer-note {
     margin: 0;
+  }
+
+  .rail-callout {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px;
+    border-radius: var(--acc-control-corner);
+    background: var(--sys-color-surface-dim);
+  }
+
+  .rail-callout.warn {
+    background: var(--sys-color-warning-container);
+    color: var(--sys-color-on-warning-container);
+  }
+
+  .rail-callout p {
+    margin: 0;
+  }
+
+  .rail-cmd {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    padding: 8px 12px;
+    border: none;
+    border-radius: var(--acc-control-corner);
+    background: var(--sys-color-on-surface-low);
+    color: var(--sys-color-on-surface);
+    cursor: pointer;
+    text-align: left;
+  }
+
+  .rail-cmd-code {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+
+  .rail-cmd-icon {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    color: var(--sys-color-on-surface-variant);
   }
 
   .activity-card {

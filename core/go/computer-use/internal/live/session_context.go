@@ -183,6 +183,7 @@ type SessionContextSnapshot struct {
 	AppNote               string            `json:"app_note,omitempty"`
 	Denylisted            bool              `json:"denylisted,omitempty"`
 	UserActive            bool              `json:"user_active,omitempty"`
+	UserPointerOnly       bool              `json:"user_pointer_only,omitempty"`
 	ComposerFocused       bool              `json:"composer_focused,omitempty"`
 	SecureInput           bool              `json:"secure_input,omitempty"`
 	ScreenLocked          bool              `json:"screen_locked,omitempty"`
@@ -228,6 +229,7 @@ type SessionContext struct {
 	appNotes          map[string]string
 	denylisted        bool
 	userActive        bool
+	userPointerOnly   bool
 	composerFocused   bool
 	secureInput       bool
 	screenLocked      bool
@@ -909,6 +911,13 @@ func (c *SessionContext) AppNoteForBundle(bundleID string) string {
 
 // UpdateUserActivity records user idle, composer focus, secure input, and screen lock state.
 func (c *SessionContext) UpdateUserActivity(userActive, composerFocused, secureInput, screenLocked bool) {
+	c.UpdateUserActivityWithReason(userActive, composerFocused, secureInput, screenLocked, "")
+}
+
+func (c *SessionContext) UpdateUserActivityWithReason(
+	userActive, composerFocused, secureInput, screenLocked bool,
+	reason string,
+) {
 	if c == nil {
 		return
 	}
@@ -918,6 +927,7 @@ func (c *SessionContext) UpdateUserActivity(userActive, composerFocused, secureI
 	cb := c.onSensitiveWipe
 
 	c.userActive = userActive
+	c.userPointerOnly = userActive && !composerFocused && strings.EqualFold(strings.TrimSpace(reason), "mouse_move")
 	c.composerFocused = composerFocused
 	c.secureInput = secureInput
 	c.screenLocked = screenLocked
@@ -1168,6 +1178,19 @@ func (c *SessionContext) pruneExpiredInsightsLocked(now time.Time) {
 	c.insights = kept
 }
 
+// ClearHostPrivacy resets host-level privacy flags (called when a different OS
+// host registers on /host so stale flags from the prior host cannot wedge it).
+func (c *SessionContext) ClearHostPrivacy() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.denylisted = false
+	c.secureInput = false
+	c.screenLocked = false
+	c.mu.Unlock()
+}
+
 // Reset atomically clears all session context state (e.g. on StopAll).
 func (c *SessionContext) Reset() {
 	if c == nil {
@@ -1195,11 +1218,11 @@ func (c *SessionContext) Reset() {
 	c.activeWindow = ""
 	c.bundleID = ""
 	c.urlHost = ""
-	c.denylisted = false
 	c.userActive = false
+	c.userPointerOnly = false
 	c.composerFocused = false
-	c.secureInput = false
-	c.screenLocked = false
+	// Preserve host-level privacy flags (denylisted, secureInput, screenLocked):
+	// hosts deduplicate workspace updates and do not re-emit them on session stop.
 	c.bannerRect = ""
 	c.bannerExpiresAt = time.Time{}
 	c.axControlsSummary = ""
@@ -1245,6 +1268,7 @@ func (c *SessionContext) Snapshot() SessionContextSnapshot {
 		AppNote:           activeNote,
 		Denylisted:        c.denylisted,
 		UserActive:        c.userActive,
+		UserPointerOnly:   c.userPointerOnly,
 		ComposerFocused:   c.composerFocused,
 		SecureInput:       c.secureInput,
 		ScreenLocked:      c.screenLocked,
@@ -2703,10 +2727,12 @@ func (f *ReactiveFunnel) HandleOSEvent(ev OSReactiveEvent) FunnelIngestResult {
 		composerFocused, _ := ev.Payload["composer_focused"].(bool)
 		secureInput, _ := ev.Payload["secure_input"].(bool)
 		screenLocked, _ := ev.Payload["screen_locked"].(bool)
-		blocked := userActive || composerFocused || secureInput || screenLocked
+		reason, _ := ev.Payload["reason"].(string)
+		pointerOnly := userActive && !composerFocused && strings.EqualFold(strings.TrimSpace(reason), "mouse_move")
+		blocked := (userActive && !pointerOnly) || composerFocused || secureInput || screenLocked
 		f.osUserBlocked.Store(blocked)
 		if sc := f.sessionCtx(); sc != nil {
-			sc.UpdateUserActivity(userActive, composerFocused, secureInput, screenLocked)
+			sc.UpdateUserActivityWithReason(userActive, composerFocused, secureInput, screenLocked, reason)
 		}
 		if blocked {
 			return FunnelIngestResult{Accepted: true, DropReason: "user_active"}

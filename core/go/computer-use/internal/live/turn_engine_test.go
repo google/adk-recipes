@@ -1459,3 +1459,391 @@ func TestTurnEngineDryRunSkipsSupervisorAudits(t *testing.T) {
 		)
 	}
 }
+
+func TestTurnEnginePrivacyPausedBlocksEntryMidTurnFramesAndAudits(t *testing.T) {
+	t.Parallel()
+
+	t.Run("turn_entry_refuses_without_reading_frames_or_calling_model", func(t *testing.T) {
+		t.Parallel()
+		r, _ := newFlashLiteMiddleTestPlanner(t, true)
+		var (
+			genCalls       atomic.Int32
+			supCalls       atomic.Int32
+			overlayChanged atomic.Int32
+			transcripts    []string
+		)
+		r.cfg.OnTranscript = func(_, text string, _ bool) {
+			transcripts = append(transcripts, text)
+		}
+		r.cfg.OnOverlayChanged = func() {
+			overlayChanged.Add(1)
+		}
+		r.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
+			genCalls.Add(1)
+			return &genai.GenerateContentResponse{}, nil
+		}
+		r.supervisorFn = func(_ context.Context, _, _ string, _ []byte, _ string) (string, error) {
+			supCalls.Add(1)
+			return "COMPLETE", nil
+		}
+		r.cfg.SessionContext.UpdateWorkspace("System Settings", "com.apple.systempreferences", "", true)
+
+		res, err := r.RunTurnWithOptions(context.Background(), "Read my passwords", TurnOptions{StartComplex: true})
+		if err != nil {
+			t.Fatalf("RunTurnWithOptions: %v", err)
+		}
+		if !res.StoppedForGate || res.CompletedNormally || res.ExitPath != "privacy_paused" {
+			t.Fatalf("expected privacy_paused gate stop, got %+v", res)
+		}
+		if genCalls.Load() != 0 || supCalls.Load() != 0 {
+			t.Fatalf("expected 0 model and 0 supervisor calls while PrivacyPaused, got gen=%d sup=%d",
+				genCalls.Load(), supCalls.Load())
+		}
+		if len(transcripts) != 1 || !strings.Contains(transcripts[0], "Paused") {
+			t.Fatalf("expected HUD/voice pause transcript on non-autonomous turn entry, got %+v", transcripts)
+		}
+		if overlayChanged.Load() != 1 {
+			t.Fatalf("expected HUD banner overlay update on non-autonomous turn entry, got %d", overlayChanged.Load())
+		}
+
+		// Autonomous turns stay silent on privacy pause.
+		transcripts = nil
+		overlayChanged.Store(0)
+		resAuto, err := r.RunTurnWithOptions(context.Background(), "Watch page", TurnOptions{StartComplex: true, Autonomous: true})
+		if err != nil {
+			t.Fatalf("RunTurnWithOptions (autonomous): %v", err)
+		}
+		if !resAuto.StoppedForGate || resAuto.ExitPath != "privacy_paused" {
+			t.Fatalf("expected autonomous privacy_paused stop, got %+v", resAuto)
+		}
+		if len(transcripts) != 0 || overlayChanged.Load() != 0 {
+			t.Fatalf("expected autonomous turn not to emit transcript/banner, got transcripts=%+v overlay=%d",
+				transcripts, overlayChanged.Load())
+		}
+	})
+
+	t.Run("mid_turn_privacy_blocks_post_action_frame_monitor_and_next_step", func(t *testing.T) {
+		t.Parallel()
+		r, _ := newFlashLiteMiddleTestPlanner(t, true)
+		r.skipFastCleanAuditInTest = false
+		r.skipSettleDelayInTest = true
+
+		var genCalls, supCalls atomic.Int32
+		r.supervisorFn = func(_ context.Context, _, _ string, _ []byte, _ string) (string, error) {
+			supCalls.Add(1)
+			return "OK", nil
+		}
+		r.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
+			n := genCalls.Add(1)
+			if n == 1 {
+				// Simulate opening a denylisted pane / enabling SecureInput during step 1.
+				r.cfg.SessionContext.UpdateUserActivity(false, false, true, false)
+				return &genai.GenerateContentResponse{
+					Candidates: []*genai.Candidate{{Content: &genai.Content{
+						Role: genai.RoleModel,
+						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
+							Name: "run_js",
+							Args: map[string]any{"code": `await click(120, 120);`},
+						}}},
+					}}},
+				}, nil
+			}
+			t.Fatalf("step %d must not call model after PrivacyPaused became active", n)
+			return nil, nil
+		}
+
+		res, err := r.RunTurnWithOptions(context.Background(), "Click settings", TurnOptions{StartComplex: true})
+		if err != nil {
+			t.Fatalf("RunTurnWithOptions: %v", err)
+		}
+		if !res.StoppedForGate || res.CompletedNormally || res.ExitPath != "privacy_paused" {
+			t.Fatalf("expected mid-turn privacy_paused stop, got %+v", res)
+		}
+		if genCalls.Load() != 1 {
+			t.Fatalf("expected exactly 1 model call before privacy pause, got %d", genCalls.Load())
+		}
+		if supCalls.Load() != 0 {
+			t.Fatalf("expected 0 supervisor calls while PrivacyPaused, got %d", supCalls.Load())
+		}
+	})
+
+	t.Run("unit_gates_on_post_action_frame_pre_exit_audit_and_monitor", func(t *testing.T) {
+		t.Parallel()
+		e, p, sctx := newTestTurnEngine(t, "Inspect settings", TurnOptions{})
+		sctx.UpdateWorkspace("Passwords", "com.apple.Passwords", "", true)
+		var supCalls atomic.Int32
+		p.supervisorFn = func(_ context.Context, _, _ string, _ []byte, _ string) (string, error) {
+			supCalls.Add(1)
+			return "COMPLETE", nil
+		}
+
+		if got := p.captureFreshFrameBytes(); len(got) != 0 {
+			t.Fatalf("expected captureFreshFrameBytes nil while PrivacyPaused, got %d bytes", len(got))
+		}
+		if got := p.capturePostActionFrameBytes(true); len(got) != 0 {
+			t.Fatalf("expected capturePostActionFrameBytes nil while PrivacyPaused, got %d bytes", len(got))
+		}
+
+		sc := &stepRunCtx{step: 2, stepNum: 3, sl: newStepLedger()}
+		sc.sl.NeedFreshFrame = true
+		sc.sl.PreCapturedVerifyFrame = makeTestJPEG(t, 320, 200, 9)
+		e.captureAndAttachPostActionFrame(sc, "", false, nil)
+		for _, part := range sc.sl.RespParts {
+			if part != nil && part.InlineData != nil {
+				t.Fatalf("expected no screenshot attached in captureAndAttachPostActionFrame while PrivacyPaused")
+			}
+		}
+
+		e.tl.TotalToolCalls = 3
+		e.tl.MutatingSteps = 2
+		handled, cont, early := e.runPreExitCompletionAudit(sc)
+		if handled || cont || early != nil {
+			t.Fatalf("expected runPreExitCompletionAudit skipped while PrivacyPaused, got handled=%v cont=%v early=%+v",
+				handled, cont, early)
+		}
+
+		e.launchBackgroundMonitor(sc, true, "repeat", "", false)
+		e.supWg.Wait()
+		if supCalls.Load() != 0 {
+			t.Fatalf("expected 0 supervisor calls from audit/monitor while PrivacyPaused, got %d", supCalls.Load())
+		}
+	})
+}
+
+func TestTurnEngineCancelDuringCompletionAuditReturnsCancelledWithoutFinalizing(t *testing.T) {
+	t.Parallel()
+
+	t.Run("pre_exit_completion_audit_canceled", func(t *testing.T) {
+		t.Parallel()
+		r, _ := newFlashLiteMiddleTestPlanner(t, true)
+		r.skipFastCleanAuditInTest = false
+		r.skipSettleDelayInTest = true
+
+		var transcripts []string
+		r.cfg.OnTranscript = func(_, text string, _ bool) {
+			transcripts = append(transcripts, text)
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		var step atomic.Int32
+		r.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
+			switch step.Add(1) {
+			case 1:
+				return &genai.GenerateContentResponse{
+					Candidates: []*genai.Candidate{{Content: &genai.Content{
+						Role: genai.RoleModel,
+						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
+							Name: "run_js",
+							Args: map[string]any{"code": `await click(120, 120);`},
+						}}},
+					}}},
+				}, nil
+			case 2:
+				return &genai.GenerateContentResponse{
+					Candidates: []*genai.Candidate{{Content: &genai.Content{
+						Role: genai.RoleModel,
+						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
+							Name: "run_js",
+							Args: map[string]any{"code": `await click(240, 180);`},
+						}}},
+					}}},
+				}, nil
+			default:
+				return &genai.GenerateContentResponse{
+					Candidates: []*genai.Candidate{{Content: &genai.Content{
+						Role:  genai.RoleModel,
+						Parts: []*genai.Part{genai.NewPartFromText("Stale completion reply.")},
+					}}},
+				}, nil
+			}
+		}
+		var auditCalled atomic.Int32
+		r.supervisorFn = func(supCtx context.Context, mode, _ string, _ []byte, _ string) (string, error) {
+			if mode == "audit" {
+				auditCalled.Add(1)
+				// Simulate a barge-in setting a new goal and cancelling the old turn during audit.
+				r.cfg.SessionContext.SetGoal(99, "New barge-in goal", false, nil)
+				cancel()
+				<-supCtx.Done()
+				return "", supCtx.Err()
+			}
+			return "OK", nil
+		}
+
+		res, err := r.RunTurnWithOptions(ctx, "Format the table", TurnOptions{StartComplex: true, DeepReasoning: true})
+		if auditCalled.Load() == 0 {
+			t.Fatal("expected pre-exit completion audit to be invoked")
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got err=%v res=%+v", err, res)
+		}
+		if res.CompletedNormally {
+			t.Fatalf("expected CompletedNormally=false on audit cancel, got %+v", res)
+		}
+		if len(transcripts) != 0 {
+			t.Fatalf("expected no stale completion transcript broadcast on cancel, got %+v", transcripts)
+		}
+		if gotGoal := r.cfg.SessionContext.Snapshot().ActiveGoal; gotGoal != "New barge-in goal" {
+			t.Fatalf("expected barge-in goal preserved (ClearGoal not called), got %q", gotGoal)
+		}
+	})
+
+	t.Run("post_settle_audit_canceled", func(t *testing.T) {
+		t.Parallel()
+		r, _ := newFlashLiteMiddleTestPlanner(t, true)
+		r.skipFastCleanAuditInTest = false
+		r.skipSettleDelayInTest = true
+
+		var transcripts []string
+		r.cfg.OnTranscript = func(_, text string, _ bool) {
+			transcripts = append(transcripts, text)
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		var step atomic.Int32
+		r.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
+			switch step.Add(1) {
+			case 1:
+				return &genai.GenerateContentResponse{
+					Candidates: []*genai.Candidate{{Content: &genai.Content{
+						Role: genai.RoleModel,
+						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
+							Name: "run_js",
+							Args: map[string]any{"code": `await click(120, 120);`},
+						}}},
+					}}},
+				}, nil
+			default:
+				return &genai.GenerateContentResponse{
+					Candidates: []*genai.Candidate{{Content: &genai.Content{
+						Role: genai.RoleModel,
+						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
+							Name: "run_js",
+							Args: map[string]any{
+								"code": `await click(240, 180); await say("Stale done."); done();`,
+								"done": true,
+							},
+						}}},
+					}}},
+				}, nil
+			}
+		}
+		var auditCalled atomic.Int32
+		r.supervisorFn = func(supCtx context.Context, mode, _ string, _ []byte, _ string) (string, error) {
+			if mode == "audit" {
+				auditCalled.Add(1)
+				r.cfg.SessionContext.SetGoal(100, "Barge-in after post-settle", false, nil)
+				cancel()
+				<-supCtx.Done()
+				return "", supCtx.Err()
+			}
+			return "OK", nil
+		}
+
+		res, err := r.RunTurnWithOptions(ctx, "Move the card", TurnOptions{StartComplex: true})
+		if auditCalled.Load() == 0 {
+			t.Fatal("expected post-settle completion audit to be invoked")
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got err=%v res=%+v", err, res)
+		}
+		if res.CompletedNormally {
+			t.Fatalf("expected CompletedNormally=false on post-settle audit cancel, got %+v", res)
+		}
+		if len(transcripts) != 0 {
+			t.Fatalf("expected no stale completion transcript broadcast on cancel, got %+v", transcripts)
+		}
+		if gotGoal := r.cfg.SessionContext.Snapshot().ActiveGoal; gotGoal != "Barge-in after post-settle" {
+			t.Fatalf("expected barge-in goal preserved (ClearGoal not called), got %q", gotGoal)
+		}
+	})
+
+	t.Run("audit_sub_timeout_with_live_turn_ctx_still_finishes_gracefully", func(t *testing.T) {
+		t.Parallel()
+		r, _ := newFlashLiteMiddleTestPlanner(t, true)
+		r.skipFastCleanAuditInTest = false
+		r.skipSettleDelayInTest = true
+
+		var step atomic.Int32
+		r.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
+			switch step.Add(1) {
+			case 1:
+				return &genai.GenerateContentResponse{
+					Candidates: []*genai.Candidate{{Content: &genai.Content{
+						Role: genai.RoleModel,
+						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
+							Name: "run_js",
+							Args: map[string]any{"code": `await click(120, 120);`},
+						}}},
+					}}},
+				}, nil
+			case 2:
+				return &genai.GenerateContentResponse{
+					Candidates: []*genai.Candidate{{Content: &genai.Content{
+						Role: genai.RoleModel,
+						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
+							Name: "run_js",
+							Args: map[string]any{"code": `await click(240, 180);`},
+						}}},
+					}}},
+				}, nil
+			default:
+				return &genai.GenerateContentResponse{
+					Candidates: []*genai.Candidate{{Content: &genai.Content{
+						Role:  genai.RoleModel,
+						Parts: []*genai.Part{genai.NewPartFromText("All done.")},
+					}}},
+				}, nil
+			}
+		}
+		var auditCalled atomic.Int32
+		r.supervisorFn = func(_ context.Context, mode, _ string, _ []byte, _ string) (string, error) {
+			if mode == "audit" {
+				auditCalled.Add(1)
+				return "", context.DeadlineExceeded
+			}
+			return "OK", nil
+		}
+
+		res, err := r.RunTurnWithOptions(context.Background(), "Format the table", TurnOptions{StartComplex: true, DeepReasoning: true})
+		if auditCalled.Load() == 0 {
+			t.Fatal("expected pre-exit completion audit to be invoked")
+		}
+		if err != nil {
+			t.Fatalf("expected nil err on benign audit sub-timeout, got %v", err)
+		}
+		if !res.CompletedNormally || res.Text != "All done." {
+			t.Fatalf("expected CompletedNormally=true and Text='All done.', got %+v", res)
+		}
+	})
+
+	t.Run("cancel_between_steps_returns_cancelled_without_finalizing", func(t *testing.T) {
+		t.Parallel()
+		e, _, sctx := newTestTurnEngine(t, "Multi-step task", TurnOptions{})
+		sctx.SetGoal(50, "Barge-in replacement goal", false, nil)
+		var transcripts []string
+		e.r.cfg.OnTranscript = func(_, text string, _ bool) {
+			transcripts = append(transcripts, text)
+		}
+		e.tl.FinalText = "Stale partial reply"
+		e.cancel()
+
+		out := e.runStep(1)
+		if out.action != stepActionReturn {
+			t.Fatalf("expected stepActionReturn on top-of-runStep cancel, got action=%v res=%+v err=%v",
+				out.action, out.res, out.err)
+		}
+		if !errors.Is(out.err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", out.err)
+		}
+		if out.res.CompletedNormally {
+			t.Fatalf("expected CompletedNormally=false on between-step cancel, got %+v", out.res)
+		}
+		if len(transcripts) != 0 {
+			t.Fatalf("expected no transcript emitted on between-step cancel, got %+v", transcripts)
+		}
+		if gotGoal := sctx.Snapshot().ActiveGoal; gotGoal != "Barge-in replacement goal" {
+			t.Fatalf("expected barge-in goal preserved, got %q", gotGoal)
+		}
+	})
+}

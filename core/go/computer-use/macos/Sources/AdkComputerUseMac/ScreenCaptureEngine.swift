@@ -34,6 +34,7 @@ struct CapturedFrame: Sendable {
     let displayTimeMs: Int64?
     let changedRect: [Double]?
     let captureRegion: [Double]?
+    let diffHash: UInt64?
 
     init(
         frameId: UInt64,
@@ -44,7 +45,8 @@ struct CapturedFrame: Sendable {
         jpegData: Data,
         displayTimeMs: Int64? = nil,
         changedRect: [Double]? = nil,
-        captureRegion: [Double]? = nil
+        captureRegion: [Double]? = nil,
+        diffHash: UInt64? = nil
     ) {
         self.frameId = frameId
         self.displayId = displayId
@@ -55,12 +57,14 @@ struct CapturedFrame: Sendable {
         self.displayTimeMs = displayTimeMs
         self.changedRect = changedRect
         self.captureRegion = captureRegion
+        self.diffHash = diffHash
     }
 }
 
-enum ScreenCaptureError: Error, LocalizedError {
+enum ScreenCaptureError: Error, LocalizedError, Equatable {
     case noDisplayAvailable
     case privateTargetNotRunning(String)
+    case stoppedByUser
     case imageConversionFailed
     case jpegEncodingFailed
     case clipWriteFailed(String)
@@ -71,6 +75,8 @@ enum ScreenCaptureError: Error, LocalizedError {
             return "No active display is available for screen capture."
         case .privateTargetNotRunning(let bundleID):
             return "Private capture target '\(bundleID)' is not currently running."
+        case .stoppedByUser:
+            return "Screen sharing was stopped by the user."
         case .imageConversionFailed:
             return "Failed to convert captured buffer to CGImage."
         case .jpegEncodingFailed:
@@ -88,6 +94,17 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     static let loopbackHardMaxJpegBytes = 460 * 1024
     static let streamQueueDepth = 5
     static let minFrameIntervalSeconds: TimeInterval = 1.0
+    static let nonChurningMinFrameIntervalSeconds: TimeInterval = 0.25
+    static let defaultIdleCaptureFps: Int = 5
+    static let idleCaptureFps: Int = {
+        guard let raw = ProcessInfo.processInfo.environment["ADK_COMPUTER_USE_IDLE_FPS"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              let parsed = Int(raw)
+        else {
+            return defaultIdleCaptureFps
+        }
+        return min(max(parsed, 1), 30)
+    }()
     static let defaultBurstFps: Int = 30
     static let burstFps: Int = {
         guard let raw = ProcessInfo.processInfo.environment["ADK_COMPUTER_USE_BURST_FPS"]?
@@ -218,11 +235,31 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
 
     private static let jpegQualities: [CGFloat] = [0.76, 0.62, 0.48, 0.36, 0.25]
 
+    private struct StreamBox: @unchecked Sendable {
+        let stream: SCStream
+    }
+
+    private struct FilterBox: @unchecked Sendable {
+        let filter: SCContentFilter
+    }
+
+    private static let maxStreamFpsRetries = 3
+    private static let streamFpsRetryDelaySeconds: TimeInterval = 1.0
+
     private var stream: SCStream?
     private var cachedCaptureTarget: CachedCaptureTarget?
     private var lifecycleGeneration: UInt64 = 0
     private var privateFilterGeneration: UInt64 = 0
     private var activeDisplayID: CGDirectDisplayID = CGMainDisplayID()
+    private var activeDisplayWidth: Int = 0
+    private var activeDisplayHeight: Int = 0
+    private var appliedStreamFps: Int = 0
+    private var streamFpsUpdateGeneration: UInt64 = 0
+    private var streamFpsUpdateTask: Task<Void, Never>?
+    private var streamFpsRetryCount: Int = 0
+    private var streamFpsRetryWorkItem: DispatchWorkItem?
+    private var burstExpiryWorkItem: DispatchWorkItem?
+    private var burstExpiryDeadline: TimeInterval = 0
     private var privateTargetBundleID: String? = {
         let raw = ProcessInfo.processInfo.environment["ADK_COMPUTER_USE_PRIVATE_APP"]?
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -243,6 +280,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     private var forceNextFrame: Bool = true
     private var forceRequestedAt: TimeInterval = 0
     private var isRunning: Bool = false
+    private var stoppedByUser: Bool = false
     private var didPrewarmOCR: Bool = false
     private var immediateFallbackWorkItem: DispatchWorkItem?
     private var immediateRequestGeneration: UInt64 = 0
@@ -252,6 +290,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     private var lockedQualityIndex: Int?
     private var trailingEmitWorkItem: DispatchWorkItem?
     private var trailingEmitDeadline: TimeInterval = 0
+    private var trailingEmitMinInterval: TimeInterval = minFrameIntervalSeconds
     private var trailingEmitGeneration: UInt64 = 0
     private var quadrantStates: [QuadrantState] = Array(repeating: QuadrantState(), count: 4)
     private var lastQuadrantSampleTime: TimeInterval = 0
@@ -385,7 +424,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         return locked
     }
 
-    private var isEmissionSuppressed: Bool {
+    var isEmissionSuppressed: Bool {
         suppressionLock.lock()
         let suppressed = _emissionSuppressed || _launchExclusionInFlightCount > 0 || _privateTargetMissingSuppressed
         suppressionLock.unlock()
@@ -494,6 +533,14 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         trailingEmitWorkItem?.cancel()
         trailingEmitWorkItem = nil
         trailingEmitDeadline = 0
+        trailingEmitMinInterval = Self.minFrameIntervalSeconds
+    }
+
+    static func effectiveIdleMinInterval(inBurst: Bool, nonChurningChanged: Bool) -> TimeInterval {
+        if inBurst {
+            return burstMinFrameIntervalSeconds
+        }
+        return nonChurningChanged ? nonChurningMinFrameIntervalSeconds : minFrameIntervalSeconds
     }
 
     private func isActingBurstActiveLocked(now: TimeInterval) -> Bool {
@@ -510,10 +557,142 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         return isActingBurstActiveLocked(now: now) || now < burstUntil
     }
 
+    private func desiredStreamFpsLocked(now: TimeInterval) -> Int {
+        return isInBurstLocked(now: now) ? Self.burstFps : Self.idleCaptureFps
+    }
+
+    /// Exposes the currently desired capture FPS (`idleCaptureFps` vs `burstFps`)
+    /// for tests verifying dynamic burst/idle state transitions.
+    var desiredCaptureFps: Int {
+        let now = ProcessInfo.processInfo.systemUptime
+        return stateQueue.sync { self.desiredStreamFpsLocked(now: now) }
+    }
+
+    private func scheduleStreamFrameRateRetryLocked(gen: UInt64, fpsGen: UInt64) {
+        guard isRunning,
+              lifecycleGeneration == gen,
+              streamFpsUpdateGeneration == fpsGen,
+              streamFpsRetryCount < Self.maxStreamFpsRetries
+        else {
+            return
+        }
+        streamFpsRetryCount += 1
+        streamFpsRetryWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.streamFpsRetryWorkItem = nil
+            guard self.isRunning, self.lifecycleGeneration == gen else { return }
+            self.syncStreamFrameRateLocked(now: ProcessInfo.processInfo.systemUptime)
+        }
+        streamFpsRetryWorkItem = work
+        stateQueue.asyncAfter(deadline: .now() + Self.streamFpsRetryDelaySeconds, execute: work)
+    }
+
+    /// Synchronizes `SCStreamConfiguration.minimumFrameInterval` with the current
+    /// burst/idle state and schedules a drop-back timer when burst expires.
+    /// Must only be called on `stateQueue`.
+    private func syncStreamFrameRateLocked(now: TimeInterval) {
+        let inBurst = isInBurstLocked(now: now)
+        if inBurst {
+            let expiry = max(burstUntil, actingBurstActive ? actingBurstExpiresAt : 0)
+            let targetDeadline = expiry + 0.02
+            if burstExpiryWorkItem == nil || abs(targetDeadline - burstExpiryDeadline) > 0.05 {
+                burstExpiryWorkItem?.cancel()
+                burstExpiryDeadline = targetDeadline
+                let delay = max(0.05, targetDeadline - now)
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    self.burstExpiryWorkItem = nil
+                    self.burstExpiryDeadline = 0
+                    self.streamFpsRetryCount = 0
+                    self.syncStreamFrameRateLocked(now: ProcessInfo.processInfo.systemUptime)
+                }
+                burstExpiryWorkItem = work
+                stateQueue.asyncAfter(deadline: .now() + delay, execute: work)
+            }
+        } else {
+            burstExpiryWorkItem?.cancel()
+            burstExpiryWorkItem = nil
+            burstExpiryDeadline = 0
+        }
+
+        let desiredFps = inBurst ? Self.burstFps : Self.idleCaptureFps
+        guard isRunning,
+              let stream,
+              activeDisplayWidth > 0,
+              activeDisplayHeight > 0,
+              desiredFps != appliedStreamFps
+        else {
+            return
+        }
+
+        streamFpsRetryWorkItem?.cancel()
+        streamFpsRetryWorkItem = nil
+        appliedStreamFps = desiredFps
+        streamFpsUpdateGeneration &+= 1
+        let gen = lifecycleGeneration
+        let fpsGen = streamFpsUpdateGeneration
+        let box = StreamBox(stream: stream)
+        let prevTask = streamFpsUpdateTask
+
+        streamFpsUpdateTask = Task { [weak self] in
+            _ = await prevTask?.value
+            guard let self else { return }
+            let params: (dw: Int, dh: Int, region: PrivateAppRegion?)? = self.stateQueue.sync {
+                guard self.isRunning,
+                      self.lifecycleGeneration == gen,
+                      self.streamFpsUpdateGeneration == fpsGen,
+                      self.activeDisplayWidth > 0,
+                      self.activeDisplayHeight > 0
+                else {
+                    return nil
+                }
+                return (self.activeDisplayWidth, self.activeDisplayHeight, self.activePrivateRegion)
+            }
+            guard let params else { return }
+            let cfg = Self.makeStreamConfiguration(
+                displayWidth: params.dw,
+                displayHeight: params.dh,
+                privateRegion: params.region,
+                fps: desiredFps
+            )
+            do {
+                try await box.stream.updateConfiguration(cfg)
+                self.stateQueue.async { [weak self] in
+                    guard let self,
+                          self.lifecycleGeneration == gen,
+                          self.streamFpsUpdateGeneration == fpsGen
+                    else {
+                        return
+                    }
+                    self.streamFpsRetryCount = 0
+                }
+            } catch {
+                self.stateQueue.async { [weak self] in
+                    guard let self,
+                          self.lifecycleGeneration == gen,
+                          self.streamFpsUpdateGeneration == fpsGen
+                    else {
+                        return
+                    }
+                    self.appliedStreamFps = 0
+                    self.scheduleStreamFrameRateRetryLocked(gen: gen, fpsGen: fpsGen)
+                }
+            }
+        }
+    }
+
     private func clearBurstStateLocked() {
         burstUntil = 0
         actingBurstActive = false
         actingBurstExpiresAt = 0
+        streamFpsRetryCount = 0
+        streamFpsRetryWorkItem?.cancel()
+        streamFpsRetryWorkItem = nil
+        burstExpiryWorkItem?.cancel()
+        burstExpiryWorkItem = nil
+        burstExpiryDeadline = 0
+        syncStreamFrameRateLocked(now: ProcessInfo.processInfo.systemUptime)
     }
 
     /// Synchronously suppresses or resumes frame encoding/emission (checked at the
@@ -571,12 +750,15 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     /// duplicate JPEGs when pixels stop changing.
     func triggerBurst(duration: TimeInterval = defaultBurstDurationSeconds) {
         let clamped = min(max(duration, 0.25), 10.0)
-        let targetUntil = ProcessInfo.processInfo.systemUptime + clamped
+        let now = ProcessInfo.processInfo.systemUptime
+        let targetUntil = now + clamped
         stateQueue.async { [weak self] in
             guard let self else { return }
+            self.streamFpsRetryCount = 0
             if targetUntil > self.burstUntil {
                 self.burstUntil = targetUntil
             }
+            self.syncStreamFrameRateLocked(now: ProcessInfo.processInfo.systemUptime)
         }
     }
 
@@ -587,6 +769,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         let now = ProcessInfo.processInfo.systemUptime
         stateQueue.async { [weak self] in
             guard let self else { return }
+            self.streamFpsRetryCount = 0
             if active {
                 self.actingBurstActive = true
                 self.actingBurstExpiresAt = now + Self.actingBurstMaxDurationSeconds
@@ -594,6 +777,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 self.actingBurstActive = false
                 self.actingBurstExpiresAt = 0
             }
+            self.syncStreamFrameRateLocked(now: ProcessInfo.processInfo.systemUptime)
         }
     }
 
@@ -611,9 +795,6 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             var excludedOK = false
             defer { onComplete?(excludedOK) }
             guard let self else { return }
-            struct StreamBox: @unchecked Sendable {
-                let stream: SCStream
-            }
             let active: (
                 box: StreamBox,
                 displayID: CGDirectDisplayID,
@@ -633,7 +814,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             guard let active else { return }
             guard let content = try? await SCShareableContent.excludingDesktopWindows(
                 false,
-                onScreenWindowsOnly: true
+                onScreenWindowsOnly: false
             ),
                   let scDisplay = content.displays.first(where: { $0.displayID == active.displayID })
                     ?? content.displays.first
@@ -666,14 +847,62 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                     regionSinceTicks: mach_absolute_time()
                 )
             }
-            let updatedConfig = Self.makeStreamConfiguration(
-                display: scDisplay,
-                privateRegion: privateRegion
-            )
-            do {
-                try await active.box.stream.updateContentFilter(built.filter)
-                try await active.box.stream.updateConfiguration(updatedConfig)
-            } catch {
+            let displayW = scDisplay.width
+            let displayH = scDisplay.height
+            let filterBox = FilterBox(filter: built.filter)
+            let applyTask: Task<(ok: Bool, configFps: Int, myFpsGen: UInt64), Never>? = self.stateQueue.sync {
+                guard self.isRunning,
+                      self.lifecycleGeneration == active.gen,
+                      self.privateFilterGeneration == active.privateGen
+                else {
+                    return nil
+                }
+                self.streamFpsRetryWorkItem?.cancel()
+                self.streamFpsRetryWorkItem = nil
+                self.streamFpsUpdateGeneration &+= 1
+                let myFpsGen = self.streamFpsUpdateGeneration
+                let configFps = self.desiredStreamFpsLocked(now: ProcessInfo.processInfo.systemUptime)
+                let prevTask = self.streamFpsUpdateTask
+                let task = Task<(ok: Bool, configFps: Int, myFpsGen: UInt64), Never> { [weak self] in
+                    _ = await prevTask?.value
+                    guard let self else { return (false, configFps, myFpsGen) }
+                    let stillCurrent: Bool = self.stateQueue.sync {
+                        self.isRunning
+                            && self.lifecycleGeneration == active.gen
+                            && self.privateFilterGeneration == active.privateGen
+                    }
+                    guard stillCurrent else { return (false, configFps, myFpsGen) }
+                    let updatedConfig = Self.makeStreamConfiguration(
+                        displayWidth: displayW,
+                        displayHeight: displayH,
+                        privateRegion: privateRegion,
+                        fps: configFps
+                    )
+                    do {
+                        try await active.box.stream.updateContentFilter(filterBox.filter)
+                        try await active.box.stream.updateConfiguration(updatedConfig)
+                        return (true, configFps, myFpsGen)
+                    } catch {
+                        return (false, configFps, myFpsGen)
+                    }
+                }
+                self.streamFpsUpdateTask = Task { _ = await task.value }
+                return task
+            }
+            guard let applyTask else { return }
+            let applied = await applyTask.value
+            guard applied.ok else {
+                self.stateQueue.async { [weak self] in
+                    guard let self,
+                          self.isRunning,
+                          self.lifecycleGeneration == active.gen,
+                          self.streamFpsUpdateGeneration == applied.myFpsGen
+                    else {
+                        return
+                    }
+                    self.appliedStreamFps = 0
+                    self.scheduleStreamFrameRateRetryLocked(gen: active.gen, fpsGen: applied.myFpsGen)
+                }
                 return
             }
             let privateTargetMissing = built.privateTargetMissing
@@ -681,8 +910,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             let updated = CachedCaptureTarget(
                 displayID: scDisplay.displayID,
                 filter: built.filter,
-                displayPointWidth: scDisplay.width,
-                displayPointHeight: scDisplay.height
+                displayPointWidth: displayW,
+                displayPointHeight: displayH
             )
             self.stateQueue.async { [weak self] in
                 guard let self,
@@ -693,6 +922,10 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                     return
                 }
                 self.cachedCaptureTarget = privateTargetMissing ? nil : updated
+                self.activeDisplayWidth = displayW
+                self.activeDisplayHeight = displayH
+                self.appliedStreamFps = (self.streamFpsUpdateGeneration == applied.myFpsGen) ? applied.configFps : 0
+                self.streamFpsRetryCount = 0
                 self.activePrivateRegion = privateRegion
                 self.privateTargetBlockedByDenylist = privateTargetDenylisted
                 self.clearLatestCGImageLocked()
@@ -701,21 +934,84 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 } else {
                     self.stopPrivateRegionTimerLocked()
                 }
+                self.syncStreamFrameRateLocked(now: ProcessInfo.processInfo.systemUptime)
             }
             self.sampleQueue.async { [weak self] in
                 self?.lastEmittedLumaGrid.removeAll(keepingCapacity: true)
             }
 
-            let frontmostBundleID: String? = await MainActor.run {
-                NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+            let runningDenylistedBundleIDs = await Self.runningDenylistedBundleIDsToExclude()
+            excludedOK = Self.allRunningDenylistedAppsExcluded(
+                runningDenylistedBundleIDs: runningDenylistedBundleIDs,
+                excludedBundleIDs: built.excludedBundleIDs,
+                isSingleAppPrivate: built.isSingleAppPrivate,
+                privateTargetMissing: built.privateTargetMissing
+            )
+        }
+    }
+
+    /// Returns `true` when every running denylisted app that has a window (on any Space)
+    /// or is currently frontmost is covered by `excludedBundleIDs` (or capture is restricted
+    /// to a single non-denylisted private app / suppressed).
+    static func allRunningDenylistedAppsExcluded(
+        runningDenylistedBundleIDs: Set<String>,
+        excludedBundleIDs: Set<String>,
+        isSingleAppPrivate: Bool,
+        privateTargetMissing: Bool
+    ) -> Bool {
+        if runningDenylistedBundleIDs.isEmpty {
+            return true
+        }
+        if isSingleAppPrivate || privateTargetMissing {
+            return true
+        }
+        return runningDenylistedBundleIDs.isSubset(of: excludedBundleIDs)
+    }
+
+    /// Collects bundle IDs of all running denylisted apps that are either frontmost OR own
+    /// at least one window across ANY Space (including off-Space windows), so password
+    /// vaults unlocked on Space 2 are audited and excluded before frames emit.
+    static func runningDenylistedBundleIDsToExclude() async -> Set<String> {
+        let pidsWithAnyWindow: Set<pid_t> = {
+            guard let infoList = CGWindowListCopyWindowInfo(
+                [.excludeDesktopElements],
+                kCGNullWindowID
+            ) as? [[String: Any]] else {
+                return []
             }
-            if let frontBid = frontmostBundleID,
+            var pids = Set<pid_t>()
+            for info in infoList {
+                guard let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue,
+                      layer >= 0,
+                      let ownerPid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                      ownerPid > 0
+                else {
+                    continue
+                }
+                pids.insert(ownerPid)
+            }
+            return pids
+        }()
+
+        return await MainActor.run {
+            var result = Set<String>()
+            if let frontBid = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
                InputInjector.denylistedBundleIds.contains(frontBid)
             {
-                excludedOK = built.isSingleAppPrivate || built.privateTargetMissing || built.excludedBundleIDs.contains(frontBid)
-            } else {
-                excludedOK = true
+                result.insert(frontBid)
             }
+            for app in NSWorkspace.shared.runningApplications {
+                guard !app.isTerminated,
+                      let bid = app.bundleIdentifier,
+                      InputInjector.denylistedBundleIds.contains(bid)
+                else {
+                    continue
+                }
+                if pidsWithAnyWindow.contains(app.processIdentifier) {
+                    result.insert(bid)
+                }
+            }
+            return result
         }
     }
 
@@ -766,7 +1062,12 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             )
         }
         let excludedApps = excludedCaptureApplications(from: applications)
-        let excludedBundleIDs = Set(excludedApps.map(\.bundleIdentifier))
+        let excludedBundleIDs = Set(excludedApps.compactMap { app -> String? in
+            if !app.bundleIdentifier.isEmpty {
+                return app.bundleIdentifier
+            }
+            return NSRunningApplication(processIdentifier: app.processID)?.bundleIdentifier
+        })
         return (
             SCContentFilter(
                 display: display,
@@ -781,12 +1082,15 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         )
     }
 
-    private static func makeStreamConfiguration(
-        display: SCDisplay,
-        privateRegion: PrivateAppRegion?
+    static func makeStreamConfiguration(
+        displayWidth: Int,
+        displayHeight: Int,
+        privateRegion: PrivateAppRegion?,
+        fps: Int = idleCaptureFps
     ) -> SCStreamConfiguration {
+        let clampedFps = max(1, min(fps, 30))
         let config = SCStreamConfiguration()
-        config.minimumFrameInterval = CMTime(value: 1, timescale: 30)
+        config.minimumFrameInterval = CMTime(value: 1, timescale: Int32(clampedFps))
         config.pixelFormat = kCVPixelFormatType_32BGRA
         config.queueDepth = streamQueueDepth
         // The pointer position is sent separately; drawing it here makes every
@@ -797,8 +1101,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             let displayLocalBounds = CGRect(
                 x: 0,
                 y: 0,
-                width: max(2, Double(display.width)),
-                height: max(2, Double(display.height))
+                width: max(2, Double(displayWidth)),
+                height: max(2, Double(displayHeight))
             )
             let rawLocalRect = CGRect(
                 x: max(0, region.unionRect.minX - region.displayBounds.minX),
@@ -811,7 +1115,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 ? clipped
                 : displayLocalBounds
             config.sourceRect = localRect
-            let scale = Double(display.width) / max(1.0, Double(region.displayBounds.width))
+            let scale = Double(displayWidth) / max(1.0, Double(region.displayBounds.width))
             let srcPxW = max(2, Int((Double(localRect.width) * scale).rounded()))
             let srcPxH = max(2, Int((Double(localRect.height) * scale).rounded()))
             let (captureWidth, captureHeight) = scaledDimensions(
@@ -823,14 +1127,27 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             config.height = captureHeight
         } else {
             let (captureWidth, captureHeight) = scaledDimensions(
-                width: display.width,
-                height: display.height,
+                width: displayWidth,
+                height: displayHeight,
                 maxWidth: maxCaptureWidth
             )
             config.width = captureWidth
             config.height = captureHeight
         }
         return config
+    }
+
+    private static func makeStreamConfiguration(
+        display: SCDisplay,
+        privateRegion: PrivateAppRegion?,
+        fps: Int = idleCaptureFps
+    ) -> SCStreamConfiguration {
+        return makeStreamConfiguration(
+            displayWidth: display.width,
+            displayHeight: display.height,
+            privateRegion: privateRegion,
+            fps: fps
+        )
     }
 
     /// Computes the union rect + individual clipped rects of a bound PID's layer-0
@@ -974,28 +1291,61 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         self.clearLatestCGImageLocked()
         let gen = self.lifecycleGeneration
         let privateGen = self.privateFilterGeneration
-        struct StreamBox: @unchecked Sendable {
-            let stream: SCStream
-        }
         let box = StreamBox(stream: stream)
 
         Task { [weak self] in
             guard let self else { return }
             guard let content = try? await SCShareableContent.excludingDesktopWindows(
                 false,
-                onScreenWindowsOnly: true
+                onScreenWindowsOnly: false
             ),
                   let scDisplay = content.displays.first(where: { $0.displayID == displayID })
                     ?? content.displays.first
             else {
                 return
             }
-            let stillCurrent: Bool = self.stateQueue.sync {
-                self.isRunning && self.lifecycleGeneration == gen && self.privateFilterGeneration == privateGen
+            let displayW = scDisplay.width
+            let displayH = scDisplay.height
+            let applyTask: Task<(ok: Bool, configFps: Int, myFpsGen: UInt64), Never>? = self.stateQueue.sync {
+                guard self.isRunning,
+                      self.lifecycleGeneration == gen,
+                      self.privateFilterGeneration == privateGen
+                else {
+                    return nil
+                }
+                self.streamFpsRetryWorkItem?.cancel()
+                self.streamFpsRetryWorkItem = nil
+                self.streamFpsUpdateGeneration &+= 1
+                let myFpsGen = self.streamFpsUpdateGeneration
+                let configFps = self.desiredStreamFpsLocked(now: ProcessInfo.processInfo.systemUptime)
+                let prevTask = self.streamFpsUpdateTask
+                let task = Task<(ok: Bool, configFps: Int, myFpsGen: UInt64), Never> { [weak self] in
+                    _ = await prevTask?.value
+                    guard let self else { return (false, configFps, myFpsGen) }
+                    let stillCurrent: Bool = self.stateQueue.sync {
+                        self.isRunning
+                            && self.lifecycleGeneration == gen
+                            && self.privateFilterGeneration == privateGen
+                    }
+                    guard stillCurrent else { return (false, configFps, myFpsGen) }
+                    let newConfig = Self.makeStreamConfiguration(
+                        displayWidth: displayW,
+                        displayHeight: displayH,
+                        privateRegion: nextRegion,
+                        fps: configFps
+                    )
+                    do {
+                        try await box.stream.updateConfiguration(newConfig)
+                        return (true, configFps, myFpsGen)
+                    } catch {
+                        return (false, configFps, myFpsGen)
+                    }
+                }
+                self.streamFpsUpdateTask = Task { _ = await task.value }
+                return task
             }
-            guard stillCurrent else { return }
-            let newConfig = Self.makeStreamConfiguration(display: scDisplay, privateRegion: nextRegion)
-            try? await box.stream.updateConfiguration(newConfig)
+            guard let applyTask else { return }
+            let applied = await applyTask.value
             self.stateQueue.async { [weak self] in
                 guard let self,
                       self.isRunning,
@@ -1004,11 +1354,28 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 else {
                     return
                 }
-                self.forceNextFrame = true
-                self.forceRequestedAt = 0
+                self.activeDisplayWidth = displayW
+                self.activeDisplayHeight = displayH
+                if applied.ok {
+                    if self.streamFpsUpdateGeneration == applied.myFpsGen {
+                        self.activePrivateRegion = nextRegion
+                        self.appliedStreamFps = applied.configFps
+                    } else {
+                        self.appliedStreamFps = 0
+                    }
+                    self.streamFpsRetryCount = 0
+                    self.forceNextFrame = true
+                    self.forceRequestedAt = 0
+                    self.syncStreamFrameRateLocked(now: ProcessInfo.processInfo.systemUptime)
+                } else {
+                    self.appliedStreamFps = 0
+                    self.scheduleStreamFrameRateRetryLocked(gen: gen, fpsGen: applied.myFpsGen)
+                }
             }
-            self.sampleQueue.async { [weak self] in
-                self?.lastEmittedLumaGrid.removeAll(keepingCapacity: true)
+            if applied.ok {
+                self.sampleQueue.async { [weak self] in
+                    self?.lastEmittedLumaGrid.removeAll(keepingCapacity: true)
+                }
             }
         }
     }
@@ -1017,16 +1384,63 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         from applications: [SCRunningApplication]
     ) -> [SCRunningApplication] {
         var excludedBundleIds = InputInjector.denylistedBundleIds
+        let selfPid = ProcessInfo.processInfo.processIdentifier
         if let ownBundleID = Bundle.main.bundleIdentifier, !ownBundleID.isEmpty {
             excludedBundleIds.insert(ownBundleID)
         }
         return applications.filter { app in
-            excludedBundleIds.contains(app.bundleIdentifier)
+            if app.processID == selfPid {
+                return true
+            }
+            if !app.bundleIdentifier.isEmpty && excludedBundleIds.contains(app.bundleIdentifier) {
+                return true
+            }
+            if let resolvedBid = NSRunningApplication(processIdentifier: app.processID)?.bundleIdentifier,
+               excludedBundleIds.contains(resolvedBid)
+            {
+                return true
+            }
+            return false
         }
     }
 
-    /// Immediately exits burst mode and drops back to normal 1 fps idle cadence
-    /// (called on denylisted app switch, screen lock, mute, or session stop).
+    static func isUserStoppedError(_ error: Error) -> Bool {
+        if let scError = error as? SCStreamError {
+            return scError.code == .userStopped
+        }
+        let nsError = error as NSError
+        if nsError.domain == SCStreamError.errorDomain {
+            return nsError.code == SCStreamError.Code.userStopped.rawValue || nsError.code == -3817
+        }
+        return false
+    }
+
+    var isStoppedByUser: Bool {
+        stateQueue.sync { self.stoppedByUser }
+    }
+
+    /// Clears the user-stopped latch when the user explicitly requests resuming capture.
+    func clearUserStopped() {
+        stateQueue.sync {
+            self.stoppedByUser = false
+        }
+    }
+
+    /// Latches `stoppedByUser` when `error` is `SCStreamError.userStopped` (exposed for tests).
+    @discardableResult
+    func latchUserStoppedIfNeeded(for error: Error) -> Bool {
+        guard Self.isUserStoppedError(error) else { return false }
+        stateQueue.sync {
+            self.stoppedByUser = true
+            self.immediateFallbackWorkItem?.cancel()
+            self.immediateFallbackWorkItem = nil
+        }
+        return true
+    }
+
+    /// Immediately exits burst mode and drops `SCStream` back to `idleCaptureFps`
+    /// with 1 fps diff-gated steady-state emission (called on denylisted app switch,
+    /// screen lock, mute, or session stop).
     func stopBurst() {
         stateQueue.async { [weak self] in
             self?.clearBurstStateLocked()
@@ -1043,22 +1457,39 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         return stateQueue.sync { self.isActingBurstActiveLocked(now: now) }
     }
 
-    func start(displayID: CGDirectDisplayID? = nil) async throws {
-        let (myGen, prevStream): (UInt64, SCStream?) = stateQueue.sync {
+    func start(displayID: CGDirectDisplayID? = nil, userInitiated: Bool = false) async throws {
+        let startResult: Result<(UInt64, SCStream?), ScreenCaptureError> = stateQueue.sync {
+            if self.stoppedByUser {
+                guard userInitiated else {
+                    return .failure(.stoppedByUser)
+                }
+                self.stoppedByUser = false
+            }
             self.lifecycleGeneration &+= 1
             self.immediateFallbackWorkItem?.cancel()
             self.immediateFallbackWorkItem = nil
+            self.burstExpiryWorkItem?.cancel()
+            self.burstExpiryWorkItem = nil
+            self.burstExpiryDeadline = 0
+            self.streamFpsRetryWorkItem?.cancel()
+            self.streamFpsRetryWorkItem = nil
+            self.streamFpsRetryCount = 0
             let gen = self.lifecycleGeneration
             let prev = self.stream
             self.stream = nil
             self.cachedCaptureTarget = nil
             self.activePrivateRegion = nil
+            self.activeDisplayWidth = 0
+            self.activeDisplayHeight = 0
+            self.appliedStreamFps = 0
+            self.streamFpsUpdateGeneration &+= 1
+            self.streamFpsUpdateTask = nil
             self.clearLatestCGImageLocked()
             self.stopPrivateRegionTimerLocked()
-            self.clearBurstStateLocked()
             self.isRunning = false
-            return (gen, prev)
+            return .success((gen, prev))
         }
+        let (myGen, prevStream) = try startResult.get()
         if let prevStream {
             // Detach stopCapture() so a wedged ScreenCaptureKit stream can never
             // hang start() indefinitely and leave isRunning stuck false.
@@ -1069,7 +1500,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
 
         let content = try await SCShareableContent.excludingDesktopWindows(
             false,
-            onScreenWindowsOnly: true
+            onScreenWindowsOnly: false
         )
         let isStillCurrentBeforeStart: Bool = stateQueue.sync { self.lifecycleGeneration == myGen }
         guard isStillCurrentBeforeStart else { return }
@@ -1103,9 +1534,13 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 regionSinceTicks: mach_absolute_time()
             )
         }
+        let initialFps: Int = stateQueue.sync {
+            self.desiredStreamFpsLocked(now: ProcessInfo.processInfo.systemUptime)
+        }
         let config = Self.makeStreamConfiguration(
             display: scDisplay,
-            privateRegion: initialPrivateRegion
+            privateRegion: initialPrivateRegion,
+            fps: initialFps
         )
 
         let newStream = SCStream(filter: built.filter, configuration: config, delegate: self)
@@ -1124,9 +1559,14 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 return (false, false, false)
             }
             let privateChangedDuringStart = (self.privateFilterGeneration != privateGen)
+            let now = ProcessInfo.processInfo.systemUptime
             self.stream = newStream
             self.cachedCaptureTarget = (built.privateTargetMissing || privateChangedDuringStart) ? nil : cachedTarget
             self.activeDisplayID = scDisplay.displayID
+            self.activeDisplayWidth = scDisplay.width
+            self.activeDisplayHeight = scDisplay.height
+            self.appliedStreamFps = initialFps
+            self.streamFpsUpdateGeneration &+= 1
             self.activePrivateRegion = privateChangedDuringStart ? nil : initialPrivateRegion
             if !privateChangedDuringStart {
                 self.privateTargetBlockedByDenylist = built.privateTargetDenylisted
@@ -1135,11 +1575,11 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             self.lastEmittedDHash = nil
             self.lastEmittedTime = 0
             self.lastEmittedSequence = 0
-            self.lastCompleteSampleAt = ProcessInfo.processInfo.systemUptime
-            self.clearBurstStateLocked()
+            self.lastCompleteSampleAt = now
             self.forceNextFrame = true
             self.forceRequestedAt = 0
             self.isRunning = true
+            self.syncStreamFrameRateLocked(now: now)
             if !privateChangedDuringStart && privateBid != nil && !built.privateTargetDenylisted {
                 self.startPrivateRegionTimerLocked()
             } else {
@@ -1182,11 +1622,16 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             self.stream = nil
             self.cachedCaptureTarget = nil
             self.activePrivateRegion = nil
+            self.activeDisplayWidth = 0
+            self.activeDisplayHeight = 0
+            self.appliedStreamFps = 0
+            self.streamFpsUpdateGeneration &+= 1
+            self.streamFpsUpdateTask = nil
             self.clearLatestCGImageLocked()
             self.lastEmittedSequence = 0
             self.stopPrivateRegionTimerLocked()
-            self.clearBurstStateLocked()
             self.isRunning = false
+            self.clearBurstStateLocked()
             return current
         }
         setPrivateTargetMissingSuppressed(false)
@@ -1205,7 +1650,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     func requestImmediateFrame() {
         lockQualityTemporarily(duration: Self.actionQualityLockDurationSeconds)
         stateQueue.async { [weak self] in
-            guard let self else { return }
+            guard let self, !self.stoppedByUser else { return }
             let now = ProcessInfo.processInfo.systemUptime
             let fallbackDelay = self.isInBurstLocked(now: now)
                 ? Self.burstImmediateFallbackSeconds
@@ -1220,13 +1665,13 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                     self.lastStallNotifyAt = now
                 }
                 Task { [weak self] in
-                    guard let self, !self.isEmissionSuppressed else { return }
+                    guard let self, !self.isEmissionSuppressed, !self.isStoppedByUser else { return }
                     if shouldNotifyStall {
                         self.onStreamStalled?()
                     }
                     do {
                         let frame = try await self.captureScreenshot(displayId: targetDisplay)
-                        if !self.isEmissionSuppressed {
+                        if !self.isEmissionSuppressed && !self.isStoppedByUser {
                             self.onFrameCaptured?(frame)
                         }
                     } catch {
@@ -1241,7 +1686,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
 
             self.immediateFallbackWorkItem?.cancel()
             let work = DispatchWorkItem { [weak self] in
-                guard let self, !self.isEmissionSuppressed else { return }
+                guard let self, !self.isEmissionSuppressed, !self.isStoppedByUser else { return }
                 let fallbackNow = ProcessInfo.processInfo.systemUptime
                 let retained = self.latestRetainedSampleSnapshot()
                 let snapshot: (
@@ -1264,12 +1709,14 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                         ? (fallbackNow - self.lastCompleteSampleAt)
                         : 0
                     // Only reuse a retained SCStream sample if it is genuinely fresh (<=0.35s);
-                    // otherwise fall through to live SCScreenshotManager so a stalled SCStream
-                    // (e.g. Space/fullscreen app switch) never freezes screenshots.
+                    // outside burst mode (when SCStream runs at idleCaptureFps), also require
+                    // capturedAt >= forceRequestedAt so idle callers never get a pre-request frame.
+                    let inBurstNow = self.isInBurstLocked(now: fallbackNow)
                     if let sample = retained,
                        sample.displayID == self.activeDisplayID,
                        sample.privateRegion == self.activePrivateRegion,
-                       (fallbackNow - sample.capturedAt) <= 0.35
+                       (fallbackNow - sample.capturedAt) <= 0.35,
+                       inBurstNow || sample.capturedAt >= self.forceRequestedAt
                     {
                         let id = self.nextFrameID
                         self.nextFrameID += 1
@@ -1326,8 +1773,10 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                         guard let cachedImage = materialized else { return }
                         self.cancelTrailingEmitLocked()
                         let dHash = Self.computeFrameDiffHash(cachedImage)
-                        self.stateQueue.async {
-                            self.lastEmittedDHash = dHash
+                        if let dHash {
+                            self.stateQueue.async {
+                                self.lastEmittedDHash = dHash
+                            }
                         }
                         guard let encoded = self.encodeAdaptiveJpeg(
                             cachedImage,
@@ -1347,7 +1796,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                             jpegData: encoded.data,
                             displayTimeMs: sample.displayTimeMs,
                             changedRect: changedRect,
-                            captureRegion: snapshot.captureRegion
+                            captureRegion: snapshot.captureRegion,
+                            diffHash: dHash
                         )
                         self.onFrameCaptured?(frame)
                     }
@@ -1384,20 +1834,24 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     }
 
     private func captureTarget(displayId: CGDirectDisplayID?) async throws -> CachedCaptureTarget {
-        let (requestedID, cached): (CGDirectDisplayID, CachedCaptureTarget?) = stateQueue.sync {
+        let targetState: Result<(CGDirectDisplayID, CachedCaptureTarget?), ScreenCaptureError> = stateQueue.sync {
+            if self.stoppedByUser {
+                return .failure(.stoppedByUser)
+            }
             let targetID = displayId ?? self.activeDisplayID
             if let existing = self.cachedCaptureTarget, existing.displayID == targetID {
-                return (targetID, existing)
+                return .success((targetID, existing))
             }
-            return (targetID, nil)
+            return .success((targetID, nil))
         }
+        let (requestedID, cached) = try targetState.get()
         if let cached {
             return cached
         }
 
         let content = try await SCShareableContent.excludingDesktopWindows(
             false,
-            onScreenWindowsOnly: true
+            onScreenWindowsOnly: false
         )
         guard let scDisplay = content.displays.first(where: { $0.displayID == requestedID })
             ?? content.displays.first
@@ -1801,6 +2255,9 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     /// Captures a single JPEG screenshot (<= 1280px wide, <= 80KB) excluding ADK Computer Use windows
     /// (and cropped to the active single-app private capture region when bound).
     func captureScreenshot(displayId: CGDirectDisplayID? = nil) async throws -> CapturedFrame {
+        if isStoppedByUser {
+            throw ScreenCaptureError.stoppedByUser
+        }
         let target = try await captureTarget(displayId: displayId)
         let privateRegion: PrivateAppRegion? = stateQueue.sync { self.activePrivateRegion }
         let config = SCStreamConfiguration()
@@ -1854,6 +2311,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             throw ScreenCaptureError.jpegEncodingFailed
         }
 
+        let dHash = Self.computeFrameDiffHash(image)
         let frameID: UInt64 = stateQueue.sync {
             let id = self.nextFrameID
             self.nextFrameID += 1
@@ -1869,7 +2327,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             jpegData: encoded.data,
             displayTimeMs: capturedDisplayTimeMs,
             changedRect: nil,
-            captureRegion: regionArr
+            captureRegion: regionArr,
+            diffHash: dHash
         )
     }
 
@@ -2120,7 +2579,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                     scheduleTrailingEmitLocked(
                         stream: stream,
                         lifeGen: streamContext.lifecycleGen,
-                        targetDeadline: streamContext.lastEmittedTime + streamContext.minInterval
+                        targetDeadline: streamContext.lastEmittedTime + streamContext.minInterval,
+                        minInterval: streamContext.minInterval
                     )
                 }
                 return
@@ -2132,16 +2592,11 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             frameID: UInt64,
             displayID: CGDirectDisplayID,
             privateRegion: PrivateAppRegion?,
-            trailingDeadline: TimeInterval?
+            trailingDeadline: TimeInterval?,
+            trailingMinInterval: TimeInterval
         ) = stateQueue.sync {
             guard self.isRunning, self.stream === stream else {
-                return (false, 0, self.activeDisplayID, nil, nil)
-            }
-            if nonChurningChanged {
-                let autoBurstUntil = now + Self.defaultBurstDurationSeconds
-                if autoBurstUntil > self.burstUntil {
-                    self.burstUntil = autoBurstUntil
-                }
+                return (false, 0, self.activeDisplayID, nil, nil, Self.minFrameIntervalSeconds)
             }
             let inBurstNow = self.isInBurstLocked(now: now)
             let holdback = inBurstNow
@@ -2149,7 +2604,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 : Self.normalImmediateHoldbackSeconds
             if self.forceNextFrame {
                 if self.forceRequestedAt > 0 && (now - self.forceRequestedAt) < holdback {
-                    return (false, 0, self.activeDisplayID, nil, nil)
+                    return (false, 0, self.activeDisplayID, nil, nil, Self.minFrameIntervalSeconds)
                 }
                 let id = self.nextFrameID
                 self.nextFrameID += 1
@@ -2161,7 +2616,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 self.forceRequestedAt = 0
                 self.immediateFallbackWorkItem?.cancel()
                 self.immediateFallbackWorkItem = nil
-                return (true, id, self.activeDisplayID, self.activePrivateRegion, nil)
+                return (true, id, self.activeDisplayID, self.activePrivateRegion, nil, Self.minFrameIntervalSeconds)
             }
 
             if quadrantSettledNow {
@@ -2171,20 +2626,23 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 if sampleSeq > self.lastEmittedSequence {
                     self.lastEmittedSequence = sampleSeq
                 }
-                return (true, id, self.activeDisplayID, self.activePrivateRegion, nil)
+                return (true, id, self.activeDisplayID, self.activePrivateRegion, nil, Self.minFrameIntervalSeconds)
             }
 
             let elapsed = now - self.lastEmittedTime
-            let minInterval = inBurstNow ? Self.burstMinFrameIntervalSeconds : Self.minFrameIntervalSeconds
+            let minInterval = Self.effectiveIdleMinInterval(
+                inBurst: inBurstNow,
+                nonChurningChanged: nonChurningChanged
+            )
             let isChanged = hasLumaChange || nonChurningChanged
             if elapsed < minInterval {
                 let deadline = isChanged ? (self.lastEmittedTime + minInterval) : nil
-                return (false, 0, self.activeDisplayID, nil, deadline)
+                return (false, 0, self.activeDisplayID, nil, deadline, minInterval)
             }
             let isKeepaliveDue = elapsed >= Self.keepaliveIntervalSeconds
 
             guard isChanged || isKeepaliveDue else {
-                return (false, 0, self.activeDisplayID, nil, nil)
+                return (false, 0, self.activeDisplayID, nil, nil, minInterval)
             }
 
             let id = self.nextFrameID
@@ -2193,7 +2651,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             if sampleSeq > self.lastEmittedSequence {
                 self.lastEmittedSequence = sampleSeq
             }
-            return (true, id, self.activeDisplayID, self.activePrivateRegion, nil)
+            return (true, id, self.activeDisplayID, self.activePrivateRegion, nil, minInterval)
         }
 
         if !decision.shouldEmit {
@@ -2201,7 +2659,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 scheduleTrailingEmitLocked(
                     stream: stream,
                     lifeGen: streamContext.lifecycleGen,
-                    targetDeadline: trailingDeadline
+                    targetDeadline: trailingDeadline,
+                    minInterval: decision.trailingMinInterval
                 )
             }
             return
@@ -2213,9 +2672,16 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
 
         cancelTrailingEmitLocked()
         attachMaterializedImageIfMatching(sequence: sampleSeq, image: cgImage)
-        let dHash = Self.computeFrameDiffHash(cgImage)
-        stateQueue.async {
-            self.lastEmittedDHash = dHash
+        let dHash: UInt64?
+        if decision.privateRegion == nil, let pbHash = Self.computeFrameDiffHash(from: pixelBuffer) {
+            dHash = pbHash
+        } else {
+            dHash = Self.computeFrameDiffHash(cgImage)
+        }
+        if let dHash {
+            stateQueue.async {
+                self.lastEmittedDHash = dHash
+            }
         }
 
         lastEmittedLumaGrid = scratchLumaGrid
@@ -2237,7 +2703,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             jpegData: encoded.data,
             displayTimeMs: displayTimeMs,
             changedRect: lumaDiff.changedRect,
-            captureRegion: captureRegion
+            captureRegion: captureRegion,
+            diffHash: dHash
         )
         onFrameCaptured?(frame)
     }
@@ -2247,15 +2714,20 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     private func scheduleTrailingEmitLocked(
         stream: SCStream,
         lifeGen: UInt64,
-        targetDeadline: TimeInterval
+        targetDeadline: TimeInterval,
+        minInterval: TimeInterval
     ) {
-        if trailingEmitWorkItem != nil && targetDeadline >= trailingEmitDeadline - 0.002 {
+        if trailingEmitWorkItem != nil
+            && targetDeadline >= trailingEmitDeadline - 0.002
+            && minInterval >= trailingEmitMinInterval - 0.001
+        {
             return
         }
         trailingEmitGeneration &+= 1
         let gen = trailingEmitGeneration
         trailingEmitWorkItem?.cancel()
         trailingEmitDeadline = targetDeadline
+        trailingEmitMinInterval = minInterval
 
         let now = ProcessInfo.processInfo.systemUptime
         let delay = max(0.001, targetDeadline - now)
@@ -2263,6 +2735,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             guard let self, let stream, self.trailingEmitGeneration == gen else { return }
             self.trailingEmitWorkItem = nil
             self.trailingEmitDeadline = 0
+            self.trailingEmitMinInterval = Self.minFrameIntervalSeconds
             guard !self.isEmissionSuppressed else { return }
             guard let sample = self.latestRetainedSampleSnapshot() else { return }
 
@@ -2272,7 +2745,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 frameID: UInt64,
                 displayID: CGDirectDisplayID,
                 captureRegion: [Double]?,
-                rescheduleDeadline: TimeInterval?
+                rescheduleDeadline: TimeInterval?,
+                rescheduleMinInterval: TimeInterval
             ) = self.stateQueue.sync {
                 guard self.isRunning,
                       self.stream === stream,
@@ -2281,13 +2755,20 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                       sample.privateRegion == self.activePrivateRegion,
                       sample.sequence > self.lastEmittedSequence
                 else {
-                    return (false, 0, self.activeDisplayID, nil, nil)
+                    return (false, 0, self.activeDisplayID, nil, nil, minInterval)
                 }
                 let inBurst = self.isInBurstLocked(now: fireNow)
-                let minInterval = inBurst ? Self.burstMinFrameIntervalSeconds : Self.minFrameIntervalSeconds
+                let effectiveMinInterval = inBurst ? Self.burstMinFrameIntervalSeconds : minInterval
                 let elapsed = fireNow - self.lastEmittedTime
-                if elapsed < minInterval - 0.001 {
-                    return (false, 0, self.activeDisplayID, nil, self.lastEmittedTime + minInterval)
+                if elapsed < effectiveMinInterval - 0.001 {
+                    return (
+                        false,
+                        0,
+                        self.activeDisplayID,
+                        nil,
+                        self.lastEmittedTime + effectiveMinInterval,
+                        effectiveMinInterval
+                    )
                 }
                 let id = self.nextFrameID
                 self.nextFrameID += 1
@@ -2305,14 +2786,15 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                     self.immediateFallbackWorkItem = nil
                 }
                 let regionArr = self.activePrivateRegion.flatMap { DisplayGeometry.rectToRegionArray($0.unionRect) }
-                return (true, id, self.activeDisplayID, regionArr, nil)
+                return (true, id, self.activeDisplayID, regionArr, nil, effectiveMinInterval)
             }
 
             if let rescheduleDeadline = claim.rescheduleDeadline {
                 self.scheduleTrailingEmitLocked(
                     stream: stream,
                     lifeGen: lifeGen,
-                    targetDeadline: rescheduleDeadline
+                    targetDeadline: rescheduleDeadline,
+                    minInterval: claim.rescheduleMinInterval
                 )
                 return
             }
@@ -2352,8 +2834,10 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 self.markQuadrantsEmittedLocked(hashes: Self.computeQuadrantDiffHashes(cgImage))
             }
             let dHash = Self.computeFrameDiffHash(cgImage)
-            self.stateQueue.async {
-                self.lastEmittedDHash = dHash
+            if let dHash {
+                self.stateQueue.async {
+                    self.lastEmittedDHash = dHash
+                }
             }
             guard let encoded = self.encodeAdaptiveJpeg(cgImage, maxBytes: self.effectiveMaxJpegBytes) else {
                 return
@@ -2368,7 +2852,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 jpegData: encoded.data,
                 displayTimeMs: sample.displayTimeMs,
                 changedRect: changedRect,
-                captureRegion: claim.captureRegion
+                captureRegion: claim.captureRegion,
+                diffHash: dHash
             )
             self.onFrameCaptured?(frame)
         }
@@ -2478,7 +2963,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             bOff = 0; gOff = 1; rOff = 2
         }
 
-        grid.withUnsafeMutableBufferPointer { dst in
+        grid.withUnsafeMutableBufferPointer { (dst: inout UnsafeMutableBufferPointer<UInt8>) -> Void in
             guard let dstBase = dst.baseAddress else { return }
             for gy in 0..<gridH {
                 let py = min(height - 1, (gy * height + height / 2) / gridH)
@@ -2491,7 +2976,10 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                     let g = Int(rowPtr[pxOff + gOff])
                     let b = Int(rowPtr[pxOff + bOff])
                     // Fast integer BT.601 luma approximation: (77*R + 150*G + 29*B) >> 8.
-                    dstBase[dstRowOffset + gx] = UInt8((77 * r + 150 * g + 29 * b) >> 8)
+                    let rTerm: Int = 77 * r
+                    let gTerm: Int = 150 * g
+                    let bTerm: Int = 29 * b
+                    dstBase[dstRowOffset + gx] = UInt8((rTerm + gTerm + bTerm) >> 8)
                 }
             }
         }
@@ -2767,8 +3255,10 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             let hashes = Self.computeQuadrantDiffHashes(cgImage)
             self.markQuadrantsEmittedLocked(hashes: hashes)
             let dHash = Self.computeFrameDiffHash(cgImage)
-            self.stateQueue.async {
-                self.lastEmittedDHash = dHash
+            if let dHash {
+                self.stateQueue.async {
+                    self.lastEmittedDHash = dHash
+                }
             }
             guard let encoded = self.encodeAdaptiveJpeg(cgImage, maxBytes: self.effectiveMaxJpegBytes) else {
                 return
@@ -2783,7 +3273,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 jpegData: encoded.data,
                 displayTimeMs: snapshot.sample.displayTimeMs,
                 changedRect: changedRect,
-                captureRegion: snapshot.captureRegion
+                captureRegion: snapshot.captureRegion,
+                diffHash: dHash
             )
             self.onFrameCaptured?(frame)
         }
@@ -2836,15 +3327,31 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     // MARK: - SCStreamDelegate
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
+        let userStopped = Self.isUserStoppedError(error)
         let wasActive: Bool = stateQueue.sync {
             guard self.stream === stream else { return false }
+            if userStopped {
+                self.stoppedByUser = true
+            }
+            self.immediateFallbackWorkItem?.cancel()
+            self.immediateFallbackWorkItem = nil
             self.stream = nil
             self.cachedCaptureTarget = nil
             self.activePrivateRegion = nil
+            self.activeDisplayWidth = 0
+            self.activeDisplayHeight = 0
+            self.appliedStreamFps = 0
+            self.streamFpsUpdateGeneration &+= 1
+            self.streamFpsUpdateTask = nil
+            self.streamFpsRetryWorkItem?.cancel()
+            self.streamFpsRetryWorkItem = nil
+            self.streamFpsRetryCount = 0
+            self.burstExpiryWorkItem?.cancel()
+            self.burstExpiryWorkItem = nil
+            self.burstExpiryDeadline = 0
             self.clearLatestCGImageLocked()
             self.lastEmittedSequence = 0
             self.stopPrivateRegionTimerLocked()
-            self.clearBurstStateLocked()
             self.isRunning = false
             return true
         }
@@ -2905,38 +3412,147 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         )
     }
 
-    /// Computes the 64-bit 9x8 grayscale full-frame diff hash used for static frame gating.
-    static func computeFrameDiffHash(_ image: CGImage) -> UInt64 {
-        let width = 9
-        let height = 8
-        var pixels = [UInt8](repeating: 0, count: width * height)
-        let colorSpace = CGColorSpaceCreateDeviceGray()
-        guard let ctx = CGContext(
-            data: &pixels,
+    /// Computes the 64-bit 9x8 grayscale full-frame diff hash matching Go's
+    /// `vision.FrameDiffHashFromImage` bit-for-bit directly from a `CVPixelBuffer`.
+    static func computeFrameDiffHash(from pixelBuffer: CVPixelBuffer) -> UInt64? {
+        guard CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly) == kCVReturnSuccess else {
+            return nil
+        }
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+
+        guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
+        let width = CVPixelBufferGetWidth(pixelBuffer)
+        let height = CVPixelBufferGetHeight(pixelBuffer)
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+        guard width > 0, height > 0, bytesPerRow >= width * 4 else { return nil }
+
+        let pixelFormat = CVPixelBufferGetPixelFormatType(pixelBuffer)
+        let rOff: Int
+        let gOff: Int
+        let bOff: Int
+        switch pixelFormat {
+        case kCVPixelFormatType_32RGBA:
+            rOff = 0; gOff = 1; bOff = 2
+        case kCVPixelFormatType_32ARGB:
+            rOff = 1; gOff = 2; bOff = 3
+        default:
+            // kCVPixelFormatType_32BGRA (default SCStreamConfiguration format)
+            bOff = 0; gOff = 1; rOff = 2
+        }
+
+        let src = baseAddress.assumingMemoryBound(to: UInt8.self)
+        return computeFrameDiffHashRGBX(
+            base: src,
             width: width,
             height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.none.rawValue
-        ) else {
-            return 0
+            bytesPerRow: bytesPerRow,
+            rOff: rOff,
+            gOff: gOff,
+            bOff: bOff
+        )
+    }
+
+    private static func computeFrameDiffHashRGBX(
+        base: UnsafePointer<UInt8>,
+        width: Int,
+        height: Int,
+        bytesPerRow: Int,
+        rOff: Int,
+        gOff: Int,
+        bOff: Int
+    ) -> UInt64 {
+        let maxX = width - 1
+        let maxY = height - 1
+        var xs = [Int](repeating: 0, count: 9)
+        for c in 0..<9 {
+            xs[c] = min(maxX, ((2 * c + 1) * width) / 18)
         }
-        ctx.interpolationQuality = .medium
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        var ys = [Int](repeating: 0, count: 8)
+        for r in 0..<8 {
+            ys[r] = min(maxY, ((2 * r + 1) * height) / 16)
+        }
+
+        @inline(__always)
+        func sampleY(row: UnsafePointer<UInt8>, x: Int) -> UInt8 {
+            let off = x * 4
+            return rgbToYCbCr(row[off + rOff], row[off + gOff], row[off + bOff]).y
+        }
 
         var hash: UInt64 = 0
-        var bitIndex: UInt64 = 0
-        for row in 0..<height {
-            let rowOffset = row * width
-            for col in 0..<8 {
-                if pixels[rowOffset + col] > pixels[rowOffset + col + 1] {
-                    hash |= (1 << bitIndex)
+        var bit: UInt64 = 0
+        for r in 0..<8 {
+            let row = base.advanced(by: ys[r] * bytesPerRow)
+            var prev = sampleY(row: row, x: xs[0])
+            for c in 1..<9 {
+                let curr = sampleY(row: row, x: xs[c])
+                if prev > curr {
+                    hash |= (1 << bit)
                 }
-                bitIndex += 1
+                prev = curr
+                bit += 1
             }
         }
         return hash
+    }
+
+    /// Computes the 64-bit 9x8 grayscale full-frame diff hash matching Go's
+    /// `vision.FrameDiffHashFromImage` point-sampling grid.
+    /// Returns `nil` if the `CGImage` does not use a supported 32-bit RGBX layout
+    /// so the caller falls back to `0x02` and lets the server hash the decoded JPEG.
+    static func computeFrameDiffHash(_ image: CGImage) -> UInt64? {
+        let imgW = image.width
+        let imgH = image.height
+        guard imgW > 0, imgH > 0 else { return nil }
+
+        guard image.bitsPerPixel == 32,
+              image.bitsPerComponent == 8,
+              image.bytesPerRow >= imgW * 4,
+              image.colorSpace == nil || image.colorSpace?.model == .rgb
+        else {
+            return nil
+        }
+
+        let byteOrder = CGBitmapInfo(rawValue: image.bitmapInfo.rawValue & CGBitmapInfo.byteOrderMask.rawValue)
+        let isLittle = (byteOrder == .byteOrder32Little)
+        let isBigOrDefault = (byteOrder == .byteOrder32Big || byteOrder.rawValue == 0)
+
+        var channels: (r: Int, g: Int, b: Int)?
+        switch image.alphaInfo {
+        case .noneSkipFirst, .first, .premultipliedFirst:
+            if isLittle {
+                channels = (r: 2, g: 1, b: 0)
+            } else if isBigOrDefault {
+                channels = (r: 1, g: 2, b: 3)
+            }
+        case .noneSkipLast, .last, .premultipliedLast:
+            if isBigOrDefault {
+                channels = (r: 0, g: 1, b: 2)
+            } else if isLittle {
+                channels = (r: 3, g: 2, b: 1)
+            }
+        default:
+            break
+        }
+
+        guard let ch = channels,
+              let cfData = image.dataProvider?.data,
+              CFDataGetLength(cfData) >= (imgH - 1) * image.bytesPerRow + imgW * 4,
+              let ptr = CFDataGetBytePtr(cfData)
+        else {
+            return nil
+        }
+
+        return withExtendedLifetime(cfData) {
+            computeFrameDiffHashRGBX(
+                base: ptr,
+                width: imgW,
+                height: imgH,
+                bytesPerRow: image.bytesPerRow,
+                rOff: ch.r,
+                gOff: ch.g,
+                bOff: ch.b
+            )
+        }
     }
 
     /// Computes the 64-bit luminance+chroma crop dHash matching Go's `vision.CropDHash` bit-for-bit:

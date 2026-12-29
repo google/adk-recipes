@@ -1154,3 +1154,67 @@ func TestTurnIngressDispatchesChokepointQuickAction(t *testing.T) {
 		)
 	}
 }
+
+func TestTurnIngressOnFinal_ActiveTurnVoiceNoiseRespectsSTTLanguages(t *testing.T) {
+	// 1. Default English-only STT during an active turn: Devanagari cough hallucination
+	// must be dropped locally before HoldMutations / chokepoint (0 calls, 0 interrupts, 0 appends).
+	t.Setenv("ADK_COMPUTER_USE_STT_LANGUAGES", "")
+	ti, cp, _, runner := newStandaloneTurnIngress(t)
+	runner.state.ActiveTurn = true
+	runner.state.FastHandsActive = true
+
+	out := ti.OnFinal(context.Background(), FinalInput{
+		Text:          "हम्म",
+		Source:        "voice_stt",
+		FilterAmbient: true,
+		Host:          runner.state.Host,
+	})
+	if out.Status != routeHandled || !out.IgnoredAmbient {
+		t.Fatalf("English-only active turn 'हम्म': got out=%+v, want IgnoredAmbient=true", out)
+	}
+	if cp.callCount() != 0 {
+		t.Fatalf("expected 0 chokepoint calls for English-only active turn noise, got %d", cp.callCount())
+	}
+	if runner.holdsAcquired.Load() != 0 {
+		t.Fatalf("expected 0 HoldMutations acquisitions for English-only active turn noise, got %d", runner.holdsAcquired.Load())
+	}
+	runner.mu.Lock()
+	nInterrupts, nAppends, nDispatched := len(runner.interrupts), len(runner.appended), len(runner.dispatched)
+	runner.mu.Unlock()
+	if nInterrupts != 0 || nAppends != 0 || nDispatched != 0 {
+		t.Fatalf("expected 0 interrupts/appends/dispatches, got interrupts=%d appends=%d dispatched=%d",
+			nInterrupts, nAppends, nDispatched)
+	}
+
+	// 2. Under ADK_COMPUTER_USE_STT_LANGUAGES=auto during an active turn: short non-Latin
+	// stop/barge-in ("Стоп!") must NOT be dropped as voice_noise and must reach the chokepoint.
+	t.Setenv("ADK_COMPUTER_USE_STT_LANGUAGES", "auto")
+	tiAuto, cpAuto, _, runnerAuto := newStandaloneTurnIngress(t)
+	runnerAuto.state.ActiveTurn = true
+	runnerAuto.state.FastHandsActive = true
+	cpAuto.evaluateFunc = func(_ context.Context, _ clickdriver.ChokepointRequest) clickdriver.ChokepointDecision {
+		return clickdriver.ChokepointDecision{
+			Status:     clickdriver.ChunkCancelStop,
+			StatusConf: 0.99,
+		}
+	}
+
+	outAuto := tiAuto.OnFinal(context.Background(), FinalInput{
+		Text:          "Стоп!",
+		Source:        "voice_stt",
+		FilterAmbient: true,
+		Host:          runnerAuto.state.Host,
+	})
+	if outAuto.IgnoredAmbient {
+		t.Fatalf("auto active turn 'Стоп!' must not be ignored as ambient: out=%+v", outAuto)
+	}
+	if cpAuto.callCount() != 1 {
+		t.Fatalf("expected 1 chokepoint call for auto active turn 'Стоп!', got %d", cpAuto.callCount())
+	}
+	runnerAuto.mu.Lock()
+	autoInterrupts := len(runnerAuto.interrupts)
+	runnerAuto.mu.Unlock()
+	if autoInterrupts == 0 {
+		t.Fatalf("expected active turn to be interrupted on chokepoint ChunkStop for 'Стоп!'")
+	}
+}

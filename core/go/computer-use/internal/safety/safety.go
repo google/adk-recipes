@@ -640,10 +640,14 @@ func (p *DecisionsProbe) callGeminiAPI(
 			})
 		}
 	}
-	reqBody, err := json.Marshal(map[string]any{
+	payload := map[string]any{
 		"contents":         []map[string]any{{"role": "user", "parts": parts}},
 		"generationConfig": map[string]any{"responseMimeType": "application/json"},
-	})
+	}
+	if tier := decisions.ResolveServiceTierName(); tier != "" {
+		payload["serviceTier"] = tier
+	}
+	reqBody, err := json.Marshal(payload)
 	if err != nil {
 		return protocol.SafetyVerdict{}, err
 	}
@@ -1121,10 +1125,17 @@ func (v *ReasoningVerifier) buildBody(sctx Context, tier1 *protocol.SafetyVerdic
 		genCfg["maxOutputTokens"] = 160
 		genCfg["thinkingConfig"] = map[string]any{"thinkingLevel": "MINIMAL"}
 	}
-	return json.Marshal(map[string]any{
+	payload := map[string]any{
 		"contents":         []map[string]any{{"role": "user", "parts": parts}},
 		"generationConfig": genCfg,
-	})
+	}
+	// Vertex AI rejects serviceTier with HTTP 400 and uses Priority PayGo headers instead.
+	if v.useAIStudio {
+		if tier := decisions.ResolveServiceTierName(); tier != "" {
+			payload["serviceTier"] = tier
+		}
+	}
+	return json.Marshal(payload)
 }
 
 func supportsMinimalThinkingVerifierModel(model string) bool {
@@ -1419,6 +1430,10 @@ type EngineConfig struct {
 	SafetyMode     string
 }
 
+type verifierBox struct {
+	v Verifier
+}
+
 // Engine coordinates local rules, RunawayGuard, fast navigation bypass,
 // Tier-1 DecisionsProbe, and Tier-2 ReasoningVerifier.
 type Engine struct {
@@ -1427,9 +1442,37 @@ type Engine struct {
 	Runaway      *RunawayGuard
 	ReviewPauseS float64
 
-	policyMu  sync.Mutex
-	policy    atomic.Pointer[Policy]
-	allowSudo atomic.Bool
+	policyMu         sync.Mutex
+	policy           atomic.Pointer[Policy]
+	allowSudo        atomic.Bool
+	verifierOverride atomic.Pointer[verifierBox]
+}
+
+// SetVerifier atomically swaps the Tier-2 Verifier (and updates DecisionsProbe's
+// paired ReasoningVerifier when applicable) so backend switches take effect
+// without restarting the server.
+func (e *Engine) SetVerifier(v Verifier) {
+	if e == nil {
+		return
+	}
+	e.verifierOverride.Store(&verifierBox{v: v})
+	if dp, ok := e.Probe.(*DecisionsProbe); ok {
+		if rv, ok := v.(*ReasoningVerifier); ok {
+			dp.SetVerifier(rv)
+		} else if v == nil {
+			dp.SetVerifier(nil)
+		}
+	}
+}
+
+func (e *Engine) activeVerifier() Verifier {
+	if e == nil {
+		return nil
+	}
+	if box := e.verifierOverride.Load(); box != nil {
+		return box.v
+	}
+	return e.Verifier
 }
 
 func normalizeSafetyMode(mode string) string {
@@ -1614,9 +1657,9 @@ func (e *Engine) Warmup(ctx context.Context) {
 			}()
 		}
 	}
-	if e.Verifier != nil {
-		if rv, ok := e.Verifier.(*ReasoningVerifier); !ok || rv != dpVerifier {
-			if w, ok := e.Verifier.(interface{ Warmup(context.Context) }); ok {
+	if verifier := e.activeVerifier(); verifier != nil {
+		if rv, ok := verifier.(*ReasoningVerifier); !ok || rv != dpVerifier {
+			if w, ok := verifier.(interface{ Warmup(context.Context) }); ok {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
@@ -1718,8 +1761,8 @@ func (e *Engine) Evaluate(ctx context.Context, sctx Context) protocol.SafetyVerd
 		} else {
 			tier1 := e.Probe.Evaluate(ctx, sctx)
 			combined = tier1
-			if e.Verifier != nil && ShouldEscalateTier2(tier1) {
-				tier2 := e.Verifier.Evaluate(ctx, sctx, &tier1)
+			if verifier := e.activeVerifier(); verifier != nil && ShouldEscalateTier2(tier1) {
+				tier2 := verifier.Evaluate(ctx, sctx, &tier1)
 				if tierRank[tier2.Tier] >= tierRank[tier1.Tier] {
 					combined = tier2
 				}

@@ -33,6 +33,7 @@ import (
 
 	"google.golang.org/genai"
 
+	"github.com/google/adk-recipes/core/go/computer-use/internal/decisions"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/jscanvas"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/protocol"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/recorder"
@@ -133,21 +134,10 @@ func ResolveComplexModel() string {
 	return DefaultComplexModel
 }
 
-// ResolveServiceTier selects the Gemini API service tier for Fast Hands
-// and Supervisor calls (default: priority, overridable via ADK_COMPUTER_USE_SERVICE_TIER).
+// ResolveServiceTier selects the Gemini API service tier for AI Studio calls
+// (default: priority, overridable via ADK_COMPUTER_USE_SERVICE_TIER).
 func ResolveServiceTier() genai.ServiceTier {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("ADK_COMPUTER_USE_SERVICE_TIER"))) {
-	case "", "priority":
-		return genai.ServiceTierPriority
-	case "standard":
-		return genai.ServiceTierStandard
-	case "flex":
-		return genai.ServiceTierFlex
-	case "off", "none", "unspecified", "0":
-		return ""
-	default:
-		return genai.ServiceTierPriority
-	}
+	return genai.ServiceTier(decisions.ResolveServiceTierName())
 }
 
 func isVertexBackendEnv() bool {
@@ -206,18 +196,50 @@ func (r *Planner) resolveParallelRaceSchedule(
 	return sched
 }
 
-// serviceTierForModel resolves the safe, lowest-latency ServiceTier for modelName.
-// Vertex AI endpoints omit service_tier unless explicitly overridden via
-// ADK_COMPUTER_USE_SERVICE_TIER; AI Studio calls (including gemini-helium) use
-// ResolveServiceTier().
-func serviceTierForModel(_ string) genai.ServiceTier {
-	if strings.TrimSpace(os.Getenv("ADK_COMPUTER_USE_SERVICE_TIER")) != "" {
-		return ResolveServiceTier()
-	}
-	if isVertexBackendEnv() {
+// serviceTierForBackend resolves the safe ServiceTier for backend. Vertex AI
+// rejects service_tier with HTTP 400 and uses Priority PayGo headers instead,
+// so Vertex always returns "" even if ADK_COMPUTER_USE_SERVICE_TIER is set.
+func serviceTierForBackend(backend genai.Backend) genai.ServiceTier {
+	if backend == genai.BackendVertexAI {
 		return ""
 	}
 	return ResolveServiceTier()
+}
+
+// serviceTierForSettings resolves the safe ServiceTier for settings.
+func serviceTierForSettings(settings protocol.Settings) genai.ServiceTier {
+	backend, _, _, err := resolveBackend(settings)
+	if err == nil && backend == genai.BackendVertexAI {
+		return ""
+	}
+	return ResolveServiceTier()
+}
+
+// serviceTierForModel resolves the safe, lowest-latency ServiceTier from env.
+// Vertex AI endpoints always omit service_tier; AI Studio calls use
+// ResolveServiceTier().
+func serviceTierForModel(_ string) genai.ServiceTier {
+	return serviceTierForSettings(protocol.Settings{})
+}
+
+func (r *Planner) serviceTierForModel(_ string) genai.ServiceTier {
+	if r != nil && r.cfg.GenAIClient != nil {
+		return serviceTierForBackend(r.cfg.GenAIClient.ClientConfig().Backend)
+	}
+	if r != nil && r.cfg.Settings != nil {
+		return serviceTierForSettings(r.cfg.Settings())
+	}
+	return serviceTierForSettings(protocol.Settings{})
+}
+
+func (s *Session) serviceTierForModel(_ string) genai.ServiceTier {
+	if s != nil && s.cfg.GenAIClient != nil {
+		return serviceTierForBackend(s.cfg.GenAIClient.ClientConfig().Backend)
+	}
+	if s != nil && s.cfg.Settings != nil {
+		return serviceTierForSettings(s.cfg.Settings())
+	}
+	return serviceTierForSettings(protocol.Settings{})
 }
 
 // ResolveSupervisorModel selects the asynchronous Parallel Supervisor model
@@ -636,8 +658,58 @@ func normalizeContentsForHeliumWithCU(contents []*genai.Content, seedVertexCU bo
 	return out
 }
 
+// ResetClients drops cached GenAI clients and prefix cache entries so
+// subsequent turns pick up updated backend, project, location, or API key
+// settings without restarting the server.
+func (r *Planner) ResetClients() {
+	if r == nil {
+		return
+	}
+	r.clientMu.Lock()
+	r.client = nil
+	r.transcribeClient = nil
+	for i := range r.lanePool {
+		r.lanePool[i] = nil
+		r.laneHTTP[i] = nil
+	}
+	r.clientMu.Unlock()
+
+	r.prefixCache.mu.Lock()
+	r.prefixCache.entries = nil
+	r.prefixCache.mu.Unlock()
+}
+
 func (r *Planner) getClient(ctx context.Context) (*genai.Client, error) {
 	return r.getLaneClient(ctx, 0)
+}
+
+func (r *Planner) getTranscribeClient(ctx context.Context) (*genai.Client, error) {
+	if r.cfg.GenAIClient != nil {
+		return r.cfg.GenAIClient, nil
+	}
+	r.clientMu.Lock()
+	if c := r.transcribeClient; c != nil {
+		r.clientMu.Unlock()
+		return c, nil
+	}
+	r.clientMu.Unlock()
+
+	cc, err := ResolveTranscribeClientConfig(r.cfg.Settings())
+	if err != nil {
+		return nil, err
+	}
+	c, err := NewGenAIClient(ctx, cc)
+	if err != nil {
+		return nil, err
+	}
+	r.clientMu.Lock()
+	if r.transcribeClient == nil {
+		r.transcribeClient = c
+	} else {
+		c = r.transcribeClient
+	}
+	r.clientMu.Unlock()
+	return c, nil
 }
 
 func (r *Planner) getLaneClient(ctx context.Context, lane int) (*genai.Client, error) {
@@ -1558,7 +1630,7 @@ func plannerFallbackChain(modelName string) []string {
 }
 
 func shouldFailoverPlanner(err error) bool {
-	if err == nil {
+	if err == nil || IsCredentialOrAuthError(err) {
 		return false
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errEmptyModelStream) {
@@ -1677,7 +1749,7 @@ func (r *Planner) openLaneStream(
 		laneReqs = cloneContentsForLane(reqContents)
 		laneCfg = cloneGenCfgForLane(cfg)
 		if laneCfg != nil {
-			laneCfg.ServiceTier = serviceTierForModel(model)
+			laneCfg.ServiceTier = r.serviceTierForModel(model)
 			if isFastTierModel(model) && (laneCfg.ThinkingConfig == nil || laneCfg.ThinkingConfig.ThinkingLevel == "") {
 				laneCfg.ThinkingConfig = &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevelMinimal}
 			}
@@ -1701,12 +1773,12 @@ func (r *Planner) openLaneStream(
 		sendCfg := laneCfg
 		if !cloneForRace {
 			sendCfg = cloneGenCfgForLane(cfg)
-			if sendCfg != nil {
-				sendCfg.ServiceTier = serviceTierForModel(model)
-				if isFastTierModel(model) &&
-					(sendCfg.ThinkingConfig == nil || sendCfg.ThinkingConfig.ThinkingLevel == "") {
-					sendCfg.ThinkingConfig = &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevelMinimal}
-				}
+		}
+		if sendCfg != nil {
+			sendCfg.ServiceTier = serviceTierForBackend(client.ClientConfig().Backend)
+			if isFastTierModel(model) &&
+				(sendCfg.ThinkingConfig == nil || sendCfg.ThinkingConfig.ThinkingLevel == "") {
+				sendCfg.ThinkingConfig = &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevelMinimal}
 			}
 		}
 		sendReqs := laneReqs
@@ -2806,6 +2878,50 @@ func (r *Planner) TranscribePCM16k(ctx context.Context, pcm16k []byte) (string, 
 	genCfg := &genai.GenerateContentConfig{
 		Temperature:     genai.Ptr[float32](0.0),
 		MaxOutputTokens: 256,
+	}
+	isTranscribe := strings.Contains(strings.ToLower(sttModel), "transcribe")
+	if r.generateFn == nil && isTranscribe {
+		// Transcribe models serve on us/eu and do not support Priority PayGo headers.
+		tc, err := r.getTranscribeClient(sttCtx)
+		if err != nil {
+			return "", err
+		}
+		resp, err := tc.Models.GenerateContent(sttCtx, sttModel, contents, genCfg)
+		if err == nil {
+			if resp != nil && resp.UsageMetadata != nil {
+				r.emitUsage(sttModel, resp.UsageMetadata)
+			}
+			if resp == nil {
+				return "", nil
+			}
+			return strings.TrimSpace(resp.Text()), nil
+		}
+		if shouldFailoverPlanner(err) {
+			for _, fb := range plannerFallbackChain(sttModel) {
+				if fb == sttModel || strings.Contains(strings.ToLower(fb), "transcribe") {
+					continue
+				}
+				fbClient, fbClientErr := r.getClient(sttCtx)
+				if fbClientErr != nil {
+					continue
+				}
+				fbCfg := *genCfg
+				fbCfg.ServiceTier = serviceTierForBackend(fbClient.ClientConfig().Backend)
+				if fbResp, fbErr := fbClient.Models.GenerateContent(sttCtx, fb, contents, &fbCfg); fbErr == nil {
+					if fbResp != nil && fbResp.UsageMetadata != nil {
+						r.emitUsage(fb, fbResp.UsageMetadata)
+					}
+					if fbResp == nil {
+						return "", nil
+					}
+					return strings.TrimSpace(fbResp.Text()), nil
+				}
+			}
+		}
+		return "", err
+	}
+	if !isTranscribe {
+		genCfg.ServiceTier = r.serviceTierForModel(sttModel)
 	}
 	resp, _, err := r.callModelWithFallback(sttCtx, sttModel, contents, genCfg)
 	if err != nil {

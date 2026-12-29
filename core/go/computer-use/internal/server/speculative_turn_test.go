@@ -1938,11 +1938,15 @@ func TestSpeculativePartialStopCancelsTurnWithoutStopAllAndIgnoresStopTheMusic(t
 	h.session = sess
 	h.mu.Unlock()
 
-	// Case A: Bare "Stop" held past debounce cancels active turn, keeps session open (no StopAll),
-	// and preserves pending confirmations.
+	// Case A: Bare "Stop" held past debounce cancels active turn, advances
+	// sttShadowGen/CommittedIngressSeq to fence in-flight work, keeps session
+	// open (never calls StopAll / never bumps stopEpoch), and preserves pending
+	// confirmations.
 	lease1, turnCtx1 := h.BeginTurn(1, "long task", ctx, 5*time.Second, true, nil)
 	defer lease1.Release()
 	stopEpochBefore := h.stopEpoch.Load()
+	shadowGenBefore := h.sttShadowGen.Load()
+	ingressBefore := h.CommittedIngressSeq()
 
 	tSeq := sess.TurnSeq()
 	h.handlePartialVoiceTranscript(sess, tSeq, "Stop")
@@ -1953,6 +1957,12 @@ func TestSpeculativePartialStopCancelsTurnWithoutStopAllAndIgnoresStopTheMusic(t
 	}
 	if gotEpoch := h.stopEpoch.Load(); gotEpoch != stopEpochBefore {
 		t.Fatalf("expected partial stop NEVER to call StopAll (stopEpoch %d -> %d)", stopEpochBefore, gotEpoch)
+	}
+	if gotShadow := h.sttShadowGen.Load(); gotShadow <= shadowGenBefore {
+		t.Fatalf("expected partial stop to advance sttShadowGen (%d -> %d)", shadowGenBefore, gotShadow)
+	}
+	if gotIngress := h.CommittedIngressSeq(); gotIngress <= ingressBefore {
+		t.Fatalf("expected partial stop to advance CommittedIngressSeq (%d -> %d)", ingressBefore, gotIngress)
 	}
 	h.mu.RLock()
 	stillOpen := h.session == sess

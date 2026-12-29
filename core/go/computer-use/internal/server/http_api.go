@@ -66,6 +66,8 @@ func (h *Hub) Handler() http.Handler {
 	mux.HandleFunc("GET /api/settings", h.handleGetSettings)
 	mux.HandleFunc("PATCH /api/settings", h.handlePatchSettings)
 	mux.HandleFunc("PUT /api/settings", h.handlePatchSettings)
+	mux.HandleFunc("PUT /api/settings/api-key", h.handlePutAPIKey)
+	mux.HandleFunc("DELETE /api/settings/api-key", h.handleDeleteAPIKey)
 	mux.HandleFunc("GET /api/status", h.handleGetStatus)
 	mux.HandleFunc("GET /api/memory", h.handleListMemory)
 	mux.HandleFunc("POST /api/memory/{id}/approve", h.handleApproveMemory)
@@ -234,7 +236,14 @@ func (h *Hub) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 		h.safety.SetReviewPauseS(0)
 	}
 	h.executor.SetDryRun(updated.DryRun)
-	if _, ok := patch["decisions_model"]; ok && h.decisionsClient != nil {
+	_, hasBackend := patch["backend"]
+	_, hasProject := patch["project"]
+	_, hasLocation := patch["location"]
+	_, hasPlannerModel := patch["planner_model"]
+	_, hasDecisionsModel := patch["decisions_model"]
+	if hasBackend || hasProject || hasLocation || hasPlannerModel {
+		h.reconfigureBackend(prevSettings, updated, false)
+	} else if hasDecisionsModel && h.decisionsClient != nil {
 		h.decisionsClient.SetModel(updated.DecisionsModel)
 	}
 	if updated.VoiceActivation != prevSettings.VoiceActivation {
@@ -272,6 +281,64 @@ func (h *Hub) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *Hub) handlePutAPIKey(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		APIKey string `json:"api_key"`
+	}
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	clean, err := store.ValidateAPIKey(req.APIKey)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if h.apiKeyFilePath != "" {
+		if err := store.WriteAPIKeyFile(h.apiKeyFilePath, clean); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	st := h.currentSettings()
+	live.SetSavedAPIKey(clean)
+	h.reconfigureBackend(st, st, true)
+
+	backendInfo := live.ResolveBackendInfo(st)
+	h.broadcastAll(map[string]any{
+		"type":         "settings",
+		"settings":     st,
+		"backend_info": backendInfo,
+	})
+	writeJSON(w, http.StatusOK, settingsResponse{
+		Settings:    st,
+		BackendInfo: backendInfo,
+	})
+}
+
+func (h *Hub) handleDeleteAPIKey(w http.ResponseWriter, _ *http.Request) {
+	if h.apiKeyFilePath != "" {
+		if err := store.DeleteAPIKeyFile(h.apiKeyFilePath); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	st := h.currentSettings()
+	live.SetSavedAPIKey("")
+	h.reconfigureBackend(st, st, true)
+
+	backendInfo := live.ResolveBackendInfo(st)
+	h.broadcastAll(map[string]any{
+		"type":         "settings",
+		"settings":     st,
+		"backend_info": backendInfo,
+	})
+	writeJSON(w, http.StatusOK, settingsResponse{
+		Settings:    st,
+		BackendInfo: backendInfo,
+	})
+}
+
 func (h *Hub) isDirectVoiceListening() bool {
 	h.vadMu.Lock()
 	v := h.vadListening
@@ -304,6 +371,7 @@ func (h *Hub) handleGetStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	wakeMode, wakeWord, wakeAwake := h.wakeHUDState()
+	nodeReady, nodeErr := h.checkNodeReady()
 	resp := map[string]any{
 		"enabled":                 st.Enabled,
 		"backend":                 live.ResolveBackendInfo(st).Backend,
@@ -317,6 +385,10 @@ func (h *Hub) handleGetStatus(w http.ResponseWriter, r *http.Request) {
 		"wake_awake":              wakeAwake,
 		"reactive_funnel_enabled": reactiveFunnelEnabled,
 		"direct_audio":            h.directAudioActive.Load(),
+		"node_ready":              nodeReady,
+	}
+	if nodeErr != "" {
+		resp["node_error"] = nodeErr
 	}
 	if h.isAuthorizedAdmin(r) {
 		hosts, _ := h.listHostsWithConnection()
@@ -576,13 +648,17 @@ func (h *Hub) handleRunCommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		errMsg := recorder.ScrubSecrets(err.Error())
+		if live.IsCredentialOrAuthError(err) {
+			errMsg = live.FriendlyHiccupMessage(err)
+		}
 		writeJSON(w, http.StatusInternalServerError, runCommandResponse{
 			OK:        false,
 			Reply:     reply,
 			Steps:     res.Steps,
 			Actions:   acts,
 			Cancelled: false,
-			Error:     recorder.ScrubSecrets(err.Error()),
+			Error:     errMsg,
 		})
 		return
 	}
@@ -649,9 +725,12 @@ func (h *Hub) handleDeleteHost(w http.ResponseWriter, r *http.Request) {
 	// Disconnect active host/frames connections if they belonged to the revoked host.
 	h.mu.Lock()
 	var toClose []*websocket.Conn
+	var revokedActive bool
 	if h.host != nil && h.host.hostID == hostID {
+		revokedActive = true
 		toClose = append(toClose, h.host.conn)
 		h.host = nil
+		h.hostEpoch++
 		h.syncHostSafetyLocked()
 		h.desktop.Reset()
 		h.failPendingHostWaitersLocked("host revoked")
@@ -664,6 +743,20 @@ func (h *Hub) handleDeleteHost(w http.ResponseWriter, r *http.Request) {
 		h.framesHostID = ""
 	}
 	h.mu.Unlock()
+
+	if revokedActive {
+		h.sttShadowGen.Add(1)
+		h.resetDirectVoiceVAD()
+		h.resetDirectAudioVAD()
+		h.clearPreConnectAudio()
+		h.interrupt("host_revoked", scopeDropConfirms)
+		h.resetCanvasStageWatcher()
+		h.frameMetaSyncMu.Lock()
+		if h.mailbox != nil {
+			h.mailbox.Clear()
+		}
+		h.frameMetaSyncMu.Unlock()
+	}
 
 	for _, c := range toClose {
 		_ = c.Close(StatusAuthFailed, "host revoked")

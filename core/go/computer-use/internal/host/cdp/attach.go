@@ -104,6 +104,94 @@ type DecisionDOMSnapshot struct {
 	DOMHash               string             `json:"dom_hash"`
 }
 
+const (
+	tabVisibilityProbeTimeout       = 250 * time.Millisecond
+	tabVisibilityCachedProbeTimeout = 1 * time.Second
+)
+
+type tabVisibilityOutcome uint8
+
+const (
+	tabVisInconclusive tabVisibilityOutcome = iota
+	tabVisHidden
+	tabVisVisible
+)
+
+// ErrTargetTabUnverified is returned when a pinned CDP target tab is no longer
+// open, no longer visible, or fails caller verification before execution.
+var ErrTargetTabUnverified = errors.New("pinned Chrome target tab could not be verified")
+
+type pinnedTargetSpec struct {
+	targetID       string
+	requireVisible bool
+	verify         func(InspectedTab) error
+}
+
+type pinnedTargetKey struct{}
+
+type cdpConn struct {
+	ws     *websocket.Conn
+	cancel context.CancelFunc
+	msgCh  chan []byte
+	errCh  chan error
+	dead   atomic.Bool
+}
+
+func newCDPConn(ws *websocket.Conn) *cdpConn {
+	connCtx, cancel := context.WithCancel(context.Background())
+	c := &cdpConn{
+		ws:     ws,
+		cancel: cancel,
+		msgCh:  make(chan []byte, 128),
+		errCh:  make(chan error, 1),
+	}
+	go func() {
+		var exitErr error
+		defer func() {
+			c.dead.Store(true)
+			if exitErr == nil {
+				exitErr = errors.New("CDP websocket closed")
+			}
+			select {
+			case c.errCh <- exitErr:
+			default:
+			}
+		}()
+		for {
+			_, msgBytes, err := ws.Read(connCtx)
+			if err != nil {
+				exitErr = err
+				return
+			}
+			select {
+			case c.msgCh <- msgBytes:
+			default:
+				// Drop oldest unread async event / stale timed-out reply so the reader never stalls.
+				select {
+				case <-c.msgCh:
+				default:
+				}
+				select {
+				case c.msgCh <- msgBytes:
+				case <-connCtx.Done():
+					exitErr = connCtx.Err()
+					return
+				}
+			}
+		}
+	}()
+	return c
+}
+
+func (c *cdpConn) close() error {
+	if c == nil {
+		return nil
+	}
+	c.dead.Store(true)
+	c.cancel()
+	return c.ws.CloseNow()
+}
+
 // AttachedInspector is a strictly read-only, non-intrusive Chrome DevTools Protocol
 // client that attaches to an existing user or sandbox Chrome instance (via HTTP
 // /json/version or direct browser WebSocket such as Chrome DevToolsActivePort).
@@ -115,7 +203,7 @@ type AttachedInspector struct {
 	closed              bool
 	endpoint            string // normalized http://127.0.0.1:<port> or ws://127.0.0.1:<port>/...
 	browserWS           string
-	conn                *websocket.Conn
+	conn                *cdpConn
 	httpClient          *http.Client
 	nextID              atomic.Int64
 	callMu              sync.Mutex
@@ -180,7 +268,7 @@ func (a *AttachedInspector) Close() error {
 	a.lastVisibleTargetID = ""
 	a.mu.Unlock()
 	if conn != nil {
-		return conn.CloseNow()
+		return conn.close()
 	}
 	return nil
 }
@@ -310,25 +398,32 @@ func rewriteLoopbackWS(rawWS, endpoint string) string {
 	return wu.String()
 }
 
-func (a *AttachedInspector) ensureConn(ctx context.Context) (*websocket.Conn, error) {
+func (a *AttachedInspector) ensureConn(ctx context.Context) (*cdpConn, error) {
 	a.mu.Lock()
 	if a.closed {
 		a.mu.Unlock()
 		return nil, errors.New("CDP inspector is closed")
 	}
 	if a.conn != nil {
-		conn := a.conn
+		if !a.conn.dead.Load() {
+			conn := a.conn
+			a.mu.Unlock()
+			return conn, nil
+		}
+		stale := a.conn
+		a.conn = nil
 		a.mu.Unlock()
-		return conn, nil
+		_ = stale.close()
+	} else {
+		a.mu.Unlock()
 	}
-	a.mu.Unlock()
 
 	wsURL, err := a.resolveBrowserWS(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var (
-		conn    *websocket.Conn
+		rawConn *websocket.Conn
 		dialErr error
 	)
 	dialOpts := &websocket.DialOptions{HTTPClient: a.httpClient}
@@ -341,7 +436,7 @@ func (a *AttachedInspector) ensureConn(ctx context.Context) (*websocket.Conn, er
 			}
 		}
 		// Never send an Origin header; Chrome accepts originless loopback CDP clients.
-		conn, _, dialErr = websocket.Dial(ctx, wsURL, dialOpts)
+		rawConn, _, dialErr = websocket.Dial(ctx, wsURL, dialOpts)
 		if dialErr == nil {
 			break
 		}
@@ -349,33 +444,42 @@ func (a *AttachedInspector) ensureConn(ctx context.Context) (*websocket.Conn, er
 	if dialErr != nil {
 		return nil, fmt.Errorf("dial CDP browser websocket %s: %w", wsURL, dialErr)
 	}
-	conn.SetReadLimit(cdpReadLimit)
+	rawConn.SetReadLimit(cdpReadLimit)
 
+	var (
+		conn  *cdpConn
+		stale *cdpConn
+	)
 	a.mu.Lock()
 	if a.closed {
 		a.mu.Unlock()
-		_ = conn.CloseNow()
+		_ = rawConn.CloseNow()
 		return nil, errors.New("CDP inspector is closed")
 	}
-	if a.conn != nil {
-		_ = conn.CloseNow()
+	if a.conn != nil && !a.conn.dead.Load() {
+		_ = rawConn.CloseNow()
 		conn = a.conn
 	} else {
+		stale = a.conn
+		conn = newCDPConn(rawConn)
 		a.conn = conn
 		a.browserWS = wsURL
 	}
 	a.mu.Unlock()
+	if stale != nil {
+		_ = stale.close()
+	}
 	return conn, nil
 }
 
-func (a *AttachedInspector) dropConn(failed *websocket.Conn) {
+func (a *AttachedInspector) dropConn(failed *cdpConn) {
 	a.mu.Lock()
 	if a.conn == failed {
 		a.conn = nil
 	}
 	a.mu.Unlock()
 	if failed != nil {
-		_ = failed.CloseNow()
+		_ = failed.close()
 	}
 }
 
@@ -405,10 +509,17 @@ func (a *AttachedInspector) call(
 
 func (a *AttachedInspector) callOnce(
 	ctx context.Context,
-	conn *websocket.Conn,
+	conn *cdpConn,
 	sessionID, method string,
 	params map[string]any,
 ) (json.RawMessage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if conn.dead.Load() {
+		a.dropConn(conn)
+		return nil, errors.New("CDP websocket closed")
+	}
 	id := a.nextID.Add(1)
 	req := map[string]any{
 		"id":     id,
@@ -424,15 +535,21 @@ func (a *AttachedInspector) callOnce(
 	if err != nil {
 		return nil, err
 	}
-	if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
+	if err := conn.ws.Write(ctx, websocket.MessageText, raw); err != nil {
 		a.dropConn(conn)
 		return nil, err
 	}
 	for {
-		_, msgBytes, err := conn.Read(ctx)
-		if err != nil {
+		var msgBytes []byte
+		select {
+		case msgBytes = <-conn.msgCh:
+		case readErr := <-conn.errCh:
 			a.dropConn(conn)
-			return nil, err
+			return nil, readErr
+		case <-ctx.Done():
+			// Preserve the healthy browser websocket when only this request timed out
+			// (e.g. a hung renderer tab during visibility probing).
+			return nil, ctx.Err()
 		}
 		var resp struct {
 			ID     int64           `json:"id"`
@@ -446,7 +563,7 @@ func (a *AttachedInspector) callOnce(
 			continue
 		}
 		if resp.ID != id {
-			// Skip async CDP events.
+			// Skip async CDP events and late replies from previously timed-out probes.
 			continue
 		}
 		if resp.Error != nil {
@@ -456,8 +573,7 @@ func (a *AttachedInspector) callOnce(
 	}
 }
 
-// InspectTabs lists all open Chrome page targets without activating or modifying them.
-func (a *AttachedInspector) InspectTabs(ctx context.Context) ([]InspectedTab, error) {
+func (a *AttachedInspector) listPageTargets(ctx context.Context) ([]InspectedTab, error) {
 	raw, err := a.call(ctx, "", "Target.getTargets", nil)
 	if err != nil {
 		return nil, err
@@ -489,6 +605,27 @@ func (a *AttachedInspector) InspectTabs(ctx context.Context) ([]InspectedTab, er
 			URL:      ti.URL,
 		})
 	}
+	return tabs, nil
+}
+
+// ListTabs lists all open Chrome page targets without probing tab visibility.
+// Callers targeting an explicit tab_index use this to avoid touching unrelated tabs.
+func (a *AttachedInspector) ListTabs(ctx context.Context) ([]InspectedTab, error) {
+	return a.listPageTargets(ctx)
+}
+
+// InspectTabs lists all open Chrome page targets without activating or modifying them,
+// populating Visible via the same cached visibility resolution as pickTarget.
+func (a *AttachedInspector) InspectTabs(ctx context.Context) ([]InspectedTab, error) {
+	tabs, err := a.listPageTargets(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(tabs) == 0 {
+		a.invalidateVisibleTargetCache()
+		return tabs, nil
+	}
+	a.markVisibleTab(ctx, tabs)
 	return tabs, nil
 }
 
@@ -529,8 +666,83 @@ func (a *AttachedInspector) invalidateVisibleTargetCache() {
 	a.mu.Unlock()
 }
 
+func (a *AttachedInspector) probeTabVisible(
+	ctx context.Context,
+	targetID string,
+	timeout time.Duration,
+) tabVisibilityOutcome {
+	if ctx.Err() != nil {
+		return tabVisInconclusive
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	outcome := tabVisInconclusive
+	_ = a.withPageSession(probeCtx, targetID, func(sid string) error {
+		val, err := a.evalReadOnlyString(probeCtx, sid, "document.visibilityState")
+		if err != nil {
+			return err
+		}
+		if val == "visible" {
+			outcome = tabVisVisible
+		} else if val != "" {
+			outcome = tabVisHidden
+		}
+		return nil
+	})
+	return outcome
+}
+
+// markVisibleTab probes document.visibilityState (checking the cached target first
+// with a longer timeout), marks the visible tab in-place, and returns its index
+// (or -1 if none reported visible) plus whether any probe was inconclusive.
+func (a *AttachedInspector) markVisibleTab(ctx context.Context, tabs []InspectedTab) (int, bool) {
+	if len(tabs) == 0 {
+		a.invalidateVisibleTargetCache()
+		return -1, false
+	}
+	inconclusive := false
+	// Fast path: re-verify the last known visible targetID in 1 RPC before
+	// scanning every open tab (avoids N*3 serial attach/eval/detach RPCs).
+	a.mu.Lock()
+	cachedID := a.lastVisibleTargetID
+	a.mu.Unlock()
+	if cachedID != "" {
+		for i := range tabs {
+			if tabs[i].TargetID != cachedID {
+				continue
+			}
+			switch a.probeTabVisible(ctx, tabs[i].TargetID, tabVisibilityCachedProbeTimeout) {
+			case tabVisVisible:
+				tabs[i].Visible = true
+				return i, false
+			case tabVisInconclusive:
+				inconclusive = true
+			}
+			break
+		}
+		a.invalidateVisibleTargetCache()
+	}
+	// Auto-select the visible tab (document.visibilityState === 'visible') without activating any tab.
+	for i := range tabs {
+		if tabs[i].TargetID == cachedID {
+			continue
+		}
+		switch a.probeTabVisible(ctx, tabs[i].TargetID, tabVisibilityProbeTimeout) {
+		case tabVisVisible:
+			tabs[i].Visible = true
+			a.mu.Lock()
+			a.lastVisibleTargetID = tabs[i].TargetID
+			a.mu.Unlock()
+			return i, false
+		case tabVisInconclusive:
+			inconclusive = true
+		}
+	}
+	return -1, inconclusive
+}
+
 func (a *AttachedInspector) pickTarget(ctx context.Context, tabIdx int) (InspectedTab, error) {
-	tabs, err := a.InspectTabs(ctx)
+	tabs, err := a.listPageTargets(ctx)
 	if err != nil {
 		return InspectedTab{}, err
 	}
@@ -538,60 +750,122 @@ func (a *AttachedInspector) pickTarget(ctx context.Context, tabIdx int) (Inspect
 		a.invalidateVisibleTargetCache()
 		return InspectedTab{}, errors.New("no open Chrome page tabs")
 	}
+	if pinned, ok := ctx.Value(pinnedTargetKey{}).(pinnedTargetSpec); ok && pinned.targetID != "" {
+		for _, tab := range tabs {
+			if tab.TargetID != pinned.targetID {
+				continue
+			}
+			if pinned.verify != nil {
+				if vErr := pinned.verify(tab); vErr != nil {
+					return InspectedTab{}, fmt.Errorf("%w: %v", ErrTargetTabUnverified, vErr)
+				}
+			}
+			if pinned.requireVisible {
+				if a.probeTabVisible(ctx, tab.TargetID, tabVisibilityCachedProbeTimeout) != tabVisVisible {
+					a.invalidateVisibleTargetCache()
+					return InspectedTab{}, fmt.Errorf(
+						"%w: target tab %q is no longer visible",
+						ErrTargetTabUnverified,
+						pinned.targetID,
+					)
+				}
+				tab.Visible = true
+			} else if tabIdx >= 0 {
+				// Align Index with caller's tabIdx so ExecuteDOMBatch treats an explicit
+				// pinned target as explicitly addressed even if another tab closed and shifted indices.
+				tab.Index = tabIdx
+			}
+			return tab, nil
+		}
+		a.invalidateVisibleTargetCache()
+		return InspectedTab{}, fmt.Errorf(
+			"%w: target tab %q is no longer open",
+			ErrTargetTabUnverified,
+			pinned.targetID,
+		)
+	}
 	if tabIdx >= 0 {
 		if tabIdx >= len(tabs) {
 			return InspectedTab{}, fmt.Errorf("tab index %d out of range (open tabs: %d)", tabIdx, len(tabs))
 		}
 		return tabs[tabIdx], nil
 	}
-	// Fast path: re-verify the last known visible targetID in 1 RPC before
-	// scanning every open tab (avoids N*3 serial attach/eval/detach RPCs).
-	a.mu.Lock()
-	cachedID := a.lastVisibleTargetID
-	a.mu.Unlock()
-	if cachedID != "" {
-		for _, tab := range tabs {
-			if tab.TargetID != cachedID {
-				continue
-			}
-			visible := false
-			_ = a.withPageSession(ctx, tab.TargetID, func(sid string) error {
-				val, err := a.evalReadOnlyString(ctx, sid, "document.visibilityState")
-				if err == nil && val == "visible" {
-					visible = true
-				}
-				return nil
-			})
-			if visible {
-				tab.Visible = true
-				return tab, nil
-			}
-			break
-		}
-		a.invalidateVisibleTargetCache()
+	visIdx, inconclusive := a.markVisibleTab(ctx, tabs)
+	if visIdx >= 0 {
+		return tabs[visIdx], nil
 	}
-	// Auto-select the visible tab (document.visibilityState === 'visible') without activating any tab.
-	for _, tab := range tabs {
-		if tab.TargetID == cachedID {
-			continue
-		}
-		visible := false
-		_ = a.withPageSession(ctx, tab.TargetID, func(sid string) error {
-			val, err := a.evalReadOnlyString(ctx, sid, "document.visibilityState")
-			if err == nil && val == "visible" {
-				visible = true
-			}
-			return nil
-		})
-		if visible {
-			tab.Visible = true
-			a.mu.Lock()
-			a.lastVisibleTargetID = tab.TargetID
-			a.mu.Unlock()
-			return tab, nil
-		}
+	if inconclusive {
+		return InspectedTab{}, errors.New(
+			"unable to confirm visible Chrome tab (visibility probe timed out or failed)",
+		)
 	}
 	return tabs[0], nil
+}
+
+// ExecuteDOMBatchForTarget executes ops strictly against targetID, failing closed
+// with ErrTargetTabUnverified if targetID closed, lost visibility (when requireVisible
+// is true), or fails verify. This eliminates tab-index-shift TOCTOU between safety
+// verification and execution.
+func (a *AttachedInspector) ExecuteDOMBatchForTarget(
+	ctx context.Context,
+	targetID string,
+	requireVisible bool,
+	verify func(InspectedTab) error,
+	ops []BrowserActOp,
+) (BrowserActResult, error) {
+	tid := strings.TrimSpace(targetID)
+	if tid == "" {
+		return BrowserActResult{}, fmt.Errorf("%w: empty targetID", ErrTargetTabUnverified)
+	}
+	pinnedCtx := context.WithValue(ctx, pinnedTargetKey{}, pinnedTargetSpec{
+		targetID:       tid,
+		requireVisible: requireVisible,
+		verify:         verify,
+	})
+	tabIdx := 0
+	if requireVisible {
+		tabIdx = -1
+	}
+	return a.ExecuteDOMBatch(pinnedCtx, tabIdx, ops)
+}
+
+// InspectTextForTarget reads visible text strictly from targetID, failing closed
+// with ErrTargetTabUnverified if targetID closed or fails verify.
+func (a *AttachedInspector) InspectTextForTarget(
+	ctx context.Context,
+	targetID string,
+	verify func(InspectedTab) error,
+	maxChars int,
+) (InspectedTab, string, error) {
+	tid := strings.TrimSpace(targetID)
+	if tid == "" {
+		return InspectedTab{}, "", fmt.Errorf("%w: empty targetID", ErrTargetTabUnverified)
+	}
+	pinnedCtx := context.WithValue(ctx, pinnedTargetKey{}, pinnedTargetSpec{
+		targetID: tid,
+		verify:   verify,
+	})
+	return a.InspectText(pinnedCtx, 0, maxChars)
+}
+
+// InspectDOMForTarget reads interactive DOM elements strictly from targetID, failing
+// closed with ErrTargetTabUnverified if targetID closed or fails verify.
+func (a *AttachedInspector) InspectDOMForTarget(
+	ctx context.Context,
+	targetID string,
+	verify func(InspectedTab) error,
+	filter string,
+	maxItems int,
+) (InspectedTab, []InspectedDOMItem, error) {
+	tid := strings.TrimSpace(targetID)
+	if tid == "" {
+		return InspectedTab{}, nil, fmt.Errorf("%w: empty targetID", ErrTargetTabUnverified)
+	}
+	pinnedCtx := context.WithValue(ctx, pinnedTargetKey{}, pinnedTargetSpec{
+		targetID: tid,
+		verify:   verify,
+	})
+	return a.InspectDOM(pinnedCtx, 0, filter, maxItems)
 }
 
 func (a *AttachedInspector) evalReadOnlyString(ctx context.Context, sessionID, expr string) (string, error) {

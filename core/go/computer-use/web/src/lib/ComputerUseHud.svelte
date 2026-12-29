@@ -31,6 +31,8 @@
   import Minimize2 from '@lucide/svelte/icons/minimize-2'
   import Pause from '@lucide/svelte/icons/pause'
   import ShieldAlert from '@lucide/svelte/icons/shield-alert'
+  import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal'
+  import Sparkles from '@lucide/svelte/icons/sparkles'
   import Square from '@lucide/svelte/icons/square'
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert'
   import X from '@lucide/svelte/icons/x'
@@ -43,6 +45,7 @@
     BARGE_IN_FLASH_MS,
     deriveStatusLabel,
     isActiveMicListening,
+    isPendingSafetyLocallyExpired,
     LIVE_ACTION_TTL_MS,
     OPTIMISTIC_PLANNING_MS,
     PROGRESS_PULSE_TTL_MS,
@@ -50,6 +53,13 @@
     splitStreamWords,
   } from './state'
   import { ensureContrastingForeground, parseSafeInlineTokens } from './text_format'
+  import {
+    loadStartersDismissed,
+    saveStartersDismissed,
+    shouldShowStarterCard,
+    STARTER_SCENARIOS,
+    type StarterScenario,
+  } from './starters'
 
   type SnapAnchor = 'top-left' | 'top-center' | 'top-right'
 
@@ -66,7 +76,6 @@
   const CLIP_TOAST_MS = 5_000
   const BANNER_FADE_MS = 350
   const CONFIRM_EXPIRY_MS = 25_000
-  const CONFIRM_LOCAL_DISMISS_MS = 27_000
   let trackedBannerKey = ''
   let trackedBannerSeenAt = 0
 
@@ -87,6 +96,7 @@
 
   let composerOpen = $state(false)
   let draft = $state('')
+  let startersDismissed = $state(loadStartersDismissed())
   let nowMs = $state(Date.now())
   let dismissedCaptionId = $state('')
   let copiedMsgId = $state('')
@@ -98,6 +108,7 @@
   const isMac =
     typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)
   const native = $derived(standalone && isNativeBridge('hud'))
+  const observerHud = $derived(standalone && !native)
   const windowMode = $derived(computerUse.hudDisplayMode === 'window')
   const dockEdge = $derived<'bottom' | 'top'>(native && !windowMode ? computerUse.hudDockEdge : 'top')
   const effectiveSnapAnchor = $derived<SnapAnchor>(
@@ -172,8 +183,35 @@
   const showStop = $derived(
     s.sessionActive || s.micActive || s.micStarting || s.mode === 'acting' || !!pendingSafety,
   )
+  const showStarterCard = $derived(
+    shouldShowStarterCard(s, startersDismissed, standalone, embedded, native),
+  )
+  const needsCredentials = $derived(standalone && Boolean(s.backendInfo && !s.backendInfo.configured))
+
+  function dismissStarters() {
+    if (!startersDismissed) {
+      startersDismissed = true
+      saveStartersDismissed()
+    }
+    if (!s.settings.starters_dismissed) {
+      void computerUse.updateSettings({ starters_dismissed: true })
+    }
+  }
+
+  function runStarter(scenario: StarterScenario) {
+    dismissStarters()
+    computerUse.sendMessage(scenario.prompt)
+  }
+
+  // Persist dismissal automatically once the user sends their first turn or the agent acts.
+  $effect(() => {
+    if (!standalone || embedded || !native || startersDismissed || s.settings.starters_dismissed) return
+    if (s.transcript.length > 0 || s.thinking || s.mode === 'acting') {
+      dismissStarters()
+    }
+  })
   const showReadyKeys = $derived(
-    !s.sessionActive && !s.micStarting && !s.reconnecting && orbState === 'idle' && !!openKeys,
+    !needsCredentials && !s.sessionActive && !s.micStarting && !s.reconnecting && orbState === 'idle' && !!openKeys,
   )
   const isBargeInFlash = $derived(s.bargeInFlashTs > 0 && nowMs - s.bargeInFlashTs < BARGE_IN_FLASH_MS)
   const hasFreshActionTicker = $derived(
@@ -231,11 +269,13 @@
           ? 'Reconnecting...'
           : s.micStarting
             ? 'Starting mic...'
-            : isWakeStandby
-              ? `Say "${s.settings.wake_word || 'Hey ADK'}"`
-              : isWakeAwake
-                ? 'Listening…'
-                : statusLabel,
+            : needsCredentials && !s.sessionActive && orbState === 'idle'
+              ? 'Credentials needed'
+              : isWakeStandby
+                ? `Say "${s.settings.wake_word || 'Hey ADK'}"`
+                : isWakeAwake
+                  ? 'Listening…'
+                  : statusLabel,
   )
   const activePartialUserTranscript = $derived.by(() => {
     if (isBargeInFlash || pendingSafety || orbState === 'yielded' || s.reconnecting) return null
@@ -458,17 +498,25 @@
     return Math.max(0, Math.ceil((CONFIRM_EXPIRY_MS - elapsedMs) / 1000))
   })
 
-  // Auto-dismiss locally after 27s so a confirm card can never hang forever even if a WS frame drops.
-  let autoDismissedConfirmId = ''
+  // Auto-dismiss locally past server expiry (27s for confirm, countdown_s + 2s for review pause)
+  // so a safety gate can never hang forever if a safety_resolved frame drops.
+  let autoDismissedSafetyId = ''
   $effect(() => {
-    if (!isConfirm || !pendingSafety) {
-      autoDismissedConfirmId = ''
+    if (computerUse.demoMode !== 'live' || !pendingSafety || (!isConfirm && !isReviewPause)) {
+      autoDismissedSafetyId = ''
       return
     }
     const actionId = pendingSafety.verdict.action_id
-    if (nowMs - pendingSafety.receivedAt >= CONFIRM_LOCAL_DISMISS_MS && autoDismissedConfirmId !== actionId) {
-      autoDismissedConfirmId = actionId
-      computerUse.decideSafety(actionId, 'deny', false)
+    if (
+      isPendingSafetyLocallyExpired(pendingSafety, s.settings.review_pause_s, nowMs) &&
+      autoDismissedSafetyId !== actionId
+    ) {
+      autoDismissedSafetyId = actionId
+      if (isConfirm) {
+        computerUse.expirePendingConfirm(actionId)
+      } else {
+        computerUse.expirePendingReviewPause(actionId)
+      }
     }
   })
 
@@ -527,6 +575,7 @@
   }
 
   function openComposer() {
+    if (observerHud) return
     composerOpen = true
     postBridgeMessage('hud', { composerFocused: true })
     void tick().then(() => {
@@ -594,33 +643,98 @@
     }, 1200)
   }
 
+  const showThinkingPhase = $derived(
+    !pendingSafety && (s.thinking || s.optimisticPendingAt !== null || s.mode === 'acting'),
+  )
+
   // Narrow primitive key so 1 Hz session_timer frames do not re-trigger transcript auto-scroll.
+  // Include showThinkingPhase and entry.final because mounting .wt-thinking (~47px with gap)
+  // without scrolling previously pushed the container past the 40px near-bottom threshold and
+  // silently disengaged auto-scroll for all subsequent messages.
   const lastTranscriptKey = $derived.by(() => {
     const count = s.transcript.length
     const last = count > 0 ? s.transcript[count - 1] : null
     const ambientTs = activeAmbientBadge?.ts ?? 0
-    return `${count}:${last?.id ?? ''}:${last?.text.length ?? 0}:${ambientTs}`
+    return `${count}:${last?.id ?? ''}:${last?.final ? 1 : 0}:${last?.text.length ?? 0}:${ambientTs}:${showThinkingPhase ? 1 : 0}:${pendingSafety ? 1 : 0}`
   })
 
-  // Auto-scroll Window Mode transcript only when transcript content actually changes
-  // and the user is already near the bottom (<= 40px) or on initial Window Mode mount.
+  // Auto-scroll Window Mode transcript when content or container size changes, as long as
+  // the user is pinned near the bottom (<= 40px), on initial mount, or on a new user turn.
   let lastScrolledTranscriptEl: HTMLElement | undefined
+  let lastScrolledUserId = ''
+  let stickToBottom = true
+  let scrollRafId: number | null = null
+
+  function isNearBottom(el: HTMLElement): boolean {
+    return el.scrollHeight - el.scrollTop - el.clientHeight <= 40
+  }
+
+  function cancelPendingScrollRaf() {
+    if (scrollRafId !== null && typeof cancelAnimationFrame !== 'undefined') {
+      cancelAnimationFrame(scrollRafId)
+      scrollRafId = null
+    }
+  }
+
+  function handleTranscriptScroll() {
+    const el = transcriptEl
+    if (!el) return
+    stickToBottom = isNearBottom(el)
+  }
+
+  function scheduleScrollToBottom(el: HTMLElement) {
+    cancelPendingScrollRaf()
+    void tick().then(() => {
+      if (transcriptEl !== el) return
+      el.scrollTop = el.scrollHeight
+      if (typeof requestAnimationFrame !== 'undefined') {
+        scrollRafId = requestAnimationFrame(() => {
+          scrollRafId = null
+          if (transcriptEl === el && stickToBottom) {
+            el.scrollTop = el.scrollHeight
+          }
+        })
+      }
+    })
+  }
+
   $effect.pre(() => {
     if (!windowMode || !transcriptEl) {
       lastScrolledTranscriptEl = undefined
+      lastScrolledUserId = ''
+      stickToBottom = true
       return
     }
     void lastTranscriptKey
     const el = transcriptEl
     const isInitialMount = lastScrolledTranscriptEl !== el
     lastScrolledTranscriptEl = el
-    const nearBottom = isInitialMount || el.scrollHeight - el.scrollTop - el.clientHeight <= 40
-    if (!nearBottom) return
-    void tick().then(() => {
-      if (transcriptEl === el) {
+    const last = s.transcript.length > 0 ? s.transcript[s.transcript.length - 1] : null
+    const isNewUserMessage = last?.role === 'user' && last.id !== lastScrolledUserId
+    if (last?.role === 'user') lastScrolledUserId = last.id
+    if (isInitialMount || isNewUserMessage) {
+      stickToBottom = true
+    } else if (!stickToBottom) {
+      stickToBottom = isNearBottom(el)
+    }
+    if (!stickToBottom) return
+    scheduleScrollToBottom(el)
+  })
+
+  // Keep pinned to the bottom when Window Mode is resized or a banner shrinks transcript height.
+  $effect(() => {
+    if (!windowMode || !transcriptEl || typeof ResizeObserver === 'undefined') return
+    const el = transcriptEl
+    const ro = new ResizeObserver(() => {
+      if (stickToBottom) {
         el.scrollTop = el.scrollHeight
       }
     })
+    ro.observe(el)
+    return () => {
+      ro.disconnect()
+      cancelPendingScrollRaf()
+    }
   })
 
   function handleOrbCollapse() {
@@ -645,10 +759,12 @@
   }
 
   function handleReviewCancel(actionId: string) {
+    if (!native) return
     computerUse.decideSafety(actionId, 'cancel')
   }
 
   function handleReviewSkip(actionId: string) {
+    if (!native) return
     computerUse.decideSafety(actionId, 'proceed', true)
   }
 
@@ -830,6 +946,9 @@
       banner ? '1' : '0',
       s.sessionNotice?.kind ?? '',
       s.error ? '1' : '0',
+      needsCredentials ? '1' : '0',
+      observerHud ? '1' : '0',
+      showStarterCard ? '1' : '0',
       noticeIds,
       s.clipToast?.ts ?? 0,
       overlayItemCount,
@@ -1072,34 +1191,36 @@
         <span class="pill-rule" aria-hidden="true"></span>
 
         <div class="pill-controls">
-          <button
-            type="button"
-            class="hk-icon"
-            class:active={s.micActive || s.micStarting}
-            class:mic-live={isActiveListening}
-            data-adkcu-hit="true"
-            data-testid="adkcu-mic-toggle"
-            aria-pressed={s.micActive || s.micStarting}
-            aria-label={s.micStarting
-              ? 'Starting microphone'
-              : s.micActive
-                ? s.sessionActive
-                  ? 'Mute microphone (Cmd+D)'
-                  : 'Mute microphone'
-                : s.sessionActive
-                  ? 'Start microphone (Cmd+D)'
-                  : 'Start microphone'}
-            title={micTooltip}
-            onclick={() => computerUse.toggleMic()}
-          >
-            {#if s.micActive || s.micStarting}
-              <Mic size={15} strokeWidth={2.1} />
-            {:else}
-              <MicOff size={15} strokeWidth={2.1} />
-            {/if}
-          </button>
+          {#if native}
+            <button
+              type="button"
+              class="hk-icon"
+              class:active={s.micActive || s.micStarting}
+              class:mic-live={isActiveListening}
+              data-adkcu-hit="true"
+              data-testid="adkcu-mic-toggle"
+              aria-pressed={s.micActive || s.micStarting}
+              aria-label={s.micStarting
+                ? 'Starting microphone'
+                : s.micActive
+                  ? s.sessionActive
+                    ? 'Mute microphone (Cmd+D)'
+                    : 'Mute microphone'
+                  : s.sessionActive
+                    ? 'Start microphone (Cmd+D)'
+                    : 'Start microphone'}
+              title={micTooltip}
+              onclick={() => computerUse.toggleMic()}
+            >
+              {#if s.micActive || s.micStarting}
+                <Mic size={15} strokeWidth={2.1} />
+              {:else}
+                <MicOff size={15} strokeWidth={2.1} />
+              {/if}
+            </button>
+          {/if}
 
-          {#if !windowMode}
+          {#if !windowMode && !observerHud}
             <button
               type="button"
               class="hk-icon"
@@ -1241,30 +1362,37 @@
               </div>
             </div>
           {/if}
-          <div class="gate-actions">
-            <button
-              type="button"
-              class="gate-btn ghost"
-              data-testid="adkcu-confirm-deny"
-              onclick={() => computerUse.decideSafety(pendingSafety.verdict.action_id, 'deny', true)}
-            >
-              Deny
-            </button>
-            <button
-              bind:this={allowBtnEl}
-              type="button"
-              class="gate-btn allow"
-              data-adkcu-hit="true"
-              data-testid="adkcu-confirm-allow"
-              onclick={() => computerUse.decideSafety(pendingSafety.verdict.action_id, 'confirm', true)}
-            >
-              Allow once
-            </button>
-          </div>
-          <p class="shield-foot">
-            Only a mouse click can allow this. Voice and the model cannot. · Auto-cancels in
-            <span class="tabular">{confirmRemainingS}s</span>
-          </p>
+          {#if native}
+            <div class="gate-actions">
+              <button
+                type="button"
+                class="gate-btn ghost"
+                data-testid="adkcu-confirm-deny"
+                onclick={() => computerUse.decideSafety(pendingSafety.verdict.action_id, 'deny', true)}
+              >
+                Deny
+              </button>
+              <button
+                bind:this={allowBtnEl}
+                type="button"
+                class="gate-btn allow"
+                data-adkcu-hit="true"
+                data-testid="adkcu-confirm-allow"
+                onclick={() => computerUse.decideSafety(pendingSafety.verdict.action_id, 'confirm', true)}
+              >
+                Allow once
+              </button>
+            </div>
+            <p class="shield-foot">
+              Only a mouse click can allow this. Voice and the model cannot. · Auto-cancels in
+              <span class="tabular">{confirmRemainingS}s</span>
+            </p>
+          {:else}
+            <p class="shield-foot" data-testid="adkcu-confirm-readonly">
+              Confirm or deny on the host. · Auto-cancels in
+              <span class="tabular">{confirmRemainingS}s</span>
+            </p>
+          {/if}
         </div>
       {/if}
 
@@ -1303,35 +1431,43 @@
               <p class="gate-reason">{pendingSafety.verdict.reason}</p>
             </div>
           </div>
-          <div class="gate-actions">
-            <button
-              type="button"
-              class="gate-btn cancel"
-              data-testid="adkcu-rp-cancel"
-              onclick={() => handleReviewCancel(pendingSafety.verdict.action_id)}
-            >
-              Cancel <span class="hk-key dark">Esc ×2</span>
-            </button>
-            <button
-              type="button"
-              class="gate-btn ghost"
-              data-testid="adkcu-rp-proceed"
-              onclick={() => handleReviewSkip(pendingSafety.verdict.action_id)}
-            >
-              Proceed now
-            </button>
-          </div>
+          {#if native}
+            <div class="gate-actions">
+              <button
+                type="button"
+                class="gate-btn cancel"
+                data-testid="adkcu-rp-cancel"
+                onclick={() => handleReviewCancel(pendingSafety.verdict.action_id)}
+              >
+                Cancel <span class="hk-key dark">Esc ×2</span>
+              </button>
+              <button
+                type="button"
+                class="gate-btn ghost"
+                data-testid="adkcu-rp-proceed"
+                onclick={() => handleReviewSkip(pendingSafety.verdict.action_id)}
+              >
+                Proceed now
+              </button>
+            </div>
+          {:else}
+            <p class="shield-foot" data-testid="adkcu-rp-readonly">
+              Cancel or proceed on the host.
+            </p>
+          {/if}
           <span class="rp-bar" style:transform="scaleX({reviewProgress})" aria-hidden="true"></span>
         </div>
       {/if}
 
       <!-- Window Mode scrollable conversation extension (same pill, extended downward) -->
       {#if windowMode}
-        <div class="window-transcript" bind:this={transcriptEl} data-adkcu-hit="true" data-testid="adkcu-window-transcript">
+        <div class="window-transcript" bind:this={transcriptEl} onscroll={handleTranscriptScroll} data-adkcu-hit="true" data-testid="adkcu-window-transcript">
           {#if s.transcript.length === 0 && !activeAmbientBadge && !s.thinking}
             <div class="window-empty">
               {#if s.micActive}
                 <span>Listening…</span>
+              {:else if observerHud}
+                <span>Waiting for commands from CLI</span>
               {:else if s.sessionActive}
                 <span>Press <kbd class="empty-kbd">⌘D</kbd> to talk, or type below</span>
               {:else}
@@ -1382,7 +1518,7 @@
                 </span>
               </div>
             {/if}
-            {#if !pendingSafety && (s.thinking || s.optimisticPendingAt !== null || s.mode === 'acting')}
+            {#if showThinkingPhase}
               <div class="wt-thinking" data-testid="adkcu-window-phase">
                 <span class="wt-thinking-dot" aria-hidden="true"></span>
                 <span>{displayLabel}</span>
@@ -1392,8 +1528,8 @@
         </div>
       {/if}
 
-      <!-- Expandable command bar (always pinned at bottom in Window Mode) -->
-      {#if composerOpen || windowMode}
+      <!-- Expandable command bar (always pinned at bottom in Window Mode; hidden on read-only observer browser HUD) -->
+      {#if !observerHud && (composerOpen || windowMode)}
         <div class="composer-bar" class:window-composer={windowMode} data-adkcu-hit="true" data-testid="adkcu-composer">
           <input
             bind:this={inputEl}
@@ -1407,20 +1543,22 @@
             onblur={onComposerBlur}
             onkeydown={onComposerKeydown}
           />
-          <button
-            type="button"
-            class="composer-icon"
-            class:active={s.micActive}
-            aria-label="Toggle microphone"
-            aria-pressed={s.micActive}
-            onclick={() => computerUse.toggleMic()}
-          >
-            {#if s.micActive}
-              <Mic size={14} strokeWidth={2.1} />
-            {:else}
-              <MicOff size={14} strokeWidth={2.1} />
-            {/if}
-          </button>
+          {#if native}
+            <button
+              type="button"
+              class="composer-icon"
+              class:active={s.micActive}
+              aria-label="Toggle microphone"
+              aria-pressed={s.micActive}
+              onclick={() => computerUse.toggleMic()}
+            >
+              {#if s.micActive}
+                <Mic size={14} strokeWidth={2.1} />
+              {:else}
+                <MicOff size={14} strokeWidth={2.1} />
+              {/if}
+            </button>
+          {/if}
           <button
             type="button"
             class="composer-send"
@@ -1578,15 +1716,17 @@
               >
                 Continue
               </button>
-              <button
-                type="button"
-                class="hk-act primary"
-                data-adkcu-hit="true"
-                data-testid="adkcu-session-resume-mic"
-                onclick={() => computerUse.continueSession({ resumeMic: true })}
-              >
-                Resume mic
-              </button>
+              {#if native}
+                <button
+                  type="button"
+                  class="hk-act primary"
+                  data-adkcu-hit="true"
+                  data-testid="adkcu-session-resume-mic"
+                  onclick={() => computerUse.continueSession({ resumeMic: true })}
+                >
+                  Resume mic
+                </button>
+              {/if}
             {:else}
               <button
                 type="button"
@@ -1608,6 +1748,46 @@
               </button>
             {/if}
           </div>
+        </div>
+      {/if}
+
+      <!-- Read-only observer browser HUD hint -->
+      {#if observerHud && !computerUse.hudMinimized}
+        <div
+          class="hk-card tone-info observer-hint"
+          data-adkcu-hit="true"
+          data-testid="adkcu-observer-hint"
+          role="note"
+        >
+          <span class="hk-copy">
+            Observer HUD · Run commands with <code class="inline-code">adk-computer-use run "..."</code>
+          </span>
+        </div>
+      {/if}
+
+      <!-- Missing credentials setup notice -->
+      {#if needsCredentials && !computerUse.hudMinimized}
+        <div
+          class="hk-card host-notice tone-warn"
+          data-adkcu-hit="true"
+          data-testid="adkcu-credentials-notice"
+          role="alert"
+        >
+          <span class="hk-chip" aria-hidden="true"><TriangleAlert size={13} strokeWidth={2.3} /></span>
+          <span class="hk-copy">Credentials needed · Add a Gemini API key or Vertex AI project in Settings</span>
+          {#if native}
+            <div class="hk-actions">
+              <button
+                type="button"
+                class="hk-act primary"
+                data-adkcu-hit="true"
+                data-testid="adkcu-credentials-open-settings"
+                onclick={() => computerUse.triggerHostAction('openSettings')}
+              >
+                Open Settings
+              </button>
+            </div>
+          {/if}
         </div>
       {/if}
 
@@ -1678,6 +1858,65 @@
           </div>
         </div>
       {/each}
+
+      <!-- First-run starter scenarios card (auto-hides once user starts or dismisses) -->
+      {#if showStarterCard}
+        <div
+          class="hk-card starter-card"
+          data-adkcu-hit="true"
+          data-testid="adkcu-starter-card"
+          role="region"
+          aria-label="Starter scenarios"
+        >
+          <div class="starter-head">
+            <span class="starter-title">
+              <Sparkles size={13} strokeWidth={2.2} />
+              <span>Welcome · Try a starter</span>
+            </span>
+            <button
+              type="button"
+              class="hk-dismiss"
+              data-adkcu-hit="true"
+              data-testid="adkcu-starter-dismiss"
+              aria-label="Dismiss starter scenarios"
+              onclick={dismissStarters}
+            >
+              <X size={12} strokeWidth={2.4} />
+            </button>
+          </div>
+          <div class="starter-list">
+            {#each STARTER_SCENARIOS as sc (sc.id)}
+              <button
+                type="button"
+                class="starter-item"
+                data-adkcu-hit="true"
+                data-testid="adkcu-starter-{sc.id}"
+                onclick={() => runStarter(sc)}
+              >
+                <span class="starter-item-title">{sc.title}</span>
+                <span class="starter-item-sub">{sc.subtitle}</span>
+              </button>
+            {/each}
+          </div>
+          {#if native}
+            <div class="starter-foot">
+              <button
+                type="button"
+                class="starter-settings-btn"
+                data-adkcu-hit="true"
+                data-testid="adkcu-starter-settings"
+                onclick={() => {
+                  dismissStarters()
+                  computerUse.triggerHostAction('openSettings')
+                }}
+              >
+                <SlidersHorizontal size={12} strokeWidth={2.1} />
+                <span>Customize in Settings</span>
+              </button>
+            </div>
+          {/if}
+        </div>
+      {/if}
 
       <!-- Saved clip -->
       {#if s.clipToast}
@@ -2702,6 +2941,93 @@
     opacity: 0.7;
     transform-origin: left center;
     animation: drain linear forwards;
+  }
+
+  .starter-card {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 12px;
+    width: min(320px, var(--card-w));
+  }
+
+  .starter-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .starter-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+
+  .starter-list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .starter-item {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    width: 100%;
+    padding: 7px 10px;
+    border: 1px solid var(--hair);
+    border-radius: 9px;
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--fg);
+    text-align: left;
+    cursor: pointer;
+    transition: background 120ms var(--ease), border-color 120ms var(--ease);
+  }
+
+  .starter-item:hover {
+    background: rgba(27, 137, 228, 0.16);
+    border-color: rgba(27, 137, 228, 0.45);
+  }
+
+  .starter-item-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+
+  .starter-item-sub {
+    font-size: 11px;
+    color: var(--fg-3);
+  }
+
+  .starter-foot {
+    display: flex;
+    justify-content: flex-end;
+    padding-top: 2px;
+  }
+
+  .starter-settings-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 8px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--fg-2);
+    font-size: 11px;
+    cursor: pointer;
+  }
+
+  .starter-settings-btn:hover {
+    background: var(--bg-elevated);
+    color: var(--fg);
   }
 
   /* Live caption: compact single-row pill for short lines, stacked full-width reader card for long replies */

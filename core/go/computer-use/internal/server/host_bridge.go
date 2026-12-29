@@ -42,6 +42,56 @@ type locateTextResp struct {
 	candidates []live.TextCandidate
 }
 
+type hostBinding struct {
+	hostID string
+	epoch  uint64
+}
+
+type hostBindingKey struct{}
+
+func withHostBinding(ctx context.Context, hc *hostConn) context.Context {
+	if ctx == nil || hc == nil || (hc.epoch == 0 && hc.hostID == "") {
+		return ctx
+	}
+	return context.WithValue(ctx, hostBindingKey{}, hostBinding{
+		hostID: hc.hostID,
+		epoch:  hc.epoch,
+	})
+}
+
+func (h *Hub) isStaleHost(hc *hostConn) bool {
+	if hc == nil || (hc.epoch == 0 && hc.hostID == "") {
+		return false
+	}
+	h.mu.RLock()
+	curHost := h.host
+	curEpoch := h.hostEpoch
+	h.mu.RUnlock()
+	if hc.epoch > 0 {
+		return curHost == nil || curHost != hc || curHost.hostID != hc.hostID || curEpoch != hc.epoch
+	}
+	return curHost != nil && curHost.hostID != "" && curHost.hostID != hc.hostID
+}
+
+func hostBindingFromContext(ctx context.Context) (hostBinding, bool) {
+	if ctx == nil {
+		return hostBinding{}, false
+	}
+	b, ok := ctx.Value(hostBindingKey{}).(hostBinding)
+	return b, ok
+}
+
+func hostMatchesContext(ctx context.Context, hc *hostConn) bool {
+	if hc == nil {
+		return false
+	}
+	b, ok := hostBindingFromContext(ctx)
+	if !ok {
+		return true
+	}
+	return hc.hostID == b.hostID && hc.epoch == b.epoch
+}
+
 // IsConnected reports whether a paired host control socket is currently connected.
 func (h *Hub) IsConnected() bool {
 	h.mu.RLock()
@@ -137,6 +187,10 @@ func (h *Hub) SendAction(ctx context.Context, cmd protocol.ActionCommand) (actio
 		h.mu.Unlock()
 		return actions.ActionAck{}, errors.New("no paired host connected")
 	}
+	if !hostMatchesContext(ctx, hc) {
+		h.mu.Unlock()
+		return actions.ActionAck{}, errors.New("host replaced")
+	}
 	ch := make(chan actions.ActionAck, 1)
 	h.actionWaiters[cmd.ID] = ch
 	h.mu.Unlock()
@@ -195,7 +249,7 @@ func (h *Hub) CancelAction(ctx context.Context, actionID string) error {
 	h.mu.RLock()
 	hc := h.host
 	h.mu.RUnlock()
-	if hc == nil {
+	if hc == nil || !hostMatchesContext(ctx, hc) {
 		return nil
 	}
 	if actionID == "" {
@@ -209,8 +263,11 @@ func (h *Hub) CancelAction(ctx context.Context, actionID string) error {
 func (h *Hub) CaptureFreshCropDHash(ctx context.Context, x, y int) (string, error) {
 	h.mu.Lock()
 	hc := h.host
-	if hc == nil {
+	if hc == nil || !hostMatchesContext(ctx, hc) {
 		h.mu.Unlock()
+		if hc != nil {
+			return "", errors.New("host replaced")
+		}
 		return h.localCropDHash(x, y)
 	}
 	reqID := fmt.Sprintf("crop-%d", h.reqSeq.Add(1))
@@ -273,7 +330,7 @@ func (h *Hub) RequestFrame(ctx context.Context) error {
 	h.mu.RLock()
 	hc := h.host
 	h.mu.RUnlock()
-	if hc == nil {
+	if hc == nil || !hostMatchesContext(ctx, hc) {
 		return nil
 	}
 	return hc.sendJSON(ctx, map[string]any{"type": "request_frame"})
@@ -296,7 +353,7 @@ func (h *Hub) LocateTextCandidates(ctx context.Context, query string) (int, int,
 	}
 	h.mu.Lock()
 	hc := h.host
-	if hc == nil || (hc.capabilities != nil && !hc.capabilities["locate_text"]) {
+	if hc == nil || !hostMatchesContext(ctx, hc) || (hc.capabilities != nil && !hc.capabilities["locate_text"]) {
 		h.mu.Unlock()
 		return 0, 0, false, nil
 	}

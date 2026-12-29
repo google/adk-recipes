@@ -24,6 +24,7 @@ final class SettingsWebPolicyDelegate: NSObject, WKNavigationDelegate, WKUIDeleg
     private var allowedScheme: String
     private var allowedHost: String
     private var allowedPort: Int
+    var onWebContentUnavailable: (@MainActor (WKWebView) -> Void)?
 
     init(serverURL: URL) {
         let scheme = (serverURL.scheme ?? "http").lowercased()
@@ -110,17 +111,27 @@ final class SettingsWebPolicyDelegate: NSObject, WKNavigationDelegate, WKUIDeleg
     ) {
         completionHandler(nil)
     }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        onWebContentUnavailable?(webView)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        didFailProvisionalNavigation navigation: WKNavigation!,
+        withError error: Error
+    ) {
+        let nsErr = error as NSError
+        if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
+            return
+        }
+        onWebContentUnavailable?(webView)
+    }
 }
 
 @MainActor
 final class SettingsWindowModel: ObservableObject {
     @Published var serverURL: URL
-    @Published var apiKeyInput: String = ""
-    @Published var hasSavedKey: Bool = false
-    @Published var hasEnvKey: Bool = false
-    @Published var activeBackend: String? = nil
-    @Published var statusMessage: String?
-    @Published var isError: Bool = false
 
     init(serverURL: URL) {
         self.serverURL = serverURL
@@ -134,34 +145,28 @@ final class SettingsWindowModel: ObservableObject {
     }
 }
 
-/// Native `580x680` settings window hosting a local API key bar (`~/.config/adk-computer-use/api_key`)
-/// and a locked-down `WKWebView` pointed at `<serverURL>/?view=settings`.
+/// Native `580x680` settings window hosting a locked-down `WKWebView` pointed at
+/// `<serverURL>/?view=settings`, which provides unified Model backend (Auto / AI Studio /
+/// Vertex AI), API key, and desktop settings controls.
 @MainActor
 final class SettingsWindowController {
-    private let apiKeyStore: APIKeyStore
     private let model: SettingsWindowModel
-    private let onAPIKeyUpdated: @MainActor (String?) -> Void
+    private let onShowFloatingBar: (@MainActor () -> Void)?
     private var window: NSWindow?
-    private var backendFetchTask: Task<Void, Never>?
 
     init(
         serverURL: URL,
-        apiKeyStore: APIKeyStore = APIKeyStore(),
-        onAPIKeyUpdated: @escaping @MainActor (String?) -> Void
+        onShowFloatingBar: (@MainActor () -> Void)? = nil
     ) {
-        self.apiKeyStore = apiKeyStore
         self.model = SettingsWindowModel(serverURL: serverURL)
-        self.onAPIKeyUpdated = onAPIKeyUpdated
-        refreshAPIKeyStatus()
+        self.onShowFloatingBar = onShowFloatingBar
     }
 
     func updateServerURL(_ url: URL) {
         model.serverURL = url
-        refreshBackendStatus()
     }
 
     func show() {
-        refreshAPIKeyStatus()
         if let existing = window {
             existing.makeKeyAndOrderFront(nil)
             NSApp.activate()
@@ -170,22 +175,16 @@ final class SettingsWindowController {
 
         let rootView = SettingsWindowView(
             model: model,
-            onSaveKey: { [weak self] rawKey in
-                self?.saveAPIKey(rawKey)
-            },
-            onClearKey: { [weak self] in
-                self?.clearAPIKey()
-            }
+            onShowFloatingBar: onShowFloatingBar
         )
         let hosting = NSHostingController(rootView: rootView)
         let win = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 580, height: 680),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
         win.title = "ADK Computer Use Settings"
-        win.titlebarAppearsTransparent = true
         win.minSize = NSSize(width: 520, height: 540)
         win.isReleasedWhenClosed = false
         win.contentViewController = hosting
@@ -196,157 +195,31 @@ final class SettingsWindowController {
     }
 
     func close() {
-        backendFetchTask?.cancel()
-        backendFetchTask = nil
         window?.close()
         window = nil
-    }
-
-    private func refreshAPIKeyStatus() {
-        model.hasSavedKey = (apiKeyStore.loadFromFile() != nil)
-        model.hasEnvKey = (apiKeyStore.environmentAPIKey() != nil)
-        if let envBackend = Self.explicitEnvBackend() {
-            model.activeBackend = envBackend
-        }
-        refreshBackendStatus()
-    }
-
-    private static func explicitEnvBackend(
-        environment: [String: String] = ProcessInfo.processInfo.environment
-    ) -> String? {
-        let backendEnv = environment["ADK_COMPUTER_USE_BACKEND"]?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased() ?? ""
-        if backendEnv == "vertex" || backendEnv == "aistudio" {
-            return backendEnv
-        }
-        switch environment["GOOGLE_GENAI_USE_VERTEXAI"]?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        {
-        case "1", "true", "yes":
-            return "vertex"
-        default:
-            return nil
-        }
-    }
-
-    private func refreshBackendStatus() {
-        backendFetchTask?.cancel()
-        var components = URLComponents(url: model.serverURL, resolvingAgainstBaseURL: false)
-        components?.path = "/api/status"
-        components?.query = nil
-        guard let statusURL = components?.url else { return }
-        let targetServerURL = model.serverURL
-        backendFetchTask = Task { [weak self] in
-            var req = URLRequest(url: statusURL)
-            req.timeoutInterval = 2.0
-            guard let (data, resp) = try? await URLSession.shared.data(for: req),
-                  !Task.isCancelled,
-                  let http = resp as? HTTPURLResponse,
-                  http.statusCode == 200,
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let rawBackend = obj["backend"] as? String
-            else {
-                return
-            }
-            let backend = rawBackend.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard backend == "vertex" || backend == "aistudio" || backend == "unconfigured" else {
-                return
-            }
-            guard let self, self.model.serverURL == targetServerURL else { return }
-            self.model.activeBackend = backend
-        }
-    }
-
-    private func saveAPIKey(_ rawKey: String) {
-        let trimmed = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            model.statusMessage = "Enter a valid Google AI Studio API key."
-            model.isError = true
-            return
-        }
-        do {
-            try apiKeyStore.saveToFile(trimmed)
-            model.apiKeyInput = ""
-            model.hasSavedKey = true
-            model.statusMessage = "Saved to ~/.config/adk-computer-use/api_key (0600)."
-            model.isError = false
-            onAPIKeyUpdated(trimmed)
-            refreshBackendStatus()
-        } catch {
-            model.statusMessage = error.localizedDescription
-            model.isError = true
-        }
-    }
-
-    private func clearAPIKey() {
-        do {
-            try apiKeyStore.deleteFile()
-            model.apiKeyInput = ""
-            model.hasSavedKey = false
-            model.statusMessage = "Removed saved key."
-            model.isError = false
-            onAPIKeyUpdated(apiKeyStore.resolveAPIKey())
-            refreshBackendStatus()
-        } catch {
-            model.statusMessage = error.localizedDescription
-            model.isError = true
-        }
     }
 }
 
 private struct SettingsWindowView: View {
     @ObservedObject var model: SettingsWindowModel
-    let onSaveKey: @MainActor (String) -> Void
-    let onClearKey: @MainActor () -> Void
+    let onShowFloatingBar: (@MainActor () -> Void)?
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    Text("Google AI Studio API Key")
-                        .font(.system(size: 12, weight: .semibold))
+            if let onShowFloatingBar {
+                HStack {
                     Spacer()
-                    statusPill
-                }
-
-                HStack(spacing: 8) {
-                    SecureField(
-                        model.hasSavedKey ? "Key saved in ~/.config/adk-computer-use/api_key (enter to replace)" : "AIza...",
-                        text: $model.apiKeyInput
-                    )
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit {
-                        onSaveKey(model.apiKeyInput)
+                    Button("Show Floating Bar") {
+                        onShowFloatingBar()
                     }
-
-                    Button("Save") {
-                        onSaveKey(model.apiKeyInput)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(model.apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                    if model.hasSavedKey {
-                        Button("Clear") {
-                            onClearKey()
-                        }
-                        .buttonStyle(.bordered)
-                    }
+                    .controlSize(.small)
+                    .buttonStyle(.bordered)
                 }
-
-                if let msg = model.statusMessage {
-                    Text(msg)
-                        .font(.system(size: 11))
-                        .foregroundStyle(model.isError ? .red : .secondary)
-                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(.bar)
+                Divider()
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 36)
-            .padding(.bottom, 12)
-            .background(.bar)
-
-            Divider()
 
             SettingsWebViewRepresentable(
                 serverURL: model.serverURL,
@@ -356,31 +229,6 @@ private struct SettingsWindowView: View {
         }
         .frame(minWidth: 520, minHeight: 540)
     }
-
-    @ViewBuilder
-    private var statusPill: some View {
-        if model.activeBackend == "vertex" {
-            Text("Using Vertex AI")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.blue)
-        } else if model.hasSavedKey {
-            Text("AI Studio · Saved (0600)")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.green)
-        } else if model.hasEnvKey {
-            Text("AI Studio · Environment")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.blue)
-        } else if model.activeBackend == "aistudio" {
-            Text("AI Studio")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.green)
-        } else {
-            Text("Not Configured")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.orange)
-        }
-    }
 }
 
 private struct SettingsWebViewRepresentable: NSViewRepresentable {
@@ -388,9 +236,25 @@ private struct SettingsWebViewRepresentable: NSViewRepresentable {
     let settingsURL: URL
 
     @MainActor
-    final class Coordinator {
+    final class Coordinator: NSObject {
         var policy: SettingsWebPolicyDelegate?
         var loadedURL: URL?
+        var reloadWorkItem: DispatchWorkItem?
+        weak var webView: WKWebView?
+
+        func handleWebUnavailable(_ targetWebView: WKWebView) {
+            reloadWorkItem?.cancel()
+            guard let url = loadedURL else { return }
+            let work = DispatchWorkItem { [weak self, weak targetWebView] in
+                Task { @MainActor [weak self, weak targetWebView] in
+                    guard let self, let targetWebView, self.loadedURL == url else { return }
+                    self.reloadWorkItem = nil
+                    targetWebView.load(URLRequest(url: url))
+                }
+            }
+            reloadWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: work)
+        }
     }
 
     func makeCoordinator() -> Coordinator {
@@ -399,7 +263,11 @@ private struct SettingsWebViewRepresentable: NSViewRepresentable {
 
     func makeNSView(context: Context) -> WKWebView {
         let policy = SettingsWebPolicyDelegate(serverURL: serverURL)
-        context.coordinator.policy = policy
+        let coordinator = context.coordinator
+        policy.onWebContentUnavailable = { [weak coordinator] view in
+            coordinator?.handleWebUnavailable(view)
+        }
+        coordinator.policy = policy
 
         let config = WKWebViewConfiguration()
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
@@ -408,18 +276,32 @@ private struct SettingsWebViewRepresentable: NSViewRepresentable {
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = policy
         webView.uiDelegate = policy
+        coordinator.webView = webView
 
-        context.coordinator.loadedURL = settingsURL
+        coordinator.loadedURL = settingsURL
         webView.load(URLRequest(url: settingsURL))
         return webView
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
-        context.coordinator.policy?.updateServerURL(serverURL)
-        if context.coordinator.loadedURL != settingsURL {
-            context.coordinator.loadedURL = settingsURL
+        let coordinator = context.coordinator
+        coordinator.policy?.updateServerURL(serverURL)
+        coordinator.webView = webView
+
+        if coordinator.loadedURL != settingsURL {
+            coordinator.reloadWorkItem?.cancel()
+            coordinator.reloadWorkItem = nil
+            coordinator.loadedURL = settingsURL
             webView.load(URLRequest(url: settingsURL))
         }
+    }
+
+    static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
+        coordinator.reloadWorkItem?.cancel()
+        coordinator.reloadWorkItem = nil
+        nsView.navigationDelegate = nil
+        nsView.uiDelegate = nil
+        coordinator.webView = nil
     }
 }
 
@@ -528,6 +410,7 @@ final class APIKeyPromptController: NSObject, NSWindowDelegate {
     static let aiStudioAPIKeyURL = URL(string: "https://aistudio.google.com/apikey")!
 
     private let apiKeyStore: APIKeyStore
+    private var model: APIKeyPromptModel?
     private var window: NSWindow?
     private var completion: (@MainActor (String?) -> Void)?
 
@@ -553,7 +436,10 @@ final class APIKeyPromptController: NSObject, NSWindowDelegate {
             return
         }
 
+        let promptModel = APIKeyPromptModel()
+        self.model = promptModel
         let view = APIKeyPromptView(
+            model: promptModel,
             onOpenAIStudio: {
                 NSWorkspace.shared.open(Self.aiStudioAPIKeyURL)
             },
@@ -594,6 +480,7 @@ final class APIKeyPromptController: NSObject, NSWindowDelegate {
         window?.delegate = nil
         window?.close()
         window = nil
+        model = nil
     }
 
     private func finish(with key: String?) {
@@ -602,6 +489,7 @@ final class APIKeyPromptController: NSObject, NSWindowDelegate {
         window?.delegate = nil
         window?.close()
         window = nil
+        model = nil
         handler?(key)
     }
 
@@ -610,13 +498,20 @@ final class APIKeyPromptController: NSObject, NSWindowDelegate {
         completion = nil
         window?.delegate = nil
         window = nil
+        model = nil
         handler?(nil)
     }
 }
 
+// Avoids @State (SwiftUIMacros plugin is missing in standalone Command Line Tools on newer macOS SDKs).
+@MainActor
+private final class APIKeyPromptModel: ObservableObject {
+    @Published var apiKey: String = ""
+    @Published var errorMessage: String?
+}
+
 private struct APIKeyPromptView: View {
-    @State private var apiKey: String = ""
-    @State private var errorMessage: String?
+    @ObservedObject var model: APIKeyPromptModel
 
     let onOpenAIStudio: @MainActor () -> Void
     let onSave: @MainActor (String) -> String?
@@ -629,7 +524,7 @@ private struct APIKeyPromptView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Welcome to ADK Computer Use")
                         .font(.system(size: 18, weight: .semibold))
-                    Text("Connect your Google AI Studio key to get started.")
+                    Text("Connect your Google AI Studio key, or skip to use Vertex AI in Settings.")
                         .font(.system(size: 12.5))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -649,7 +544,7 @@ private struct APIKeyPromptView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Google AI Studio API Key")
                     .font(.system(size: 12, weight: .medium))
-                SecureField("AIza...", text: $apiKey)
+                SecureField("AIza...", text: $model.apiKey)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit { submit() }
                 Text("Saved locally at ~/.config/adk-computer-use/api_key (0600).")
@@ -658,7 +553,7 @@ private struct APIKeyPromptView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if let errorMessage {
+            if let errorMessage = model.errorMessage {
                 Text(errorMessage)
                     .font(.system(size: 11.5))
                     .foregroundStyle(.red)
@@ -677,7 +572,7 @@ private struct APIKeyPromptView: View {
                 }
                 .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
-                .disabled(apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(model.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding(.horizontal, 24)
@@ -687,11 +582,11 @@ private struct APIKeyPromptView: View {
     }
 
     private func submit() {
-        let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = model.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            errorMessage = "Please enter an API key."
+            model.errorMessage = "Please enter an API key."
             return
         }
-        errorMessage = onSave(trimmed)
+        model.errorMessage = onSave(trimmed)
     }
 }

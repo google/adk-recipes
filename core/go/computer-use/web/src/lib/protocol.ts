@@ -92,6 +92,9 @@ export type ComputerUseOrbState =
   | "review_pause"
   | "confirm";
 
+export type BackendMode = "auto" | "aistudio" | "vertex";
+export type APIKeySource = "file" | "env" | "";
+
 export interface ComputerUseSettings {
   enabled: boolean;
   shortcut: string;
@@ -110,13 +113,16 @@ export interface ComputerUseSettings {
   wake_word: string;
   push_to_talk: boolean;
   background_ax: boolean;
+  starters_dismissed?: boolean;
   overlay_fade_s: number;
   text_fg: string;
   text_bg: string;
+  backend: BackendMode;
   live_model: string;
   planner_model: string;
   decisions_model: string;
   project: string;
+  location: string;
 }
 
 export type BackendKind = "aistudio" | "vertex" | "unconfigured";
@@ -124,9 +130,14 @@ export type BackendKind = "aistudio" | "vertex" | "unconfigured";
 export interface BackendInfo {
   backend: BackendKind;
   configured: boolean;
+  mode?: BackendMode;
   project?: string;
+  env_project?: string;
   live_location?: string;
   planner_location?: string;
+  has_api_key?: boolean;
+  api_key_source?: APIKeySource;
+  has_adc?: boolean;
 }
 
 export const DEFAULT_SETTINGS: ComputerUseSettings = {
@@ -147,13 +158,16 @@ export const DEFAULT_SETTINGS: ComputerUseSettings = {
   wake_word: "Hey ADK",
   push_to_talk: false,
   background_ax: false,
+  starters_dismissed: false,
   overlay_fade_s: 30.0,
   text_fg: "#ffffff",
   text_bg: "rgba(15, 23, 42, 0.88)",
+  backend: "auto",
   live_model: "",
   planner_model: "",
   decisions_model: "",
   project: "",
+  location: "",
 };
 
 // --- Typed Card Blocks (zero model-authored HTML) ---
@@ -410,6 +424,8 @@ export interface ComputerUseStatus {
   mode: ComputerUseMode;
   pending_pairs?: PairSession[];
   hosts?: PairedHost[];
+  node_ready?: boolean;
+  node_error?: string;
 }
 
 // --- `/ws` server frames ---

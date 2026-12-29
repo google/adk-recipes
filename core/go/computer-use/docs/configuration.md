@@ -21,8 +21,8 @@ Google AI Studio is the default whenever `GEMINI_API_KEY` or `GOOGLE_API_KEY` is
 | `ADK_COMPUTER_USE_TRANSCRIBE_LOCATION` | inherits `ADK_COMPUTER_USE_LOCATION` (`us`) | Overrides the Vertex multi-region (`us` or `eu`) for `gemini-transcribe-live-1` and `gemini-transcribe-1`. |
 | `ADK_COMPUTER_USE_PLANNER_LOCATION` | `global` | Overrides the Vertex location for the planner and middle actor. |
 | `ADK_COMPUTER_USE_DECISIONS_LOCATION` | `global` | Overrides the Vertex location for the decision gate. |
-| `ADK_COMPUTER_USE_VERTEX_PRIORITY` | off | Set `1` or `true` to attach Vertex Priority PayGo headers to planner and decision-gate requests. |
-| `ADK_COMPUTER_USE_SERVICE_TIER` | `priority` (AI Studio) / unset (Vertex) | Overrides the Gemini API service tier (`priority`, `standard`, `flex`, or `off`). |
+| `ADK_COMPUTER_USE_VERTEX_PRIORITY` | `1` (on) | Attaches Vertex Priority PayGo headers (`X-Vertex-AI-LLM-Request-Type: shared`, `X-Vertex-AI-LLM-Shared-Request-Type: priority`) to planner, decision-gate, and safety verifier requests (Live and Transcribe stay excluded). Priority PayGo bills at a higher per-token rate than Standard PayGo and `shared` routes directly to PayGo (bypassing Provisioned Throughput); set `0`, `false`, `off`, `no`, or `none` to disable. |
+| `ADK_COMPUTER_USE_SERVICE_TIER` | `priority` (AI Studio) / ignored on Vertex | Sets the Google AI Studio `service_tier` (`priority` bills 75-100% above standard; override with `standard`, `flex`, or `off`/`none`/`unspecified`/`0`/`false`/`no`). Always omitted on Vertex AI. |
 
 On Vertex AI, the listener and shadow transcriber stay on `us` or `eu` (passing `global` falls back to `us`), while the decision gate, middle actor, and planner stay on `global` unless overridden. Code: `internal/live/live.go`, `internal/decisions/client.go`.
 
@@ -133,13 +133,14 @@ Change these when running `adk-computer-use.app` on macOS to tune screen capture
 
 | Name | Default | What it does |
 |---|---|---|
+| `ADK_COMPUTER_USE_IDLE_FPS` | `5` | Sets the idle ScreenCaptureKit capture rate when not bursting, clamped to `1..30` fps. |
 | `ADK_COMPUTER_USE_BURST_FPS` | `30` | Sets the ScreenCaptureKit burst capture rate, clamped to `1..30` fps (sends changed frames only). |
 | `ADK_COMPUTER_USE_PRIVATE_APP` | empty | Filters screen capture to one app bundle ID for Single-App Private Capture. |
 | `ADK_COMPUTER_USE_AX_PRESS` | on | Uses native macOS Accessibility press (`AXPress`) before synthetic clicks; set `0`, `false`, or `no` to disable. |
 | `ADK_COMPUTER_USE_BG_AX` | off | Set `1`, `true`, `yes`, or `on` to enable background Accessibility execution without switching the frontmost app (falls back to saved `background_ax`). |
 | `ADK_COMPUTER_USE_PTT` | off | Set `1`, `true`, `yes`, or `on` to enable Carbon hold-to-talk mode (falls back to saved `push_to_talk`). |
 | `ADK_COMPUTER_USE_PTT_SHORTCUT` | `⌃⇧Space` (`Ctrl+Shift+Space`) | Sets the hold-to-talk hotkey string. |
-| `ADK_COMPUTER_USE_LOCAL_STT` | on (if authorized) | Uses on-device `SFSpeechRecognizer` for local fast-path commands; set `0`, `false`, or `no` to disable. |
+| `ADK_COMPUTER_USE_LOCAL_STT` | on (if already authorized) | Uses on-device `SFSpeechRecognizer` for optional local fast-path commands on installs that already granted Speech Recognition (never prompts automatically on first mic click); set `0`, `false`, or `no` to disable. |
 | `ADK_COMPUTER_USE_VOICE_PROCESSING` | on | Enables hardware 20 ms VPIO echo cancellation with automatic fallback; set `0`, `false`, or `no` to force off. |
 | `ADK_COMPUTER_USE_SERVER_DIR` | `~/.local/share/adk-computer-use` | Overrides the directory checked first for `adk-computer-use-server` before falling back to the bundled binary. |
 
@@ -173,7 +174,7 @@ Change these in the Settings UI or with `PATCH /api/settings` to persist runtime
 | `shortcut` | `"Ctrl+Space"` | Global toggle hotkey label. |
 | `custom_instructions` | `""` | Extra user instructions appended to session context. |
 | `model_speed` | `"default"` | `"default"` or `"fastest"`. |
-| `action_speed` | `"fast"` | `"deliberate"`, `"balanced"`, or `"fast"` pointer and typing cadence. |
+| `action_speed` | `"fast"` | `"deliberate"`, `"balanced"`, or `"fast"` pointer and typing cadence. Use `"balanced"` or `"deliberate"` for animated pointer motion or apps that miss instant input. |
 | `keep_focus` | `"automatic"` | `"automatic"`, `"always"`, or `"never"` window focus retention. |
 | `pointer_tolerance` | `"standard"` | Physical mouse movement threshold for auto-yield: `"sensitive"` (5 px), `"standard"` (28 px), or `"controller"` (36 px). |
 | `safety_probe` | `false` | `bool`; enables remote safety probing (the local deny list stays on in all modes). |
@@ -187,6 +188,7 @@ Change these in the Settings UI or with `PATCH /api/settings` to persist runtime
 | `overlay_fade_s` | `30.0` | Time in seconds before screen overlays fade (`0..120`). |
 | `push_to_talk` | `false` | `bool`; enables hold-to-talk mode on supported hosts. |
 | `background_ax` | `false` | `bool`; enables background Accessibility execution on macOS. |
+| `starters_dismissed` | `false` | `bool`; hides the first-run starter scenarios card on the floating HUD once dismissed or after the first session. |
 | `text_fg` | `"#ffffff"` | Overlay text color, validated as a safe CSS color. |
 | `text_bg` | `"rgba(15, 23, 42, 0.88)"` | Overlay background color, validated as a safe CSS color (alpha allowed). |
 | `live_model` | `""` | Overrides the listener model when non-empty. |

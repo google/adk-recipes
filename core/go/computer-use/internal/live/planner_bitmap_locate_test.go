@@ -55,15 +55,16 @@ func makeBitmapLocateTestJPEG(t *testing.T, w, h int, bg color.RGBA) []byte {
 }
 
 type bitmapTestBridge struct {
-	mu           sync.Mutex
-	mailbox      *FrameMailbox
-	clicks       [][2]int
-	nextFrameID  int64
-	frameW       int
-	frameH       int
-	changeOnStep map[int]bool // 1-based click index -> whether screen changes visually
-	onClick      func(idx int)
-	t            *testing.T
+	mu             sync.Mutex
+	mailbox        *FrameMailbox
+	clicks         [][2]int
+	nextFrameID    int64
+	frameW         int
+	frameH         int
+	changeOnStep   map[int]bool // 1-based click index -> whether screen changes visually
+	onClick        func(idx int)
+	onRequestFrame func()
+	t              *testing.T
 }
 
 func (b *bitmapTestBridge) dims() (int, int) {
@@ -93,7 +94,11 @@ func (b *bitmapTestBridge) RequestFrame(context.Context) error {
 	b.mu.Lock()
 	b.nextFrameID++
 	fid := b.nextFrameID
+	onReq := b.onRequestFrame
 	b.mu.Unlock()
+	if onReq != nil {
+		onReq()
+	}
 	w, h := b.dims()
 	_, _ = b.mailbox.Update(fid, w, h, makeBitmapLocateTestJPEG(b.t, w, h, color.RGBA{R: 25, G: 35, B: 45, A: 255}))
 	return nil
@@ -930,6 +935,65 @@ func TestDecisionHubBitmapClickDoneAndCropZoomRetry(t *testing.T) {
 			}
 			if len(bridge.clicks) != 1 {
 				t.Fatalf("expected Pass-2 stale click aborted, got %d clicks: %+v", len(bridge.clicks), bridge.clicks)
+			}
+		},
+	)
+
+	t.Run(
+		"pass2 aborts with privacy_paused and zero Decisions image requests when secure_input arrives during post-click wait",
+		func(t *testing.T) {
+			var decCalls atomic.Int32
+			decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				decCalls.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{"answers": map[string]any{}})
+			}))
+			defer decSrv.Close()
+
+			p, bridge, _ := newHubHarness(t, map[int]bool{1: false, 2: true}, decSrv)
+			sctx := NewSessionContext()
+			p.cfg.SessionContext = sctx
+			bridge.onRequestFrame = func() {
+				// Trigger SecureInput on the post-click frame wait right after the
+				// click completes and before RefineBitmapCropZoom8x8 runs.
+				if len(sctx.Snapshot().Actions) > 0 {
+					sctx.UpdateUserActivity(false, false, true, false)
+				}
+			}
+
+			man := p.JSCanvas().DecisionManifest()
+			pred := clickdriver.ClickPrediction{
+				Strategy:    clickdriver.BitmapStrategy32x20,
+				Action:      "click",
+				X:           500,
+				Y:           500,
+				Confidence:  0.76,
+				RiskyProb:   0.02,
+				PickedLabel: "Click password field",
+			}
+			op := jscanvas.DecisionCanvasOp{
+				Epoch:   man.Epoch,
+				FrameID: 1,
+				Do:      jscanvas.OpClick,
+				X:       500,
+				Y:       500,
+				Label:   "Click password field",
+			}
+			out := p.runDecisionHub(context.Background(), decisionHubConfig{
+				Mode: decisionHubModeEntry,
+				postJSChokepointInput: postJSChokepointInput{
+					Goal:    "Click password field",
+					Options: TurnOptions{PrecomputedDecision: &pred, CanvasOp: &op},
+				},
+			})
+			if out.Handoff == nil || out.Handoff.Reason != "privacy_paused" {
+				t.Fatalf("expected privacy_paused handoff before 8x8 crop-zoom, got %+v", out)
+			}
+			if decCalls.Load() != 0 {
+				t.Fatalf("expected 0 Decisions image requests while PrivacyPaused, got %d", decCalls.Load())
+			}
+			if len(bridge.clicks) != 1 {
+				t.Fatalf("expected no Pass-2 click while PrivacyPaused, got %d clicks", len(bridge.clicks))
 			}
 		},
 	)

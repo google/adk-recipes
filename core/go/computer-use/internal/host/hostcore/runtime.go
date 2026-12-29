@@ -161,8 +161,10 @@ type HostRuntime struct {
 	closed              bool
 	sessionGen          uint64
 	sessionCtx          context.Context
+	sessionErrCh        chan error
 	hostConn            *websocket.Conn
 	framesConn          *websocket.Conn
+	framesSupportsHash  bool
 	frameReqCh          chan struct{}
 	lastFrame           []byte
 	lastFrameID         int64
@@ -208,22 +210,24 @@ func (r *HostRuntime) RunSession(ctx context.Context) error {
 		return err
 	}
 
-	hostConn, err := r.dialWS(ctx, "/host", creds)
+	hostConn, _, err := r.dialWS(ctx, "/host", creds)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = hostConn.CloseNow() }()
 
-	framesConn, err := r.dialWS(ctx, "/frames", creds)
+	framesConn, framesAuthOK, err := r.dialWS(ctx, "/frames", creds)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = framesConn.CloseNow() }()
+	supportsFrameHash, _ := framesAuthOK["frame_hash"].(bool)
 
 	sessionCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	frameReqCh := make(chan struct{}, 1)
+	errCh := make(chan error, 4)
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
@@ -233,7 +237,9 @@ func (r *HostRuntime) RunSession(ctx context.Context) error {
 	gen := r.sessionGen
 	r.hostConn = hostConn
 	r.framesConn = framesConn
+	r.framesSupportsHash = supportsFrameHash
 	r.sessionCtx = sessionCtx
+	r.sessionErrCh = errCh
 	r.frameReqCh = frameReqCh
 	r.mu.Unlock()
 
@@ -248,9 +254,13 @@ func (r *HostRuntime) RunSession(ctx context.Context) error {
 			}
 			if r.framesConn == framesConn {
 				r.framesConn = nil
+				r.framesSupportsHash = false
 			}
 			if r.sessionCtx == sessionCtx {
 				r.sessionCtx = nil
+			}
+			if r.sessionErrCh == errCh {
+				r.sessionErrCh = nil
 			}
 			if r.frameReqCh == frameReqCh {
 				r.frameReqCh = nil
@@ -270,8 +280,6 @@ func (r *HostRuntime) RunSession(ctx context.Context) error {
 		}
 	}
 
-	errCh := make(chan error, 3)
-
 	go func() {
 		ticker := time.NewTicker(r.cfg.Heartbeat)
 		defer ticker.Stop()
@@ -284,9 +292,29 @@ func (r *HostRuntime) RunSession(ctx context.Context) error {
 					"type":  "heartbeat",
 					"ts_ms": time.Now().UnixMilli(),
 				}); err != nil {
-					errCh <- err
+					if sessionCtx.Err() == nil {
+						select {
+						case errCh <- err:
+						default:
+						}
+					}
 					return
 				}
+			}
+		}
+	}()
+
+	// Monitor /frames for server-side close/EOF even while the screen is static.
+	go func() {
+		for {
+			if _, _, err := framesConn.Read(sessionCtx); err != nil {
+				if sessionCtx.Err() == nil {
+					select {
+					case errCh <- fmt.Errorf("frames socket closed: %w", err):
+					default:
+					}
+				}
+				return
 			}
 		}
 	}()
@@ -323,7 +351,12 @@ func (r *HostRuntime) RunSession(ctx context.Context) error {
 		for {
 			mt, data, err := hostConn.Read(sessionCtx)
 			if err != nil {
-				errCh <- err
+				if sessionCtx.Err() == nil {
+					select {
+					case errCh <- err:
+					default:
+					}
+				}
 				return
 			}
 			if mt == websocket.MessageText {
@@ -337,16 +370,19 @@ func (r *HostRuntime) RunSession(ctx context.Context) error {
 		return ctx.Err()
 	case err := <-errCh:
 		cancel()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return err
 	}
 }
 
-func (r *HostRuntime) dialWS(ctx context.Context, path string, creds Creds) (*websocket.Conn, error) {
+func (r *HostRuntime) dialWS(ctx context.Context, path string, creds Creds) (*websocket.Conn, map[string]any, error) {
 	wsURL, err := HTTPToWSURL(r.cfg.ServerURL, path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return DialAuthenticatedWS(ctx, wsURL, creds, r.driver.Hello())
+	return DialAuthenticatedWSWithAuthOK(ctx, wsURL, creds, r.driver.Hello())
 }
 
 // AttachSession binds already-dialed /host and /frames WebSockets to the runtime.
@@ -354,8 +390,10 @@ func (r *HostRuntime) AttachSession(sessionCtx context.Context, hostConn, frames
 	r.mu.Lock()
 	r.sessionGen++
 	r.sessionCtx = sessionCtx
+	r.sessionErrCh = nil
 	r.hostConn = hostConn
 	r.framesConn = framesConn
+	r.framesSupportsHash = false
 	r.frameReqCh = nil
 	r.mu.Unlock()
 }
@@ -365,7 +403,7 @@ func (r *HostRuntime) Close() error {
 	r.mu.Lock()
 	r.closed = true
 	hostConn, framesConn := r.hostConn, r.framesConn
-	r.hostConn, r.framesConn, r.sessionCtx, r.frameReqCh = nil, nil, nil, nil
+	r.hostConn, r.framesConn, r.sessionCtx, r.sessionErrCh, r.frameReqCh = nil, nil, nil, nil, nil
 	r.cancelAllLocked()
 	r.mu.Unlock()
 
@@ -489,6 +527,23 @@ func (r *HostRuntime) writeConnJSON(ctx context.Context, conn *websocket.Conn, v
 	return conn.Write(ctx, websocket.MessageText, b)
 }
 
+func (r *HostRuntime) notifySessionError(conn *websocket.Conn, err error) {
+	if err == nil || conn == nil {
+		return
+	}
+	r.mu.Lock()
+	errCh := r.sessionErrCh
+	match := errCh != nil && (r.framesConn == conn || r.hostConn == conn)
+	r.mu.Unlock()
+	if !match {
+		return
+	}
+	select {
+	case errCh <- err:
+	default:
+	}
+}
+
 func (r *HostRuntime) writeConnBinary(ctx context.Context, conn *websocket.Conn, pkt []byte) error {
 	r.framesWriteMu.Lock()
 	defer r.framesWriteMu.Unlock()
@@ -540,9 +595,11 @@ func (r *HostRuntime) PushFrame(ctx context.Context, in FrameInput) error {
 
 	now := time.Now()
 	var (
-		frameID int64
-		fetched any
-		pkt     []byte
+		frameID            int64
+		fetched            any
+		pkt                []byte
+		pktSupportsHash    bool
+		framesSupportsHash bool
 	)
 	if in.FetchMeta != nil {
 		r.mu.Lock()
@@ -552,16 +609,29 @@ func (r *HostRuntime) PushFrame(ctx context.Context, in FrameInput) error {
 		}
 		r.lastFrameID++
 		frameID = r.lastFrameID
+		framesSupportsHash = r.framesSupportsHash
 		r.mu.Unlock()
 
 		fetched = in.FetchMeta(ctx)
+		pktSupportsHash = framesSupportsHash
 		var err error
-		if pkt, err = protocol.EncodeBinaryVideoFrame(
-			uint32(frameID),
-			uint16(in.Width),
-			uint16(in.Height),
-			jpegBytes,
-		); err != nil {
+		if framesSupportsHash {
+			pkt, err = protocol.EncodeBinaryVideoFrameWithHash(
+				uint32(frameID),
+				uint16(in.Width),
+				uint16(in.Height),
+				diffHash,
+				jpegBytes,
+			)
+		} else {
+			pkt, err = protocol.EncodeBinaryVideoFrame(
+				uint32(frameID),
+				uint16(in.Width),
+				uint16(in.Height),
+				jpegBytes,
+			)
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -585,16 +655,28 @@ func (r *HostRuntime) PushFrame(ctx context.Context, in FrameInput) error {
 		frameID = r.lastFrameID
 	}
 	hostConn, framesConn, writeBase := r.hostConn, r.framesConn, r.sessionCtx
+	framesSupportsHash = r.framesSupportsHash
 	r.mu.Unlock()
 
-	if pkt == nil {
+	if pkt == nil || pktSupportsHash != framesSupportsHash {
 		var err error
-		if pkt, err = protocol.EncodeBinaryVideoFrame(
-			uint32(frameID),
-			uint16(in.Width),
-			uint16(in.Height),
-			jpegBytes,
-		); err != nil {
+		if framesSupportsHash {
+			pkt, err = protocol.EncodeBinaryVideoFrameWithHash(
+				uint32(frameID),
+				uint16(in.Width),
+				uint16(in.Height),
+				diffHash,
+				jpegBytes,
+			)
+		} else {
+			pkt, err = protocol.EncodeBinaryVideoFrame(
+				uint32(frameID),
+				uint16(in.Width),
+				uint16(in.Height),
+				jpegBytes,
+			)
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -626,12 +708,18 @@ func (r *HostRuntime) PushFrame(ctx context.Context, in FrameInput) error {
 	writeCtx, writeCancel := context.WithTimeout(writeBase, r.cfg.WriteTimeout)
 	defer writeCancel()
 	if err := r.writeConnJSON(writeCtx, hostConn, fm.Message); err != nil {
+		if writeBase.Err() == nil {
+			r.notifySessionError(hostConn, fmt.Errorf("host frame_meta write failed: %w", err))
+		}
 		return err
 	}
 	if fm.EmitExtra != nil {
 		fm.EmitExtra(writeCtx)
 	}
 	if err := r.writeConnBinary(writeCtx, framesConn, pkt); err != nil {
+		if writeBase.Err() == nil {
+			r.notifySessionError(framesConn, fmt.Errorf("frames write failed: %w", err))
+		}
 		return err
 	}
 

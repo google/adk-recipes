@@ -17,6 +17,7 @@ import CoreImage
 import CoreVideo
 import Darwin
 import Foundation
+import ScreenCaptureKit
 import Testing
 @testable import AdkComputerUseMac
 
@@ -469,6 +470,105 @@ struct ScreenCaptureAndGeometryTests {
         }
     }
 
+    @Test("Dynamic SCStream minimumFrameInterval defaults to idleCaptureFps and raises on burst")
+    func dynamicStreamMinimumFrameIntervalIdleVsBurst() {
+        let idleCfg = ScreenCaptureEngine.makeStreamConfiguration(
+            displayWidth: 1728,
+            displayHeight: 1117,
+            privateRegion: nil
+        )
+        #expect(idleCfg.minimumFrameInterval.value == 1)
+        #expect(idleCfg.minimumFrameInterval.timescale == Int32(ScreenCaptureEngine.idleCaptureFps))
+
+        let burstCfg = ScreenCaptureEngine.makeStreamConfiguration(
+            displayWidth: 1728,
+            displayHeight: 1117,
+            privateRegion: nil,
+            fps: ScreenCaptureEngine.burstFps
+        )
+        #expect(burstCfg.minimumFrameInterval.value == 1)
+        #expect(burstCfg.minimumFrameInterval.timescale == Int32(ScreenCaptureEngine.burstFps))
+
+        // Verify H1 effective idle minInterval preserves 0.25s for non-churning shifts
+        // without escalating into burst mode, and verify desiredCaptureFps state transitions.
+        #expect(
+            ScreenCaptureEngine.effectiveIdleMinInterval(inBurst: false, nonChurningChanged: false)
+                == ScreenCaptureEngine.minFrameIntervalSeconds
+        )
+        #expect(
+            ScreenCaptureEngine.effectiveIdleMinInterval(inBurst: false, nonChurningChanged: true)
+                == ScreenCaptureEngine.nonChurningMinFrameIntervalSeconds
+        )
+        #expect(
+            ScreenCaptureEngine.effectiveIdleMinInterval(inBurst: true, nonChurningChanged: false)
+                == ScreenCaptureEngine.burstMinFrameIntervalSeconds
+        )
+
+        let engine = ScreenCaptureEngine()
+        #expect(engine.desiredCaptureFps == ScreenCaptureEngine.idleCaptureFps)
+        engine.triggerBurst(duration: 1.0)
+        #expect(engine.desiredCaptureFps == ScreenCaptureEngine.burstFps)
+        engine.stopBurst()
+        #expect(engine.desiredCaptureFps == ScreenCaptureEngine.idleCaptureFps)
+        engine.setActingBurst(true)
+        #expect(engine.desiredCaptureFps == ScreenCaptureEngine.burstFps)
+        engine.setActingBurst(false)
+        #expect(engine.desiredCaptureFps == ScreenCaptureEngine.idleCaptureFps)
+    }
+
+    @Test("Zero-copy CVPixelBuffer computeFrameDiffHash matches CGImage computeFrameDiffHash bit-for-bit")
+    func zeroCopyCVPixelBufferFrameDiffHashMatchesCGImageBitForBit() throws {
+        let pb = try makeBGRAPixelBuffer(width: 640, height: 400, fillR: 230, fillG: 235, fillB: 240)
+        try paintRect(in: pb, rect: CGRect(x: 40, y: 20, width: 220, height: 180), r: 30, g: 90, b: 200)
+        try paintRect(in: pb, rect: CGRect(x: 360, y: 200, width: 200, height: 150), r: 210, g: 50, b: 40)
+
+        let pbHash = try #require(ScreenCaptureEngine.computeFrameDiffHash(from: pb))
+        let cgImage = try #require(ScreenCaptureEngine.makeCGImage(from: pb))
+        let cgHash = try #require(ScreenCaptureEngine.computeFrameDiffHash(cgImage))
+        #expect(pbHash != 0)
+        #expect(pbHash == cgHash)
+    }
+
+    @Test("HostClient encodes 0x03 binary video frame when negotiated and diffHash is set, falling back to 0x02")
+    func hostClientEncodesBinaryVideoFrameWithAndWithoutHash() {
+        let fakeJPEG = Data([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10])
+        let hashVal: UInt64 = 0x0123_4567_89ab_cdef
+        let withHash = CapturedFrame(
+            frameId: 42,
+            displayId: 1,
+            width: 1280,
+            height: 800,
+            timestampMs: 1_700_000_000_000,
+            jpegData: fakeJPEG,
+            diffHash: hashVal
+        )
+        let pkt03 = HostClient.encodeBinaryVideoPacket(for: withHash, allowFrameHash: true)
+        #expect(pkt03.count == 17 + fakeJPEG.count)
+        #expect(pkt03[0] == HostClient.frameWithHashBinaryPrefix)
+        #expect(pkt03[1] == 0x00 && pkt03[2] == 0x00 && pkt03[3] == 0x00 && pkt03[4] == 42)
+        #expect(pkt03[9] == 0x01 && pkt03[10] == 0x23 && pkt03[15] == 0xcd && pkt03[16] == 0xef)
+        #expect(pkt03.subdata(in: 17..<pkt03.count) == fakeJPEG)
+
+        // Unnegotiated (legacy server) must fall back to 0x02 even when diffHash is populated.
+        let pktLegacy = HostClient.encodeBinaryVideoPacket(for: withHash, allowFrameHash: false)
+        #expect(pktLegacy.count == 9 + fakeJPEG.count)
+        #expect(pktLegacy[0] == HostClient.frameBinaryPrefix)
+        #expect(pktLegacy.subdata(in: 9..<pktLegacy.count) == fakeJPEG)
+
+        let withoutHash = CapturedFrame(
+            frameId: 42,
+            displayId: 1,
+            width: 1280,
+            height: 800,
+            timestampMs: 1_700_000_000_000,
+            jpegData: fakeJPEG
+        )
+        let pkt02 = HostClient.encodeBinaryVideoPacket(for: withoutHash, allowFrameHash: true)
+        #expect(pkt02.count == 9 + fakeJPEG.count)
+        #expect(pkt02[0] == HostClient.frameBinaryPrefix)
+        #expect(pkt02.subdata(in: 9..<pkt02.count) == fakeJPEG)
+    }
+
     @Test("S5-5: Loopback JPEG cap is 300 KB, remote cap stays 80 KB, and quality lock pins pre/post quality")
     func loopbackJpegCapAndActionQualityLockStability() throws {
         #expect(ScreenCaptureEngine.maxJpegBytes(forLoopback: true) == 300 * 1024)
@@ -572,7 +672,12 @@ struct ScreenCaptureAndGeometryTests {
                 kCGWindowAlpha as String: NSNumber(value: 1.0),
             ],
         ]
-        let windows = AXControlScanner.parseOnScreenWindows(rawList, excludingPid: 999)
+        let windows = AXControlScanner.parseOnScreenWindows(
+            rawList,
+            excludingPid: 999,
+            displayBoundsList: [CGRect(x: 0, y: 0, width: 1440, height: 900)],
+            bundleIdForPid: { _ in nil }
+        )
         #expect(windows.count == 2)
         #expect(AXControlScanner.resolveTopmostWindowPid(at: CGPoint(x: 150, y: 150), in: windows) == 200)
         #expect(AXControlScanner.resolveTopmostWindowPid(at: CGPoint(x: 500, y: 500), in: windows) == 100)
@@ -597,5 +702,160 @@ struct ScreenCaptureAndGeometryTests {
         #expect(OverlayManager.somBadgesMatchRendered(existing: renderedFromSnapshot, incoming: pairedShowNumbers) == true)
         #expect(OverlayManager.somBadgesMatchRendered(existing: pairedShowNumbers, incoming: pairedShowNumbers) == true)
         #expect(OverlayManager.somBadgesMatchRendered(existing: renderedFromSnapshot, incoming: movedShowNumbers) == false)
+    }
+
+    @Test("parseOnScreenWindows keeps layer >= 25 status-bar vault popovers, drops chrome by name/bundle ID and display-spanning overlays")
+    func parseOnScreenWindowsKeepsStatusBarVaultPopoversAndDropsChrome() {
+        let popoverBounds: [String: Any] = ["X": 900.0, "Y": 30.0, "Width": 320.0, "Height": 400.0]
+        let browserBounds: [String: Any] = ["X": 0.0, "Y": 0.0, "Width": 1440.0, "Height": 900.0]
+        let displayList = [CGRect(x: 0, y: 0, width: 1440, height: 900)]
+        let rawList: [[String: Any]] = [
+            // Localized Control Center matched by bundle ID.
+            [
+                kCGWindowLayer as String: NSNumber(value: 25),
+                kCGWindowOwnerPID as String: NSNumber(value: 77),
+                kCGWindowOwnerName as String: "Control Center",
+                kCGWindowBounds as String: popoverBounds,
+                kCGWindowAlpha as String: NSNumber(value: 1.0),
+            ],
+            // Non-denylisted display-spanning backdrop overlay at layer >= 20 must be skipped.
+            [
+                kCGWindowLayer as String: NSNumber(value: 25),
+                kCGWindowOwnerPID as String: NSNumber(value: 78),
+                kCGWindowOwnerName as String: "ScreenDimmer",
+                kCGWindowBounds as String: browserBounds,
+                kCGWindowAlpha as String: NSNumber(value: 1.0),
+            ],
+            // Small status-bar vault popover at layer 25 must be kept.
+            [
+                kCGWindowLayer as String: NSNumber(value: 25),
+                kCGWindowOwnerPID as String: NSNumber(value: 500),
+                kCGWindowOwnerName as String: "Passwords",
+                kCGWindowBounds as String: popoverBounds,
+                kCGWindowAlpha as String: NSNumber(value: 1.0),
+            ],
+            // Normal layer-0 browser underneath.
+            [
+                kCGWindowLayer as String: NSNumber(value: 0),
+                kCGWindowOwnerPID as String: NSNumber(value: 600),
+                kCGWindowOwnerName as String: "Safari",
+                kCGWindowBounds as String: browserBounds,
+                kCGWindowAlpha as String: NSNumber(value: 1.0),
+            ],
+        ]
+        let windows = AXControlScanner.parseOnScreenWindows(
+            rawList,
+            excludingPid: 999,
+            displayBoundsList: displayList,
+            bundleIdForPid: { pid in
+                switch pid {
+                case 77: return "com.apple.controlcenter"
+                case 78: return "com.example.dimmer"
+                case 500: return "com.apple.Passwords.MenuBarExtra"
+                case 600: return "com.apple.Safari"
+                default: return nil
+                }
+            }
+        )
+        #expect(windows.count == 2)
+        #expect(AXControlScanner.resolveTopmostWindowPid(at: CGPoint(x: 1000, y: 150), in: windows) == 500)
+        #expect(AXControlScanner.resolveTopmostWindowPid(at: CGPoint(x: 200, y: 200), in: windows) == 600)
+
+        // Even a display-spanning window at layer >= 20 owned by a denylisted vault must be KEPT.
+        let fullVaultList: [[String: Any]] = [
+            [
+                kCGWindowLayer as String: NSNumber(value: 25),
+                kCGWindowOwnerPID as String: NSNumber(value: 501),
+                kCGWindowOwnerName as String: "1Password",
+                kCGWindowBounds as String: browserBounds,
+                kCGWindowAlpha as String: NSNumber(value: 1.0),
+            ],
+        ]
+        let vaultWindows = AXControlScanner.parseOnScreenWindows(
+            fullVaultList,
+            excludingPid: 999,
+            displayBoundsList: displayList,
+            bundleIdForPid: { _ in "com.1password.1password" }
+        )
+        #expect(vaultWindows.count == 1)
+        #expect(vaultWindows[0].pid == 501)
+    }
+
+    @Test("Off-Space running password vaults must all be excluded before releasing capture suppression")
+    func allRunningDenylistedAppsExcludedAuditsOffSpaceVaults() {
+        let runningVaults: Set<String> = ["com.1password.1password", "com.apple.Passwords"]
+        // Missing one off-Space vault -> fail closed.
+        #expect(
+            ScreenCaptureEngine.allRunningDenylistedAppsExcluded(
+                runningDenylistedBundleIDs: runningVaults,
+                excludedBundleIDs: ["com.1password.1password"],
+                isSingleAppPrivate: false,
+                privateTargetMissing: false
+            ) == false
+        )
+        // All running vaults excluded -> pass.
+        #expect(
+            ScreenCaptureEngine.allRunningDenylistedAppsExcluded(
+                runningDenylistedBundleIDs: runningVaults,
+                excludedBundleIDs: ["com.1password.1password", "com.apple.Passwords", "com.google.adk.computer-use.mac"],
+                isSingleAppPrivate: false,
+                privateTargetMissing: false
+            ) == true
+        )
+        // Single-app private mode only captures the bound non-denylisted app -> pass.
+        #expect(
+            ScreenCaptureEngine.allRunningDenylistedAppsExcluded(
+                runningDenylistedBundleIDs: runningVaults,
+                excludedBundleIDs: [],
+                isSingleAppPrivate: true,
+                privateTargetMissing: false
+            ) == true
+        )
+    }
+
+    @Test("SCStreamError.userStopped latches stoppedByUser and blocks automatic start/screenshot until cleared")
+    func userStoppedErrorLatchesStoppedByUserAndBlocksAutomaticRestartAndFallback() async {
+        let userStoppedErr = NSError(
+            domain: SCStreamError.errorDomain,
+            code: SCStreamError.Code.userStopped.rawValue
+        )
+        let otherErr = NSError(
+            domain: SCStreamError.errorDomain,
+            code: SCStreamError.Code.internalError.rawValue
+        )
+        #expect(ScreenCaptureEngine.isUserStoppedError(userStoppedErr) == true)
+        #expect(PermissionsManager.isUserStoppedError(userStoppedErr) == true)
+        #expect(ScreenCaptureEngine.isUserStoppedError(otherErr) == false)
+        #expect(PermissionsManager.isUserStoppedError(otherErr) == false)
+
+        let engine = ScreenCaptureEngine()
+        #expect(engine.isStoppedByUser == false)
+        #expect(engine.latchUserStoppedIfNeeded(for: otherErr) == false)
+        #expect(engine.isStoppedByUser == false)
+
+        #expect(engine.latchUserStoppedIfNeeded(for: userStoppedErr) == true)
+        #expect(engine.isStoppedByUser == true)
+
+        // Automatic start() and fallback captureScreenshot() must fail with .stoppedByUser.
+        do {
+            try await engine.start()
+            Issue.record("Expected ScreenCaptureError.stoppedByUser from automatic start()")
+        } catch let err as ScreenCaptureError {
+            #expect(err == .stoppedByUser)
+        } catch {
+            Issue.record("Unexpected error: \(error)")
+        }
+
+        do {
+            _ = try await engine.captureScreenshot()
+            Issue.record("Expected ScreenCaptureError.stoppedByUser from captureScreenshot()")
+        } catch let err as ScreenCaptureError {
+            #expect(err == .stoppedByUser)
+        } catch {
+            Issue.record("Unexpected error: \(error)")
+        }
+
+        engine.clearUserStopped()
+        #expect(engine.isStoppedByUser == false)
     }
 }

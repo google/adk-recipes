@@ -401,6 +401,42 @@ func TestResolveBackendInfo(t *testing.T) {
 	if info.Backend != BackendVertex || info.Configured || info.Project != "" {
 		t.Fatalf("forced vertex missing project = %+v, want backend=vertex configured=false", info)
 	}
+
+	// 7. Explicit settings.Backend switches between AI Studio and Vertex AI
+	// without deleting saved API key or project, even when env sets Vertex.
+	clearEnv()
+	t.Cleanup(func() { SetSavedAPIKey("") })
+	SetSavedAPIKey("AIzaSavedFileKey12345")
+	t.Setenv("GOOGLE_GENAI_USE_VERTEXAI", "true")
+	t.Setenv("GOOGLE_CLOUD_PROJECT", "env-gcp-proj")
+
+	sAI := protocol.DefaultSettings()
+	sAI.Backend = protocol.BackendAIStudio
+	sAI.Project = "settings-gcp-proj"
+	info = ResolveBackendInfo(sAI)
+	if info.Backend != BackendAIStudio || !info.Configured || info.Mode != BackendAIStudio ||
+		!info.HasAPIKey || info.APIKeySource != "file" || info.EnvProject != "env-gcp-proj" {
+		t.Fatalf("settings.Backend=aistudio = %+v", info)
+	}
+
+	sV := protocol.DefaultSettings()
+	sV.Backend = protocol.BackendVertex
+	sV.Project = "settings-gcp-proj"
+	sV.Location = "eu"
+	info = ResolveBackendInfo(sV)
+	if info.Backend != BackendVertex || !info.Configured || info.Mode != BackendVertex ||
+		info.Project != "settings-gcp-proj" || info.LiveLocation != "eu" ||
+		info.PlannerLocation != "global" || !info.HasAPIKey || info.APIKeySource != "file" {
+		t.Fatalf("settings.Backend=vertex = %+v", info)
+	}
+
+	// 8. Clearing saved API key falls back to env GEMINI_API_KEY and updates source.
+	SetSavedAPIKey("")
+	t.Setenv("GEMINI_API_KEY", "AIzaEnvKey67890")
+	info = ResolveBackendInfo(sAI)
+	if info.Backend != BackendAIStudio || !info.Configured || info.APIKeySource != "env" {
+		t.Fatalf("env fallback = %+v, want aistudio env", info)
+	}
 }
 
 func TestFrameMailboxStaticSkipAndPushNow(t *testing.T) {
@@ -654,7 +690,7 @@ func TestCompactInstructionAndPlannerWarmup(t *testing.T) {
 
 func TestBuildLiveRunConfigEarsOnlyVADAndSessionResumption(t *testing.T) {
 	t.Parallel()
-	cfg := buildLiveRunConfig(protocol.DefaultSettings())
+	cfg := buildLiveRunConfig(protocol.DefaultSettings(), genai.BackendGeminiAPI)
 	if len(cfg.ResponseModalities) != 1 || cfg.ResponseModalities[0] != genai.ModalityText {
 		t.Fatalf("expected TEXT-only ResponseModalities, got %+v", cfg.ResponseModalities)
 	}
@@ -679,8 +715,13 @@ func TestBuildLiveRunConfigEarsOnlyVADAndSessionResumption(t *testing.T) {
 	if aad.PrefixPaddingMs == nil || *aad.PrefixPaddingMs != transcribeLivePrefixPaddingMs {
 		t.Fatalf("expected PrefixPaddingMs=%d, got %v", transcribeLivePrefixPaddingMs, aad.PrefixPaddingMs)
 	}
-	if cfg.SessionResumption == nil || !cfg.SessionResumption.Transparent {
-		t.Fatalf("expected Transparent SessionResumption, got %+v", cfg.SessionResumption)
+	if cfg.SessionResumption == nil || cfg.SessionResumption.Transparent {
+		t.Fatalf("expected Transparent=false on BackendGeminiAPI, got %+v", cfg.SessionResumption)
+	}
+
+	vertexCfg := buildLiveRunConfig(protocol.DefaultSettings(), genai.BackendVertexAI)
+	if vertexCfg.SessionResumption == nil || !vertexCfg.SessionResumption.Transparent {
+		t.Fatalf("expected Transparent=true on BackendVertexAI, got %+v", vertexCfg.SessionResumption)
 	}
 }
 
@@ -1293,5 +1334,55 @@ func TestNewGenAIClientMissingCredentialsReturnsFriendlyError(t *testing.T) {
 	}
 	if kind := classifyRecoveryErrorClass(err); kind != "configuration error" {
 		t.Fatalf("classifyRecoveryErrorClass = %q, want configuration error", kind)
+	}
+}
+
+func TestFrameMailboxUpdateWithMetaPrecomputedHashSkipsJPEGDecode(t *testing.T) {
+	t.Parallel()
+
+	mb := NewFrameMailbox()
+	jpegA := makeTestJPEG(t, 128, 96, 0)
+	jpegB := makeTestJPEG(t, 128, 96, 1)
+
+	const hashA uint64 = 0x1111222233334444
+	const hashB uint64 = 0x9999aaaabbbbcccc
+
+	changed, err := mb.UpdateWithMeta(1, 128, 96, jpegA, FrameUpdateMeta{
+		DiffHash:    hashA,
+		HasDiffHash: true,
+	})
+	if err != nil || !changed {
+		t.Fatalf("first UpdateWithMeta = (%v, %v), want (true, nil)", changed, err)
+	}
+	latest := mb.Latest()
+	if latest == nil || latest.Hash != hashA {
+		t.Fatalf("expected latest.Hash=%016x, got %+v", hashA, latest)
+	}
+	if _, _, ok := latest.Decoded.CachedBounds(); ok {
+		t.Fatal("expected UpdateWithMeta with HasDiffHash=true to skip eager jpeg.Decode")
+	}
+
+	// Distinct hash reports changed=true and still skips eager decode.
+	changed, err = mb.UpdateWithMeta(2, 128, 96, jpegB, FrameUpdateMeta{
+		DiffHash:    hashB,
+		HasDiffHash: true,
+	})
+	if err != nil || !changed {
+		t.Fatalf("second UpdateWithMeta = (%v, %v), want (true, nil)", changed, err)
+	}
+	latest = mb.Latest()
+	if latest == nil || latest.Hash != hashB {
+		t.Fatalf("expected latest.Hash=%016x, got %+v", hashB, latest)
+	}
+	if _, _, ok := latest.Decoded.CachedBounds(); ok {
+		t.Fatal("expected second UpdateWithMeta with HasDiffHash=true to skip eager jpeg.Decode")
+	}
+
+	// Corrupt JPEG must still be rejected even when HasDiffHash=true.
+	if _, err := mb.UpdateWithMeta(3, 128, 96, []byte{0xff, 0xd8, 0xff, 0x01, 0x02}, FrameUpdateMeta{
+		DiffHash:    0xdeadbeef,
+		HasDiffHash: true,
+	}); err == nil {
+		t.Fatal("expected error for corrupt JPEG with HasDiffHash=true")
 	}
 }

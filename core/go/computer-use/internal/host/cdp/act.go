@@ -746,7 +746,7 @@ func (a *AttachedInspector) evalDOMActionJS(ctx context.Context, sid string, op 
 			let a = document.activeElement;
 			for (let i = 0; a && i < 12; i++) {
 				if (a.shadowRoot && a.shadowRoot.activeElement) { a = a.shadowRoot.activeElement; continue; }
-				if (a.tagName === 'IFRAME') {
+				if (a.tagName === 'IFRAME' || a.tagName === 'FRAME') {
 					try { const fa = a.contentDocument && a.contentDocument.activeElement; if (fa) { a = fa; continue; } } catch (_) {}
 				}
 				break;
@@ -756,6 +756,14 @@ func (a *AttachedInspector) evalDOMActionJS(ctx context.Context, sid string, op 
 		function isSensitiveField(n) {
 			if (!n) return false;
 			const tag = (n.tagName || '').toLowerCase();
+			if (tag === 'iframe' || tag === 'frame') {
+				// Fail closed on cross-origin frames whose contentDocument is inaccessible.
+				try {
+					if (!n.contentDocument) return true;
+				} catch (_) {
+					return true;
+				}
+			}
 			const typ = (tag === 'input') ? String(n.type || (typeof n.getAttribute === 'function' ? n.getAttribute('type') : '') || '').toLowerCase() : '';
 			if (tag === 'input' && typ === 'password') return true;
 			const ac = (typeof n.getAttribute === 'function' ? String(n.getAttribute('autocomplete') || '') : '').toLowerCase().trim();

@@ -34,6 +34,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -132,11 +134,73 @@ func defaultVertexBackendEnabled() bool {
 	}
 }
 
+var (
+	savedAPIKeyMu sync.RWMutex
+	savedAPIKey   string
+)
+
+// SetSavedAPIKey updates the in-memory Google AI Studio API key loaded from or
+// saved to the per-user key file (~/.config/adk-computer-use/api_key). Passing
+// an empty string clears the saved key override so resolution falls back to
+// GEMINI_API_KEY / GOOGLE_API_KEY in the process environment.
+func SetSavedAPIKey(key string) {
+	savedAPIKeyMu.Lock()
+	savedAPIKey = strings.TrimSpace(key)
+	savedAPIKeyMu.Unlock()
+}
+
+// SavedAPIKey returns the currently loaded saved API key override, or "".
+func SavedAPIKey() string {
+	savedAPIKeyMu.RLock()
+	k := savedAPIKey
+	savedAPIKeyMu.RUnlock()
+	return k
+}
+
+func resolveAPIKey() (key, source string) {
+	if k := SavedAPIKey(); k != "" {
+		return k, "file"
+	}
+	if k := firstNonEmpty(os.Getenv("GEMINI_API_KEY"), os.Getenv("GOOGLE_API_KEY")); k != "" {
+		return k, "env"
+	}
+	return "", ""
+}
+
+func effectiveBackendMode(settings protocol.Settings) string {
+	settingsMode := strings.ToLower(strings.TrimSpace(settings.Backend))
+	if settingsMode == BackendAIStudio || settingsMode == BackendVertex {
+		return settingsMode
+	}
+	return strings.ToLower(strings.TrimSpace(os.Getenv("ADK_COMPUTER_USE_BACKEND")))
+}
+
+func hasApplicationDefaultCredentials() bool {
+	if p := strings.TrimSpace(os.Getenv("GOOGLE_APPLICATION_CREDENTIALS")); p != "" {
+		if info, err := os.Stat(p); err == nil && !info.IsDir() {
+			return true
+		}
+	}
+	var adcPath string
+	if runtime.GOOS == "windows" {
+		if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
+			adcPath = filepath.Join(appData, "gcloud", "application_default_credentials.json")
+		}
+	} else if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		adcPath = filepath.Join(home, ".config", "gcloud", "application_default_credentials.json")
+	}
+	if adcPath == "" {
+		return false
+	}
+	info, err := os.Stat(adcPath)
+	return err == nil && !info.IsDir()
+}
+
 func resolveBackend(settings protocol.Settings) (genai.Backend, string, string, error) {
-	mode := strings.ToLower(strings.TrimSpace(os.Getenv("ADK_COMPUTER_USE_BACKEND")))
+	mode := effectiveBackendMode(settings)
 	explicitProject := firstNonEmpty(settings.Project, os.Getenv("ADK_COMPUTER_USE_PROJECT"))
 	cloudProject := strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_PROJECT"))
-	apiKey := firstNonEmpty(os.Getenv("GEMINI_API_KEY"), os.Getenv("GOOGLE_API_KEY"))
+	apiKey, _ := resolveAPIKey()
 	useVertexEnv := envUseVertexAI()
 
 	switch mode {
@@ -200,14 +264,15 @@ func ResolvePlannerModel(settings protocol.Settings) string {
 
 // ApplyVertexPriorityClientConfig returns a shallow copy of cc with Vertex AI
 // Priority PayGo headers merged into HTTPOptions.Headers when cc targets Vertex
-// AI and ADK_COMPUTER_USE_VERTEX_PRIORITY is enabled. Otherwise cc is returned as-is.
+// AI and VertexPriorityEnabled() is true (default ON; disable via
+// ADK_COMPUTER_USE_VERTEX_PRIORITY=0|false|off|no|none). Otherwise cc is returned as-is.
 // Only generation clients use it: Live and Transcribe models are not on the
 // Priority PayGo model list, so their clients never get the headers.
 func ApplyVertexPriorityClientConfig(cc *genai.ClientConfig) *genai.ClientConfig {
 	if cc == nil || cc.Backend != genai.BackendVertexAI {
 		return cc
 	}
-	probe := decisions.MergeVertexPriorityHeadersForced(nil, true)
+	probe := decisions.MergeVertexPriorityHeaders(nil, true)
 	if len(probe) == 0 {
 		return cc
 	}
@@ -215,7 +280,7 @@ func ApplyVertexPriorityClientConfig(cc *genai.ClientConfig) *genai.ClientConfig
 	if out.HTTPOptions.Headers != nil {
 		out.HTTPOptions.Headers = out.HTTPOptions.Headers.Clone()
 	}
-	out.HTTPOptions.Headers = decisions.MergeVertexPriorityHeadersForced(out.HTTPOptions.Headers, true)
+	out.HTTPOptions.Headers = decisions.MergeVertexPriorityHeaders(out.HTTPOptions.Headers, true)
 	return &out
 }
 
@@ -358,25 +423,44 @@ func ResolveTranscribeClientConfig(settings protocol.Settings) (*genai.ClientCon
 // ResolveBackendInfo returns a secret-free summary of the active model backend
 // (Google AI Studio API key vs Vertex AI) for display in Settings.
 func ResolveBackendInfo(settings protocol.Settings) protocol.BackendInfo {
-	mode := strings.ToLower(strings.TrimSpace(os.Getenv("ADK_COMPUTER_USE_BACKEND")))
+	mode := effectiveBackendMode(settings)
+	displayMode := mode
+	if displayMode != BackendAIStudio && displayMode != BackendVertex {
+		displayMode = BackendAuto
+	}
 	useVertexEnv := envUseVertexAI()
+	rawKey, keySource := resolveAPIKey()
+	envProject := firstNonEmpty(os.Getenv("ADK_COMPUTER_USE_PROJECT"), os.Getenv("GOOGLE_CLOUD_PROJECT"))
+	base := protocol.BackendInfo{
+		Mode:         displayMode,
+		EnvProject:   envProject,
+		HasAPIKey:    rawKey != "",
+		APIKeySource: keySource,
+		HasADC:       hasApplicationDefaultCredentials(),
+	}
+
 	backend, project, apiKey, err := resolveBackend(settings)
 	if err != nil {
 		if mode == BackendAIStudio {
-			return protocol.BackendInfo{Backend: BackendAIStudio, Configured: false}
+			base.Backend = BackendAIStudio
+			base.Configured = false
+			return base
 		}
-		return protocol.BackendInfo{Backend: "unconfigured", Configured: false}
+		base.Backend = "unconfigured"
+		base.Configured = false
+		return base
 	}
 	if backend == genai.BackendGeminiAPI {
-		return protocol.BackendInfo{
-			Backend:    BackendAIStudio,
-			Configured: strings.TrimSpace(apiKey) != "",
-		}
+		base.Backend = BackendAIStudio
+		base.Configured = strings.TrimSpace(apiKey) != ""
+		return base
 	}
 	if backend == genai.BackendVertexAI {
 		proj := strings.TrimSpace(project)
 		if proj == "" && mode != BackendVertex && !useVertexEnv {
-			return protocol.BackendInfo{Backend: "unconfigured", Configured: false}
+			base.Backend = "unconfigured"
+			base.Configured = false
+			return base
 		}
 		liveLoc := ""
 		if _, liveCfg, liveErr := ResolveLiveConfig(settings); liveErr == nil && liveCfg != nil {
@@ -386,15 +470,16 @@ func ResolveBackendInfo(settings protocol.Settings) protocol.BackendInfo {
 		if plannerCfg, plannerErr := ResolvePlannerClientConfig(settings); plannerErr == nil && plannerCfg != nil {
 			plannerLoc = strings.TrimSpace(plannerCfg.Location)
 		}
-		return protocol.BackendInfo{
-			Backend:         BackendVertex,
-			Configured:      proj != "",
-			Project:         proj,
-			LiveLocation:    liveLoc,
-			PlannerLocation: plannerLoc,
-		}
+		base.Backend = BackendVertex
+		base.Configured = proj != ""
+		base.Project = proj
+		base.LiveLocation = liveLoc
+		base.PlannerLocation = plannerLoc
+		return base
 	}
-	return protocol.BackendInfo{Backend: "unconfigured", Configured: false}
+	base.Backend = "unconfigured"
+	base.Configured = false
+	return base
 }
 
 func firstNonEmpty(vals ...string) string {
@@ -430,11 +515,14 @@ func (f *LatestFrame) contentTime() time.Time {
 	return f.ContentTS
 }
 
-// FrameUpdateMeta carries optional host-reported frame timing and dirty/capture geometry.
+// FrameUpdateMeta carries optional host-reported frame timing, dirty/capture
+// geometry, and a host-computed 64-bit FrameDiffHash to avoid eager JPEG decode.
 type FrameUpdateMeta struct {
 	DisplayTimeMs int64
 	ChangedRect   []float64
 	CaptureRegion []float64
+	DiffHash      uint64
+	HasDiffHash   bool
 }
 
 func cloneFloat64Slice(in []float64) []float64 {
@@ -541,10 +629,23 @@ func (m *FrameMailbox) UpdateWithMeta(
 	buf := make([]byte, len(jpeg))
 	copy(buf, jpeg)
 
-	decoded := vision.NewDecodedFrame(buf)
-	hash, err := decoded.FrameDiffHash()
-	if err != nil {
-		return false, err
+	var (
+		decoded *vision.DecodedFrame
+		hash    uint64
+		err     error
+	)
+	if meta.HasDiffHash {
+		decoded, err = vision.NewDecodedFrameWithHash(buf, meta.DiffHash)
+		if err != nil {
+			return false, err
+		}
+		hash = meta.DiffHash
+	} else {
+		decoded = vision.NewDecodedFrame(buf)
+		hash, err = decoded.FrameDiffHash()
+		if err != nil {
+			return false, err
+		}
 	}
 
 	changed := prev == nil ||
@@ -896,6 +997,26 @@ func (m *FrameMailbox) ResetSent() {
 	}
 }
 
+// Clear removes any buffered frame and resets tracking state so frames from a
+// prior host connection cannot be served to a subsequent host.
+func (m *FrameMailbox) Clear() {
+	if m == nil {
+		return
+	}
+	m.latest.Store(nil)
+	m.prevAutoJPEG.Store(nil)
+	m.waitAfterTarget.Store(0)
+	m.postActionTarget.Store(0)
+	m.autoMotionCount.Store(0)
+	m.lastAutoMotionNs.Store(0)
+	m.estTickMs.Store(0)
+	m.lastActionNs.Store(0)
+	m.hasSent.Store(false)
+	m.lastSentHash.Store(0)
+	m.lastSentBytes.Store(0)
+	m.lastSentFrameID.Store(0)
+}
+
 // --- Precision Locate ---
 
 // LocateResult is the structured JSON payload returned by precision_locate.
@@ -1212,7 +1333,6 @@ func Start(parentCtx context.Context, cfg Config) (*Session, error) {
 	}
 
 	settings := cfg.Settings()
-	runCfg := buildLiveRunConfig(settings)
 
 	var (
 		a        agent.Agent
@@ -1221,6 +1341,7 @@ func Start(parentCtx context.Context, cfg Config) (*Session, error) {
 		err      error
 	)
 	if cfg.LiveStarter != nil {
+		runCfg := buildLiveRunConfig(settings, genai.BackendGeminiAPI)
 		liveAgent, agentErr := newComputerUseLiveAgent(LiveAgentConfig{
 			ModelName: DefaultTranscribeLiveModel,
 		})
@@ -1237,6 +1358,11 @@ func Start(parentCtx context.Context, cfg Config) (*Session, error) {
 			cancel()
 			return nil, cfgErr
 		}
+		var backend genai.Backend
+		if clientCfg != nil {
+			backend = clientCfg.Backend
+		}
+		runCfg := buildLiveRunConfig(settings, backend)
 		s.isTranscribeLive = IsTranscribeLiveModel(modelName)
 		var vocabProvider func() []string
 		if s.sessionCtx != nil || s.cfg.CustomVocabularyExtra != nil {
@@ -1349,7 +1475,7 @@ func (s *Session) IsTranscribeLive() bool {
 }
 
 // buildLiveRunConfig configures the ears-only Gemini Transcribe Live session.
-func buildLiveRunConfig(_ protocol.Settings) agent.LiveRunConfig {
+func buildLiveRunConfig(_ protocol.Settings, backend genai.Backend) agent.LiveRunConfig {
 	silenceMs := transcribeLiveDefaultSilenceMs
 	if strings.TrimSpace(os.Getenv("ADK_COMPUTER_USE_VAD_SILENCE_MS")) != "" {
 		silenceMs = resolveVADSilenceMs()
@@ -1369,7 +1495,7 @@ func buildLiveRunConfig(_ protocol.Settings) agent.LiveRunConfig {
 			},
 		},
 		SessionResumption: &genai.SessionResumptionConfig{
-			Transparent: true,
+			Transparent: backend == genai.BackendVertexAI,
 		},
 	}
 }
@@ -2601,6 +2727,7 @@ func (s *Session) PrecisionLocateWithROI(
 				MaxOutputTokens:  512,
 				ResponseMIMEType: "application/json",
 				Temperature:      genai.Ptr[float32](0.0),
+				ServiceTier:      s.serviceTierForModel(modelName),
 			}
 			res, err := s.runLocateStream(lctx, modelName, strings.TrimSpace(query), contents, genCfg, frameID)
 			if err != nil && modelName == FastestPlannerModel && shouldFallbackFastest(err) {
@@ -2655,6 +2782,11 @@ func (s *Session) runLocateStream(
 		client, err := s.getPlannerClient(streamCtx)
 		if err != nil {
 			return LocateResult{}, err
+		}
+		if genCfg != nil {
+			cp := *genCfg
+			cp.ServiceTier = serviceTierForBackend(client.ClientConfig().Backend)
+			genCfg = &cp
 		}
 		resp, err := client.Models.GenerateContent(streamCtx, modelName, contents, genCfg)
 		if err != nil {

@@ -14,6 +14,15 @@
   limitations under the License.
 -->
 
+<script lang="ts" module>
+  import type { SettingsDraft } from '../lib/settings_draft'
+
+  // Preserve staged settings across tab switches inside the Control Center shell.
+  let persistedDraft: SettingsDraft | null = null
+  let persistedServerSnapshot: SettingsDraft | null = null
+  let persistedMemoryDraft: string | null = null
+</script>
+
 <script lang="ts">
   import ChevronDown from '@lucide/svelte/icons/chevron-down'
   import Info from '@lucide/svelte/icons/info'
@@ -21,20 +30,39 @@
   import Moon from '@lucide/svelte/icons/moon'
   import ShieldAlert from '@lucide/svelte/icons/shield-alert'
   import Sun from '@lucide/svelte/icons/sun'
-  import { onMount, type Snippet } from 'svelte'
+  import { onMount, untrack, type Snippet } from 'svelte'
   import { computerUse } from '../lib/client.svelte'
   import {
     type ActionSpeed,
+    type BackendMode,
     type MemoryFile,
     type PointerTolerance,
     type SafetyMode,
   } from '../lib/protocol'
+  import {
+    buildStagedSettingsPatch,
+    countStagedChanges,
+    draftFromSettings,
+    mergeServerSettingsIntoDraft,
+    normalizeReviewPause,
+    type ListeningMode,
+  } from '../lib/settings_draft'
   import {
     formatKeys,
     type ResolvedTheme,
     type SavePatchFn,
     type ThemePreference,
   } from './shared'
+
+  type SettingsBridgeWindow = Window & {
+    webkit?: {
+      messageHandlers?: {
+        adkcuSettings?: { postMessage: (msg: Record<string, unknown>) => void }
+      }
+    }
+    __adkcuSettingsSetApiKeyDirty?: (dirty: boolean) => void
+    __adkcuSettingsRequestSave?: () => void
+  }
 
   interface Props {
     banners?: Snippet
@@ -80,19 +108,39 @@
   let memoryError = $state('')
   let confirmClearMemory = $state(false)
 
+  const BACKEND_MODE_OPTIONS: ReadonlyArray<{ value: BackendMode; label: string }> = [
+    { value: 'auto', label: 'Auto' },
+    { value: 'aistudio', label: 'AI Studio' },
+    { value: 'vertex', label: 'Vertex AI' },
+  ]
+
+  const VERTEX_LIVE_REGION_OPTIONS: ReadonlyArray<{ value: 'us' | 'eu'; label: string }> = [
+    { value: 'us', label: 'us' },
+    { value: 'eu', label: 'eu' },
+  ]
+
+  let apiKeyDraft = $state('')
+  let apiKeyBusy = $state(false)
+  let apiKeyStatus = $state('')
+  let apiKeyError = $state('')
+
   let confirmReset = $state(false)
   let resetDone = $state('')
 
-  // Editable settings drafts synced from server settings.
-  let shortcutDraft = $state(computerUse.state.settings.shortcut)
-  let wakeWordDraft = $state(computerUse.state.settings.wake_word || 'Hey ADK')
-  let reviewPauseDraft = $state(computerUse.state.settings.review_pause_s)
-  let projectDraft = $state(computerUse.state.settings.project)
-  let liveModelDraft = $state(computerUse.state.settings.live_model)
-  let plannerModelDraft = $state(computerUse.state.settings.planner_model)
-  let decisionsModelDraft = $state(computerUse.state.settings.decisions_model)
-
-  type ListeningMode = 'smart' | 'wake_word' | 'push_to_talk'
+  // Staged settings state committed together by the single Save button.
+  const initialServer = draftFromSettings(computerUse.state.settings)
+  let lastSyncedServer: SettingsDraft = persistedServerSnapshot ?? initialServer
+  let draft = $state<SettingsDraft>(
+    persistedDraft
+      ? mergeServerSettingsIntoDraft(persistedDraft, lastSyncedServer, initialServer)
+      : initialServer,
+  )
+  if (persistedDraft) {
+    lastSyncedServer = initialServer
+  }
+  let externalApiKeyDirty = $state(false)
+  let savingAll = $state(false)
+  let saveNotice = $state('')
 
   const LISTENING_MODE_OPTIONS: ReadonlyArray<{ value: ListeningMode; label: string }> = [
     { value: 'smart', label: 'Smart filter' },
@@ -102,33 +150,34 @@
 
   const s = $derived(computerUse.state)
 
-  const listeningMode = $derived<ListeningMode>(
-    s.settings.push_to_talk
-      ? 'push_to_talk'
-      : s.settings.voice_activation === 'wake_word'
-        ? 'wake_word'
-        : 'smart',
-  )
-
   const listeningModeDescription = $derived(
-    listeningMode === 'push_to_talk'
+    draft.listening_mode === 'push_to_talk'
       ? 'Hold ⌃⇧Space on macOS to speak instead of always-on mic.'
-      : listeningMode === 'wake_word'
+      : draft.listening_mode === 'wake_word'
         ? 'Stays quiet until you say your wake phrase, then stays awake for follow-up commands.'
         : 'Acts when you speak to it; automatically filters background chatter.',
   )
 
-  const shortcutRemappedMac = $derived(shortcutDraft.trim().toLowerCase() === 'ctrl+space')
-  const shortcutKeys = $derived(formatKeys(shortcutDraft))
+  const shortcutRemappedMac = $derived(draft.shortcut.trim().toLowerCase() === 'ctrl+space')
+  const shortcutKeys = $derived(formatKeys(draft.shortcut))
 
-  const modelsDirty = $derived(
-    projectDraft.trim() !== s.settings.project ||
-      liveModelDraft.trim() !== s.settings.live_model ||
-      plannerModelDraft.trim() !== s.settings.planner_model ||
-      decisionsModelDraft.trim() !== s.settings.decisions_model,
+  const stagedPatch = $derived(buildStagedSettingsPatch(draft, s.settings))
+  const settingsDirty = $derived(Object.keys(stagedPatch).length > 0)
+  const memoryDirty = $derived(memoryFile !== null && memoryDraft !== memoryFile.content)
+  const apiKeyDirty = $derived(apiKeyDraft.trim().length > 0)
+  const stagedChangeCount = $derived(
+    countStagedChanges(stagedPatch, memoryDirty, apiKeyDirty || externalApiKeyDirty),
+  )
+  const hasUnsavedChanges = $derived(stagedChangeCount > 0)
+
+  const hasSavedKeyFile = $derived(s.backendInfo?.api_key_source === 'file')
+  const showAIStudioControls = $derived(draft.backend === 'aistudio' || draft.backend === 'auto')
+  const showVertexControls = $derived(draft.backend === 'vertex' || draft.backend === 'auto')
+  const showVertexRegion = $derived(draft.backend === 'vertex' || s.backendInfo?.backend === 'vertex')
+  const vertexLiveRegion = $derived<'us' | 'eu'>(
+    (draft.location || s.backendInfo?.live_location || 'us').trim().toLowerCase() === 'eu' ? 'eu' : 'us',
   )
 
-  const memoryDirty = $derived(memoryFile !== null && memoryDraft !== memoryFile.content)
   const memoryMaxTokens = $derived(memoryFile?.max_tokens ?? 500)
   const memoryUsedTokens = $derived(
     memoryDirty ? Math.ceil([...memoryDraft.trim()].length / 4) : (memoryFile?.used_tokens ?? 0),
@@ -137,12 +186,13 @@
   const backendSummary = $derived.by(() => {
     const info = s.backendInfo
     if (!info) {
-      return { label: 'Checking…', tone: 'neutral', detail: 'Checking active model backend.' }
+      return { label: 'Checking...', tone: 'neutral', detail: 'Checking active model backend.' }
     }
+    const isAuto = (s.settings.backend || 'auto') === 'auto'
     if (info.backend === 'vertex') {
       if (!info.configured) {
         return {
-          label: 'Vertex AI · No project',
+          label: 'Vertex AI · Project needed',
           tone: 'warn',
           detail: 'Vertex AI is selected, but no Google Cloud project is configured.',
         }
@@ -155,113 +205,213 @@
       } else if (regions.length > 0) {
         parts.push(`Region ${regions[0]}`)
       }
+      const suffix = parts.length ? parts.join(' · ') : 'Using Vertex AI credentials.'
       return {
         label: 'Vertex AI',
         tone: 'accent',
-        detail: parts.length ? parts.join(' · ') : 'Using Vertex AI credentials.',
+        detail: isAuto ? `Auto-detected Vertex AI · ${suffix}` : suffix,
       }
     }
     if (info.backend === 'aistudio') {
       if (!info.configured) {
         return {
-          label: 'AI Studio · No key',
+          label: 'AI Studio · Key needed',
           tone: 'warn',
-          detail: 'Google AI Studio is selected, but GEMINI_API_KEY is not set.',
+          detail: 'Google AI Studio is selected. Save an API key below or set GEMINI_API_KEY.',
         }
       }
+      const sourceText =
+        info.api_key_source === 'file'
+          ? 'saved key file'
+          : info.api_key_source === 'env'
+            ? 'GEMINI_API_KEY env'
+            : 'API key'
       return {
-        label: 'AI Studio key',
+        label: 'AI Studio',
         tone: 'ok',
-        detail: 'Using Google AI Studio API key (GEMINI_API_KEY).',
+        detail: isAuto
+          ? `Auto-detected Google AI Studio (${sourceText}).`
+          : `Using Google AI Studio (${sourceText}).`,
       }
     }
     return {
       label: 'Not configured',
       tone: 'warn',
-      detail: 'Set GEMINI_API_KEY for AI Studio or GOOGLE_GENAI_USE_VERTEXAI=true + GOOGLE_CLOUD_PROJECT for Vertex AI.',
+      detail: 'Add a Google AI Studio API key or a Google Cloud project for Vertex AI below.',
     }
   })
 
-  // Sync drafts whenever server settings update.
+  // Sync untouched fields whenever server settings update while keeping staged edits intact.
+  // Skip while savingAll is in flight so optimistic PATCH updates + rollback never clobber staged drafts.
   $effect(() => {
-    const cfg = s.settings
-    shortcutDraft = cfg.shortcut
-    wakeWordDraft = cfg.wake_word || 'Hey ADK'
-    reviewPauseDraft = cfg.review_pause_s
-    projectDraft = cfg.project
-    liveModelDraft = cfg.live_model
-    plannerModelDraft = cfg.planner_model
-    decisionsModelDraft = cfg.decisions_model
+    const nextServer = draftFromSettings(s.settings)
+    if (untrack(() => savingAll)) return
+    const prev = lastSyncedServer
+    lastSyncedServer = nextServer
+    draft = mergeServerSettingsIntoDraft(untrack(() => draft), prev, nextServer)
   })
 
-  async function saveShortcut() {
-    const clean = shortcutDraft.trim() || 'Ctrl+Space'
-    shortcutDraft = clean
-    if (clean === s.settings.shortcut) return
-    await onSavePatch({ shortcut: clean }, 'Shortcut saved')
-  }
+  // Persist staged draft in module scope across tab switches and notify native SettingsWindow
+  // so its Clear button disables while unsaved web edits exist.
+  $effect(() => {
+    const snap: SettingsDraft = { ...draft }
+    persistedDraft = snap
+    persistedServerSnapshot = lastSyncedServer
+    postNativeSettingsBridge({ webDirty: settingsDirty || memoryDirty })
+  })
 
-  async function setListeningMode(mode: ListeningMode) {
-    if (mode === listeningMode) return
-    if (mode === 'push_to_talk') {
-      await onSavePatch({ push_to_talk: true }, 'Push-to-Talk on')
-      return
+  $effect(() => {
+    if (memoryFile !== null) {
+      persistedMemoryDraft = memoryDraft === memoryFile.content ? null : memoryDraft
     }
-    if (mode === 'wake_word') {
-      await onSavePatch({ voice_activation: 'wake_word', push_to_talk: false }, 'Wake phrase mode on')
-      return
-    }
-    await onSavePatch({ voice_activation: 'smart', push_to_talk: false }, 'Smart filter on')
-  }
+  })
 
-  async function saveWakeWord() {
-    const clean = wakeWordDraft.trim().slice(0, 40) || 'Hey ADK'
-    wakeWordDraft = clean
-    if (clean === (s.settings.wake_word || 'Hey ADK')) return
-    await onSavePatch({ wake_word: clean }, 'Wake phrase saved')
-  }
-
-  async function saveReviewPause() {
-    const clamped = Math.max(0, Math.min(30, Number(reviewPauseDraft) || 0))
-    reviewPauseDraft = clamped
-    await onSavePatch({ review_pause_s: clamped }, 'Review pause saved')
+  function postNativeSettingsBridge(msg: Record<string, unknown>) {
+    if (typeof window === 'undefined') return
+    ;(window as SettingsBridgeWindow).webkit?.messageHandlers?.adkcuSettings?.postMessage(msg)
   }
 
   function stepReviewPause(delta: number) {
-    reviewPauseDraft = Math.max(0, Math.min(30, (Number(reviewPauseDraft) || 0) + delta))
-    void saveReviewPause()
+    draft.review_pause_s = normalizeReviewPause((Number(draft.review_pause_s) || 0) + delta)
   }
 
-  async function saveModelOverrides() {
-    await onSavePatch(
-      {
-        project: projectDraft.trim(),
-        live_model: liveModelDraft.trim(),
-        planner_model: plannerModelDraft.trim(),
-        decisions_model: decisionsModelDraft.trim(),
-      },
-      'Model overrides saved',
-    )
+  function discardAllChanges() {
+    const committed = draftFromSettings(s.settings)
+    lastSyncedServer = committed
+    draft = committed
+    persistedDraft = null
+    persistedServerSnapshot = null
+    if (memoryFile !== null) {
+      memoryDraft = memoryFile.content
+    }
+    persistedMemoryDraft = null
+    memoryError = ''
+    memoryStatus = ''
+    apiKeyDraft = ''
+    apiKeyError = ''
+    apiKeyStatus = ''
+    computerUse.settingsError = ''
+    saveNotice = ''
+    if (externalApiKeyDirty) {
+      postNativeSettingsBridge({ action: 'discardApiKey' })
+    }
   }
 
-  async function syncMemory(request: Promise<MemoryFile>, done = '') {
+  async function clearSavedAPIKey() {
+    apiKeyBusy = true
+    apiKeyStatus = ''
+    apiKeyError = ''
+    try {
+      await computerUse.clearAPIKey()
+      apiKeyDraft = ''
+      apiKeyStatus = 'Removed saved API key.'
+    } catch (e) {
+      apiKeyError = e instanceof Error ? e.message : String(e)
+    } finally {
+      apiKeyBusy = false
+    }
+  }
+
+  async function commitAllChanges() {
+    if (savingAll || !hasUnsavedChanges) return
+    savingAll = true
+    saveNotice = ''
+    memoryError = ''
+    apiKeyError = ''
+    apiKeyStatus = ''
+    try {
+      const submitted: SettingsDraft = { ...draft }
+      const patch = buildStagedSettingsPatch(submitted, s.settings)
+      const needsSettings = Object.keys(patch).length > 0
+      const needsMemory = memoryDirty && Boolean(memoryFile?.path)
+      const pendingKey = apiKeyDraft.trim()
+      const needsInlineApiKey = pendingKey.length > 0
+      const needsExternalApiKey = externalApiKeyDirty
+
+      if (needsInlineApiKey) {
+        apiKeyBusy = true
+        try {
+          await computerUse.saveAPIKey(pendingKey)
+          apiKeyDraft = ''
+          apiKeyStatus = 'Saved to ~/.config/adk-computer-use/api_key (0600).'
+        } catch (e) {
+          apiKeyError = e instanceof Error ? e.message : String(e)
+          return
+        } finally {
+          apiKeyBusy = false
+        }
+      }
+
+      if (needsSettings) {
+        const ok = await onSavePatch(patch, 'Settings saved')
+        if (!ok) return
+        const committedAfter = draftFromSettings(s.settings)
+        lastSyncedServer = committedAfter
+        draft = mergeServerSettingsIntoDraft(draft, submitted, committedAfter)
+      }
+
+      if (needsMemory) {
+        const ok = await syncMemory(computerUse.saveMemoryFile(memoryDraft), 'Memory saved.')
+        if (!ok) return
+        persistedMemoryDraft = null
+      }
+
+      if (needsExternalApiKey) {
+        // Commit native API key last; native clears dirty=false only once write succeeds.
+        postNativeSettingsBridge({ action: 'commitApiKey' })
+        return
+      }
+
+      saveNotice = 'All changes saved.'
+    } finally {
+      savingAll = false
+    }
+  }
+
+  async function syncMemory(request: Promise<MemoryFile>, done = '', preservePersisted = false): Promise<boolean> {
     memoryBusy = true
     memoryStatus = ''
     memoryError = ''
     try {
       const file = await request
       memoryFile = file
-      memoryDraft = file.content
+      memoryDraft = preservePersisted && persistedMemoryDraft !== null ? persistedMemoryDraft : file.content
       memoryStatus = done
+      return true
     } catch (e) {
       memoryError = e instanceof Error ? e.message : String(e)
+      return false
     } finally {
       memoryBusy = false
       confirmClearMemory = false
     }
   }
 
-  onMount(() => void syncMemory(computerUse.getMemoryFile()))
+  onMount(() => {
+    void syncMemory(computerUse.getMemoryFile(), '', true)
+    if (typeof window === 'undefined') return
+    const w = window as SettingsBridgeWindow
+    w.__adkcuSettingsSetApiKeyDirty = (dirty: boolean) => {
+      externalApiKeyDirty = Boolean(dirty)
+    }
+    w.__adkcuSettingsRequestSave = () => {
+      void commitAllChanges()
+    }
+    postNativeSettingsBridge({ ready: true })
+
+    const onKeydown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 's') {
+        e.preventDefault()
+        void commitAllChanges()
+      }
+    }
+    window.addEventListener('keydown', onKeydown)
+    return () => {
+      window.removeEventListener('keydown', onKeydown)
+      delete w.__adkcuSettingsSetApiKeyDirty
+      delete w.__adkcuSettingsRequestSave
+    }
+  })
 
   async function doClearLog() {
     const res = await computerUse.resetMemory()
@@ -331,7 +481,7 @@
 <main class="page-body">
   {@render banners?.()}
 
-  <!-- SETTINGS: Streamlined primary cards + collapsed Advanced -->
+  <!-- SETTINGS: Streamlined primary cards + collapsed Advanced, committed by one unified Save bar -->
   <div class="settings-col" data-testid="adkcu-settings">
       {#if computerUse.settingsError}
         <div class="banner danger" role="alert" data-testid="adkcu-settings-error">
@@ -340,25 +490,191 @@
         </div>
       {/if}
 
+      <section class="acc-card" id="set-backend" aria-labelledby="set-backend-h">
+        <div class="card-head">
+          <h2 class="headline-small" id="set-backend-h">Model backend</h2>
+          <span class="status-chip {backendSummary.tone} body-small" data-testid="adkcu-backend-badge">
+            {backendSummary.label}
+          </span>
+        </div>
+        <div class="setting-rows">
+          <div class="setting-row" data-testid="adkcu-backend-row">
+            <div class="setting-copy">
+              <div class="body-medium-emphasized">Authentication mode</div>
+              <div class="body-small muted" data-testid="adkcu-backend-detail">{backendSummary.detail}</div>
+            </div>
+            <div class="choice-group" role="group" aria-label="Authentication mode" data-testid="adkcu-backend-mode">
+              {#each BACKEND_MODE_OPTIONS as opt (opt.value)}
+                <button
+                  type="button"
+                  class:on={draft.backend === opt.value}
+                  aria-pressed={draft.backend === opt.value}
+                  data-testid="adkcu-backend-mode-{opt.value}"
+                  onclick={() => (draft.backend = opt.value)}
+                >
+                  {opt.label}
+                </button>
+              {/each}
+            </div>
+          </div>
+
+          {#if showAIStudioControls}
+            <div class="setting-row cred-setting-row" data-testid="adkcu-api-key-row">
+              <div class="setting-copy">
+                <div class="body-medium-emphasized">Google AI Studio API key</div>
+                <div class="body-small muted">
+                  {#if hasSavedKeyFile}
+                    Saved locally at <code>~/.config/adk-computer-use/api_key</code> (0600).
+                  {:else if s.backendInfo?.api_key_source === 'env'}
+                    Using <code>GEMINI_API_KEY</code> from environment. Enter a key below to override it.
+                  {:else}
+                    Saved locally at <code>~/.config/adk-computer-use/api_key</code> (0600). Get a key at
+                    {#if nativeSettingsMode}
+                      <code>aistudio.google.com/apikey</code>.
+                    {:else}
+                      <a
+                        href="https://aistudio.google.com/apikey"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="inline-link"
+                      >
+                        aistudio.google.com/apikey
+                      </a>.
+                    {/if}
+                  {/if}
+                </div>
+                {#if apiKeyError}
+                  <div class="body-small text-error" role="alert" data-testid="adkcu-api-key-error">{apiKeyError}</div>
+                {:else if apiKeyStatus}
+                  <div class="body-small text-positive" role="status" data-testid="adkcu-api-key-status">
+                    {apiKeyStatus}
+                  </div>
+                {/if}
+              </div>
+              <div class="cred-field">
+                <input
+                  type="password"
+                  class="input mono cred-input"
+                  autocomplete="off"
+                  spellcheck="false"
+                  aria-label="Google AI Studio API key"
+                  placeholder={hasSavedKeyFile ? 'Saved (enter to replace)' : 'AIza...'}
+                  data-testid="adkcu-api-key-input"
+                  disabled={apiKeyBusy || savingAll}
+                  bind:value={apiKeyDraft}
+                  onkeydown={(e) => {
+                    if (e.key === 'Enter') void commitAllChanges()
+                  }}
+                />
+                {#if hasSavedKeyFile}
+                  <button
+                    type="button"
+                    class="btn sm danger-text"
+                    disabled={apiKeyBusy || savingAll || hasUnsavedChanges}
+                    title={hasUnsavedChanges
+                      ? 'Save or discard staged changes before clearing the API key.'
+                      : 'Remove saved AI Studio API key'}
+                    data-testid="adkcu-api-key-clear"
+                    onclick={() => void clearSavedAPIKey()}
+                  >
+                    Clear
+                  </button>
+                {/if}
+              </div>
+            </div>
+          {/if}
+
+          {#if showVertexControls}
+            <div class="setting-row cred-setting-row" data-testid="adkcu-vertex-project-row">
+              <div class="setting-copy">
+                <div class="body-medium-emphasized">Google Cloud project</div>
+                <div class="body-small muted">
+                  {#if s.settings.project}
+                    Using saved project <code>{s.settings.project}</code>.
+                  {:else if s.backendInfo?.env_project}
+                    Detected <code>{s.backendInfo.env_project}</code> from environment.
+                  {:else if draft.backend === 'auto'}
+                    Optional. Setting a project switches Auto to Vertex AI.
+                  {:else}
+                    Required for Vertex AI (or set <code>GOOGLE_CLOUD_PROJECT</code>).
+                  {/if}
+                </div>
+                {#if draft.backend === 'vertex' || s.backendInfo?.backend === 'vertex'}
+                  <div class="body-small muted" data-testid="adkcu-vertex-adc-hint">
+                    {#if s.backendInfo?.has_adc}
+                      Application Default Credentials detected.
+                    {:else}
+                      Run <code>gcloud auth application-default login</code> to authenticate with Vertex AI.
+                    {/if}
+                  </div>
+                {/if}
+              </div>
+              <div class="cred-field">
+                <input
+                  type="text"
+                  class="input mono cred-input"
+                  spellcheck="false"
+                  aria-label="Google Cloud project"
+                  placeholder={s.backendInfo?.env_project || 'my-gcp-project'}
+                  data-testid="adkcu-vertex-project-input"
+                  bind:value={draft.project}
+                  onkeydown={(e) => {
+                    if (e.key === 'Enter') void commitAllChanges()
+                  }}
+                />
+                {#if draft.project.trim()}
+                  <button
+                    type="button"
+                    class="btn sm quiet"
+                    data-testid="adkcu-vertex-project-clear"
+                    onclick={() => (draft.project = '')}
+                  >
+                    Clear
+                  </button>
+                {/if}
+              </div>
+            </div>
+          {/if}
+
+          {#if showVertexRegion}
+            <div class="setting-row" data-testid="adkcu-vertex-region-row">
+              <div class="setting-copy">
+                <div class="body-medium-emphasized">Vertex AI Live region</div>
+                <div class="body-small muted">
+                  Multi-region for Gemini Live ears. Planner and router always use <code>global</code>.
+                </div>
+              </div>
+              <div class="choice-group" role="group" aria-label="Vertex AI Live region" data-testid="adkcu-vertex-region">
+                {#each VERTEX_LIVE_REGION_OPTIONS as opt (opt.value)}
+                  <button
+                    type="button"
+                    class:on={vertexLiveRegion === opt.value}
+                    aria-pressed={vertexLiveRegion === opt.value}
+                    data-testid="adkcu-vertex-region-{opt.value}"
+                    onclick={() => (draft.location = opt.value)}
+                  >
+                    {opt.label}
+                  </button>
+                {/each}
+              </div>
+            </div>
+          {/if}
+
+          <div class="privacy-row backend-disclosure" data-testid="adkcu-data-disclosure">
+            <Lock size={15} strokeWidth={1.85} />
+            <span class="body-small muted">
+              When a session is active, screen frames, accessibility context, and microphone audio are sent to Google
+              via your selected Gemini API or Vertex AI backend.
+            </span>
+          </div>
+        </div>
+      </section>
+
       <section class="acc-card" id="set-general" aria-labelledby="set-general-h">
         <div class="card-head">
           <h2 class="headline-small" id="set-general-h">General</h2>
         </div>
         <div class="setting-rows">
-          <div class="setting-row" data-testid="adkcu-backend-row">
-            <div class="setting-copy">
-              <div class="body-medium-emphasized">Model backend</div>
-              <div class="body-small muted" data-testid="adkcu-backend-detail">{backendSummary.detail}</div>
-              <div class="body-small muted" data-testid="adkcu-data-disclosure">
-                When a session is active, screen frames, accessibility context, and microphone audio are sent to Google
-                via your selected Gemini API or Vertex AI backend.
-              </div>
-            </div>
-            <span class="status-chip {backendSummary.tone} body-small" data-testid="adkcu-backend-badge">
-              {backendSummary.label}
-            </span>
-          </div>
-
           <div class="setting-row">
             <div class="setting-copy">
               <div class="body-medium-emphasized">Shortcut</div>
@@ -380,11 +696,7 @@
                 data-testid="adkcu-shortcut-input"
                 aria-label="Shortcut"
                 spellcheck="false"
-                bind:value={shortcutDraft}
-                onblur={() => void saveShortcut()}
-                onkeydown={(e) => {
-                  if (e.key === 'Enter') void saveShortcut()
-                }}
+                bind:value={draft.shortcut}
               />
               {#if shortcutKeys}
                 <kbd aria-hidden="true">{shortcutKeys}</kbd>
@@ -401,10 +713,10 @@
               {#each LISTENING_MODE_OPTIONS as opt (opt.value)}
                 <button
                   type="button"
-                  class:on={listeningMode === opt.value}
-                  aria-pressed={listeningMode === opt.value}
+                  class:on={draft.listening_mode === opt.value}
+                  aria-pressed={draft.listening_mode === opt.value}
                   data-testid="adkcu-listening-mode-{opt.value}"
-                  onclick={() => void setListeningMode(opt.value)}
+                  onclick={() => (draft.listening_mode = opt.value)}
                 >
                   {opt.label}
                 </button>
@@ -412,7 +724,7 @@
             </div>
           </div>
 
-          {#if listeningMode === 'wake_word'}
+          {#if draft.listening_mode === 'wake_word'}
             <div class="setting-row wake-phrase-row" data-testid="adkcu-wake-phrase-row">
               <div class="setting-copy">
                 <div class="body-medium-emphasized">Wake phrase</div>
@@ -426,11 +738,7 @@
                   placeholder="Hey ADK"
                   aria-label="Wake phrase"
                   data-testid="adkcu-wake-word-input"
-                  bind:value={wakeWordDraft}
-                  onblur={() => void saveWakeWord()}
-                  onkeydown={(e) => {
-                    if (e.key === 'Enter') void saveWakeWord()
-                  }}
+                  bind:value={draft.wake_word}
                 />
               </div>
             </div>
@@ -445,9 +753,9 @@
               {#each OVERLAY_FADE_OPTIONS as opt (opt.value)}
                 <button
                   type="button"
-                  class:on={s.settings.overlay_fade_s === opt.value}
+                  class:on={draft.overlay_fade_s === opt.value}
                   data-testid="adkcu-overlay-fade-{opt.value}"
-                  onclick={() => void onSavePatch({ overlay_fade_s: opt.value }, 'Overlay auto-fade saved')}
+                  onclick={() => (draft.overlay_fade_s = opt.value)}
                 >
                   {opt.label}
                 </button>
@@ -470,11 +778,11 @@
               </div>
             </div>
             {@render pillSwitch(
-              Boolean(s.settings.safety_probe),
+              draft.safety_probe,
               'Check actions before they run',
               'adkcu-safety-probe-off',
               'adkcu-safety-probe-on',
-              (next) => void onSavePatch({ safety_probe: next }, next ? 'Safety check on' : 'Safety check off'),
+              (next) => (draft.safety_probe = next),
             )}
           </div>
 
@@ -484,11 +792,11 @@
               <div class="body-small muted">Preview planned actions on screen without sending OS input.</div>
             </div>
             {@render pillSwitch(
-              Boolean(s.settings.dry_run),
+              draft.dry_run,
               'Dry-run preview',
               'adkcu-dry-run-off',
               'adkcu-dry-run-on',
-              (next) => void onSavePatch({ dry_run: next }, next ? 'Dry-run preview on' : 'Dry-run preview off'),
+              (next) => (draft.dry_run = next),
             )}
           </div>
 
@@ -501,9 +809,9 @@
               {#each [{ value: 'standard', label: 'Standard' }, { value: 'minimal', label: 'Minimal' }] as opt (opt.value)}
                 <button
                   type="button"
-                  class:on={(s.settings.safety_mode === 'minimal' ? 'minimal' : 'standard') === opt.value}
+                  class:on={draft.safety_mode === opt.value}
                   data-testid="adkcu-safety-mode-{opt.value}"
-                  onclick={() => void onSavePatch({ safety_mode: opt.value as SafetyMode }, 'Safety level saved')}
+                  onclick={() => (draft.safety_mode = opt.value as SafetyMode)}
                 >
                   {opt.label}
                 </button>
@@ -533,8 +841,8 @@
                 class="stepper-input num"
                 data-testid="adkcu-review-pause-input"
                 aria-label="Review pause seconds"
-                bind:value={reviewPauseDraft}
-                onchange={() => void saveReviewPause()}
+                bind:value={draft.review_pause_s}
+                onblur={() => (draft.review_pause_s = normalizeReviewPause(draft.review_pause_s))}
               />
               <span class="body-small muted">s</span>
               <button
@@ -591,20 +899,10 @@
                   type="button"
                   class="btn sm danger-text"
                   data-testid="adkcu-memory-clear"
-                  disabled={memoryBusy || !memoryFile?.path || !memoryFile.content}
+                  disabled={memoryBusy || savingAll || !memoryFile?.path || !memoryFile.content}
                   onclick={() => (confirmClearMemory = true)}
                 >
                   Clear
-                </button>
-                <button
-                  type="button"
-                  class="btn sm"
-                  class:primary={memoryDirty}
-                  data-testid="adkcu-memory-save"
-                  disabled={memoryBusy || !memoryFile?.path || !memoryDirty}
-                  onclick={() => void syncMemory(computerUse.saveMemoryFile(memoryDraft), 'Memory saved.')}
-                >
-                  Save
                 </button>
               {:else}
                 <button type="button" class="btn sm quiet" onclick={() => (confirmClearMemory = false)}>Cancel</button>
@@ -612,7 +910,7 @@
                   type="button"
                   class="btn sm danger-solid"
                   data-testid="adkcu-memory-clear-confirm"
-                  disabled={memoryBusy}
+                  disabled={memoryBusy || savingAll}
                   onclick={() => void syncMemory(computerUse.saveMemoryFile(''), 'Memory cleared.')}
                 >
                   Clear memory
@@ -645,12 +943,12 @@
                 <div class="body-small muted">Pointer movement and typing cadence.</div>
               </div>
               <div class="choice-group" role="group" aria-label="Action speed">
-                {#each [{ value: 'deliberate', label: 'Deliberate' }, { value: 'balanced', label: 'Balanced' }, { value: 'fast', label: 'Fast' }] as opt (opt.value)}
+                {#each [{ value: 'deliberate', label: 'Slow' }, { value: 'balanced', label: 'Balanced' }, { value: 'fast', label: 'Fast' }] as opt (opt.value)}
                   <button
                     type="button"
-                    class:on={s.settings.action_speed === opt.value}
+                    class:on={draft.action_speed === opt.value}
                     data-testid="adkcu-action-{opt.value}"
-                    onclick={() => void onSavePatch({ action_speed: opt.value as ActionSpeed }, 'Action speed saved')}
+                    onclick={() => (draft.action_speed = opt.value as ActionSpeed)}
                   >
                     {opt.label}
                   </button>
@@ -667,13 +965,9 @@
                 {#each [{ value: 'sensitive', label: 'Sensitive', sub: '5 px' }, { value: 'standard', label: 'Standard', sub: '28 px' }, { value: 'controller', label: 'Controller', sub: '36 px' }] as opt (opt.value)}
                   <button
                     type="button"
-                    class:on={(s.settings.pointer_tolerance ?? 'standard') === opt.value}
+                    class:on={draft.pointer_tolerance === opt.value}
                     data-testid="adkcu-pointer-tolerance-{opt.value}"
-                    onclick={() =>
-                      void onSavePatch(
-                        { pointer_tolerance: opt.value as PointerTolerance },
-                        'Pointer tolerance saved',
-                      )}
+                    onclick={() => (draft.pointer_tolerance = opt.value as PointerTolerance)}
                   >
                     {opt.label}<span class="choice-sub">{opt.sub}</span>
                   </button>
@@ -687,15 +981,11 @@
                 <div class="body-small muted">Trigger macOS Accessibility controls without moving your pointer.</div>
               </div>
               {@render pillSwitch(
-                Boolean(s.settings.background_ax),
+                draft.background_ax,
                 'Background AX actions',
                 'adkcu-bg-ax-off',
                 'adkcu-bg-ax-on',
-                (next) =>
-                  void onSavePatch(
-                    { background_ax: next },
-                    next ? 'Background AX actions on' : 'Background AX actions off',
-                  ),
+                (next) => (draft.background_ax = next),
                 'adkcu-bg-ax-toggle',
               )}
             </div>
@@ -707,23 +997,15 @@
             <div class="setting-copy">
               <span class="body-medium-emphasized">Model overrides</span>
               <span class="body-small muted">
-                Live ears applies on the next session; Google Cloud project requires a server restart.
+                Live ears applies on the next session; planner and router apply immediately.
               </span>
             </div>
-            <button
-              type="button"
-              class="btn sm"
-              class:primary={modelsDirty}
-              onclick={() => void saveModelOverrides()}
-            >
-              {modelsDirty ? 'Save changes' : 'Save'}
-            </button>
           </div>
 
           <div class="field-grid">
             <label class="field">
               <span class="body-small muted">Live ears</span>
-              <input type="text" class="input mono" placeholder={MODEL_DEFAULTS.live} bind:value={liveModelDraft} />
+              <input type="text" class="input mono" placeholder={MODEL_DEFAULTS.live} bind:value={draft.live_model} />
             </label>
             <label class="field">
               <span class="body-small muted">Planner</span>
@@ -731,7 +1013,7 @@
                 type="text"
                 class="input mono"
                 placeholder={MODEL_DEFAULTS.planner}
-                bind:value={plannerModelDraft}
+                bind:value={draft.planner_model}
               />
             </label>
             <label class="field">
@@ -740,12 +1022,8 @@
                 type="text"
                 class="input mono"
                 placeholder={MODEL_DEFAULTS.decisions}
-                bind:value={decisionsModelDraft}
+                bind:value={draft.decisions_model}
               />
-            </label>
-            <label class="field">
-              <span class="body-small muted">Google Cloud project</span>
-              <input type="text" class="input mono" placeholder="Optional" bind:value={projectDraft} />
             </label>
           </div>
 
@@ -792,6 +1070,57 @@
           </div>
         </div>
       </details>
+
+      <!-- Single sticky Save bar committing all staged changes (API key, General, Safety, Memory, Advanced) -->
+      <div
+        class="save-bar"
+        class:dirty={hasUnsavedChanges}
+        data-testid="adkcu-settings-save-bar"
+        role="region"
+        aria-label="Save settings"
+      >
+        <div class="save-bar-status body-small" role="status">
+          {#if savingAll}
+            <span>Saving changes...</span>
+          {:else if computerUse.settingsError || memoryError || apiKeyError}
+            <span class="text-error">{computerUse.settingsError || memoryError || apiKeyError}</span>
+          {:else if hasUnsavedChanges}
+            <span class="save-dot" aria-hidden="true"></span>
+            <span>
+              {stagedChangeCount === 1
+                ? '1 unsaved change'
+                : `${stagedChangeCount} unsaved changes`}
+            </span>
+          {:else if saveNotice}
+            <span class="text-positive">{saveNotice}</span>
+          {:else}
+            <span class="muted">All changes saved</span>
+          {/if}
+        </div>
+        <div class="save-bar-actions">
+          {#if hasUnsavedChanges}
+            <button
+              type="button"
+              class="btn sm quiet"
+              data-testid="adkcu-settings-discard"
+              disabled={savingAll}
+              onclick={discardAllChanges}
+            >
+              Discard
+            </button>
+          {/if}
+          <button
+            type="button"
+            class="btn sm"
+            class:primary={hasUnsavedChanges}
+            data-testid="adkcu-settings-save"
+            disabled={!hasUnsavedChanges || savingAll}
+            onclick={() => void commitAllChanges()}
+          >
+            {savingAll ? 'Saving…' : hasUnsavedChanges ? 'Save changes' : 'Save'}
+          </button>
+        </div>
+      </div>
   </div>
 </main>
 
@@ -813,6 +1142,43 @@
     border-radius: var(--acc-control-corner);
     background: var(--sys-color-warning-container);
     color: var(--sys-color-on-warning-container);
+  }
+
+  .cred-setting-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .cred-setting-row .setting-copy {
+    flex: 0 0 auto;
+  }
+
+  .cred-field {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+  }
+
+  .cred-input {
+    flex: 1 1 200px;
+    min-width: 160px;
+  }
+
+  .inline-link {
+    color: var(--color-primary);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .backend-disclosure {
+    margin-top: 12px;
+  }
+
+  .privacy-row :global(svg) {
+    flex-shrink: 0;
   }
 
   .shortcut-field {
@@ -966,6 +1332,45 @@
   }
 
   .confirm-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .save-bar {
+    position: sticky;
+    bottom: 12px;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 16px;
+    border-radius: var(--acc-card-corner);
+    background: var(--sys-color-surface-container, var(--sys-color-surface));
+    border: 1px solid var(--acc-card-edge);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+    backdrop-filter: blur(12px);
+  }
+
+  .save-bar.dirty {
+    border-color: var(--sys-color-primary, #3b82f6);
+  }
+
+  .save-bar-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .save-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--sys-color-primary, #3b82f6);
+  }
+
+  .save-bar-actions {
     display: inline-flex;
     align-items: center;
     gap: 8px;

@@ -167,10 +167,14 @@ func TestJSOnlyToolsDTSLockstepAndPromptVariants(t *testing.T) {
 		"click empty canvas whitespace to deselect the previous shape",
 		"call await controls() or await state() before the next action inside it",
 		"screen_changed",
+		"if a site asks to verify a human is present",
 	} {
 		if !strings.Contains(sysNormal, want) {
 			t.Fatalf("plannerJSOnlySystemInstruction missing %q", want)
 		}
+	}
+	if !strings.Contains(sysOSWorld, "If a site asks to verify a human is present") {
+		t.Fatal("plannerJSOnlyOSWorldSystemInstruction missing human-verification handoff rule")
 	}
 	stdToolsJSON, err := json.Marshal(jsStd)
 	if err != nil {
@@ -186,9 +190,9 @@ func TestJSOnlyToolsDTSLockstepAndPromptVariants(t *testing.T) {
 			len(stdToolsJSON),
 		)
 	}
-	if staticPrefixBytes > 24000 {
+	if staticPrefixBytes > 24500 {
 		t.Fatalf(
-			"plannerJSOnlySystemInstruction + toolsJSON = %d bytes (sys=%d tools=%d), want <= 24000 bytes (keep prompt crisp)",
+			"plannerJSOnlySystemInstruction + toolsJSON = %d bytes (sys=%d tools=%d), want <= 24500 bytes (keep prompt crisp)",
 			staticPrefixBytes,
 			len(sysNormal),
 			len(stdToolsJSON),
@@ -3938,9 +3942,6 @@ func TestPostSettleDecisionTickSkippedWhenPrivacyPaused(t *testing.T) {
 		r, _ := newFlashLiteMiddleTestPlanner(t, true)
 		r.skipFastCleanAuditInTest = false
 		r.cfg.DecisionsClient = decisions.NewClient(decisions.Config{Endpoint: decSrv.URL, APIKey: "test-key"})
-		if pauseBeforeExit {
-			r.cfg.SessionContext.UpdateWorkspace("1Password", "com.1password.1password", "", true)
-		}
 
 		var (
 			step          atomic.Int32
@@ -3977,6 +3978,9 @@ func TestPostSettleDecisionTickSkippedWhenPrivacyPaused(t *testing.T) {
 					}}},
 				}, nil
 			default:
+				if pauseBeforeExit {
+					r.cfg.SessionContext.UpdateWorkspace("1Password", "com.1password.1password", "", true)
+				}
 				return &genai.GenerateContentResponse{
 					Candidates: []*genai.Candidate{{Content: &genai.Content{
 						Role: genai.RoleModel,

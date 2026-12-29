@@ -380,11 +380,14 @@ func TestAuthOKServerTimeMsAndSendActionTTLMs(t *testing.T) {
 		t.Fatalf("expected /host auth_ok server_time_ms=%d, got %+v", fixedNow.UnixMilli(), hostAuthOK)
 	}
 
-	// 2. Verify /frames auth_ok includes server_time_ms.
+	// 2. Verify /frames auth_ok includes server_time_ms and frame_hash capability.
 	framesConn, framesAuthOK := dialAndReadAuthOK("/frames")
 	defer func() { _ = framesConn.CloseNow() }()
 	if framesAuthOK["type"] != "auth_ok" || int64(framesAuthOK["server_time_ms"].(float64)) != fixedNow.UnixMilli() {
 		t.Fatalf("expected /frames auth_ok server_time_ms=%d, got %+v", fixedNow.UnixMilli(), framesAuthOK)
+	}
+	if fh, ok := framesAuthOK["frame_hash"].(bool); !ok || !fh {
+		t.Fatalf("expected /frames auth_ok frame_hash=true, got %+v", framesAuthOK)
 	}
 
 	// 3. Verify SendAction sends relative ttl_ms both top-level and inside command!

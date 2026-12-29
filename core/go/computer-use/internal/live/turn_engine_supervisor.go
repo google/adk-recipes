@@ -213,10 +213,17 @@ type supervisorVerdictOutcome struct {
 type postSettleTickResult struct {
 	Continue       bool
 	SupervisorVeto bool
+	Cancelled      bool
 	TerminalReason string
 	Frame          []byte
 	Note           string
 	LiveDirs       []TurnDirective
+}
+
+func (e *TurnEngine) isTurnCancelled() bool {
+	return e.turnCtx.Err() != nil &&
+		!errors.Is(e.turnCtx.Err(), context.DeadlineExceeded) &&
+		!errors.Is(e.parentCtx.Err(), context.DeadlineExceeded)
 }
 
 func (e *TurnEngine) extendBudgetOnSupervisorVeto(step int) {
@@ -784,6 +791,7 @@ func (e *TurnEngine) checkPostSuperBatchGuard(step int, awaitingVerbalAnswer boo
 		e.lastSyncMonitorPostBatchSteps == e.postSuperBatchSteps ||
 		monInFlight ||
 		!e.r.supervisorEnabled() ||
+		isSessionPrivacyPaused(e.r.cfg.SessionContext) ||
 		e.turnCtx.Err() != nil {
 		return false
 	}
@@ -840,6 +848,9 @@ func (e *TurnEngine) isDryRun() bool {
 }
 
 func (e *TurnEngine) runPostSettleAudit(sc *stepRunCtx, exitSource string, voiceReplyNeeded bool) postSettleTickResult {
+	if e.isTurnCancelled() {
+		return postSettleTickResult{Cancelled: true}
+	}
 	if e.r.skipFastCleanAuditInTest || e.opts.QuestionOnly || e.pointOnly || e.opts.Autonomous ||
 		e.isDryRun() ||
 		isSessionPrivacyPaused(e.r.cfg.SessionContext) ||
@@ -899,8 +910,11 @@ func (e *TurnEngine) runPostSettleAudit(sc *stepRunCtx, exitSource string, voice
 					return postSettleTickResult{Continue: true, LiveDirs: liveDirs}
 				}
 			case <-e.turnCtx.Done():
-				return postSettleTickResult{}
+				return postSettleTickResult{Cancelled: e.isTurnCancelled()}
 			}
+		}
+		if isSessionPrivacyPaused(e.r.cfg.SessionContext) {
+			return postSettleTickResult{}
 		}
 		if e.r.cfg.HostBridge != nil && e.r.cfg.HostBridge.IsConnected() && e.r.cfg.Mailbox != nil {
 			preID := e.r.latestFrameID()
@@ -908,6 +922,12 @@ func (e *TurnEngine) runPostSettleAudit(sc *stepRunCtx, exitSource string, voice
 			_ = e.r.cfg.HostBridge.RequestFrame(reqCtx)
 			reqCancel()
 			_ = e.r.cfg.Mailbox.WaitForFrameAfter(e.turnCtx, preID, 250*time.Millisecond)
+		}
+		if e.isTurnCancelled() {
+			return postSettleTickResult{Cancelled: true}
+		}
+		if isSessionPrivacyPaused(e.r.cfg.SessionContext) {
+			return postSettleTickResult{}
 		}
 		auditFrame = e.r.capturePostActionFrameBytes(true)
 		if len(auditFrame) == 0 {
@@ -939,6 +959,9 @@ func (e *TurnEngine) runPostSettleAudit(sc *stepRunCtx, exitSource string, voice
 			})
 			cpCancel()
 			e.inbox.SetAuditCancel(nil)
+			if e.isTurnCancelled() {
+				return postSettleTickResult{Cancelled: true}
+			}
 			if cpOut.Cancelled || e.turnCtx.Err() != nil {
 				return postSettleTickResult{}
 			}
@@ -1010,6 +1033,9 @@ func (e *TurnEngine) runPostSettleAudit(sc *stepRunCtx, exitSource string, voice
 			)
 			supCancel()
 			e.inbox.SetAuditCancel(nil)
+			if e.isTurnCancelled() {
+				return postSettleTickResult{Cancelled: true}
+			}
 			if liveDirs := e.r.drainPendingDirectives(e.myGen); len(liveDirs) > 0 {
 				e.sup.resetMonitorComplete()
 				return postSettleTickResult{Continue: true, LiveDirs: liveDirs}
@@ -1075,10 +1101,13 @@ func (e *TurnEngine) runPostSettleAudit(sc *stepRunCtx, exitSource string, voice
 					}
 				case <-e.turnCtx.Done():
 					joinTimer.Stop()
-					return postSettleTickResult{}
+					return postSettleTickResult{Cancelled: e.isTurnCancelled()}
 				}
 			}
 			joinTimer.Stop()
+			if e.isTurnCancelled() {
+				return postSettleTickResult{Cancelled: true}
+			}
 			if liveDirs := e.r.drainPendingDirectives(e.myGen); len(liveDirs) > 0 {
 				e.sup.resetMonitorComplete()
 				return postSettleTickResult{Continue: true, LiveDirs: liveDirs}
@@ -1142,10 +1171,16 @@ func (e *TurnEngine) runPostSettleAudit(sc *stepRunCtx, exitSource string, voice
 					}
 				case <-e.turnCtx.Done():
 					paintTimer.Stop()
-					return postSettleTickResult{}
+					return postSettleTickResult{Cancelled: e.isTurnCancelled()}
 				}
 			}
 			paintTimer.Stop()
+		}
+		if e.isTurnCancelled() {
+			return postSettleTickResult{Cancelled: true}
+		}
+		if isSessionPrivacyPaused(e.r.cfg.SessionContext) {
+			return postSettleTickResult{}
 		}
 		if e.r.cfg.HostBridge != nil && e.r.cfg.HostBridge.IsConnected() && e.r.cfg.Mailbox != nil &&
 			(didPaintSettle || e.r.latestFrameAge() >= 500*time.Millisecond) {
@@ -1154,6 +1189,12 @@ func (e *TurnEngine) runPostSettleAudit(sc *stepRunCtx, exitSource string, voice
 			_ = e.r.cfg.HostBridge.RequestFrame(reqCtx)
 			reqCancel()
 			_ = e.r.cfg.Mailbox.WaitForFrameAfter(e.turnCtx, preID, 220*time.Millisecond)
+		}
+		if e.isTurnCancelled() {
+			return postSettleTickResult{Cancelled: true}
+		}
+		if isSessionPrivacyPaused(e.r.cfg.SessionContext) {
+			return postSettleTickResult{}
 		}
 		auditFrame = e.r.captureSupervisorFrameBytes()
 		if len(auditFrame) == 0 {
@@ -1201,6 +1242,14 @@ func (e *TurnEngine) runPostSettleAudit(sc *stepRunCtx, exitSource string, voice
 	supCancel()
 	e.inbox.SetAuditCancel(nil)
 	e.curPhaseAtomic.Store("")
+	if e.isTurnCancelled() {
+		log.Printf(
+			"[adk-computer-use] fast_hands turn canceled during post-settle audit (src=%s step=%d)",
+			exitSource,
+			e.steps,
+		)
+		return postSettleTickResult{Cancelled: true}
+	}
 	if liveDirs := e.r.drainPendingDirectives(e.myGen); len(liveDirs) > 0 {
 		e.sup.resetMonitorComplete()
 		return postSettleTickResult{Continue: true, LiveDirs: liveDirs}
@@ -1247,7 +1296,15 @@ func (e *TurnEngine) runPostSettleAudit(sc *stepRunCtx, exitSource string, voice
 func (e *TurnEngine) runPreExitCompletionAudit(
 	sc *stepRunCtx,
 ) (handledExit bool, continueLoop bool, earlyOut *stepOutcome) {
-	if e.isDryRun() {
+	if e.isTurnCancelled() {
+		out := stepOutcome{
+			action: stepActionReturn,
+			res:    e.buildCancelledResult(firstNonEmpty(sc.stepModel, e.modelName)),
+			err:    e.turnCtx.Err(),
+		}
+		return false, false, &out
+	}
+	if e.isDryRun() || isSessionPrivacyPaused(e.r.cfg.SessionContext) {
 		return false, false, nil
 	}
 	e.sup.mu.Lock()
@@ -1316,7 +1373,8 @@ func (e *TurnEngine) runPreExitCompletionAudit(
 		return true, false, nil
 	}
 
-	if e.r.cfg.HostBridge != nil && e.r.cfg.HostBridge.IsConnected() && e.r.cfg.Mailbox != nil {
+	if e.r.cfg.HostBridge != nil && e.r.cfg.HostBridge.IsConnected() && e.r.cfg.Mailbox != nil &&
+		!isSessionPrivacyPaused(e.r.cfg.SessionContext) {
 		preAuditAge := e.r.latestFrameAge()
 		if preAuditAge >= 500*time.Millisecond {
 			waitBudget := 220 * time.Millisecond
@@ -1333,6 +1391,18 @@ func (e *TurnEngine) runPreExitCompletionAudit(
 				}
 			}
 		}
+	}
+	if e.isTurnCancelled() {
+		log.Printf("[adk-computer-use] fast_hands turn canceled during pre-exit frame wait (step=%d)", e.steps)
+		out := stepOutcome{
+			action: stepActionReturn,
+			res:    e.buildCancelledResult(firstNonEmpty(sc.stepModel, e.modelName)),
+			err:    e.turnCtx.Err(),
+		}
+		return false, false, &out
+	}
+	if isSessionPrivacyPaused(e.r.cfg.SessionContext) {
+		return false, false, nil
 	}
 
 	auditFrame := e.r.captureSupervisorFrameBytes()
@@ -1539,6 +1609,16 @@ func (e *TurnEngine) runPreExitCompletionAudit(
 	e.inbox.SetAuditCancel(nil)
 	e.curPhaseAtomic.Store("")
 
+	if e.isTurnCancelled() {
+		log.Printf("[adk-computer-use] fast_hands turn canceled during pre-exit audit (step=%d)", e.steps)
+		out := stepOutcome{
+			action: stepActionReturn,
+			res:    e.buildCancelledResult(firstNonEmpty(sc.stepModel, e.modelName)),
+			err:    e.turnCtx.Err(),
+		}
+		return false, false, &out
+	}
+
 	if liveDirs := e.r.drainPendingDirectives(e.myGen); len(liveDirs) > 0 && sc.step+1 < e.maxSteps {
 		e.appendFreshFrameAndDirectives(liveDirs)
 		e.awaitingUserInput = false
@@ -1651,7 +1731,8 @@ func (e *TurnEngine) joinInFlightMonitorForAudit(
 // runDiagnosticRescue invokes the one-shot supervisor rescue check before the
 // stuck circuit breaker hard-stops a turn.
 func (e *TurnEngine) runDiagnosticRescue(sc *stepRunCtx) (complete bool, escalated bool) {
-	if e.totalRecoveryRescues != 0 || !e.r.supervisorEnabled() || e.turnCtx.Err() != nil || e.explicitOverride {
+	if e.totalRecoveryRescues != 0 || !e.r.supervisorEnabled() || e.turnCtx.Err() != nil || e.explicitOverride ||
+		isSessionPrivacyPaused(e.r.cfg.SessionContext) {
 		return false, false
 	}
 	e.totalRecoveryRescues++
@@ -1702,6 +1783,9 @@ func (e *TurnEngine) launchBackgroundMonitor(
 	repeatWarning, coordLoopWarning string,
 	visualStateLoopDetected bool,
 ) {
+	if isSessionPrivacyPaused(e.r.cfg.SessionContext) {
+		return
+	}
 	troubleTrigger := sc.step >= 1 && !e.tl.DidSuperBatch &&
 		((sc.sl.HasVisualNoChange && !sc.sl.PostJSEvaluated) || repeatWarning != "" || coordLoopWarning != "" || sc.driftDetected || visualStateLoopDetected)
 	// Skip routine pre-directive checks before the actor runs a step for the new goal,
@@ -1827,6 +1911,9 @@ func (e *TurnEngine) launchBackgroundMonitor(
 			close(monDone)
 			e.supWg.Done()
 		}()
+		if isSessionPrivacyPaused(e.r.cfg.SessionContext) {
+			return
+		}
 		if !skipDecisionsPrescreen {
 			if _, handled := e.r.prescreenSupervisorWithDecisions(
 				mCtx,
@@ -1845,6 +1932,9 @@ func (e *TurnEngine) launchBackgroundMonitor(
 				log.Printf("[adk-computer-use] supervisor monitor -> OK (decisions prescreen)")
 				return
 			}
+		}
+		if isSessionPrivacyPaused(e.r.cfg.SessionContext) {
+			return
 		}
 		supBaseline := baselineCopy
 		if supMode == "agile_tactician" {

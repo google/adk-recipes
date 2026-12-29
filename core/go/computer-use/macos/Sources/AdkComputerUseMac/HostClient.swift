@@ -382,7 +382,8 @@ final class HostClient: NSObject, NSWindowDelegate {
     static let watchdogMaxTickDriftSeconds: TimeInterval = 1.0
     nonisolated static let maxInFlightAudioSends = 10
     static let maxSeenActionIds = 1024
-    static let frameBinaryPrefix: UInt8 = 0x02
+    nonisolated static let frameBinaryPrefix: UInt8 = 0x02
+    nonisolated static let frameWithHashBinaryPrefix: UInt8 = 0x03
 
     var onConnectionStateChanged: (@MainActor (HostConnectionState) -> Void)?
     var onExecuteAction: (@MainActor (ComputerUseAction) async -> ActionExecutionOutcome)?
@@ -395,6 +396,7 @@ final class HostClient: NSObject, NSWindowDelegate {
     var onListeningModeUpdated: (@MainActor (ListeningModeSettings) -> Void)?
     var onOverlayMessage: (@MainActor (String) -> Void)?
     var onHudMessage: (@MainActor (String) -> Void)?
+    var onServerError: (@MainActor (String) -> Void)?
     var onSessionActiveChanged: (@MainActor (Bool) -> Void)?
     var onServerModeChanged: (@MainActor (String) -> Void)?
     /// Returns `true` when the mic state transition was accepted by `VoiceLifecycleState`
@@ -402,7 +404,7 @@ final class HostClient: NSObject, NSWindowDelegate {
     var onMicStateChanged: (@MainActor (Bool) -> Bool)?
     var onIncomingAudioPCM: (@MainActor (Data) -> Void)?
     var onAudioFlushRequested: (@MainActor () -> Void)?
-    var defaultActionSpeed: ActionSpeed = .balanced
+    var defaultActionSpeed: ActionSpeed = .fast
 
     private(set) var connectionState: HostConnectionState = .disconnected(nil) {
         didSet {
@@ -422,6 +424,7 @@ final class HostClient: NSObject, NSWindowDelegate {
     private var framesSocket: URLSessionWebSocketTask?
     private var isHostAuthenticated: Bool = false
     private var isFramesAuthenticated: Bool = false
+    private var serverSupportsFrameHash: Bool = false
 
     // Heartbeat & reconnect timers.
     private var lastServerHeartbeat: TimeInterval = 0
@@ -779,6 +782,7 @@ final class HostClient: NSObject, NSWindowDelegate {
 
         framesSocket?.cancel(with: .goingAway, reason: nil)
         isFramesAuthenticated = false
+        serverSupportsFrameHash = false
         isSendingFrame = false
         frameSendStartedAt = 0
 
@@ -798,6 +802,7 @@ final class HostClient: NSObject, NSWindowDelegate {
         framesReconnectWorkItem = nil
         isHostAuthenticated = false
         isFramesAuthenticated = false
+        serverSupportsFrameHash = false
         isSendingFrame = false
         frameSendStartedAt = 0
         serverClockOffsetMs = nil
@@ -922,6 +927,7 @@ final class HostClient: NSObject, NSWindowDelegate {
                 case .failure(let error):
                     if isFramesSocket {
                         self.isFramesAuthenticated = false
+                        self.serverSupportsFrameHash = false
                         self.isSendingFrame = false
                         self.frameSendStartedAt = 0
                         if self.shouldStayConnected && self.isHostAuthenticated {
@@ -1003,6 +1009,7 @@ final class HostClient: NSObject, NSWindowDelegate {
         case "auth_ok":
             if isFramesSocket {
                 isFramesAuthenticated = true
+                serverSupportsFrameHash = (json["frame_hash"] as? Bool) == true
                 pumpNextFrame()
             } else {
                 isHostAuthenticated = true
@@ -1220,9 +1227,14 @@ final class HostClient: NSObject, NSWindowDelegate {
              "injection_denied",
              "connection_state",
              "reactive_funnel",
-             "status_pulse",
-             "error":
+             "status_pulse":
             guard !isFramesSocket else { return }
+            onHudMessage?(text)
+
+        case "error":
+            guard !isFramesSocket else { return }
+            let message = (json["message"] as? String) ?? (json["error"] as? String) ?? ""
+            onServerError?(message)
             onHudMessage?(text)
 
         case "overlay":
@@ -1626,9 +1638,6 @@ final class HostClient: NSObject, NSWindowDelegate {
         _ mode: VoiceListeningMode,
         wakeWord: String? = nil
     ) async -> Bool {
-        guard let url = endpointURL(path: "/api/settings") else {
-            return false
-        }
         var payload: [String: Any] = [
             "voice_activation": mode.serverVoiceActivation,
             "push_to_talk": mode.serverPushToTalk,
@@ -1637,6 +1646,20 @@ final class HostClient: NSObject, NSWindowDelegate {
            !rawWake.isEmpty
         {
             payload["wake_word"] = rawWake
+        }
+        return await patchSettings(payload)
+    }
+
+    /// Persists the chosen pointer/typing cadence (`fast`, `balanced`, or `deliberate`)
+    /// to the Go server via `PATCH /api/settings` with local admin token auth.
+    @discardableResult
+    func applyActionSpeed(_ speed: ActionSpeed) async -> Bool {
+        await patchSettings(["action_speed": speed.rawValue])
+    }
+
+    private func patchSettings(_ payload: [String: Any]) async -> Bool {
+        guard let url = endpointURL(path: "/api/settings") else {
+            return false
         }
         guard let body = Self.safeJSONData(payload) else {
             return false
@@ -2010,10 +2033,43 @@ final class HostClient: NSObject, NSWindowDelegate {
         isSendingFrame = false
         frameSendStartedAt = 0
         isFramesAuthenticated = false
+        serverSupportsFrameHash = false
         framesSocket?.cancel(with: .abnormalClosure, reason: nil)
         if shouldStayConnected && isHostAuthenticated {
             connectFramesSocket()
         }
+    }
+
+    /// Encodes a binary `/frames` packet:
+    ///   - 17-byte `0x03` header when `allowFrameHash` is true and `frame.diffHash` is present:
+    ///     `[0x03][frameId:4B][width:2B][height:2B][dHash:8B][JPEG]`
+    ///   - 9-byte `0x02` header fallback otherwise:
+    ///     `[0x02][frameId:4B][width:2B][height:2B][JPEG]`
+    nonisolated static func encodeBinaryVideoPacket(
+        for frame: CapturedFrame,
+        allowFrameHash: Bool = true
+    ) -> Data {
+        var fidBE = UInt32(truncatingIfNeeded: frame.frameId).bigEndian
+        var widthBE = UInt16(clamping: frame.width).bigEndian
+        var heightBE = UInt16(clamping: frame.height).bigEndian
+        if allowFrameHash, let diffHash = frame.diffHash {
+            var packet = Data(capacity: 17 + frame.jpegData.count)
+            packet.append(Self.frameWithHashBinaryPrefix)
+            withUnsafeBytes(of: &fidBE) { packet.append(contentsOf: $0) }
+            withUnsafeBytes(of: &widthBE) { packet.append(contentsOf: $0) }
+            withUnsafeBytes(of: &heightBE) { packet.append(contentsOf: $0) }
+            var hashBE = diffHash.bigEndian
+            withUnsafeBytes(of: &hashBE) { packet.append(contentsOf: $0) }
+            packet.append(frame.jpegData)
+            return packet
+        }
+        var packet = Data(capacity: 9 + frame.jpegData.count)
+        packet.append(Self.frameBinaryPrefix)
+        withUnsafeBytes(of: &fidBE) { packet.append(contentsOf: $0) }
+        withUnsafeBytes(of: &widthBE) { packet.append(contentsOf: $0) }
+        withUnsafeBytes(of: &heightBE) { packet.append(contentsOf: $0) }
+        packet.append(frame.jpegData)
+        return packet
     }
 
     private func pumpNextFrame() {
@@ -2030,16 +2086,7 @@ final class HostClient: NSObject, NSWindowDelegate {
         frameSendStartedAt = ProcessInfo.processInfo.systemUptime
 
         // Send binary JPEG immediately over /frames without blocking on AX IPC.
-        // 9-byte big-endian video header: [0x02][frameId:4B][width:2B][height:2B][JPEG]
-        var packet = Data(capacity: 9 + frame.jpegData.count)
-        packet.append(Self.frameBinaryPrefix)
-        var fidBE = UInt32(truncatingIfNeeded: frame.frameId).bigEndian
-        var widthBE = UInt16(clamping: frame.width).bigEndian
-        var heightBE = UInt16(clamping: frame.height).bigEndian
-        withUnsafeBytes(of: &fidBE) { packet.append(contentsOf: $0) }
-        withUnsafeBytes(of: &widthBE) { packet.append(contentsOf: $0) }
-        withUnsafeBytes(of: &heightBE) { packet.append(contentsOf: $0) }
-        packet.append(frame.jpegData)
+        let packet = Self.encodeBinaryVideoPacket(for: frame, allowFrameHash: serverSupportsFrameHash)
 
         socket.send(.data(packet)) { [weak self] error in
             Task { @MainActor [weak self] in
@@ -2048,6 +2095,7 @@ final class HostClient: NSObject, NSWindowDelegate {
                 self.frameSendStartedAt = 0
                 if error != nil {
                     self.isFramesAuthenticated = false
+                    self.serverSupportsFrameHash = false
                     socket.cancel(with: .abnormalClosure, reason: nil)
                     if self.shouldStayConnected && self.isHostAuthenticated {
                         self.framesReconnectWorkItem?.cancel()

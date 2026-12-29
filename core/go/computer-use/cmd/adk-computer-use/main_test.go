@@ -15,15 +15,19 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -453,5 +457,53 @@ func TestServeExitOnStdinEOF(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for server shutdown on stdin EOF")
+	}
+}
+
+func TestCLIConnectionRefusedHint(t *testing.T) {
+	// Bind and immediately close a loopback listener so dialing it fails with ECONNREFUSED.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	closedAddr := ln.Addr().String()
+	_ = ln.Close()
+
+	var out bytes.Buffer
+	runErr := runCommandWithIO([]string{"--addr", closedAddr, "click ok"}, &out)
+	if runErr == nil {
+		t.Fatal("expected runCommandWithIO to fail against closed port")
+	}
+	if !strings.Contains(runErr.Error(), serverNotRunningHint) {
+		t.Fatalf("run error missing server hint:\ngot:  %v\nwant substring: %q", runErr, serverNotRunningHint)
+	}
+
+	stopErr := runStop([]string{"--addr", closedAddr})
+	if stopErr == nil {
+		t.Fatal("expected runStop to fail against closed port")
+	}
+	if !strings.Contains(stopErr.Error(), serverNotRunningHint) {
+		t.Fatalf("stop error missing server hint:\ngot:  %v\nwant substring: %q", stopErr, serverNotRunningHint)
+	}
+
+	// Register a temporary host target returning a dial error and verify runHost wraps it.
+	const testHostName = "test-dial-hint"
+	RegisterHost(testHostName, func(context.Context, []string) error {
+		return &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+	})
+	t.Cleanup(func() {
+		hostMu.Lock()
+		delete(hostRunners, testHostName)
+		hostMu.Unlock()
+	})
+	hostErr := runHost([]string{testHostName})
+	if hostErr == nil {
+		t.Fatal("expected runHost to return dial error")
+	}
+	if !strings.Contains(hostErr.Error(), serverNotRunningHint) {
+		t.Fatalf("host error missing server hint:\ngot:  %v\nwant substring: %q", hostErr, serverNotRunningHint)
+	}
+	if !errors.Is(hostErr, syscall.ECONNREFUSED) {
+		t.Fatalf("expected wrapped ECONNREFUSED, got %v", hostErr)
 	}
 }

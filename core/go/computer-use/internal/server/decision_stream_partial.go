@@ -24,6 +24,7 @@ import (
 
 	"github.com/google/adk-recipes/core/go/computer-use/internal/fastpath"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/live"
+	"github.com/google/adk-recipes/core/go/computer-use/internal/routing"
 )
 
 const (
@@ -663,11 +664,34 @@ func (ti *TurnIngress) fireDecisionStreamChunkWithProbe(
 	} else if isPartial {
 		phase = phasePartial
 	}
-	out := ti.routeUtterance(chunkCtx, utterance{
-		Host: hc, Session: sess, TurnSeq: turnSeq, StartStopEpoch: startStopEpoch,
-		Text: chunk, Source: "voice_live", Started: ti.now(),
-		Phase: phase, FromPartial: true, FilterAmbient: true, StillCurrentFn: stillCurrentFn,
-	})
+	var out routeOutcome
+	g := ti.gate()
+	if isProbe && g != nil && g.HasSpeculativeDuplicate(chunk) {
+		log.Printf("[adk-computer-use] decision_stream_chunk probe skipped speculative duplicate: %q", truncateLog(chunk, 100))
+		out = routeOutcome{Status: routeUnhandled}
+	} else if !isProbe && g != nil && g.ConsumeSpeculativeDuplicate(chunk) {
+		log.Printf("[adk-computer-use] decision_stream_chunk skipped speculative duplicate: %q", truncateLog(chunk, 100))
+		if sess != nil {
+			sess.SuppressTurn(turnSeq, "speculative_local_stt")
+		}
+		if ti.hub != nil {
+			ev := map[string]any{
+				"reason": routing.IgnoreSpeculativeDedupe,
+				"source": "voice_live_partial",
+			}
+			if !rt.PrivacyPaused && !rt.Denylisted {
+				ev["text"] = chunkNorm
+			}
+			ti.hub.recordEvent("transcript_filtered", ev)
+		}
+		out = routeOutcome{Status: routeHandled}
+	} else {
+		out = ti.routeUtterance(chunkCtx, utterance{
+			Host: hc, Session: sess, TurnSeq: turnSeq, StartStopEpoch: startStopEpoch,
+			Text: chunk, Source: "voice_live", Started: ti.now(),
+			Phase: phase, FromPartial: true, FilterAmbient: true, StillCurrentFn: stillCurrentFn,
+		})
+	}
 	routed := out.Status == routeHandled
 	staleOrStopped := out.Status == routeStale
 	if isProbe && routed && sess != nil {
@@ -677,11 +701,11 @@ func (ti *TurnIngress) fireDecisionStreamChunkWithProbe(
 	sentDelay, clauseDelay, probeInterval, settleDelay := ti.decisionStreamDelays()
 	postRT := ti.runtimeState(hc)
 	ti.partialMu.Lock()
-	stillValid := ti.partialSpec.decStreamGen == gen &&
-		ti.partialSpec.decStreamActive &&
+	sameActiveTurn := ti.partialSpec.decStreamActive &&
 		partialTurnSeqMatches(ti.partialSpec.decStreamTurnSeq, turnSeq) &&
 		postRT.StopEpoch == startStopEpoch &&
 		ti.isSessionCurrent(sess, turnSeq)
+	stillValid := ti.partialSpec.decStreamGen == gen && sameActiveTurn
 
 	probeTextGrew := false
 	if isProbe && stillValid && staleOrStopped && ti.partialSpec.decStreamInFlightDone == doneCh &&
@@ -693,22 +717,22 @@ func (ti *TurnIngress) fireDecisionStreamChunkWithProbe(
 		}
 	}
 
-	if stillValid && !staleOrStopped {
-		if routed {
-			ti.partialSpec.decStreamLastWaitMoreRaw = ""
-			ti.partialSpec.decStreamProbedNorm = ""
-			idx := len(ti.partialSpec.decStreamChunks)
-			ti.partialSpec.decStreamChunks = append(ti.partialSpec.decStreamChunks, chunk)
-			if out.IgnoredAmbient {
-				if ti.partialSpec.decStreamIgnoredIdx == nil {
-					ti.partialSpec.decStreamIgnoredIdx = make(map[int]bool)
-				}
-				ti.partialSpec.decStreamIgnoredIdx[idx] = true
+	if sameActiveTurn && !staleOrStopped && routed {
+		ti.partialSpec.decStreamLastWaitMoreRaw = ""
+		ti.partialSpec.decStreamProbedNorm = ""
+		idx := len(ti.partialSpec.decStreamChunks)
+		ti.partialSpec.decStreamChunks = append(ti.partialSpec.decStreamChunks, chunk)
+		if out.IgnoredAmbient {
+			if ti.partialSpec.decStreamIgnoredIdx == nil {
+				ti.partialSpec.decStreamIgnoredIdx = make(map[int]bool)
 			}
-			ti.partialSpec.decStreamConsumed = advanceConsumedToEndOfChunk(
-				ti.partialSpec.decStreamLatest, ti.partialSpec.decStreamConsumed, chunk,
-			)
-		} else if isProbe {
+			ti.partialSpec.decStreamIgnoredIdx[idx] = true
+		}
+		ti.partialSpec.decStreamConsumed = advanceConsumedToEndOfChunk(
+			ti.partialSpec.decStreamLatest, ti.partialSpec.decStreamConsumed, chunk,
+		)
+	} else if stillValid && !staleOrStopped {
+		if isProbe {
 			ti.partialSpec.decStreamProbedNorm = chunkNorm
 		} else {
 			ti.partialSpec.decStreamLastWaitMoreRaw = chunk

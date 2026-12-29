@@ -60,12 +60,30 @@ struct UserActivitySnapshot: Equatable, Sendable {
     let composerFocused: Bool
     let secureInput: Bool
     let screenLocked: Bool
+    let pointerOnly: Bool
+
+    init(
+        userActive: Bool,
+        idleMs: Int,
+        composerFocused: Bool,
+        secureInput: Bool,
+        screenLocked: Bool,
+        pointerOnly: Bool = false
+    ) {
+        self.userActive = userActive
+        self.idleMs = idleMs
+        self.composerFocused = composerFocused
+        self.secureInput = secureInput
+        self.screenLocked = screenLocked
+        self.pointerOnly = pointerOnly
+    }
 
     func hasSameGateState(as other: UserActivitySnapshot) -> Bool {
         userActive == other.userActive
             && composerFocused == other.composerFocused
             && secureInput == other.secureInput
             && screenLocked == other.screenLocked
+            && pointerOnly == other.pointerOnly
     }
 }
 
@@ -74,6 +92,7 @@ final class SafetyMonitor: @unchecked Sendable {
     static let escapeDoublePressWindow: TimeInterval = 1.0
     static let physicalMoveJitterThresholdPx: CGFloat = 4.0
     static let userIdleResumeSeconds: TimeInterval = 1.5
+    static let nonPointerToPointerCooldownSeconds: TimeInterval = 0.5
     static let turnStartMouseGraceSeconds: TimeInterval = 0.60
     static let recentOSInputWindowSeconds: TimeInterval = 2.0
     private static let mouseMoveDispatchIntervalSeconds: TimeInterval = 0.016
@@ -81,6 +100,7 @@ final class SafetyMonitor: @unchecked Sendable {
     fileprivate static let hotKeySignature: OSType = 0x41444B43 // 'ADKC'
     private static let globalToggleHotKeyID: UInt32 = 1
     private static let sessionCmdDHotKeyID: UInt32 = 2
+    private static let escapeEmergencyHotKeyID: UInt32 = 3
 
     // Callbacks (always invoked on MainActor).
     var onEmergencyStop: (@MainActor () -> Void)?
@@ -91,6 +111,7 @@ final class SafetyMonitor: @unchecked Sendable {
     var onPhysicalMouseDown: (@MainActor (CGPoint, TimeInterval) -> Void)?
     var onPhysicalMouseUp: (@MainActor (CGPoint, TimeInterval) -> Void)?
     var onGlobalShortcutPressed: (@MainActor () -> Void)?
+    var onGlobalShortcutRegistrationChanged: (@MainActor (Bool, String) -> Void)?
     var onSessionShortcutPressed: (@MainActor () -> Void)?
 
     // Queries set by AppDelegate (invoked on MainActor).
@@ -117,7 +138,10 @@ final class SafetyMonitor: @unchecked Sendable {
     private var _lastPhysicalMouseTimestamp: TimeInterval = 0
     private var _actingMouseMoveGraceUntil: TimeInterval = 0
     private var _lastUserActivityTime: TimeInterval = 0
+    private var _lastNonPointerActivityTime: TimeInterval = 0
+    private var _lastYieldActivityTime: TimeInterval = 0
     private var _isUserPhysicallyActive: Bool = false
+    private var _isUserPointerOnlyActivity: Bool = false
     private var _lastEmittedActivity: UserActivitySnapshot?
     private var _lastMouseMoveDispatchTime: TimeInterval = 0
     private var _pendingMouseMoveLocation: CGPoint?
@@ -148,13 +172,19 @@ final class SafetyMonitor: @unchecked Sendable {
     private var pollTimer: Timer?
     private var idleResumeTimer: Timer?
     private var userIdleGateTimer: Timer?
+    private var escapeHotKeyWindowTimer: Timer?
     private var carbonEventHandler: EventHandlerRef?
     private var carbonHandlerBox: Unmanaged<WeakMonitorBox>?
     private var globalHotKeyRef: EventHotKeyRef?
     private var sessionCmdDHotKeyRef: EventHotKeyRef?
+    private var escapeEmergencyHotKeyRef: EventHotKeyRef?
 
     deinit {
         stopEventTapThread()
+        if let ref = escapeEmergencyHotKeyRef {
+            UnregisterEventHotKey(ref)
+            escapeEmergencyHotKeyRef = nil
+        }
         if let ref = sessionCmdDHotKeyRef {
             UnregisterEventHotKey(ref)
             sessionCmdDHotKeyRef = nil
@@ -248,7 +278,8 @@ final class SafetyMonitor: @unchecked Sendable {
             idleMs: idleMs,
             composerFocused: _isComposerFocused,
             secureInput: _secureInputEnabled,
-            screenLocked: _screenLocked
+            screenLocked: _screenLocked,
+            pointerOnly: _isUserPhysicallyActive && _isUserPointerOnlyActivity && !_isComposerFocused
         )
     }
 
@@ -291,6 +322,7 @@ final class SafetyMonitor: @unchecked Sendable {
         if let snap = changed {
             Task { @MainActor [weak self] in
                 self?.emitUserActivityIfChanged(snap)
+                self?.syncSecureInputEscapeHotKey()
             }
         }
     }
@@ -325,6 +357,7 @@ final class SafetyMonitor: @unchecked Sendable {
             guard _state != .active else { return nil }
             _state = .active
             _lastEscTime = 0
+            _lastYieldActivityTime = 0
             _lastSeenPointerPoint = nil
             _lastPhysicalMousePoint = nil
             _initialDriftAnchorPoint = nil
@@ -343,6 +376,7 @@ final class SafetyMonitor: @unchecked Sendable {
                 self?.idleResumeTimer?.invalidate()
                 self?.idleResumeTimer = nil
                 self?.onSafetyStatusChanged?(status)
+                self?.syncSecureInputEscapeHotKey()
             }
         }
     }
@@ -374,6 +408,8 @@ final class SafetyMonitor: @unchecked Sendable {
                 self.idleResumeTimer = nil
                 self.userIdleGateTimer?.invalidate()
                 self.userIdleGateTimer = nil
+                self.escapeHotKeyWindowTimer?.invalidate()
+                self.escapeHotKeyWindowTimer = nil
             }
         } else {
             Task { @MainActor [weak self] in
@@ -383,6 +419,8 @@ final class SafetyMonitor: @unchecked Sendable {
                 self?.idleResumeTimer = nil
                 self?.userIdleGateTimer?.invalidate()
                 self?.userIdleGateTimer = nil
+                self?.escapeHotKeyWindowTimer?.invalidate()
+                self?.escapeHotKeyWindowTimer = nil
             }
         }
     }
@@ -440,7 +478,8 @@ final class SafetyMonitor: @unchecked Sendable {
 
     /// Tracks whether the agent is actively executing or in acting mode so physical
     /// mouse/keyboard input only initiates auto-yield while the agent is actually acting.
-    /// Once yielded, the 1.5s idle-resume timer holds the pause until the user stops moving.
+    /// Once yielded and no longer acting, the 1.5s idle-resume timer counts from the last
+    /// non-pointer input so passive mouse movement on a new page does not hold the pause.
     @MainActor
     func setAgentActing(_ acting: Bool) {
         let now = ProcessInfo.processInfo.systemUptime
@@ -481,6 +520,11 @@ final class SafetyMonitor: @unchecked Sendable {
             idleResumeTimer?.invalidate()
             idleResumeTimer = nil
             onSafetyStatusChanged?(status)
+        }
+        if acting {
+            applySystemSecurityState(secureInputEnabled: IsSecureEventInputEnabled(), now: now)
+        } else {
+            syncSecureInputEscapeHotKey(now: now)
         }
     }
 
@@ -578,6 +622,7 @@ final class SafetyMonitor: @unchecked Sendable {
                 sessionCmdDHotKeyRef = nil
             }
         }
+        syncSecureInputEscapeHotKey()
     }
 
     // MARK: - Listen-Only CGEventTap on Dedicated Background CFRunLoop
@@ -591,26 +636,22 @@ final class SafetyMonitor: @unchecked Sendable {
         tapGeneration &+= 1
         let myGen = tapGeneration
 
-        let thread = Thread { [weak self] in
+        let thread: Thread = Thread { [weak self] in
             let retainedTapBox: Unmanaged<WeakMonitorBox>
             let tap: CFMachPort
             let source: CFRunLoopSource?
             let runLoop = CFRunLoopGetCurrent()
             do {
                 guard let self else { return }
-                let mask: CGEventMask =
-                    (1 << CGEventType.mouseMoved.rawValue)
-                    | (1 << CGEventType.leftMouseDown.rawValue)
-                    | (1 << CGEventType.leftMouseUp.rawValue)
-                    | (1 << CGEventType.leftMouseDragged.rawValue)
-                    | (1 << CGEventType.rightMouseDown.rawValue)
-                    | (1 << CGEventType.rightMouseUp.rawValue)
-                    | (1 << CGEventType.rightMouseDragged.rawValue)
-                    | (1 << CGEventType.otherMouseDown.rawValue)
-                    | (1 << CGEventType.otherMouseUp.rawValue)
-                    | (1 << CGEventType.otherMouseDragged.rawValue)
-                    | (1 << CGEventType.keyDown.rawValue)
-                    | (1 << CGEventType.scrollWheel.rawValue)
+                var mask: CGEventMask = 0
+                for evType: CGEventType in [
+                    .mouseMoved, .leftMouseDown, .leftMouseUp, .leftMouseDragged,
+                    .rightMouseDown, .rightMouseUp, .rightMouseDragged,
+                    .otherMouseDown, .otherMouseUp, .otherMouseDragged,
+                    .keyDown, .scrollWheel
+                ] {
+                    mask |= (CGEventMask(1) << evType.rawValue)
+                }
 
                 let box = Unmanaged.passRetained(WeakMonitorBox(self))
                 guard let createdTap = CGEvent.tapCreate(
@@ -730,13 +771,25 @@ final class SafetyMonitor: @unchecked Sendable {
         }
     }
 
+    /// Returns `true` only when a `CGEvent` originated from physical HID hardware rather
+    /// than a local user-space process (`CGEventPost` / `CGEventPostToPid`).
+    /// Hardware HID events carry `eventSourceUnixProcessID == 0` and never `.privateState` (`-1`).
+    static func isHardwareHIDEventSource(
+        sourceUnixProcessID: Int64,
+        sourceStateID: Int64
+    ) -> Bool {
+        sourceUnixProcessID == 0
+            && sourceStateID != Int64(CGEventSourceStateID.privateState.rawValue)
+    }
+
     func handlePhysicalEvent(
         type: CGEventType,
         location: CGPoint,
         keyCode: CGKeyCode,
         flags: CGEventFlags,
         isAutorepeat: Bool,
-        timestamp: TimeInterval
+        timestamp: TimeInterval,
+        isHardwareHID: Bool = true
     ) {
         switch type {
         case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
@@ -780,7 +833,7 @@ final class SafetyMonitor: @unchecked Sendable {
             stateLock.unlock()
 
             if movedBeyondTolerance || movedBeyondJitter {
-                notePhysicalActivity(timestamp: timestamp)
+                notePhysicalActivity(timestamp: timestamp, pointerOnly: !isDrag)
             }
 
             if let drainDelay {
@@ -801,7 +854,12 @@ final class SafetyMonitor: @unchecked Sendable {
             notePhysicalActivity(timestamp: timestamp)
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.onPhysicalMouseDown?(location, timestamp)
+                // Only real hardware HID clicks may authorize safety confirmations
+                // (`confirm_required` / `review_skip`); reject synthetic clicks posted
+                // by other local processes (e.g. `cliclick`, `osascript`).
+                if isHardwareHID {
+                    self.onPhysicalMouseDown?(location, timestamp)
+                }
                 if !self.isSafetyGateActiveLocked,
                    self.isPointInsideComputerUseWindow?(location) != true
                 {
@@ -811,8 +869,10 @@ final class SafetyMonitor: @unchecked Sendable {
 
         case .leftMouseUp:
             notePhysicalActivity(timestamp: timestamp)
-            Task { @MainActor [weak self] in
-                self?.onPhysicalMouseUp?(location, timestamp)
+            if isHardwareHID {
+                Task { @MainActor [weak self] in
+                    self?.onPhysicalMouseUp?(location, timestamp)
+                }
             }
 
         case .rightMouseUp, .otherMouseUp:
@@ -846,32 +906,7 @@ final class SafetyMonitor: @unchecked Sendable {
             let mods = flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift])
             let hasModifiers = !mods.isEmpty
             if keyCode == CGKeyCode(kVK_Escape), !isAutorepeat, !hasModifiers {
-                var shouldTriggerStop = false
-                stateLock.lock()
-                let withinDoublePressWindow = _lastEscTime > 0 && (timestamp - _lastEscTime) <= Self.escapeDoublePressWindow
-                if (_sessionActive || _isAgentActing || withinDoublePressWindow) && !_isComposerFocused {
-                    if withinDoublePressWindow {
-                        _lastEscTime = 0
-                        _state = .stopped
-                        shouldTriggerStop = true
-                    } else {
-                        _lastEscTime = timestamp
-                    }
-                }
-                let updatedStatus = SafetyStatus(
-                    state: _state,
-                    secureInputEnabled: _secureInputEnabled,
-                    screenLocked: _screenLocked
-                )
-                stateLock.unlock()
-
-                if shouldTriggerStop {
-                    Task { @MainActor [weak self] in
-                        self?.idleResumeTimer?.invalidate()
-                        self?.idleResumeTimer = nil
-                        self?.onSafetyStatusChanged?(updatedStatus)
-                        self?.onEmergencyStop?()
-                    }
+                if handleEscapePress(timestamp: timestamp) {
                     return
                 }
             }
@@ -893,6 +928,46 @@ final class SafetyMonitor: @unchecked Sendable {
         default:
             break
         }
+    }
+
+    /// Evaluates an unmodified Esc press against the 1.0 s double-press emergency-stop
+    /// window (shared by `CGEventTap` `.keyDown` and the Secure Event Input Carbon fallback).
+    /// Returns `true` if emergency stop triggered.
+    @discardableResult
+    private func handleEscapePress(timestamp: TimeInterval) -> Bool {
+        var shouldTriggerStop = false
+        stateLock.lock()
+        let withinDoublePressWindow = _lastEscTime > 0
+            && (timestamp - _lastEscTime) >= 0
+            && (timestamp - _lastEscTime) <= Self.escapeDoublePressWindow
+        if (_sessionActive || _isAgentActing || withinDoublePressWindow) && !_isComposerFocused {
+            if withinDoublePressWindow {
+                _lastEscTime = 0
+                _state = .stopped
+                shouldTriggerStop = true
+            } else {
+                _lastEscTime = timestamp
+            }
+        }
+        let updatedStatus = SafetyStatus(
+            state: _state,
+            secureInputEnabled: _secureInputEnabled,
+            screenLocked: _screenLocked
+        )
+        stateLock.unlock()
+
+        if shouldTriggerStop {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.idleResumeTimer?.invalidate()
+                self.idleResumeTimer = nil
+                self.syncSecureInputEscapeHotKey(now: timestamp)
+                self.onSafetyStatusChanged?(updatedStatus)
+                self.onEmergencyStop?()
+            }
+            return true
+        }
+        return false
     }
 
     /// Moves the tolerance anchors along with a pointer move made by the agent, so
@@ -1036,9 +1111,18 @@ final class SafetyMonitor: @unchecked Sendable {
             stateLock.lock()
             defer { stateLock.unlock() }
             _lastUserActivityTime = timestamp
+            if reason != "mouse_move" {
+                _lastNonPointerActivityTime = timestamp
+            }
             guard (_sessionActive || _isAgentActing), _state != .stopped, (_isAgentActing || _state == .yielded) else {
                 return (false, nil)
             }
+            // Once the agent has stopped acting, passive mouse movement must not keep
+            // extending a prior yield indefinitely while the user navigates to the next page.
+            if !_isAgentActing && _state == .yielded && reason == "mouse_move" {
+                return (false, nil)
+            }
+            _lastYieldActivityTime = timestamp
             let changed = (_state != .yielded)
             _state = .yielded
             if changed {
@@ -1098,11 +1182,13 @@ final class SafetyMonitor: @unchecked Sendable {
             stateLock.lock()
             defer { stateLock.unlock() }
             guard _state == .yielded, !_screenLocked else { return (nil, nil) }
-            let elapsed = now - _lastUserActivityTime
+            let refTime = max(_lastYieldActivityTime, _lastNonPointerActivityTime)
+            let elapsed = now - refTime
             guard elapsed >= Self.userIdleResumeSeconds - 0.05 else {
                 return (nil, max(0.05, Self.userIdleResumeSeconds - elapsed))
             }
             _state = .active
+            _lastYieldActivityTime = 0
             return (
                 SafetyStatus(
                     state: _state,
@@ -1148,23 +1234,42 @@ final class SafetyMonitor: @unchecked Sendable {
             idleMs: idleMs,
             composerFocused: _isComposerFocused,
             secureInput: _secureInputEnabled,
-            screenLocked: _screenLocked
+            screenLocked: _screenLocked,
+            pointerOnly: _isUserPhysicallyActive && _isUserPointerOnlyActivity && !_isComposerFocused
         )
     }
 
-    private func notePhysicalActivity(timestamp: TimeInterval) {
-        let flippedActive: UserActivitySnapshot? = {
+    private func notePhysicalActivity(timestamp: TimeInterval, pointerOnly: Bool = false) {
+        let transitioned: UserActivitySnapshot? = {
             stateLock.lock()
             defer { stateLock.unlock() }
             _lastUserActivityTime = timestamp
+            if !pointerOnly {
+                _lastNonPointerActivityTime = timestamp
+            }
             let wasActive = _isUserPhysicallyActive
+            let upgradedFromPointer = wasActive && _isUserPointerOnlyActivity && !pointerOnly
+            let cooledDownToPointer = wasActive
+                && !_isUserPointerOnlyActivity
+                && pointerOnly
+                && _lastNonPointerActivityTime > 0
+                && (timestamp - _lastNonPointerActivityTime) >= Self.nonPointerToPointerCooldownSeconds
             _isUserPhysicallyActive = true
-            return wasActive ? nil : buildActivitySnapshotLocked(now: timestamp)
+            if !wasActive {
+                _isUserPointerOnlyActivity = pointerOnly
+            } else if !pointerOnly {
+                _isUserPointerOnlyActivity = false
+            } else if cooledDownToPointer {
+                _isUserPointerOnlyActivity = true
+            }
+            return (!wasActive || upgradedFromPointer || cooledDownToPointer)
+                ? buildActivitySnapshotLocked(now: timestamp)
+                : nil
         }()
 
         Task { @MainActor [weak self] in
             guard let self else { return }
-            if let snap = flippedActive {
+            if let snap = transitioned {
                 self.emitUserActivityIfChanged(snap)
             }
             self.rescheduleUserIdleGateTimer()
@@ -1196,6 +1301,7 @@ final class SafetyMonitor: @unchecked Sendable {
                 return (nil, Self.userIdleResumeSeconds - elapsed)
             }
             _isUserPhysicallyActive = false
+            _isUserPointerOnlyActivity = false
             return (buildActivitySnapshotLocked(now: now), nil)
         }()
 
@@ -1259,6 +1365,103 @@ final class SafetyMonitor: @unchecked Sendable {
         }
 
         registerGlobalToggleHotKey()
+        syncSecureInputEscapeHotKey()
+    }
+
+    /// Pure predicate governing when the Carbon `kVK_Escape` fallback hotkey should be
+    /// registered. Only registers during active Secure Event Input while the agent is
+    /// actively acting (or completing an in-progress Esc x2 window) so normal single-Esc
+    /// presses in apps like vim/Terminal are never swallowed during idle sessions.
+    static func shouldRegisterSecureInputEscapeHotKey(
+        secureInputEnabled: Bool,
+        isAgentActing: Bool,
+        hasPendingEscapeWindow: Bool,
+        isComposerFocused: Bool,
+        state: SafetyState
+    ) -> Bool {
+        secureInputEnabled
+            && (isAgentActing || hasPendingEscapeWindow)
+            && !isComposerFocused
+            && state != .stopped
+    }
+
+    @MainActor
+    func syncSecureInputEscapeHotKey(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        let (shouldRegister, remainingEscWindow): (Bool, TimeInterval?) = {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            let elapsed = (_lastEscTime > 0) ? (now - _lastEscTime) : .infinity
+            let hasPending = elapsed >= 0 && elapsed <= Self.escapeDoublePressWindow
+            let register = Self.shouldRegisterSecureInputEscapeHotKey(
+                secureInputEnabled: _secureInputEnabled,
+                isAgentActing: _isAgentActing,
+                hasPendingEscapeWindow: hasPending,
+                isComposerFocused: _isComposerFocused,
+                state: _state
+            )
+            let remaining: TimeInterval? = (register && !_isAgentActing && hasPending)
+                ? max(0.05, Self.escapeDoublePressWindow - elapsed + 0.02)
+                : nil
+            return (register, remaining)
+        }()
+
+        escapeHotKeyWindowTimer?.invalidate()
+        escapeHotKeyWindowTimer = nil
+
+        if shouldRegister {
+            if escapeEmergencyHotKeyRef == nil, carbonEventHandler != nil {
+                let hotKeyID = EventHotKeyID(
+                    signature: Self.hotKeySignature,
+                    id: Self.escapeEmergencyHotKeyID
+                )
+                var ref: EventHotKeyRef?
+                let status = RegisterEventHotKey(
+                    UInt32(kVK_Escape),
+                    0,
+                    hotKeyID,
+                    GetApplicationEventTarget(),
+                    0,
+                    &ref
+                )
+                if status == noErr {
+                    escapeEmergencyHotKeyRef = ref
+                }
+            }
+            if let remainingEscWindow {
+                escapeHotKeyWindowTimer = Timer.scheduledTimer(
+                    withTimeInterval: remainingEscWindow,
+                    repeats: false
+                ) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        self?.syncSecureInputEscapeHotKey()
+                    }
+                }
+            }
+        } else if let ref = escapeEmergencyHotKeyRef {
+            UnregisterEventHotKey(ref)
+            escapeEmergencyHotKeyRef = nil
+        }
+    }
+
+    /// Handles a Carbon `kVK_Escape` fallback press while Secure Event Input blocks `CGEventTap`.
+    /// Exposed internally for unit testing.
+    @MainActor
+    func handleCarbonEscapeHotKey(
+        timestamp: TimeInterval = ProcessInfo.processInfo.systemUptime,
+        secureInputEnabled: Bool? = nil
+    ) {
+        let secureNow = secureInputEnabled ?? IsSecureEventInputEnabled()
+        applySystemSecurityState(secureInputEnabled: secureNow, now: timestamp)
+        guard secureNow else {
+            // Secure Event Input already ended: CGEventTap received this keypress, so drop
+            // the Carbon duplicate after emitting updated security state and unregistering.
+            return
+        }
+        notePhysicalActivity(timestamp: timestamp)
+        if !handleEscapePress(timestamp: timestamp) {
+            triggerUserYield(timestamp: timestamp, reason: "key_down")
+            syncSecureInputEscapeHotKey(now: timestamp)
+        }
     }
 
     @MainActor
@@ -1271,6 +1474,16 @@ final class SafetyMonitor: @unchecked Sendable {
         let keyCode = _globalShortcutKeyCode
         let carbonMods = _globalShortcutCarbonMods
         stateLock.unlock()
+
+        let displayLabel = PushToTalkShortcut(
+            keyCode: keyCode,
+            carbonModifiers: carbonMods
+        ).displayLabel
+
+        guard carbonEventHandler != nil else {
+            onGlobalShortcutRegistrationChanged?(false, displayLabel)
+            return
+        }
 
         let globalID = EventHotKeyID(
             signature: Self.hotKeySignature,
@@ -1288,10 +1501,17 @@ final class SafetyMonitor: @unchecked Sendable {
         if regStatus == noErr {
             globalHotKeyRef = hotKeyRef
         }
+        onGlobalShortcutRegistrationChanged?(globalHotKeyRef != nil, displayLabel)
     }
 
     @MainActor
     private func uninstallCarbonHotKeys() {
+        escapeHotKeyWindowTimer?.invalidate()
+        escapeHotKeyWindowTimer = nil
+        if let ref = escapeEmergencyHotKeyRef {
+            UnregisterEventHotKey(ref)
+            escapeEmergencyHotKeyRef = nil
+        }
         if let ref = sessionCmdDHotKeyRef {
             UnregisterEventHotKey(ref)
             sessionCmdDHotKeyRef = nil
@@ -1318,6 +1538,8 @@ final class SafetyMonitor: @unchecked Sendable {
                 self.onGlobalShortcutPressed?()
             case Self.sessionCmdDHotKeyID:
                 self.onSessionShortcutPressed?()
+            case Self.escapeEmergencyHotKeyID:
+                self.handleCarbonEscapeHotKey()
             default:
                 break
             }
@@ -1345,22 +1567,36 @@ final class SafetyMonitor: @unchecked Sendable {
 
     @MainActor
     private func pollSystemSecurityState() {
-        let secureNow = IsSecureEventInputEnabled()
-        let lockedNow = Self.queryScreenLocked()
+        applySystemSecurityState(
+            secureInputEnabled: IsSecureEventInputEnabled(),
+            screenLocked: Self.queryScreenLocked(),
+            now: ProcessInfo.processInfo.systemUptime
+        )
+    }
 
+    /// Single shared mutator for `_secureInputEnabled` and `_screenLocked` so every
+    /// transition emits both `onSafetyStatusChanged` and `os:user_idle` (`emitUserActivityIfChanged`)
+    /// and synchronizes the Carbon Esc fallback hotkey.
+    @MainActor
+    func applySystemSecurityState(
+        secureInputEnabled secureNow: Bool,
+        screenLocked lockedNow: Bool? = nil,
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) {
         let (changed, activitySnapshot): (SafetyStatus?, UserActivitySnapshot?) = {
             stateLock.lock()
             defer { stateLock.unlock() }
-            let didChange = (_secureInputEnabled != secureNow) || (_screenLocked != lockedNow)
+            let nextLocked = lockedNow ?? _screenLocked
+            let didChange = (_secureInputEnabled != secureNow) || (_screenLocked != nextLocked)
             _secureInputEnabled = secureNow
-            _screenLocked = lockedNow
+            _screenLocked = nextLocked
             guard didChange else { return (nil, nil) }
             let status = SafetyStatus(
                 state: _state,
                 secureInputEnabled: _secureInputEnabled,
                 screenLocked: _screenLocked
             )
-            let activity = buildActivitySnapshotLocked(now: ProcessInfo.processInfo.systemUptime)
+            let activity = buildActivitySnapshotLocked(now: now)
             return (status, activity)
         }()
 
@@ -1370,6 +1606,7 @@ final class SafetyMonitor: @unchecked Sendable {
         if let activitySnapshot {
             emitUserActivityIfChanged(activitySnapshot)
         }
+        syncSecureInputEscapeHotKey(now: now)
     }
 
     private static func queryScreenLocked() -> Bool {
@@ -1413,6 +1650,12 @@ private func computerUseSafetyEventTapCallback(
         return Unmanaged.passUnretained(event)
     }
 
+    let sourcePid = event.getIntegerValueField(.eventSourceUnixProcessID)
+    let sourceStateID = event.getIntegerValueField(.eventSourceStateID)
+    let isHardwareHID = SafetyMonitor.isHardwareHIDEventSource(
+        sourceUnixProcessID: sourcePid,
+        sourceStateID: sourceStateID
+    )
     let rawKeyCode = event.getIntegerValueField(.keyboardEventKeycode)
     let keyCode: CGKeyCode = (rawKeyCode >= 0 && rawKeyCode <= Int64(UInt16.max))
         ? CGKeyCode(rawKeyCode)
@@ -1424,7 +1667,8 @@ private func computerUseSafetyEventTapCallback(
         keyCode: keyCode,
         flags: event.flags,
         isAutorepeat: isAutorepeat,
-        timestamp: ProcessInfo.processInfo.systemUptime
+        timestamp: ProcessInfo.processInfo.systemUptime,
+        isHardwareHID: isHardwareHID
     )
     return Unmanaged.passUnretained(event)
 }

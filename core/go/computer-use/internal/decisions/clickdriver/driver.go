@@ -385,10 +385,10 @@ func PredictDOMChoiceWithPlan(
 		},
 		"is_risky": map[string]any{
 			"type":         "noul",
-			"instructions": "Does the immediate next action execute an irreversible external, financial, or destructive commit?",
+			"instructions": "Does the immediate next action execute an irreversible external, financial, or destructive commit, or operate a not-yet-passed human-verification check itself?",
 			"criteria": map[string]string{
-				"true_description":  "Clicking Send email/message, Confirm Booking, Pay, Place Order, Checkout, Revoke, or permanently deleting data",
-				"false_description": "Clicking tabs, reversible local draft saves, search, checkboxes, links, scrolling, or typing into non-sensitive inputs",
+				"true_description":  "Clicking Send email/message, Confirm Booking, Pay, Place Order, Checkout, Revoke, permanently deleting data, or operating a not-yet-passed human-verification check itself",
+				"false_description": "Clicking tabs, reversible local draft saves, search, ordinary form checkboxes, Continue after the user passed a human-verification check, links, scrolling, or typing into non-sensitive inputs",
 			},
 		},
 		"needs_verbal_answer": map[string]any{
@@ -734,10 +734,10 @@ func PredictPostJSChoice(
 		},
 		"is_risky": map[string]any{
 			"type":         "noul",
-			"instructions": "Does the immediate next action execute an irreversible external, financial, or destructive commit?",
+			"instructions": "Does the immediate next action execute an irreversible external, financial, or destructive commit, or operate a not-yet-passed human-verification check itself?",
 			"criteria": map[string]string{
-				"true_description":  "Clicking Send email/message, Confirm Booking, Pay, Place Order, Checkout, Revoke, Publish, or permanently deleting data",
-				"false_description": "Clicking tabs, reversible local draft saves, search, checkboxes, links, scrolling, confirming already-completed work, or focusing non-sensitive inputs",
+				"true_description":  "Clicking Send email/message, Confirm Booking, Pay, Place Order, Checkout, Revoke, Publish, permanently deleting data, or operating a not-yet-passed human-verification check itself",
+				"false_description": "Clicking tabs, reversible local draft saves, search, ordinary form checkboxes, Continue after the user passed a human-verification check, links, scrolling, confirming already-completed work, or focusing non-sensitive inputs",
 			},
 		},
 		"needs_verbal_answer": map[string]any{

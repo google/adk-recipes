@@ -69,6 +69,7 @@ const (
 
 type hostConn struct {
 	hostID           string
+	epoch            uint64
 	name             string
 	platform         string
 	capabilities     map[string]bool
@@ -516,23 +517,79 @@ func (h *Hub) handleHostWS(w http.ResponseWriter, r *http.Request) {
 	// Replace any stale host connection cleanly.
 	h.mu.Lock()
 	old := h.host
+	h.hostEpoch++
+	hc.epoch = h.hostEpoch
 	h.host = hc
 	h.syncHostSafetyLocked()
 	h.hostSafetyState = "active"
-	if old != nil && old != hc {
+	hostReplaced := old != nil && old != hc
+	differentHost := (hostReplaced && old.hostID != hc.hostID) ||
+		(h.lastHostID != "" && h.lastHostID != hc.hostID)
+	h.lastHostID = hc.hostID
+	var staleFrames *websocket.Conn
+	if hostReplaced {
 		h.desktop.Reset()
 		h.failPendingHostWaitersLocked("host replaced")
+		h.resetPreRouteFrameState()
+		h.setAXControlsUpdatedAt(time.Time{})
+	}
+	if (hostReplaced || differentHost) && h.framesConn != nil && h.framesHostID != "" && h.framesHostID != hc.hostID {
+		staleFrames = h.framesConn
+		h.framesConn = nil
+		h.framesHostID = ""
 	}
 	activeSess := h.session
 	h.mu.Unlock()
+	if hostReplaced || differentHost {
+		if differentHost {
+			h.StopSession("host_changed")
+			activeSess = nil
+		}
+		h.sttShadowGen.Add(1)
+		h.resetDirectVoiceVAD()
+		h.resetDirectAudioVAD()
+		h.clearPreConnectAudio()
+		h.interrupt("host_replaced", scopeDropConfirms)
+		h.resetSpeculativePartial(true)
+		h.resetCanvasStageWatcher()
+		h.frameMetaSyncMu.Lock()
+		if h.mailbox != nil {
+			h.mailbox.Clear()
+		}
+		h.frameMetaSyncMu.Unlock()
+		if differentHost {
+			h.mu.Lock()
+			if h.session == nil {
+				h.mode = "idle"
+			}
+			h.mu.Unlock()
+			if h.planner != nil {
+				h.planner.ResetHistory()
+			}
+			h.resetSessionContext()
+			// Privacy flags describe the previous host's screen and only macOS re-emits them.
+			// Clear them only after cancelling prior turns, clearing the mailbox, and resetting
+			// SessionContext so Host A's locked-screen frame is never readable with privacy off.
+			h.setRecorderWorkspacePrivacy(false)
+			h.setRecorderUserIdlePrivacy(false, false)
+			h.sessionCtx.ClearHostPrivacy()
+		}
+	}
 
 	authCtx, authCancel := context.WithTimeout(r.Context(), hostWriteTimeout)
 	authErr := conn.Write(authCtx, websocket.MessageText, authOKRaw)
 	authCancel()
 	hc.mu.Unlock()
-	if old != nil && old != hc {
+	if hostReplaced {
 		old.closeWriter()
-		_ = old.conn.Close(websocket.StatusGoingAway, "replaced by newer host connection")
+		go func(c *websocket.Conn) {
+			_ = c.Close(websocket.StatusGoingAway, "replaced by newer host connection")
+		}(old.conn)
+	}
+	if staleFrames != nil {
+		go func(c *websocket.Conn) {
+			_ = c.Close(websocket.StatusGoingAway, "replaced by newer host connection")
+		}(staleFrames)
 	}
 	if authErr != nil {
 		hc.closeWriter()
@@ -567,6 +624,11 @@ func (h *Hub) handleHostWS(w http.ResponseWriter, r *http.Request) {
 			"type":  "mic_state",
 			"muted": false,
 		})
+	} else if differentHost {
+		_ = hc.sendJSON(r.Context(), map[string]any{
+			"type":  "mic_state",
+			"muted": true,
+		})
 	}
 	h.broadcastState()
 	log.Printf("[adk-computer-use] host connected (id=%s platform=%s)", hc.hostID, hc.platform)
@@ -598,10 +660,13 @@ func (h *Hub) handleHostWS(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	defer func() {
+		var wasCurrent bool
 		h.mu.Lock()
 		hc.setCDPEndpointLocked("")
 		if h.host == hc {
+			wasCurrent = true
 			h.host = nil
+			h.hostEpoch++
 			h.syncHostSafetyLocked()
 			h.hostSafetyState = "active"
 			h.desktop.Reset()
@@ -610,6 +675,14 @@ func (h *Hub) handleHostWS(w http.ResponseWriter, r *http.Request) {
 			h.setAXControlsUpdatedAt(time.Time{})
 		}
 		h.mu.Unlock()
+		if wasCurrent {
+			h.sttShadowGen.Add(1)
+			h.resetDirectVoiceVAD()
+			h.resetDirectAudioVAD()
+			h.clearPreConnectAudio()
+			h.interrupt("host_disconnected", scopeDropConfirms)
+			h.CancelBackgroundWatcher("host_disconnected")
+		}
 		h.resetSpeculativePartial(true)
 		hc.closeWriter()
 		h.broadcastState()
@@ -619,6 +692,12 @@ func (h *Hub) handleHostWS(w http.ResponseWriter, r *http.Request) {
 	for {
 		msgType, data, err := conn.Read(r.Context())
 		if err != nil {
+			return
+		}
+		h.mu.RLock()
+		isCurrent := h.host == hc
+		h.mu.RUnlock()
+		if !isCurrent {
 			return
 		}
 		if msgType == websocket.MessageBinary {
@@ -878,9 +957,11 @@ func (h *Hub) handleHostControlJSON(ctx context.Context, hc *hostConn, raw []byt
 		h.mu.Lock()
 		h.hostSafetyState = "active"
 		h.sessionStartSeq.Add(1)
+		h.desiredMuted.Store(textOnly)
+		startGen := h.desiredMutedGen.Add(1)
+		startStopEpoch := h.stopEpoch.Load()
 		h.mu.Unlock()
 		h.notifyCanvasStageWatcher()
-		h.desiredMuted.Store(textOnly)
 		if h.UseDirectVoiceMode("") {
 			h.vadMu.Lock()
 			h.vadListening = !textOnly
@@ -898,10 +979,24 @@ func (h *Hub) handleHostControlJSON(ctx context.Context, hc *hostConn, raw []byt
 			return
 		}
 		go func() {
+			if h.stopEpoch.Load() != startStopEpoch {
+				return
+			}
+			effectiveTextOnly := textOnly
+			if h.desiredMutedGen.Load() != startGen {
+				effectiveTextOnly = h.desiredMuted.Load()
+			}
 			startCtx, cancel := context.WithTimeout(context.Background(), defaultSessionConnectTimeout)
 			defer cancel()
-			if err := h.StartSession(startCtx, textOnly); err != nil {
+			if err := h.StartSession(startCtx, effectiveTextOnly); err != nil {
+				if h.desiredMutedGen.Load() == startGen && h.stopEpoch.Load() == startStopEpoch {
+					h.desiredMuted.Store(true)
+					h.clearPreConnectAudio()
+				}
 				h.broadcastAll(map[string]any{"type": "error", "message": err.Error()})
+				return
+			}
+			if h.stopEpoch.Load() != startStopEpoch {
 				return
 			}
 			activeMsg := map[string]any{"type": "session_state", "active": true}
@@ -911,6 +1006,10 @@ func (h *Hub) handleHostControlJSON(ctx context.Context, hc *hostConn, raw []byt
 			sess := h.session
 			h.mu.RUnlock()
 			if sess != nil {
+				wantMuted := h.desiredMuted.Load()
+				if wantMuted != sess.IsMuted() {
+					sess.SetMuted(wantMuted)
+				}
 				micMsg := map[string]any{"type": "mic_state", "muted": sess.IsMuted()}
 				_ = hc.sendJSON(ctx, micMsg)
 				h.broadcastAll(micMsg)
@@ -936,7 +1035,9 @@ func (h *Hub) handleHostControlJSON(ctx context.Context, hc *hostConn, raw []byt
 		sess := h.session
 		h.mu.Unlock()
 		h.desiredMuted.Store(true)
+		h.desiredMutedGen.Add(1)
 		h.clearPreConnectAudio()
+		h.cancelDirectVoiceSTT()
 		// Cancel active turns and executor synchronously before the 150ms async
 		// audio flush so a rapid session_start cannot leave prior work running.
 		h.interrupt("host_session_stop", scopeDropConfirms)
@@ -1139,7 +1240,8 @@ func (h *Hub) handleHostControlJSON(ctx context.Context, hc *hostConn, raw []byt
 					len(flushUtterance),
 					float64(len(flushUtterance))/32000.0,
 				)
-				go h.transcribeAndRouteDirectVoice(flushUtterance)
+				startEpoch := h.stopEpoch.Load()
+				go h.transcribeAndRouteDirectVoiceAt(flushUtterance, startEpoch, hc)
 			}
 			h.mu.Lock()
 			if !nextMuted {
@@ -1163,24 +1265,39 @@ func (h *Hub) handleHostControlJSON(ctx context.Context, hc *hostConn, raw []byt
 		if sess == nil {
 			if !hasMuted || !muted {
 				h.desiredMuted.Store(false)
+				muteGen := h.desiredMutedGen.Add(1)
+				startStopEpoch := h.stopEpoch.Load()
 				go func() {
+					if h.stopEpoch.Load() != startStopEpoch {
+						return
+					}
+					startTextOnly := h.desiredMutedGen.Load() != muteGen && h.desiredMuted.Load()
 					startCtx, cancel := context.WithTimeout(context.Background(), defaultSessionConnectTimeout)
 					defer cancel()
-					if err := h.StartSession(startCtx, false); err != nil {
+					if err := h.StartSession(startCtx, startTextOnly); err != nil {
 						log.Printf("[adk-computer-use] session start failed: %v", err)
-						h.clearPreConnectAudio()
+						if h.desiredMutedGen.Load() == muteGen && h.stopEpoch.Load() == startStopEpoch {
+							h.desiredMuted.Store(true)
+							h.clearPreConnectAudio()
+						}
 						h.broadcastAll(map[string]any{"type": "error", "message": err.Error()})
-						muteMsg := map[string]any{"type": "mic_state", "muted": true}
+						muteMsg := map[string]any{"type": "mic_state", "muted": h.desiredMuted.Load()}
 						_ = hc.sendJSON(ctx, muteMsg)
 						h.broadcastAll(muteMsg)
+						return
+					}
+					if h.stopEpoch.Load() != startStopEpoch {
 						return
 					}
 					h.mu.RLock()
 					sess := h.session
 					h.mu.RUnlock()
 					if sess == nil {
-						h.clearPreConnectAudio()
-						muteMsg := map[string]any{"type": "mic_state", "muted": true}
+						if h.desiredMutedGen.Load() == muteGen {
+							h.desiredMuted.Store(true)
+							h.clearPreConnectAudio()
+						}
+						muteMsg := map[string]any{"type": "mic_state", "muted": h.desiredMuted.Load()}
 						_ = hc.sendJSON(ctx, muteMsg)
 						h.broadcastAll(muteMsg)
 						return
@@ -1203,6 +1320,7 @@ func (h *Hub) handleHostControlJSON(ctx context.Context, hc *hostConn, raw []byt
 				}()
 			} else {
 				h.desiredMuted.Store(true)
+				h.desiredMutedGen.Add(1)
 				wakeReset := h.resetWakeWindowAndReport()
 				// Preserve buffered pre-connect speech while StartSession is in flight
 				// so StartSession replays it into Live before sending AudioStreamEnd.
@@ -1220,6 +1338,7 @@ func (h *Hub) handleHostControlJSON(ctx context.Context, hc *hostConn, raw []byt
 			nextMuted = muted
 		}
 		h.desiredMuted.Store(nextMuted)
+		h.desiredMutedGen.Add(1)
 		if nextMuted {
 			wakeReset := h.resetWakeWindowAndReport()
 			// Flush queued audio uplink asynchronously off the /host read loop
@@ -1338,8 +1457,10 @@ func (h *Hub) handleHostControlJSON(ctx context.Context, hc *hostConn, raw []byt
 		h.mu.Unlock()
 		h.resetCanvasStageWatcher()
 		h.desiredMuted.Store(true)
+		h.desiredMutedGen.Add(1)
 		h.resetWakeWindow()
 		h.clearPreConnectAudio()
+		h.cancelDirectVoiceSTT()
 		go h.StopAll("emergency_stop")
 
 	case "action_ack", "action_result":
@@ -1769,6 +1890,11 @@ func (h *Hub) handleFramesWS(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(maxHostAuthedWSReadBytes)
 
 	h.mu.Lock()
+	if h.host != nil && h.host.hostID != paired.HostID {
+		h.mu.Unlock()
+		_ = conn.Close(websocket.StatusPolicyViolation, "frames host does not match active host")
+		return
+	}
 	old := h.framesConn
 	h.framesConn = conn
 	h.framesHostID = paired.HostID
@@ -1781,6 +1907,7 @@ func (h *Hub) handleFramesWS(w http.ResponseWriter, r *http.Request) {
 		"type":           "auth_ok",
 		"host_id":        paired.HostID,
 		"server_time_ms": h.clock().UnixMilli(),
+		"frame_hash":     true,
 	})
 	_ = conn.Write(r.Context(), websocket.MessageText, okRaw)
 
@@ -1810,7 +1937,7 @@ func (h *Hub) handleFramesWS(w http.ResponseWriter, r *http.Request) {
 		if msgType != websocket.MessageBinary {
 			continue
 		}
-		frameID, width, height, jpegBytes, err := protocol.ParseBinaryVideoFrame(data)
+		frameID, width, height, diffHash, hasDiffHash, jpegBytes, err := protocol.ParseBinaryVideoFrameWithHash(data)
 		if err != nil {
 			continue
 		}
@@ -1834,10 +1961,19 @@ func (h *Hub) handleFramesWS(w http.ResponseWriter, r *http.Request) {
 			DisplayTimeMs: snap.DisplayTimeMs,
 			ChangedRect:   snap.ChangedRect,
 			CaptureRegion: snap.CaptureRegion,
+			DiffHash:      diffHash,
+			HasDiffHash:   hasDiffHash,
+		}
+		h.frameMetaSyncMu.Lock()
+		h.mu.RLock()
+		framesActive := h.framesConn == conn && (h.host == nil || h.host.hostID == paired.HostID)
+		h.mu.RUnlock()
+		if !framesActive {
+			h.frameMetaSyncMu.Unlock()
+			return
 		}
 		_, _ = h.mailbox.UpdateWithMeta(fid, w, ht, jpegBytes, meta)
 		// Reconcile metadata that arrived on /host while this JPEG was decoding.
-		h.frameMetaSyncMu.Lock()
 		postSnap := h.desktop.Snapshot()
 		if (postSnap.FrameID <= 0 || postSnap.FrameID == fid) &&
 			(postSnap.DisplayTimeMs != meta.DisplayTimeMs ||
@@ -1848,6 +1984,8 @@ func (h *Hub) handleFramesWS(w http.ResponseWriter, r *http.Request) {
 					DisplayTimeMs: postSnap.DisplayTimeMs,
 					ChangedRect:   postSnap.ChangedRect,
 					CaptureRegion: postSnap.CaptureRegion,
+					DiffHash:      latest.Hash,
+					HasDiffHash:   true,
 				}
 				_, _ = h.mailbox.UpdateWithMeta(latest.FrameID, latest.Width, latest.Height, latest.JPEG, postMeta)
 			}
@@ -2208,12 +2346,17 @@ func (h *Hub) handleOSReactiveEvent(env map[string]any) {
 			h.clearRouterFrameCache()
 		}
 		if h.sessionCtx != nil {
-			h.sessionCtx.UpdateUserActivity(userActive, composerFocused, secureInput, screenLocked)
+			reason, _ := ev.Payload["reason"].(string)
+			h.sessionCtx.UpdateUserActivityWithReason(userActive, composerFocused, secureInput, screenLocked, reason)
 		}
-		if userActive || composerFocused || secureInput || screenLocked {
+		reason, _ := ev.Payload["reason"].(string)
+		pointerOnlyMove := userActive &&
+			strings.EqualFold(strings.TrimSpace(reason), "mouse_move") &&
+			!composerFocused && !secureInput && !screenLocked
+		if (userActive && !pointerOnlyMove) || composerFocused || secureInput || screenLocked {
 			h.CancelBackgroundWatcher("user_busy")
 		}
-		if !userActive && !composerFocused && !secureInput && !screenLocked {
+		if (!userActive || pointerOnlyMove) && !composerFocused && !secureInput && !screenLocked {
 			h.touchCanvasStageWatcherActivity()
 			h.notifyCanvasStageWatcher()
 		}
@@ -2449,6 +2592,13 @@ func (h *Hub) isHostSafetyPaused() bool {
 	return st == "yielded" || st == "stopped"
 }
 
+func (h *Hub) isHostSafetyYielded() bool {
+	h.mu.RLock()
+	st := h.hostSafetyState
+	h.mu.RUnlock()
+	return st == "yielded"
+}
+
 func (h *Hub) emitAssistantTranscript(text string) {
 	clean := strings.TrimSpace(text)
 	if h == nil || clean == "" {
@@ -2488,7 +2638,7 @@ func (h *Hub) handleUserYield(reason string) {
 	softYieldPassiveMouse := reason == "mouse_move" &&
 		!h.hasPendingConfirm() &&
 		h.planner != nil &&
-		h.planner.IsCommittedZeroMutationTurnActive()
+		h.planner.TrySoftFenceZeroMutationTurn()
 	if h.hasPendingConfirm() {
 		if h.controller != nil {
 			h.controller.CancelAll("user_yielded")
@@ -2510,7 +2660,7 @@ func (h *Hub) handleUserYield(reason string) {
 	} else {
 		h.interrupt("user_yielded", scopePreserveConfirms)
 	}
-	h.resetCanvasStageWatcher()
+	h.touchCanvasStageWatcherActivity()
 	h.broadcastState()
 	h.broadcastAll(map[string]any{
 		"type":   "safety_state",
@@ -2626,6 +2776,10 @@ func (h *Hub) handlePreOpenHint(ctx context.Context, hc *hostConn, env map[strin
 }
 
 func (h *Hub) handleLiveInterrupted() {
-	h.resetSpeculativePartial(false)
+	if h.UseFastHandsMode() {
+		h.ResetPartialPreserveConsumed()
+	} else {
+		h.resetSpeculativePartial(false)
+	}
 	h.broadcastAll(map[string]any{"type": "interrupted"})
 }

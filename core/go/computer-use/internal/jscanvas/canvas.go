@@ -185,6 +185,7 @@ type BlockSpec struct {
 	NonExecutable   bool
 	HostTools       *HostTools
 	CmdOverrides    *ActionCmdOverrides
+	Context         context.Context
 }
 
 // BlockResult is the immutable outcome of one executed JS block.
@@ -850,6 +851,9 @@ func (c *Canvas) WaitIdle(ctx context.Context) (Snapshot, error) {
 
 // RunOneShot submits a single JS block and waits for its result.
 func (c *Canvas) RunOneShot(ctx context.Context, spec BlockSpec) (BlockResult, error) {
+	if spec.Context == nil && ctx != nil {
+		spec.Context = ctx
+	}
 	id := c.Submit(spec)
 	if id == "" {
 		return BlockResult{}, errors.New("jscanvas is closed")
@@ -934,6 +938,9 @@ func (c *Canvas) runLoop() {
 			next = c.queue[0]
 			c.queue = c.queue[1:]
 			baseCtx := context.Background()
+			if next.spec.Context != nil {
+				baseCtx = context.WithoutCancel(next.spec.Context)
+			}
 			if next.spec.DryRun {
 				baseCtx = actions.WithDryRun(baseCtx)
 			}
@@ -1588,6 +1595,18 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 					msg:       "privacy_paused: run_shell disabled while privacy is paused",
 					status:    "privacy_paused",
 					retryable: false,
+				}
+			}
+			if c.cfg.PreAction != nil && (spec.CmdOverrides == nil || !spec.CmdOverrides.SkipPreAction) {
+				if err := c.cfg.PreAction(protocol.ActionCommand{
+					Kind: protocol.ActionRunShell,
+					Args: args,
+				}); err != nil {
+					return nil, &rpcError{
+						msg:       err.Error(),
+						status:    "aborted",
+						retryable: false,
+					}
 				}
 			}
 			tCall := time.Now()
@@ -2649,7 +2668,10 @@ func (c *Canvas) finishBlock(
 			for i := range c.head.stages {
 				if c.head.stages[i].Name == stageName && c.head.stages[i].CodeHash == codeHash {
 					st := &c.head.stages[i]
-					if entry.cancelReason == "" && res.OK && res.Status == StatusDone {
+					if (res.OK && res.Status == StatusDone) ||
+						(res.Status == StatusCancelled && hasMutatingNonWaitActionTrace(res.ActionTraces)) {
+						// Always consume a run once the stage completed or mutated desktop
+						// state, even if Cancel/CancelAll arrived during post-eval frame refresh.
 						st.RunsExecuted++
 						st.UncommentedBy = res.Producer
 						st.ExecBlockID = res.ID
@@ -2658,20 +2680,9 @@ func (c *Canvas) finishBlock(
 							maxRuns = defaultStageMaxRuns
 						}
 						st.Uncommented = st.RunsExecuted >= maxRuns
-					} else if res.Status == StatusCancelled && hasMutatingNonWaitActionTrace(res.ActionTraces) {
-						// Partially-executed cancelled stage already mutated desktop state:
-						// consume a run (retiring if repeatable <= 1) so it never double-runs.
-						st.RunsExecuted++
-						st.UncommentedBy = res.Producer
-						st.ExecBlockID = res.ID
-						maxRuns := st.MaxRuns
-						if maxRuns <= 0 {
-							maxRuns = defaultStageMaxRuns
-						}
-						st.Uncommented = st.RunsExecuted >= maxRuns
-					} else if entry.cancelReason == "" && res.Status == StatusAwaitingUser {
+					} else if res.Status == StatusAwaitingUser {
 						st.Withheld = true
-					} else if entry.cancelReason == "" && (res.Status == StatusFailed || res.Status == StatusBlocked || res.Status == StatusTimeout) {
+					} else if res.Status == StatusFailed || res.Status == StatusBlocked || res.Status == StatusTimeout {
 						st.FailureCount++
 						if res.ActionsExecuted > 0 || len(res.ActionTraces) > 0 || st.FailureCount >= 2 {
 							st.Withheld = true
@@ -2683,6 +2694,7 @@ func (c *Canvas) finishBlock(
 		}
 		if entry.cancelReason == "" {
 			priorPlan := c.head.plan
+			priorPlanGoal := c.head.planGoal
 			priorGoal := c.head.goal
 			wrotePlan := false
 			if res.OK && res.Status == StatusDone && !privacyPaused && isHeadAuthor(entry.spec) {
@@ -2697,10 +2709,13 @@ func (c *Canvas) finishBlock(
 				standingWatch := watchMode != ""
 				if res.OK && res.Status == StatusDone && !standingWatch {
 					specGoal := strings.TrimSpace(entry.spec.Goal)
+					_, _, priorCleanPlan := ParsePlanWatchSpec(priorPlan)
+					sameGoal := goalsCompatible(priorPlan, specGoal) ||
+						goalsCompatible(priorCleanPlan, specGoal) ||
+						goalsCompatible(priorPlanGoal, specGoal) ||
+						goalsCompatible(priorGoal, specGoal)
 					differentGoal := !strings.HasPrefix(entry.spec.Title, "uncomment:") &&
-						specGoal != "" && !wrotePlan &&
-						!strings.EqualFold(specGoal, strings.TrimSpace(priorPlan)) &&
-						(priorGoal == "" || !strings.EqualFold(specGoal, strings.TrimSpace(priorGoal)))
+						specGoal != "" && !wrotePlan && !sameGoal
 					if differentGoal && !hasPendingStage {
 						c.head.planDone = true
 						c.head.items = nil

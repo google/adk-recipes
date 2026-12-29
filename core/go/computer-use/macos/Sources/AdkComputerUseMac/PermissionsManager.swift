@@ -19,6 +19,7 @@ import CoreGraphics
 import Foundation
 import QuartzCore
 import ScreenCaptureKit
+import Speech
 import SwiftUI
 
 enum PermissionStep: Int, CaseIterable, Codable, Sendable {
@@ -155,18 +156,16 @@ final class PermissionsManager: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var screenRecording: PermissionStatus = .unknown
     @Published private(set) var accessibility: PermissionStatus = .unknown
     @Published private(set) var microphone: PermissionStatus = .unknown
-    @Published var shortcutConfigured: Bool {
-        didSet {
-            UserDefaults.standard.set(shortcutConfigured, forKey: Keys.shortcutConfigured)
-            recomputeCurrentStep()
-            emitIfChanged()
-        }
-    }
+    @Published private(set) var speechRecognition: PermissionStatus = .unknown
+    @Published private(set) var shortcutConfigured: Bool = false
+    @Published private(set) var shortcutDisplayLabel: String = "⌥Space"
+    @Published private(set) var shortcutRegistrationAttempted: Bool = false
     @Published var listeningMode: VoiceListeningMode {
         didSet {
             UserDefaults.standard.set(listeningMode.rawValue, forKey: Keys.listeningMode)
             guard !isSyncingListeningModeFromServer else { return }
             if oldValue != listeningMode {
+                markListeningModeConfirmed()
                 onListeningModeChanged?(listeningMode)
             }
         }
@@ -175,14 +174,27 @@ final class PermissionsManager: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var currentStep: PermissionStep = .screenRecording
     @Published private(set) var lastVerificationMessage: String?
 
+    var relaunchArgs: [String] = []
     var onPermissionsChanged: (@MainActor (PermissionSnapshot) -> Void)?
     var onListeningModeChanged: (@MainActor (VoiceListeningMode) -> Void)?
+    var onSpeechRecognitionChanged: (@MainActor () -> Void)?
+    var onOpenSettingsRequested: (@MainActor () -> Void)?
+
+    nonisolated static let relaunchForwardedEnvKeys: [String] = [
+        "ADK_COMPUTER_USE_BACKEND",
+        "GOOGLE_GENAI_USE_VERTEXAI",
+        "ADK_COMPUTER_USE_PROJECT",
+        "GOOGLE_CLOUD_PROJECT",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "ADK_COMPUTER_USE_LOCATION",
+        "ADK_COMPUTER_USE_PLANNER_LOCATION",
+        "ADK_COMPUTER_USE_DECISIONS_LOCATION",
+    ]
 
     private enum Keys {
         static let requestedScreenRecording = "adkcomputeruse.perm.requested.screenRecording"
         static let requestedAccessibility = "adkcomputeruse.perm.requested.accessibility"
         static let requestedMicrophone = "adkcomputeruse.perm.requested.microphone"
-        static let shortcutConfigured = "adkcomputeruse.perm.shortcutConfigured"
         static let listeningMode = "adkcomputeruse.pref.listeningMode"
         static let hasSelectedListeningMode = "adkcomputeruse.pref.hasSelectedListeningMode"
     }
@@ -191,6 +203,7 @@ final class PermissionsManager: NSObject, ObservableObject, NSWindowDelegate {
         static let screenCapture = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
         static let accessibility = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
         static let microphone = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+        static let speechRecognition = "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition"
     }
 
     private var pollTimer: Timer?
@@ -205,7 +218,6 @@ final class PermissionsManager: NSObject, ObservableObject, NSWindowDelegate {
     private var onOnboardingCompleted: (@MainActor () -> Void)?
 
     override init() {
-        self.shortcutConfigured = UserDefaults.standard.bool(forKey: Keys.shortcutConfigured)
         let savedListeningMode = UserDefaults.standard.string(forKey: Keys.listeningMode)
             .flatMap(VoiceListeningMode.init(rawValue:)) ?? .smart
         self.listeningMode = savedListeningMode
@@ -294,7 +306,23 @@ final class PermissionsManager: NSObject, ObservableObject, NSWindowDelegate {
             microphone = .unknown
         }
 
-        // 3. Screen Recording (preflight + periodic 320x240 SCScreenshotManager verification)
+        // 3. Optional Speech Recognition (read-only status check; never prompts automatically)
+        let previousSpeechRecognition = speechRecognition
+        switch SFSpeechRecognizer.authorizationStatus() {
+        case .authorized:
+            speechRecognition = .granted
+        case .notDetermined:
+            speechRecognition = .notDetermined
+        case .denied, .restricted:
+            speechRecognition = .denied
+        @unknown default:
+            speechRecognition = .unknown
+        }
+        if speechRecognition != previousSpeechRecognition {
+            onSpeechRecognitionChanged?()
+        }
+
+        // 4. Screen Recording (preflight + periodic 320x240 SCScreenshotManager verification)
         let preflight = CGPreflightScreenCaptureAccess()
         if !preflight {
             if !dummyScreenCheckVerifiedGranted {
@@ -397,6 +425,10 @@ final class PermissionsManager: NSObject, ObservableObject, NSWindowDelegate {
             || desc.contains("tcc")
     }
 
+    nonisolated static func isUserStoppedError(_ error: Error) -> Bool {
+        ScreenCaptureEngine.isUserStoppedError(error)
+    }
+
     func requestOrOpenScreenRecording() {
         // Register adk-computer-use.app in TCC before opening System Settings so
         // macOS 15+ includes the bundle ID in Screen & System Audio Recording
@@ -444,26 +476,70 @@ final class PermissionsManager: NSObject, ObservableObject, NSWindowDelegate {
         }
     }
 
-    func confirmShortcutStep() {
-        shortcutConfigured = true
+    func requestOrOpenSpeechRecognition() {
+        let status = SFSpeechRecognizer.authorizationStatus()
+        if status == .notDetermined {
+            SFSpeechRecognizer.requestAuthorization { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.refresh(forceDummyScreenCheck: false)
+                }
+            }
+        } else {
+            openSystemSettings(SettingsURL.speechRecognition)
+        }
+    }
+
+    func updateShortcutRegistration(registered: Bool, displayLabel: String) {
+        shortcutRegistrationAttempted = true
+        shortcutDisplayLabel = displayLabel
+        if shortcutConfigured != registered {
+            shortcutConfigured = registered
+            recomputeCurrentStep()
+            emitIfChanged()
+        }
     }
 
     func revealAppInFinder() {
         NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
     }
 
+    nonisolated static func buildRelaunchOpenArguments(
+        appPath: String,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        relaunchArgs: [String] = []
+    ) -> [String] {
+        var openArgs: [String] = ["-n"]
+        for key in relaunchForwardedEnvKeys {
+            if let value = environment[key], !value.isEmpty {
+                openArgs.append(contentsOf: ["--env", "\(key)=\(value)"])
+            }
+        }
+        openArgs.append(appPath)
+        if !relaunchArgs.isEmpty {
+            openArgs.append("--args")
+            openArgs.append(contentsOf: relaunchArgs)
+        }
+        return openArgs
+    }
+
     func relaunchApp() {
         let appPath = Bundle.main.bundleURL.path
         let pid = String(ProcessInfo.processInfo.processIdentifier)
+        let openArgs = Self.buildRelaunchOpenArguments(
+            appPath: appPath,
+            environment: ProcessInfo.processInfo.environment,
+            relaunchArgs: relaunchArgs
+        )
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/bin/sh")
-        proc.arguments = [
+        var shArgs = [
             "-c",
-            #"while kill -0 "$1" 2>/dev/null; do sleep 0.1; done; /usr/bin/open -n "$2""#,
+            #"pid="$1"; shift; while kill -0 "$pid" 2>/dev/null; do sleep 0.1; done; exec /usr/bin/open "$@""#,
             "_",
             pid,
-            appPath,
         ]
+        shArgs.append(contentsOf: openArgs)
+        proc.arguments = shArgs
         try? proc.run()
         NSApp.terminate(nil)
     }
@@ -493,16 +569,20 @@ final class PermissionsManager: NSObject, ObservableObject, NSWindowDelegate {
         }
 
         let view = PermissionsOnboardingView(manager: self) { [weak self] in
-            self?.markListeningModeConfirmed()
-            self?.finishOnboardingWindow()
+            guard let self else { return }
+            if self.allRequiredGranted {
+                self.markListeningModeConfirmed()
+            }
+            self.finishOnboardingWindow()
         }
         let hosting = NSHostingController(rootView: view)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 520, height: 590),
-            styleMask: [.titled, .closable, .fullSizeContentView],
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 700),
+            styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
+        window.minSize = NSSize(width: 520, height: 560)
         window.title = "ADK Computer Use Setup"
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
@@ -513,18 +593,6 @@ final class PermissionsManager: NSObject, ObservableObject, NSWindowDelegate {
         NSApp.activate()
         onboardingWindow = window
         isAutoClosing = false
-
-        // Auto-register adk-computer-use.app in macOS Screen Recording list on first open
-        // so the user only needs to toggle the switch on.
-        if screenRecording != .granted {
-            _ = CGRequestScreenCaptureAccess()
-            Task {
-                _ = try? await SCShareableContent.excludingDesktopWindows(
-                    false,
-                    onScreenWindowsOnly: true
-                )
-            }
-        }
 
         if autoCloseWhenReady && allRequiredGranted && hasSelectedListeningMode {
             autoCloseOnboardingSmoothly()
@@ -623,52 +691,60 @@ private struct PermissionsOnboardingView: View {
                 }
             }
 
-            VStack(spacing: 10) {
-                PermissionRow(
-                    stepNumber: 1,
-                    title: PermissionStep.screenRecording.title,
-                    subtitle: PermissionStep.screenRecording.subtitle,
-                    status: manager.screenRecording,
-                    actionTitle: manager.screenRecording == .notDetermined ? "Grant" : "Open Settings",
-                    secondaryTitle: "Reveal App in Finder",
-                    action: { manager.requestOrOpenScreenRecording() },
-                    secondaryAction: { manager.revealAppInFinder() }
-                )
+            ScrollView(.vertical, showsIndicators: true) {
+                VStack(spacing: 10) {
+                    PermissionRow(
+                        stepNumber: 1,
+                        title: PermissionStep.screenRecording.title,
+                        subtitle: PermissionStep.screenRecording.subtitle,
+                        status: manager.screenRecording,
+                        actionTitle: manager.screenRecording == .notDetermined ? "Grant" : "Open Settings",
+                        secondaryTitle: "Reveal App in Finder",
+                        action: { manager.requestOrOpenScreenRecording() },
+                        secondaryAction: { manager.revealAppInFinder() }
+                    )
 
-                PermissionRow(
-                    stepNumber: 2,
-                    title: PermissionStep.accessibility.title,
-                    subtitle: PermissionStep.accessibility.subtitle,
-                    status: manager.accessibility,
-                    actionTitle: manager.accessibility == .notDetermined ? "Grant" : "Open Settings",
-                    secondaryTitle: "Reveal App in Finder",
-                    action: { manager.requestOrOpenAccessibility() },
-                    secondaryAction: { manager.revealAppInFinder() }
-                )
+                    PermissionRow(
+                        stepNumber: 2,
+                        title: PermissionStep.accessibility.title,
+                        subtitle: PermissionStep.accessibility.subtitle,
+                        status: manager.accessibility,
+                        actionTitle: manager.accessibility == .notDetermined ? "Grant" : "Open Settings",
+                        secondaryTitle: "Reveal App in Finder",
+                        action: { manager.requestOrOpenAccessibility() },
+                        secondaryAction: { manager.revealAppInFinder() }
+                    )
 
-                PermissionRow(
-                    stepNumber: 3,
-                    title: PermissionStep.microphone.title,
-                    subtitle: PermissionStep.microphone.subtitle,
-                    status: manager.microphone,
-                    actionTitle: manager.microphone == .notDetermined ? "Grant" : "Open Settings",
-                    action: { manager.requestOrOpenMicrophone() }
-                )
+                    PermissionRow(
+                        stepNumber: 3,
+                        title: PermissionStep.microphone.title,
+                        subtitle: PermissionStep.microphone.subtitle,
+                        status: manager.microphone,
+                        actionTitle: manager.microphone == .notDetermined ? "Grant" : "Open Settings",
+                        action: { manager.requestOrOpenMicrophone() }
+                    )
 
-                PermissionRow(
-                    stepNumber: 4,
-                    title: PermissionStep.shortcut.title,
-                    subtitle: PermissionStep.shortcut.subtitle,
-                    status: manager.shortcutConfigured ? .granted : .notDetermined,
-                    actionTitle: manager.shortcutConfigured ? "Ready" : "Enable Option+Space",
-                    action: { manager.confirmShortcutStep() }
-                )
+                    ShortcutStatusRow(
+                        stepNumber: 4,
+                        displayLabel: manager.shortcutDisplayLabel,
+                        isRegistered: manager.shortcutConfigured,
+                        registrationAttempted: manager.shortcutRegistrationAttempted,
+                        onOpenSettings: manager.onOpenSettingsRequested == nil
+                            ? nil
+                            : { manager.onOpenSettingsRequested?() }
+                    )
 
-                ListeningModeRow(
-                    stepNumber: 5,
-                    selection: $manager.listeningMode,
-                    isConfirmed: manager.hasSelectedListeningMode
-                )
+                    ListeningModeRow(
+                        stepNumber: 5,
+                        selection: $manager.listeningMode,
+                        isConfirmed: manager.hasSelectedListeningMode
+                    )
+
+                    OptionalSpeechRow(
+                        status: manager.speechRecognition,
+                        action: { manager.requestOrOpenSpeechRecognition() }
+                    )
+                }
             }
 
             if let message = manager.lastVerificationMessage {
@@ -676,8 +752,19 @@ private struct PermissionsOnboardingView: View {
                     .font(.caption)
                     .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
+            } else if manager.screenRecording != .granted {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("After toggling Screen Recording ON in System Settings, click Relaunch to finish.")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("Already ON after an update? Remove ADK Computer Use (\u{2013}), re-add ~/Applications/adk-computer-use.app (+), and click Relaunch.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             } else if !manager.allRequiredGranted {
-                Text("Already toggled ON in System Settings after an update? Select ADK Computer Use, click \u{2013} to remove it, then + to re-add ~/Applications/adk-computer-use.app, and click Relaunch.")
+                Text("Toggle Accessibility ON in System Settings so ADK Computer Use can act and listen for emergency stops.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -693,7 +780,7 @@ private struct PermissionsOnboardingView: View {
                     manager.relaunchApp()
                 }
                 Spacer()
-                Button(manager.allRequiredGranted ? "Done" : "Continue") {
+                Button(manager.allRequiredGranted ? "Done" : "Skip for Now") {
                     onDone()
                 }
                 .keyboardShortcut(.defaultAction)
@@ -703,7 +790,121 @@ private struct PermissionsOnboardingView: View {
         .padding(.horizontal, 24)
         .padding(.top, 32)
         .padding(.bottom, 18)
-        .frame(width: 520, height: 590)
+        .frame(minWidth: 520, idealWidth: 520, minHeight: 560, idealHeight: 700)
+    }
+}
+
+private struct ShortcutStatusRow: View {
+    let stepNumber: Int
+    let displayLabel: String
+    let isRegistered: Bool
+    let registrationAttempted: Bool
+    let onOpenSettings: (() -> Void)?
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: iconName)
+                .font(.title3)
+                .foregroundStyle(iconColor)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(PermissionStep.shortcut.title)
+                    .font(.system(size: 13.5, weight: .semibold))
+                Text(subtitleText)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Spacer(minLength: 8)
+
+            if isRegistered {
+                Text("Ready (\(displayLabel))")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.green)
+            } else if registrationAttempted {
+                if let onOpenSettings {
+                    Button("Conflict — customize in Settings", action: onOpenSettings)
+                        .controlSize(.small)
+                } else {
+                    Text("Conflict — customize in Settings")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.orange)
+                }
+            } else {
+                Text("Checking…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(Color.primary.opacity(0.04))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var iconName: String {
+        if isRegistered {
+            return "checkmark.circle.fill"
+        }
+        if registrationAttempted {
+            return "exclamationmark.triangle.fill"
+        }
+        return "\(stepNumber).circle"
+    }
+
+    private var iconColor: Color {
+        if isRegistered {
+            return .green
+        }
+        if registrationAttempted {
+            return .orange
+        }
+        return .secondary
+    }
+
+    private var subtitleText: String {
+        if registrationAttempted && !isRegistered {
+            return "\(displayLabel) could not be registered because another app already uses it."
+        }
+        return "Press \(displayLabel) anytime to show or hide ADK Computer Use, even during secure input."
+    }
+}
+
+private struct OptionalSpeechRow: View {
+    let status: PermissionStatus
+    let action: () -> Void
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: status == .granted ? "checkmark.circle.fill" : "waveform.circle")
+                .font(.title3)
+                .foregroundStyle(status == .granted ? .green : .secondary)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text("On-device Speech Shortcuts (Optional)")
+                    .font(.system(size: 13.5, weight: .semibold))
+                Text("Enables fast local voice shortcuts and app pre-opening using Apple Speech Recognition.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Spacer(minLength: 8)
+
+            if status == .granted {
+                Text("Enabled")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.green)
+            } else {
+                Button(status == .notDetermined ? "Enable" : "Open Settings", action: action)
+                    .controlSize(.small)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(Color.primary.opacity(0.04))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 }
 

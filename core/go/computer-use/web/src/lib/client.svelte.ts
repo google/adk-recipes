@@ -45,11 +45,14 @@ import {
   dismissClipToast,
   dismissHostNotice,
   dismissOverlayLocally,
+  dismissPendingSafetyLocally,
   dismissSessionNotice,
   expireOptimisticPending,
   normalizeBackendInfo,
+  normalizeBackendMode,
   OPTIMISTIC_TIMEOUT_MS,
   reduceComputerUseFrame,
+  shouldForceMicOffAfterFrame,
   shouldStopBrowserMicForFrame,
   type ComputerUseState,
 } from "./state.ts";
@@ -421,6 +424,7 @@ class ComputerUseClient {
   private disposed = false;
   private hasConnectedWs = false;
   private micStartSeq = 0;
+  private browserMicStarting = false;
   private browserMic = new BrowserMicController();
 
   get enabled(): boolean {
@@ -433,6 +437,10 @@ class ComputerUseClient {
 
   get statusLabel(): string {
     return deriveStatusLabel(this.state);
+  }
+
+  get nodeReady(): boolean {
+    return this.state.nodeReady;
   }
 
   private usesNativeBridgeTransport(): boolean {
@@ -662,8 +670,7 @@ class ComputerUseClient {
     ) {
       const frame = obj as unknown as WsServerFrame;
       if (shouldStopBrowserMicForFrame(frame)) {
-        this.micStartSeq++;
-        this.browserMic.stop();
+        this.stopBrowserMic();
       }
       const next = reduceComputerUseFrame(this.state, frame);
       if (next) {
@@ -671,7 +678,7 @@ class ComputerUseClient {
         if (next !== this.state) {
           this.state = next;
         }
-        if (!next.micActive || !next.sessionActive) this.audioLevel = 0;
+        if (!next.micActive) this.audioLevel = 0;
       }
       return;
     }
@@ -744,9 +751,9 @@ class ComputerUseClient {
       try {
         const frame = JSON.parse(ev.data) as WsServerFrame;
         const stopMic = shouldStopBrowserMicForFrame(frame);
-        if (stopMic) {
-          this.micStartSeq++;
-          this.browserMic.stop();
+        const stoppedOwnedMic = stopMic ? this.stopBrowserMic() : false;
+        const forceMicOff = shouldForceMicOffAfterFrame(frame, stoppedOwnedMic);
+        if (forceMicOff) {
           this.audioLevel = 0;
         }
         if (this.demoMode !== "live") {
@@ -761,13 +768,13 @@ class ComputerUseClient {
         if (next) {
           if (next.optimisticPendingAt === null) this.clearOptimisticWatchdog();
           const resolved =
-            stopMic && (next.micActive || next.micStarting)
+            forceMicOff && (next.micActive || next.micStarting)
               ? { ...next, micActive: false, micStarting: false, audioLevel: 0 }
               : next;
           if (resolved !== this.state) {
             this.state = resolved;
           }
-          if (!this.state.micActive || !this.state.sessionActive)
+          if (!this.state.micActive)
             this.audioLevel = 0;
         }
       } catch {
@@ -779,6 +786,7 @@ class ComputerUseClient {
       if (this.ws !== sock) return;
       this.ws = null;
       this.micStartSeq++;
+      this.browserMicStarting = false;
       this.browserMic.stop();
       this.audioLevel = 0;
       this.stopPing();
@@ -792,6 +800,7 @@ class ComputerUseClient {
         micStarting: false,
         wakeAwake: false,
         audioLevel: 0,
+        pendingSafety: null,
       };
       if (willReconnect) {
         this.scheduleReconnect();
@@ -805,6 +814,7 @@ class ComputerUseClient {
 
   disconnectWs() {
     this.micStartSeq++;
+    this.browserMicStarting = false;
     this.browserMic.stop();
     this.audioLevel = 0;
     clearTimeout(this.reconnectTimer);
@@ -827,6 +837,7 @@ class ComputerUseClient {
       micStarting: false,
       wakeAwake: false,
       audioLevel: 0,
+      pendingSafety: null,
     };
   }
 
@@ -921,6 +932,7 @@ class ComputerUseClient {
       const merged: ComputerUseSettings = {
         ...DEFAULT_SETTINGS,
         ...settings,
+        backend: normalizeBackendMode(settings.backend),
         voice_activation:
           settings.voice_activation === "wake_word" ? "wake_word" : "smart",
         wake_word:
@@ -967,6 +979,7 @@ class ComputerUseClient {
       const merged: ComputerUseSettings = {
         ...DEFAULT_SETTINGS,
         ...settings,
+        backend: normalizeBackendMode(settings.backend),
         voice_activation:
           settings.voice_activation === "wake_word" ? "wake_word" : "smart",
         wake_word:
@@ -992,12 +1005,56 @@ class ComputerUseClient {
     }
   }
 
+  async saveAPIKey(apiKey: string): Promise<BackendInfo | null> {
+    const raw = await reqJson<
+      | (ComputerUseSettings & { backend_info?: BackendInfo })
+      | { settings: ComputerUseSettings; backend_info?: BackendInfo }
+    >(`${ADK_CU_API_PATH}/settings/api-key`, {
+      method: "PUT",
+      body: JSON.stringify({ api_key: apiKey }),
+    });
+    const backendInfo = normalizeBackendInfo(
+      "backend_info" in raw ? raw.backend_info : undefined,
+    );
+    if (backendInfo) {
+      this.state = { ...this.state, backendInfo };
+    }
+    return backendInfo;
+  }
+
+  async clearAPIKey(): Promise<BackendInfo | null> {
+    const raw = await reqJson<
+      | (ComputerUseSettings & { backend_info?: BackendInfo })
+      | { settings: ComputerUseSettings; backend_info?: BackendInfo }
+    >(`${ADK_CU_API_PATH}/settings/api-key`, {
+      method: "DELETE",
+      body: JSON.stringify({}),
+    });
+    const backendInfo = normalizeBackendInfo(
+      "backend_info" in raw ? raw.backend_info : undefined,
+    );
+    if (backendInfo) {
+      this.state = { ...this.state, backendInfo };
+    }
+    return backendInfo;
+  }
+
   async getStatus(): Promise<ComputerUseStatus | null> {
     this.statusError = "";
     try {
       const status = await reqJson<ComputerUseStatus>(
         `${ADK_CU_API_PATH}/status`,
       );
+      const nodeReady =
+        typeof status.node_ready === "boolean"
+          ? status.node_ready
+          : this.state.nodeReady;
+      const nodeError =
+        typeof status.node_error === "string"
+          ? status.node_error.trim()
+          : status.node_ready === true
+            ? ""
+            : this.state.nodeError;
       this.state = {
         ...this.state,
         sessionActive: status.session_active,
@@ -1005,6 +1062,8 @@ class ComputerUseClient {
         hostName: status.host_name ?? "",
         hostPlatform: status.host_platform ?? this.state.hostPlatform,
         mode: status.mode ?? this.state.mode,
+        nodeReady,
+        nodeError,
       };
       if (Array.isArray(status.pending_pairs))
         this.pendingPairs = status.pending_pairs;
@@ -1076,8 +1135,7 @@ class ComputerUseClient {
   }
 
   async stop(reason = "user_stop"): Promise<void> {
-    this.micStartSeq++;
-    this.browserMic.stop();
+    this.stopBrowserMic();
     this.clearOptimisticWatchdog();
     const viaBridge = isNativeBridge("hud");
     if (viaBridge) {
@@ -1183,18 +1241,37 @@ class ComputerUseClient {
     this.state = { ...this.state, error: "" };
   }
 
+  private stopBrowserMic(): boolean {
+    const owned = this.browserMic.isActive() || this.browserMicStarting;
+    this.micStartSeq++;
+    this.browserMicStarting = false;
+    this.browserMic.stop();
+    return owned;
+  }
+
   private startBrowserMic() {
     const seq = ++this.micStartSeq;
+    this.browserMicStarting = true;
     void this.browserMic
       .start({
         onFrame: (packet) => {
-          this.sendBinary(packet);
+          if (!this.sendBinary(packet)) {
+            this.stopBrowserMic();
+            this.audioLevel = 0;
+            this.state = {
+              ...this.state,
+              micActive: false,
+              micStarting: false,
+              audioLevel: 0,
+            };
+          }
         },
         onLevel: (level) => {
           this.setAudioLevel(level);
         },
         onError: (msg) => {
           if (seq !== this.micStartSeq) return;
+          this.browserMicStarting = false;
           this.audioLevel = 0;
           this.state = {
             ...this.state,
@@ -1207,8 +1284,20 @@ class ComputerUseClient {
       })
       .then((ok) => {
         if (seq !== this.micStartSeq) return;
+        this.browserMicStarting = false;
         if (ok && this.browserMic.isActive()) {
-          this.sendFrame({ type: "activity", phase: "start" });
+          if (!this.sendFrame({ type: "activity", phase: "start" })) {
+            this.stopBrowserMic();
+            this.audioLevel = 0;
+            this.state = {
+              ...this.state,
+              micActive: false,
+              micStarting: false,
+              audioLevel: 0,
+              error: "Not connected to the ADK Computer Use server.",
+            };
+            return;
+          }
           this.state = { ...this.state, micActive: true, micStarting: false };
         } else {
           this.audioLevel = 0;
@@ -1223,7 +1312,12 @@ class ComputerUseClient {
   }
 
   toggleMic() {
-    const next = !(this.state.micActive || this.state.micStarting);
+    const next = !(
+      this.state.micActive ||
+      this.state.micStarting ||
+      this.browserMic.isActive() ||
+      this.browserMicStarting
+    );
     if (!next) {
       this.audioLevel = 0;
       this.state = {
@@ -1251,8 +1345,7 @@ class ComputerUseClient {
       if (next) {
         this.startBrowserMic();
       } else {
-        this.micStartSeq++;
-        this.browserMic.stop();
+        this.stopBrowserMic();
         this.sendFrame({ type: "activity", phase: "audio_end" });
       }
     }
@@ -1328,43 +1421,38 @@ class ComputerUseClient {
   decideSafety(
     actionId: string,
     decision: SafetyDecisionValue,
-    physical = true,
+    _physical = true,
   ) {
-    if (isNativeBridge("hud")) {
-      if (decision === "confirm") {
-        postBridgeMessage("hud", { confirmApprove: actionId });
-        // Wait for server safety_resolved so rejected non-physical clicks keep the confirm card visible.
-        return;
-      } else if (decision === "deny") {
-        postBridgeMessage("hud", { confirmReject: actionId });
-      } else if (decision === "cancel") {
-        postBridgeMessage("hud", { review_cancel: actionId });
-      } else if (decision === "proceed") {
-        postBridgeMessage("hud", { review_skip: actionId });
-        // Wait for server safety_resolved so rejected non-physical clicks keep the review card visible.
-        return;
-      }
-    } else {
-      this.sendFrame({
-        type: "safety_decision",
-        action_id: actionId,
-        decision,
-        physical,
-      });
+    // Observer /ws forbids safety_decision; only the native host HUD bridge can submit
+    // decisions, and UI state always awaits the server's authoritative safety_resolved frame.
+    if (!isNativeBridge("hud")) return;
+    if (decision === "confirm") {
+      postBridgeMessage("hud", { confirmApprove: actionId });
+      return;
     }
-    const mapped =
-      decision === "proceed"
-        ? "proceed"
-        : decision === "cancel"
-          ? "cancelled"
-          : decision === "confirm"
-            ? "confirmed"
-            : "denied";
-    this.state = reduceComputerUseFrame(this.state, {
-      type: "safety_resolved",
-      action_id: actionId,
-      decision: mapped,
-    });
+    if (decision === "deny") {
+      postBridgeMessage("hud", { confirmReject: actionId });
+      return;
+    }
+    if (decision === "cancel") {
+      postBridgeMessage("hud", { review_cancel: actionId });
+      return;
+    }
+    if (decision === "proceed") {
+      postBridgeMessage("hud", { review_skip: actionId });
+      return;
+    }
+  }
+
+  expirePendingConfirm(actionId: string) {
+    if (isNativeBridge("hud")) {
+      postBridgeMessage("hud", { confirmReject: actionId });
+    }
+    this.state = dismissPendingSafetyLocally(this.state, actionId);
+  }
+
+  expirePendingReviewPause(actionId: string) {
+    this.state = dismissPendingSafetyLocally(this.state, actionId);
   }
 
   async approvePair(input: {

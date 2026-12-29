@@ -754,9 +754,18 @@ textarea.input {
   color: var(--sys-color-on-error-container);
 }
 
+.banner.warn {
+  background: var(--sys-color-warning-container);
+  color: var(--sys-color-on-warning-container);
+}
+
 .banner.info {
   background: var(--sys-color-accent-container);
   color: var(--color-on-secondary-container);
+}
+
+.banner > svg {
+  flex-shrink: 0;
 }
 
 .banner > .btn {

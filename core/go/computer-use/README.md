@@ -1,7 +1,7 @@
 <div align="center">
   <img src="macos/Resources/AppIcon.png" alt="ADK Computer Use icon" width="84" />
   <h1><code>adk-computer-use</code></h1>
-  <p>An agent you talk to that clicks and types on your computer.</p>
+  <p>Four Gemini models sharing one persistent JavaScript Canvas: ~150 ms desktop reflexes and long-horizon planning, without a specialized computer-use model.</p>
 
   <p>
     <a href="#quickstart">Quickstart</a> &nbsp;&nbsp;|&nbsp;&nbsp;
@@ -15,11 +15,11 @@
 
 ---
 
-This recipe shows how to build a desktop agent with Gemini and [ADK for Go](https://pkg.go.dev/google.golang.org/adk/v2). When you speak or type a request, the agent reads your screen and writes JavaScript to point, click, and type for you. You can run it on macOS, on Linux, or in a Chrome sandbox.
+This recipe is a real-time **computer-use agent** built with Gemini and [ADK Go Workflows](https://pkg.go.dev/google.golang.org/adk/v2/workflow). You speak or type; it sees your screen, draws click-through overlays, and operates your Mac, an isolated Chrome CDP sandbox, or Linux. Under the hood, it runs in **code mode**: instead of calling one slow vision model for every click, four specialized Gemini models (`gemini-transcribe-live-1`, `gemini-decision-2`, `gemini-3.5-flash-lite`, and `gemini-helium`) collaborate around one living JavaScript script.
 
 <div align="center">
   <img src="https://raw.githubusercontent.com/google/adk-recipes/assets/computer-use/demo-journey.gif" alt="Animated workflow illustration: someone asks the agent to sketch App, API, Cache and DB on a whiteboard and ask Gemini to describe it. The agent draws the four boxes and arrows, captures a screenshot, switches to the Gemini tab, pastes the image and sends the prompt, and Gemini describes the diagram." width="860" />
-  <p><em>Animated illustration of an end-to-end whiteboard-to-Gemini workflow (not a raw screen recording).</em></p>
+  <p><em>End-to-end whiteboard-to-Gemini workflow (animated illustration).</em></p>
 </div>
 
 > [!NOTE]
@@ -49,44 +49,60 @@ Note: on Vertex AI, `gemini-transcribe-live-1` and `gemini-transcribe-1` run on 
 
 </details>
 
+Requests default to Priority billing for lower latency; set `ADK_COMPUTER_USE_SERVICE_TIER=standard` (AI Studio) or `ADK_COMPUTER_USE_VERTEX_PRIORITY=0` (Vertex AI) for standard rates.
+
 ### 2. Install & run
 
-**macOS** (downloads recipe, builds app + server + CLI; prompts for your key if unset; toggle with `Option+Space`):
+**macOS** (builds app + server + CLI; prompts for your key if unset; toggle with `Option+Space`):
 
 ```bash
 git clone --depth 1 --filter=blob:none --sparse https://github.com/google/adk-recipes.git && cd adk-recipes && git sparse-checkout set core/go/computer-use && ./core/go/computer-use/macos/build-app.sh
 ```
 
-**Linux or Chrome sandbox** (installs directly with Go; UI at `http://127.0.0.1:4848/`):
+**Linux or Chrome sandbox** (UI at `http://127.0.0.1:4848/`, pair at `:4848/#setup`):
 
 ```bash
 go install github.com/google/adk-recipes/core/go/computer-use/cmd/adk-computer-use@main
 adk-computer-use serve
-
-# Second terminal: isolated Chrome sandbox OR Linux desktop (pair at :4848/#setup)
-adk-computer-use host sandbox --fixture /2048
-adk-computer-use host linux --overlay
+adk-computer-use host sandbox --fixture /2048   # second terminal (or: host linux --overlay)
+adk-computer-use run "Play 2048 for 20 seconds" # third terminal
 ```
 
-**CLI or coding agent** ([bundled skill](skills/computer-use/SKILL.md)):
+Verify credentials and OS permissions with `adk-computer-use doctor` (add `--apply`, or `doctor permissions --apply` to open OS panes).
+
+### 3. Headless runs & coding-agent skill
+
+Drive any URL headlessly for CI or UX studies (pass `--record-session` or set `ADK_COMPUTER_USE_RECORD_SESSION=1` to save replays under `~/.local/share/adk-computer-use/recordings/`):
 
 ```bash
-adk-computer-use run --point-only --json "Point to the Compose button"
-adk-computer-use run --dry-run --json "Draft a reply to Ana"
-adk-computer-use stop
+adk-computer-use host sandbox --fixture https://your-app.local --headless
+adk-computer-use run --json "Sign up, create a project, and note any confusing UI steps"   # also --point-only, --dry-run, or stop
+```
+
+Or install the [bundled skill](skills/computer-use/SKILL.md) so a coding agent can drive it directly:
+
+```bash
+npx skills add google/adk-recipes --skill computer-use
 ```
 
 Shortcuts and offline tests: [docs/quickstart.md](docs/quickstart.md).
 
 ## How it works
 
-Instead of choosing one click at a time, the agent writes JavaScript that does the clicking. That script is the **JavaScript Canvas**, or JS Canvas for short, and it stays alive between your requests.
+Four Gemini models run concurrently inside an **ADK for Go workflow** (`RunLive` for streaming voice and a `workflowagent` graph routing `decision_gate` -> `helium_canvas`). Together they form a **code mode engine** around one persistent script called the **JavaScript Canvas** (JS Canvas).
 
 <div align="center">
   <img src="https://raw.githubusercontent.com/google/adk-recipes/assets/computer-use/how-it-works.gif" alt="Someone asks to log three expenses. The planner writes one script, which does 15 clicks and keystrokes. They then ask to export, and the fast model adds one line of code for that single click." width="860" />
 </div>
 
-**You ask for something long.** "Log taxi 42.10, hotel 310 and lunch 18.50." The planner writes a loop:
+| Role | Model | Thinking | Job |
+|---|---|---|---|
+| Listener | `gemini-transcribe-live-1` + `gemini-transcribe-1` | None | Streams speech, detects barge-in, fixes mishearings with UI labels. |
+| Decision gate | `gemini-decision-2` | None | Routes in ~150 ms and runs clicks, scrolls, or `@stage` rules without writing code. |
+| Fast actor | `gemini-3.5-flash-lite` | Minimal (0-thought) | Drafts Step 1 in parallel behind `TurnCommitGate`. |
+| Planner | `gemini-helium` | Minimal / low | Writes multi-step loops, session state, and `@stage` rules; checks completion. |
+
+**1. Loop (multi-step planning).** "Log taxi 42.10, hotel 310 and lunch 18.50." `gemini-helium` writes one loop onto the JS Canvas, turning 15 clicks and keystrokes into a single model call:
 
 ```js
 // PLAN: log 3 expenses
@@ -99,24 +115,26 @@ for (const [item, cost] of [["Taxi", "42.10"], ["Hotel", "310.00"], ["Lunch", "1
 }
 ```
 
-That is 15 clicks and keystrokes from one model call.
-
-**You ask for something small.** "Now export it." A fast model picks the button in about 150 ms and adds one line:
+**2. Reflex (zero-code execution).** "Now export it." `gemini-decision-2` picks the button in ~150 ms from the Canvas manifest and appends one verified op:
 
 ```js
 await click({ x: 850, y: 89, verify: true });
 ```
 
-**Something might go wrong later.** The planner can leave a rule in the script, and the fast model runs it when the screen matches:
+**3. Standing rule (event-driven autonomy).** `gemini-helium` leaves a dormant stage (or a `[watch=on_change]` co-pilot plan); when pixels or controls change, the Stage Watcher wakes `gemini-decision-2` (~140 ms) to fire matching stages directly or wake a `PointOnly` overlay pass when no stage applies:
 
 ```js
 // @stage:retry [risk=low] when: an error banner is visible
 // await click("Retry");
 ```
 
-The script also keeps the plan and a checklist as comments, so on your next request the agent still knows what is done.
+The Canvas keeps the plan, checklist, and `store`/`load` state across requests inside a single `--permission` Node VM seam.
 
-For the model names and the code behind each step, read the [architecture guide](docs/architecture.md).
+<div align="center">
+  <img src="https://raw.githubusercontent.com/google/adk-recipes/assets/computer-use/code-mode-engine.webp" alt="Napkin diagram of the 4-model code mode engine: Voice and Screen enter Listener (transcribe-live + shadow STT), branching in parallel to Decision Gate (~150 ms, gemini-decision-2) and Fast Actor (flash-lite behind TurnCommitGate). Decision Gate commits or rejects Fast Actor, fires direct ops or @stages into JS Canvas, or escalates to Planner (gemini-helium) for loops and @stages. Fast Actor can also hand off mid-turn to Planner. Stage Watcher sleeps until the screen changes and wakes Decision Gate (~140 ms). JS Canvas executes through Executor and Host (<100 us hard-deny and pixel checks) on macOS, Chrome CDP, or Linux." width="860" />
+</div>
+
+Read the full request lifecycle in [docs/architecture.md](docs/architecture.md), or start from the six core code seams in [`AGENTS.md`](AGENTS.md).
 
 ## Staying in control
 

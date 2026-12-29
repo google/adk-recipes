@@ -42,6 +42,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"golang.org/x/sync/errgroup"
 
@@ -72,6 +73,10 @@ const (
 	patchL1PixelThreshold        = 84
 	patchMaxChangedCap           = 320
 	patchChangedRatioLimit       = 0.003
+	dialogRefreshTimeout         = 500 * time.Millisecond
+	dialogTruncateMaxRawRunes    = 190
+	dialogTruncateMinRawRunes    = 160
+	dialogTruncateMinNormRunes   = 100
 	noVisualChangeHint           = "screen did not visually change; verify state or stop — do NOT click unrelated or decoy controls"
 	repeatedNoEffectHint         = "repeated no-effect action blocked; re-check coordinates or try a different approach"
 )
@@ -189,11 +194,19 @@ type rgbPatch struct {
 	pix     []byte // tightly packed RGB: width * height * 3 bytes
 }
 
+type focusIdentity struct {
+	focusedApp    string
+	focusedWindow string
+	layer         string
+	dialogText    string
+}
+
 type pendingConfirm struct {
 	cmd           protocol.ActionCommand
 	verdict       protocol.SafetyVerdict
 	initialDHash  string
 	proposalPatch *rgbPatch
+	proposalFocus focusIdentity
 	hostVerified  bool
 	isPointer     bool
 	hasCoords     bool
@@ -488,34 +501,41 @@ func (e *Executor) HoldMutations() (release func()) {
 	}
 }
 
-// WaitMutationHold blocks until all active HoldMutations calls have released
-// or ctx is cancelled. Uses a 0-alloc fast path when no hold is active.
-func (e *Executor) WaitMutationHold(ctx context.Context) error {
+func (e *Executor) waitMutationHold(ctx context.Context) (bool, error) {
 	if e == nil || e.holdCount.Load() == 0 {
-		return nil
+		return false, nil
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	waited := false
 	for {
 		e.holdMu.Lock()
 		ch := e.holdCh
 		e.holdMu.Unlock()
 		if ch == nil {
-			return ctx.Err()
+			return waited, ctx.Err()
 		}
+		waited = true
 		select {
 		case <-ch:
 			if err := ctx.Err(); err != nil {
-				return err
+				return waited, err
 			}
 			if e.holdCount.Load() == 0 {
-				return nil
+				return waited, nil
 			}
 		case <-ctx.Done():
-			return ctx.Err()
+			return waited, ctx.Err()
 		}
 	}
+}
+
+// WaitMutationHold blocks until all active HoldMutations calls have released
+// or ctx is cancelled. Uses a 0-alloc fast path when no hold is active.
+func (e *Executor) WaitMutationHold(ctx context.Context) error {
+	_, err := e.waitMutationHold(ctx)
+	return err
 }
 
 func isMutatingActionKind(kind protocol.ActionKind) bool {
@@ -538,7 +558,7 @@ func (e *Executor) executeWithOptions(ctx context.Context, cmd protocol.ActionCo
 	if cmd.ID == "" {
 		cmd.ID = e.newActionID()
 	}
-	if isMutatingActionKind(cmd.Kind) {
+	if isMutatingActionKind(cmd.Kind) && !e.IsDryRunContext(ctx) {
 		if err := e.WaitMutationHold(ctx); err != nil {
 			return Result{
 				Status:   "cancelled",
@@ -591,7 +611,7 @@ func (e *Executor) executeWithOptions(ctx context.Context, cmd protocol.ActionCo
 			}
 		}()
 		for i, seg := range segments {
-			if i > 0 && isMutatingActionKind(seg.Kind) {
+			if i > 0 && isMutatingActionKind(seg.Kind) && !e.IsDryRunContext(ctx) {
 				if err := e.WaitMutationHold(ctx); err != nil {
 					return Result{
 						Status:   "cancelled",
@@ -657,6 +677,12 @@ func (e *Executor) executeSingle(ctx context.Context, cmd protocol.ActionCommand
 	layer := strings.TrimSpace(cmd.Layer)
 	if layer == "" {
 		layer = strings.TrimSpace(frame.Layer)
+	}
+	proposalFocus := focusIdentity{
+		focusedApp:    strings.TrimSpace(frame.FocusedApp),
+		focusedWindow: strings.TrimSpace(frame.FocusedWindow),
+		layer:         strings.TrimSpace(frame.Layer),
+		dialogText:    strings.TrimSpace(frame.DialogText),
 	}
 
 	// Practice / Dry-Run Preview mode: evaluate safety BEFORE short-circuiting so
@@ -1009,7 +1035,6 @@ func (e *Executor) executeSingle(ctx context.Context, cmd protocol.ActionCommand
 
 	case protocol.TierConfirmRequired:
 		// Non-blocking: register pending confirmation resolved by RespondConfirm or active expiry timer.
-		actionID := cmd.ID
 		var proposalPatch *rgbPatch
 		if isPointer && decoded != nil {
 			if initialDHash == "" {
@@ -1041,55 +1066,18 @@ func (e *Executor) executeSingle(ctx context.Context, cmd protocol.ActionCommand
 				}
 			}
 		}
-		pc := &pendingConfirm{
-			cmd:           cmd,
-			verdict:       verdict,
-			initialDHash:  initialDHash,
-			proposalPatch: proposalPatch,
-			hostVerified:  hostVerified,
-			isPointer:     isPointer,
-			hasCoords:     hasCoords,
-			x:             x,
-			y:             y,
-			expiresAt:     e.clock().Add(e.confirmExpiry),
-		}
-		e.mu.Lock()
-		expired := e.pruneExpiredConfirmsLocked(e.clock())
-		if prev, exists := e.pendingConfirms[actionID]; exists && prev.timer != nil {
-			prev.timer.Stop()
-		}
-		pc.timer = time.AfterFunc(e.confirmExpiry, func() {
-			e.mu.Lock()
-			if e.pendingConfirms[actionID] != pc {
-				e.mu.Unlock()
-				return
-			}
-			delete(e.pendingConfirms, actionID)
-			e.mu.Unlock()
-			e.hideGhostCursor()
-			e.emitSafetyResolved(actionID, safety.OutcomeTimeout)
-		})
-		e.pendingConfirms[actionID] = pc
-		e.mu.Unlock()
-		for _, id := range expired {
-			e.emitSafetyResolved(id, safety.OutcomeTimeout)
-		}
-
-		e.emitSafetyEvent(verdict, &cmd)
-		e.recordAudit("action_confirm_required", verdict.Reason, map[string]any{
-			"action_id": cmd.ID,
-			"kind":      string(cmd.Kind),
-			"args":      RedactArgs(cmd.Kind, cmd.Args),
-			"tier":      string(verdict.Tier),
-			"source":    string(verdict.Source),
-			"reason":    verdict.Reason,
-		})
-		return Result{
-			Status:   "awaiting_user",
-			OK:       false,
-			ActionID: cmd.ID,
-			Verdict:  &verdict,
-		}
+		return e.registerPendingConfirm(
+			cmd,
+			verdict,
+			initialDHash,
+			proposalPatch,
+			proposalFocus,
+			hostVerified,
+			isPointer,
+			hasCoords,
+			x,
+			y,
+		)
 
 	case protocol.TierReviewPause:
 		countdownS := verdict.CountdownS
@@ -1144,7 +1132,7 @@ func (e *Executor) executeSingle(ctx context.Context, cmd protocol.ActionCommand
 		}
 	}
 
-	res := e.commitAction(actCtx, cmd, verdict, initialDHash, nil, hostVerified, isPointer, x, y, dedupeKey, actionSig)
+	res := e.commitAction(actCtx, cmd, verdict, initialDHash, nil, proposalFocus, hostVerified, isPointer, x, y, dedupeKey, actionSig)
 	committed = res.OK
 	return res
 }
@@ -1231,6 +1219,7 @@ func (e *Executor) RespondConfirm(ctx context.Context, actionID string, allow bo
 		pending.verdict,
 		pending.initialDHash,
 		pending.proposalPatch,
+		pending.proposalFocus,
 		pending.hostVerified,
 		pending.isPointer,
 		pending.x,
@@ -1240,12 +1229,319 @@ func (e *Executor) RespondConfirm(ctx context.Context, actionID string, allow bo
 	), nil
 }
 
+func (e *Executor) registerPendingConfirm(
+	cmd protocol.ActionCommand,
+	verdict protocol.SafetyVerdict,
+	initialDHash string,
+	proposalPatch *rgbPatch,
+	proposalFocus focusIdentity,
+	hostVerified bool,
+	isPointer bool,
+	hasCoords bool,
+	x, y int,
+) Result {
+	actionID := cmd.ID
+	pc := &pendingConfirm{
+		cmd:           cmd,
+		verdict:       verdict,
+		initialDHash:  initialDHash,
+		proposalPatch: proposalPatch,
+		proposalFocus: proposalFocus,
+		hostVerified:  hostVerified,
+		isPointer:     isPointer,
+		hasCoords:     hasCoords,
+		x:             x,
+		y:             y,
+		expiresAt:     e.clock().Add(e.confirmExpiry),
+	}
+	e.mu.Lock()
+	expired := e.pruneExpiredConfirmsLocked(e.clock())
+	if prev, exists := e.pendingConfirms[actionID]; exists && prev.timer != nil {
+		prev.timer.Stop()
+	}
+	pc.timer = time.AfterFunc(e.confirmExpiry, func() {
+		e.mu.Lock()
+		if e.pendingConfirms[actionID] != pc {
+			e.mu.Unlock()
+			return
+		}
+		delete(e.pendingConfirms, actionID)
+		e.mu.Unlock()
+		e.hideGhostCursor()
+		e.emitSafetyResolved(actionID, safety.OutcomeTimeout)
+	})
+	e.pendingConfirms[actionID] = pc
+	e.mu.Unlock()
+	for _, id := range expired {
+		e.emitSafetyResolved(id, safety.OutcomeTimeout)
+	}
+
+	e.emitSafetyEvent(verdict, &cmd)
+	e.recordAudit("action_confirm_required", verdict.Reason, map[string]any{
+		"action_id": cmd.ID,
+		"kind":      string(cmd.Kind),
+		"args":      RedactArgs(cmd.Kind, cmd.Args),
+		"tier":      string(verdict.Tier),
+		"source":    string(verdict.Source),
+		"reason":    verdict.Reason,
+	})
+	return Result{
+		Status:   "awaiting_user",
+		OK:       false,
+		ActionID: cmd.ID,
+		Verdict:  &verdict,
+	}
+}
+
+func (e *Executor) waitMutationHoldBeforeCommit(
+	ctx context.Context,
+	cmd protocol.ActionCommand,
+	verdict protocol.SafetyVerdict,
+) (bool, *Result) {
+	if !isMutatingActionKind(cmd.Kind) {
+		return false, nil
+	}
+	waited, err := e.waitMutationHold(ctx)
+	if err == nil && ctx != nil {
+		err = ctx.Err()
+	}
+	if err == nil {
+		return waited, nil
+	}
+	e.recordAudit("action_cancelled", err.Error(), map[string]any{
+		"action_id": cmd.ID,
+		"kind":      string(cmd.Kind),
+		"args":      RedactArgs(cmd.Kind, cmd.Args),
+		"error":     err.Error(),
+	})
+	return waited, &Result{
+		Status:   "cancelled",
+		OK:       false,
+		ActionID: cmd.ID,
+		Verdict:  &verdict,
+		Error:    err.Error(),
+	}
+}
+
+func normalizeDialogTextForCompare(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	prevSpace := true
+	for _, r := range strings.ToLower(s) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+			prevSpace = false
+		} else if !prevSpace {
+			b.WriteByte(' ')
+			prevSpace = true
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func dialogTextMatches(proposal, current string) bool {
+	normA := normalizeDialogTextForCompare(proposal)
+	normB := normalizeDialogTextForCompare(current)
+	if normA == normB {
+		return true
+	}
+	if normA == "" || normB == "" {
+		return false
+	}
+	rawA := len([]rune(strings.TrimSpace(proposal)))
+	rawB := len([]rune(strings.TrimSpace(current)))
+	minRaw, maxRaw := rawA, rawB
+	if minRaw > maxRaw {
+		minRaw, maxRaw = maxRaw, minRaw
+	}
+	if maxRaw < dialogTruncateMaxRawRunes || minRaw < dialogTruncateMinRawRunes {
+		return false
+	}
+	shorter, longer := normA, normB
+	if len(shorter) > len(longer) {
+		shorter, longer = longer, shorter
+	}
+	if len([]rune(shorter)) < dialogTruncateMinNormRunes {
+		return false
+	}
+	return strings.HasPrefix(longer, shorter)
+}
+
+func (e *Executor) verifyKeyboardCommit(
+	ctx context.Context,
+	cmd protocol.ActionCommand,
+	verdict protocol.SafetyVerdict,
+	proposalFocus focusIdentity,
+) *Result {
+	curFrame := e.frameSnapshot()
+	curApp := strings.TrimSpace(curFrame.FocusedApp)
+	curWindow := strings.TrimSpace(curFrame.FocusedWindow)
+	curDialogText := strings.TrimSpace(curFrame.DialogText)
+
+	// macOS ax_info and ax_controls_snapshot can transiently disagree on DialogText
+	// (e.g., ax_info omits DialogText on deeply nested focus, or AXControlScanner
+	// filters PII/long filenames differently). Request a bounded refresh before
+	// failing closed if app and window focus are unchanged.
+	if (verdict.Tier == protocol.TierConfirmRequired || verdict.Tier == protocol.TierReviewPause) &&
+		proposalFocus.dialogText != "" && !dialogTextMatches(proposalFocus.dialogText, curDialogText) &&
+		(proposalFocus.focusedApp == "" || strings.EqualFold(proposalFocus.focusedApp, curApp)) &&
+		(proposalFocus.focusedWindow == "" || strings.EqualFold(proposalFocus.focusedWindow, curWindow)) &&
+		e.bridge != nil && e.bridge.IsConnected() {
+		reqCtx, reqCancel := context.WithTimeout(ctx, dialogRefreshTimeout)
+		_ = e.bridge.RequestFrame(reqCtx)
+		reqCancel()
+		deadline := time.Now().Add(dialogRefreshTimeout)
+	pollDialogRefresh:
+		for {
+			curFrame = e.frameSnapshot()
+			curApp = strings.TrimSpace(curFrame.FocusedApp)
+			curWindow = strings.TrimSpace(curFrame.FocusedWindow)
+			curDialogText = strings.TrimSpace(curFrame.DialogText)
+			if dialogTextMatches(proposalFocus.dialogText, curDialogText) ||
+				(proposalFocus.focusedApp != "" && !strings.EqualFold(proposalFocus.focusedApp, curApp)) ||
+				(proposalFocus.focusedWindow != "" && curWindow != "" && !strings.EqualFold(proposalFocus.focusedWindow, curWindow)) ||
+				!time.Now().Before(deadline) {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				break pollDialogRefresh
+			case <-time.After(postActionPollInterval):
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			e.recordAudit("action_cancelled", err.Error(), map[string]any{
+				"action_id": cmd.ID,
+				"kind":      string(cmd.Kind),
+				"args":      RedactArgs(cmd.Kind, cmd.Args),
+				"error":     err.Error(),
+			})
+			return &Result{
+				Status:   "cancelled",
+				OK:       false,
+				ActionID: cmd.ID,
+				Verdict:  &verdict,
+				Error:    err.Error(),
+			}
+		}
+	}
+
+	curLayer := strings.TrimSpace(curFrame.Layer)
+
+	// Re-run the <100us hard-deny floor against live desktop state before sending keystrokes.
+	allowSudo := e.safety != nil && e.safety.AllowSudo() && e.safety.SafetyMode() == protocol.SafetyModeMinimal
+	curSctx := safety.Context{
+		Action:        cmd,
+		UserIntent:    e.userIntent(),
+		FocusedApp:    curFrame.FocusedApp,
+		FocusedWindow: curFrame.FocusedWindow,
+		AXRole:        curFrame.AXRole,
+		SecureInput:   curFrame.SecureInput,
+		TargetLabel:   curFrame.TargetLabel,
+		DialogText:    curDialogText,
+		Layer:         curLayer,
+		AllowSudo:     allowSudo,
+	}
+	floor := safety.EvaluateHardDenyFloor(curSctx)
+	if floor != nil && floor.Tier == protocol.TierBlock {
+		e.emitSafetyEvent(*floor, &cmd)
+		e.recordAudit("action_blocked", floor.Reason, map[string]any{
+			"action_id": cmd.ID,
+			"kind":      string(cmd.Kind),
+			"args":      RedactArgs(cmd.Kind, cmd.Args),
+			"tier":      string(floor.Tier),
+			"source":    string(floor.Source),
+			"reason":    floor.Reason,
+		})
+		return &Result{
+			Status:   "blocked",
+			OK:       false,
+			ActionID: cmd.ID,
+			Verdict:  floor,
+			Error:    floor.Reason,
+		}
+	}
+
+	if proposalFocus.focusedApp != "" && !strings.EqualFold(proposalFocus.focusedApp, curApp) {
+		reason := fmt.Sprintf("focus_changed: app %q -> %q", proposalFocus.focusedApp, curApp)
+		e.recordAudit("action_focus_changed", reason, map[string]any{
+			"action_id":    cmd.ID,
+			"kind":         string(cmd.Kind),
+			"proposal_app": proposalFocus.focusedApp,
+			"current_app":  curApp,
+		})
+		return &Result{
+			Status:   "screen_changed",
+			OK:       false,
+			ActionID: cmd.ID,
+			Verdict:  &verdict,
+			Error:    "screen_changed: " + reason,
+		}
+	}
+
+	// Escalate newly appeared destructive dialogs into a real pending confirmation
+	// so every emitted confirm_required event has a matching PendingConfirm entry.
+	if floor != nil && floor.Tier == protocol.TierConfirmRequired && verdict.Tier != protocol.TierConfirmRequired {
+		curFocus := focusIdentity{
+			focusedApp:    curApp,
+			focusedWindow: curWindow,
+			layer:         curLayer,
+			dialogText:    curDialogText,
+		}
+		res := e.registerPendingConfirm(cmd, *floor, "", nil, curFocus, false, false, false, 0, 0)
+		return &res
+	}
+
+	if verdict.Tier == protocol.TierConfirmRequired || verdict.Tier == protocol.TierReviewPause {
+		if (proposalFocus.dialogText != "" || curDialogText != "") &&
+			!dialogTextMatches(proposalFocus.dialogText, curDialogText) {
+			reason := fmt.Sprintf("focus_changed: dialog %q -> %q", proposalFocus.dialogText, curDialogText)
+			e.recordAudit("action_focus_changed", reason, map[string]any{
+				"action_id":       cmd.ID,
+				"kind":            string(cmd.Kind),
+				"proposal_dialog": proposalFocus.dialogText,
+				"current_dialog":  curDialogText,
+			})
+			return &Result{
+				Status:   "screen_changed",
+				OK:       false,
+				ActionID: cmd.ID,
+				Verdict:  &verdict,
+				Error:    "screen_changed: " + reason,
+			}
+		}
+		if proposalFocus.focusedWindow != "" && !strings.EqualFold(proposalFocus.focusedWindow, curWindow) {
+			isDialogProposal := proposalFocus.dialogText != "" ||
+				strings.EqualFold(proposalFocus.layer, "dialog") ||
+				strings.EqualFold(proposalFocus.layer, "sheet")
+			if curWindow != "" || isDialogProposal {
+				reason := fmt.Sprintf("focus_changed: window %q -> %q", proposalFocus.focusedWindow, curWindow)
+				e.recordAudit("action_focus_changed", reason, map[string]any{
+					"action_id":       cmd.ID,
+					"kind":            string(cmd.Kind),
+					"proposal_window": proposalFocus.focusedWindow,
+					"current_window":  curWindow,
+				})
+				return &Result{
+					Status:   "screen_changed",
+					OK:       false,
+					ActionID: cmd.ID,
+					Verdict:  &verdict,
+					Error:    "screen_changed: " + reason,
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func (e *Executor) commitAction(
 	ctx context.Context,
 	cmd protocol.ActionCommand,
 	verdict protocol.SafetyVerdict,
 	initialDHash string,
 	proposalPatch *rgbPatch,
+	proposalFocus focusIdentity,
 	hostVerified bool,
 	isPointer bool,
 	x, y int,
@@ -1262,6 +1558,11 @@ func (e *Executor) commitAction(
 			Verdict:  &verdict,
 			Error:    "host disconnected before commit",
 		}
+	}
+
+	// Re-check barge-in HoldMutations after safety.Evaluate / AwaitReviewPause.
+	if _, cancelled := e.waitMutationHoldBeforeCommit(ctx, cmd, verdict); cancelled != nil {
+		return *cancelled
 	}
 
 	// Commit-time / post-review-pause crop dHash freshness check (fail-closed).
@@ -1491,6 +1792,11 @@ func (e *Executor) commitAction(
 			}
 		}
 	}
+	if isKeyboardCommitAction(cmd.Kind) {
+		if blocked := e.verifyKeyboardCommit(ctx, cmd, verdict, proposalFocus); blocked != nil {
+			return *blocked
+		}
+	}
 
 	// Capture pre-action visual fingerprint (146ns FrameDiffHash + JPEG byte length
 	// + <50us 120x120 ROI exact pixel hash for click actions) before commit so
@@ -1537,6 +1843,21 @@ func (e *Executor) commitAction(
 	if isPointer && !safetyChecksEnabled {
 		e.setGhostCursorWithAction(x, y, true, string(cmd.Kind), ghostCursorActionKind(cmd.Kind))
 	}
+	// Final barge-in hold check right before SendAction; re-verify keyboard state
+	// if a hold blocked (bounded so a hold starting during a dialog refresh isn't missed).
+	for i := 0; i < 4; i++ {
+		waited, cancelled := e.waitMutationHoldBeforeCommit(ctx, cmd, verdict)
+		if cancelled != nil {
+			return *cancelled
+		}
+		if !waited || !isKeyboardCommitAction(cmd.Kind) {
+			break
+		}
+		if blocked := e.verifyKeyboardCommit(ctx, cmd, verdict, proposalFocus); blocked != nil {
+			return *blocked
+		}
+	}
+
 	if cmd.DeadlineMs <= 0 {
 		deadline := e.actionDeadline
 		if cmd.Kind == protocol.ActionCaptureClip && deadline < 15*time.Second {
@@ -2349,6 +2670,15 @@ func (e *Executor) recordAudit(kind, summary string, detail map[string]any) {
 		return
 	}
 	_ = e.store.RecordAuditAsync(kind, summary, detail)
+}
+
+func isKeyboardCommitAction(kind protocol.ActionKind) bool {
+	switch kind {
+	case protocol.ActionTypeText, protocol.ActionPressKey, protocol.ActionHotkey:
+		return true
+	default:
+		return false
+	}
 }
 
 func isPointerCommitAction(kind protocol.ActionKind) bool {

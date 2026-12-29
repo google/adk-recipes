@@ -1598,3 +1598,50 @@ func TestLiveAgentS15HealthyReconnectTimeoutRingBufferAndState(t *testing.T) {
 		}
 	})
 }
+
+func TestComputerUseLiveAgentBuildConnectConfigTransparentByBackend(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name            string
+		clientCfg       *genai.ClientConfig
+		wantTransparent bool
+	}{
+		{
+			name:            "nil_client_config_defaults_non_transparent",
+			clientCfg:       nil,
+			wantTransparent: false,
+		},
+		{
+			name:            "ai_studio_gemini_api_disables_transparent",
+			clientCfg:       &genai.ClientConfig{Backend: genai.BackendGeminiAPI, APIKey: "test-key"},
+			wantTransparent: false,
+		},
+		{
+			name:            "vertex_ai_enables_transparent",
+			clientCfg:       &genai.ClientConfig{Backend: genai.BackendVertexAI, Project: "p", Location: "us-central1"},
+			wantTransparent: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ag, err := newComputerUseLiveAgent(LiveAgentConfig{
+				ModelName:    DefaultTranscribeLiveModel,
+				ClientConfig: tc.clientCfg,
+			})
+			if err != nil {
+				t.Fatalf("newComputerUseLiveAgent: %v", err)
+			}
+			cfg := ag.buildConnectConfig("resume-tok")
+			if cfg.SessionResumption == nil {
+				t.Fatal("expected non-nil SessionResumption")
+			}
+			if cfg.SessionResumption.Handle != "resume-tok" {
+				t.Fatalf("expected handle resume-tok, got %q", cfg.SessionResumption.Handle)
+			}
+			if cfg.SessionResumption.Transparent != tc.wantTransparent {
+				t.Fatalf("Transparent=%v, want %v", cfg.SessionResumption.Transparent, tc.wantTransparent)
+			}
+		})
+	}
+}

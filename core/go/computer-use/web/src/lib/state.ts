@@ -394,6 +394,8 @@ export interface ComputerUseState {
   hostName: string;
   hostPlatform: string;
   hostCapabilities: HostCapabilities | null;
+  nodeReady: boolean;
+  nodeError: string;
   mode: ComputerUseMode;
   micActive: boolean;
   micStarting: boolean;
@@ -438,6 +440,11 @@ export const EMPTY_OVERLAYS: OverlaySnapshot = {
   version: 0,
 };
 
+export function normalizeBackendMode(raw: unknown): "auto" | "aistudio" | "vertex" {
+  if (raw === "aistudio" || raw === "vertex") return raw;
+  return "auto";
+}
+
 export function normalizeBackendInfo(raw: unknown): BackendInfo | null {
   if (!raw || typeof raw !== "object") return null;
   const obj = raw as Record<string, unknown>;
@@ -452,13 +459,23 @@ export function normalizeBackendInfo(raw: unknown): BackendInfo | null {
     backend,
     configured: Boolean(obj.configured),
   };
+  if (obj.mode === "auto" || obj.mode === "aistudio" || obj.mode === "vertex") {
+    info.mode = obj.mode;
+  }
   if (typeof obj.project === "string" && obj.project.trim())
     info.project = obj.project.trim();
+  if (typeof obj.env_project === "string" && obj.env_project.trim())
+    info.env_project = obj.env_project.trim();
   if (typeof obj.live_location === "string" && obj.live_location.trim())
     info.live_location = obj.live_location.trim();
   if (typeof obj.planner_location === "string" && obj.planner_location.trim()) {
     info.planner_location = obj.planner_location.trim();
   }
+  if (typeof obj.has_api_key === "boolean") info.has_api_key = obj.has_api_key;
+  if (obj.api_key_source === "file" || obj.api_key_source === "env") {
+    info.api_key_source = obj.api_key_source;
+  }
+  if (typeof obj.has_adc === "boolean") info.has_adc = obj.has_adc;
   return info;
 }
 
@@ -472,6 +489,8 @@ export function createInitialState(): ComputerUseState {
     hostName: "",
     hostPlatform: "",
     hostCapabilities: null,
+    nodeReady: true,
+    nodeError: "",
     mode: "idle",
     micActive: false,
     micStarting: false,
@@ -963,9 +982,42 @@ function basename(path: string): string {
 
 let nextTranscriptSeq = 0;
 
+export const CONFIRM_LOCAL_DISMISS_MS = 27_000;
+export const REVIEW_PAUSE_EXPIRY_GRACE_MS = 2_000;
+
+export function isPendingSafetyLocallyExpired(
+  pending: PendingSafety | null,
+  reviewFallbackS: number,
+  now: number,
+): boolean {
+  if (!pending) return false;
+  const elapsedMs = now - pending.receivedAt;
+  if (pending.verdict.tier === "confirm_required") {
+    return elapsedMs >= CONFIRM_LOCAL_DISMISS_MS;
+  }
+  if (pending.verdict.tier === "review_pause") {
+    const totalS = Math.max(
+      0.5,
+      pending.verdict.countdown_s || reviewFallbackS || 3.0,
+    );
+    return elapsedMs >= totalS * 1000 + REVIEW_PAUSE_EXPIRY_GRACE_MS;
+  }
+  return false;
+}
+
+export function dismissPendingSafetyLocally(
+  state: ComputerUseState,
+  actionId: string,
+): ComputerUseState {
+  if (state.pendingSafety?.verdict.action_id !== actionId) return state;
+  return { ...state, pendingSafety: null };
+}
+
 export function shouldStopBrowserMicForFrame(frame: WsServerFrame): boolean {
   switch (frame.type) {
     case "emergency_stop":
+    case "error":
+    case "audio_error":
       return true;
     case "session_state":
       return !frame.active && !frame.reconnecting;
@@ -984,6 +1036,19 @@ export function shouldStopBrowserMicForFrame(frame: WsServerFrame): boolean {
     default:
       return false;
   }
+}
+
+// On error/audio_error, only force micActive off when this client owned the stopped browser mic;
+// otherwise preserve the live host mic indicator during mid-session non-fatal errors.
+export function shouldForceMicOffAfterFrame(
+  frame: WsServerFrame,
+  stoppedOwnedBrowserMic: boolean,
+): boolean {
+  if (!shouldStopBrowserMicForFrame(frame)) return false;
+  if (frame.type === "error" || frame.type === "audio_error") {
+    return stoppedOwnedBrowserMic;
+  }
+  return true;
 }
 
 function normalizeVoiceActivation(
@@ -1037,6 +1102,9 @@ export function reduceComputerUseFrame(
         wake_word: normalizeWakeWord(
           frame.settings?.wake_word,
           state.settings.wake_word,
+        ),
+        backend: normalizeBackendMode(
+          frame.settings?.backend ?? state.settings.backend,
         ),
       };
       const nextState: ComputerUseState = {
@@ -1106,6 +1174,9 @@ export function reduceComputerUseFrame(
       merged.wake_word = normalizeWakeWord(
         patch.wake_word !== undefined ? patch.wake_word : merged.wake_word,
         DEFAULT_SETTINGS.wake_word,
+      );
+      merged.backend = normalizeBackendMode(
+        patch.backend !== undefined ? patch.backend : merged.backend,
       );
       return {
         ...state,
@@ -1203,7 +1274,8 @@ export function reduceComputerUseFrame(
         progressAt: keepProgress ? state.progressAt : 0,
         checkingSafety: frame.session_active ? state.checkingSafety : false,
         statusText: frame.session_active ? state.statusText : "",
-        pendingSafety: frame.session_active ? state.pendingSafety : null,
+        // Preserve pendingSafety across idle state frames; safety gates are independent of Live
+        // sessions and resolve via safety_resolved, emergency_stop, host disconnect, or local expiry.
         funnelBadge:
           frame.session_active && frame.mode !== "idle"
             ? state.funnelBadge
@@ -1668,6 +1740,7 @@ export function reduceComputerUseFrame(
         st === "reconnecting" ||
         statusLower.includes("reconnect") ||
         (st === "disconnected" && statusLower.length > 0);
+      const isDisconnected = st === "disconnected";
 
       if (isConnected) {
         return {
@@ -1685,6 +1758,7 @@ export function reduceComputerUseFrame(
           ...state,
           hostConnected: false,
           reconnecting: true,
+          pendingSafety: null,
           hostNotices: upsertHostNotice(state.hostNotices, {
             id: "notice-connection_state",
             kind: "connection_state",
@@ -1694,6 +1768,14 @@ export function reduceComputerUseFrame(
             severity: "warn",
             ts: now,
           }),
+        };
+      }
+      if (isDisconnected) {
+        return {
+          ...state,
+          hostConnected: false,
+          reconnecting: false,
+          pendingSafety: null,
         };
       }
       return state;

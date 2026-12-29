@@ -23,6 +23,11 @@ struct LaunchOptions: Sendable {
 
     var isStandaloneLocalMode: Bool { serverURL == nil }
 
+    var relaunchArguments: [String] {
+        guard let serverURL else { return [] }
+        return ["--server", serverURL.absoluteString]
+    }
+
     static func parse(arguments: [String] = CommandLine.arguments) -> LaunchOptions {
         var serverString: String?
         var forcePair = false
@@ -83,7 +88,6 @@ private final class CachedUIState: @unchecked Sendable {
     private var otherWindowFramesCG: [CGRect] = []
     private var overlayInteractiveRectsCG: [CGRect] = []
     private var composerFocused: Bool = false
-    private var ghostCursorVisible: Bool = false
 
     func update(
         hudFrameCG: CGRect?,
@@ -109,18 +113,6 @@ private final class CachedUIState: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return composerFocused
-    }
-
-    func setGhostCursorVisible(_ visible: Bool) {
-        lock.lock()
-        self.ghostCursorVisible = visible
-        lock.unlock()
-    }
-
-    var isGhostCursorVisible: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return ghostCursorVisible
     }
 
     func isBlockedTargetPoint(_ cgPoint: CGPoint) -> Bool {
@@ -170,6 +162,18 @@ struct VoiceLifecycleState: Equatable, Sendable {
     mutating func handleUserMute() {
         pendingVoiceStart = false
         isVoiceMuted = true
+    }
+
+    /// Resets an in-flight voice start when the server reports an error before
+    /// `session_active` ever becomes `true` (e.g. Live connect failure or bad credentials).
+    /// Returns `true` when the caller should mute and release the microphone.
+    mutating func handleSessionStartFailed() -> Bool {
+        guard !isSessionActive && (pendingVoiceStart || !isVoiceMuted) else {
+            return false
+        }
+        pendingVoiceStart = false
+        isVoiceMuted = true
+        return true
     }
 
     mutating func handleSessionActiveChanged(active: Bool) -> SessionTransitionAction {
@@ -256,7 +260,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private static let muteHardwareReleaseDelaySeconds: TimeInterval = 15.0
     private static let pttReleaseTailDelaySeconds: TimeInterval = 0.20
-    private static let apiKeyPromptDismissedDefaultsKey = "com.google.adk.computer-use.apiKeyPromptDismissed"
+    private static let pendingVoiceStartTimeoutSeconds: TimeInterval = 16.0
+    nonisolated private static let apiKeyPromptDismissedDefaultsKey = "com.google.adk.computer-use.apiKeyPromptDismissed"
+    private static let welcomeNoticeShownDefaultsKey = "com.google.adk.computer-use.welcomeNoticeShown"
     private static let maxCaptureRestartAttempts: Int = 6
 
     private var isDuplicateInstance = false
@@ -282,6 +288,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var voiceUnmuteInitiatedByPTT = false
     private var voiceOutputEnabled = false
     private var isStartingMic = false
+    private var currentActionSpeed: ActionSpeed = .fast
+    private var confirmedActionSpeed: ActionSpeed = .fast
+    private var actionSpeedUpdateSeq: UInt64 = 0
     private var pttReleasedBeforeCaptureStarted = false
     private var pttPressGeneration: UInt64 = 0
     private var pendingVoiceStart: Bool {
@@ -292,10 +301,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var pendingVoiceStartTimeoutWorkItem: DispatchWorkItem?
     private var muteHardwareReleaseWorkItem: DispatchWorkItem?
     private var pttReleaseWorkItem: DispatchWorkItem?
-    private var didRequestSpeechAuth = false
     private var userMinimizedHud = false
     private var hasAutoStartedVoice = false
-    private var serverMode = "idle"
+    private var hasShownFirstVoiceLiveNotice = false
+    private var pendingAPIKeySavedNotice = false
+    private var serverMode = "idle" {
+        didSet {
+            if serverMode == "idle" && oldValue != "idle" {
+                BackgroundAXExecutor.clearBackgroundTargetPid()
+            }
+        }
+    }
     private var serverWakeAwake = false
     private var activeActionCount = 0
     private var screenObserver: NSObjectProtocol?
@@ -310,6 +326,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastWorkspaceDedupeKey: String?
     private var vaultRefreshGeneration: UInt64 = 0
     private var vaultRefreshRetryWorkItem: DispatchWorkItem?
+    private var vaultRefreshRestartedForEpisode: Bool = false
     private var captureRestartWorkItem: DispatchWorkItem?
     private var captureRestartAttempts: Int = 0
     private var lastServerPushToTalkSetting: Bool?
@@ -317,25 +334,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var pendingListeningModeSync: VoiceListeningMode?
     private var listeningModeSyncTask: Task<Void, Never>?
 
-    private static func shouldSkipAPIKeyPrompt() -> Bool {
-        let env = ProcessInfo.processInfo.environment
-        if let project = env["ADK_COMPUTER_USE_PROJECT"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+    static func shouldSkipAPIKeyPrompt(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        dismissed: Bool = UserDefaults.standard.bool(forKey: apiKeyPromptDismissedDefaultsKey)
+    ) -> Bool {
+        if let project = environment["ADK_COMPUTER_USE_PROJECT"]?.trimmingCharacters(in: .whitespacesAndNewlines),
            !project.isEmpty
         {
             return true
         }
-        if let project = env["GOOGLE_CLOUD_PROJECT"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+        if let project = environment["GOOGLE_CLOUD_PROJECT"]?.trimmingCharacters(in: .whitespacesAndNewlines),
            !project.isEmpty
         {
             return true
         }
-        let adcPath = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".config/gcloud/application_default_credentials.json")
-            .path
-        if FileManager.default.fileExists(atPath: adcPath) {
+        switch environment["GOOGLE_GENAI_USE_VERTEXAI"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        {
+        case "1", "true", "yes":
             return true
+        default:
+            break
         }
-        if UserDefaults.standard.bool(forKey: apiKeyPromptDismissedDefaultsKey) {
+        if dismissed {
             return true
         }
         return false
@@ -644,10 +666,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let controller = SettingsWindowController(
             serverURL: serverURL,
-            apiKeyStore: apiKeyStore,
-            onAPIKeyUpdated: { [weak self] newKey in
-                guard let self, self.options.isStandaloneLocalMode else { return }
-                self.launchLocalServer(apiKey: newKey)
+            onShowFloatingBar: { [weak self] in
+                self?.openComputerUse(nil)
             }
         )
         self.settingsWindow = controller
@@ -720,13 +740,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func finishPermissionsOnboarding() {
         isOnboardingActive = false
         updateStatusBar()
-        if permissionsManager.allRequiredGranted, !userMinimizedHud, !isAnyHudVisible,
+        let isFirstRun = !UserDefaults.standard.bool(forKey: Self.welcomeNoticeShownDefaultsKey)
+        if !userMinimizedHud, !isAnyHudVisible,
            (hudPanel != nil || hudDisplayMode == .window)
         {
             showActiveHud(glide: true)
+            showFirstRunWelcomeNoticeIfNeeded()
         }
         pushHostCapabilities()
-        maybeAutoStartVoice()
+        if isFirstRun {
+            // Let the HUD glide in showing Starter Scenarios and the welcome notice on first run
+            // without immediately auto-starting voice over it.
+            hasAutoStartedVoice = true
+        } else {
+            maybeAutoStartVoice()
+        }
+    }
+
+    private func showFirstRunWelcomeNoticeIfNeeded() {
+        guard let hudPanel else { return }
+        guard !UserDefaults.standard.bool(forKey: Self.welcomeNoticeShownDefaultsKey) else { return }
+        UserDefaults.standard.set(true, forKey: Self.welcomeNoticeShownDefaultsKey)
+        hasAutoStartedVoice = true
+        hudPanel.showBriefNotice(
+            "Ready here · Click mic or press ⌥Space anytime",
+            durationSeconds: 5.0
+        )
     }
 
     private func setupStatusBar() {
@@ -746,8 +785,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controller.onToggleVoice = { [weak self] in
             self?.toggleVoiceFromMenu()
         }
+        controller.onSelectActionSpeed = { [weak self] speed in
+            guard let self else { return }
+            self.actionSpeedUpdateSeq &+= 1
+            let seq = self.actionSpeedUpdateSeq
+            self.currentActionSpeed = speed
+            self.hostClient?.defaultActionSpeed = speed
+            self.updateStatusBar()
+            guard let client = self.hostClient else { return }
+            Task { @MainActor [weak self, weak client] in
+                let ok = await client?.applyActionSpeed(speed) ?? false
+                guard let self, self.actionSpeedUpdateSeq == seq else { return }
+                if ok {
+                    self.confirmedActionSpeed = speed
+                } else {
+                    self.currentActionSpeed = self.confirmedActionSpeed
+                    self.hostClient?.defaultActionSpeed = self.confirmedActionSpeed
+                    self.updateStatusBar()
+                }
+            }
+        }
         controller.onEmergencyStop = { [weak self] in
             guard let self else { return }
+            BackgroundAXExecutor.clearBackgroundTargetPid()
             self.hostClient?.sendEmergencyStop()
             self.pttReleaseWorkItem?.cancel()
             self.pttReleaseWorkItem = nil
@@ -866,42 +926,84 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func isFrontmostBundleDenylisted() -> Bool {
-        guard let bundleId = NSWorkspace.shared.frontmostApplication?.bundleIdentifier else {
-            return false
-        }
-        return InputInjector.denylistedBundleIds.contains(bundleId)
-    }
+    private static let maxVaultFilterRefreshRetries = 5
+    private static let vaultFilterSlowRetryIntervalSeconds: TimeInterval = 1.0
 
-    private func refreshFilterAndReleaseSuppression() {
+    private func refreshFilterAndReleaseSuppression(
+        requestImmediateFrameOnRelease: Bool = false,
+        retryCount: Int = 0
+    ) {
         vaultRefreshRetryWorkItem?.cancel()
         vaultRefreshRetryWorkItem = nil
         vaultRefreshGeneration &+= 1
         let gen = vaultRefreshGeneration
+        // Never release suppression or reset the episode latch while !captureStarted:
+        // during a 0.5 s restart wait or stream stall, the prior SCStream may still be
+        // running until start() replaces it (and start() re-audits via this method).
+        guard captureStarted else {
+            return
+        }
         screenCaptureEngine.setEmissionSuppressed(true)
         screenCaptureEngine.stopBurst()
         screenCaptureEngine.refreshContentFilter { [weak self] excludedOK in
             Task { @MainActor [weak self] in
-                guard let self, self.vaultRefreshGeneration == gen else { return }
-                if excludedOK || !self.isFrontmostBundleDenylisted() {
-                    self.screenCaptureEngine.setEmissionSuppressed(false)
+                guard let self, self.vaultRefreshGeneration == gen, self.captureStarted else {
                     return
                 }
-                // Fail-closed: keep emission suppressed while a denylisted app is
-                // still frontmost and retry exclusion in 150 ms.
+                if excludedOK {
+                    self.vaultRefreshRestartedForEpisode = false
+                    self.screenCaptureEngine.setEmissionSuppressed(false)
+                    if requestImmediateFrameOnRelease {
+                        self.screenCaptureEngine.requestImmediateFrame()
+                    }
+                    return
+                }
+                let activeDenylisted = await ScreenCaptureEngine.runningDenylistedBundleIDsToExclude()
+                guard self.vaultRefreshGeneration == gen, self.captureStarted else {
+                    return
+                }
+                if activeDenylisted.isEmpty {
+                    self.vaultRefreshRestartedForEpisode = false
+                    self.screenCaptureEngine.setEmissionSuppressed(false)
+                    if requestImmediateFrameOnRelease {
+                        self.screenCaptureEngine.requestImmediateFrame()
+                    }
+                    return
+                }
+                if retryCount >= Self.maxVaultFilterRefreshRetries && !self.vaultRefreshRestartedForEpisode {
+                    // Fail-closed recovery: allow at most ONE stream restart per failure
+                    // episode without awaiting stopCapture() (start() detaches teardown of
+                    // the old stream so a wedged SCStream can never hang recovery).
+                    self.vaultRefreshRestartedForEpisode = true
+                    self.captureStarted = false
+                    self.pushHostCapabilities()
+                    self.dispatchHudEvent([
+                        "type": "capture_error",
+                        "reason": "filter_refresh_failed",
+                        "error": "Screen capture privacy filter refresh failed; restarting capture stream.",
+                    ])
+                    self.scheduleScreenCaptureRestart(delay: 0.5)
+                    return
+                }
+                // Fail-closed: keep emission suppressed while any frontmost or windowed
+                // denylisted app (on any Space) is not yet excluded. Back off to 1.0 s
+                // after the one stream restart has already been attempted for this episode.
+                let nextDelay: TimeInterval = (retryCount >= Self.maxVaultFilterRefreshRetries)
+                    ? Self.vaultFilterSlowRetryIntervalSeconds
+                    : 0.15
+                let nextRetryCount = min(retryCount + 1, Self.maxVaultFilterRefreshRetries)
                 let retry = DispatchWorkItem { [weak self] in
                     Task { @MainActor [weak self] in
                         guard let self, self.vaultRefreshGeneration == gen else { return }
                         self.vaultRefreshRetryWorkItem = nil
-                        if !self.isFrontmostBundleDenylisted() {
-                            self.screenCaptureEngine.setEmissionSuppressed(false)
-                            return
-                        }
-                        self.refreshFilterAndReleaseSuppression()
+                        self.refreshFilterAndReleaseSuppression(
+                            requestImmediateFrameOnRelease: requestImmediateFrameOnRelease,
+                            retryCount: nextRetryCount
+                        )
                     }
                 }
                 self.vaultRefreshRetryWorkItem = retry
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: retry)
+                DispatchQueue.main.asyncAfter(deadline: .now() + nextDelay, execute: retry)
             }
         }
     }
@@ -909,6 +1011,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func enableVoiceListening(fromPTT: Bool = false, userInitiated: Bool = true) {
         if userInitiated {
             safetyMonitor.resetToActive()
+            if screenCaptureEngine.isStoppedByUser && permissionsManager.screenRecording == .granted {
+                startScreenCapture(userInitiated: true)
+            }
         }
         voiceUnmuteInitiatedByPTT = fromPTT
         pttReleaseWorkItem?.cancel()
@@ -958,27 +1063,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.updateStatusBar()
                 return
             }
-            if userInitiated && !self.didRequestSpeechAuth {
-                self.didRequestSpeechAuth = true
-                LocalSpeechFastpath.requestAuthorizationIfNeeded { [weak self] authorized in
-                    guard let self, authorized else { return }
-                    self.syncLocalSpeechListening()
-                }
-            }
             self.pttReleasedBeforeCaptureStarted = false
             self.voiceLifecycle.completeVoiceStart()
             // Arm the pendingVoiceStart failsafe timeout AFTER AudioEngine is actually running
-            // and `sendMicToggle(muted: false)` is sent (10s matches server StartSession timeout).
+            // and `sendMicToggle(muted: false)` is sent (16s covers server's 15s StartSession timeout).
             self.pendingVoiceStartTimeoutWorkItem?.cancel()
             if !self.isSessionActive {
                 let timeoutWork = DispatchWorkItem { [weak self] in
                     Task { @MainActor [weak self] in
-                        self?.pendingVoiceStart = false
-                        self?.pendingVoiceStartTimeoutWorkItem = nil
+                        guard let self else { return }
+                        self.pendingVoiceStartTimeoutWorkItem = nil
+                        if self.voiceLifecycle.handleSessionStartFailed() {
+                            self.voiceUnmuteInitiatedByPTT = false
+                            self.hostClient?.resetDesiredMicMuted()
+                            self.audioEngine.setMuted(true)
+                            self.syncLocalSpeechListening()
+                            self.releaseMicCaptureImmediately()
+                            self.screenCaptureEngine.stopBurst()
+                            self.dispatchMicState(muted: true, starting: false)
+                            self.hudPanel?.showBriefNotice(
+                                "Voice session timed out. Check your API key or network in Settings.",
+                                durationSeconds: 4.0
+                            )
+                            self.updateStatusBar()
+                        }
                     }
                 }
                 self.pendingVoiceStartTimeoutWorkItem = timeoutWork
-                DispatchQueue.main.asyncAfter(deadline: .now() + 10.0, execute: timeoutWork)
+                DispatchQueue.main.asyncAfter(
+                    deadline: .now() + Self.pendingVoiceStartTimeoutSeconds,
+                    execute: timeoutWork
+                )
             } else {
                 self.clearPendingVoiceStart()
             }
@@ -1019,6 +1134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func maybeAutoStartVoice() {
         guard !hasAutoStartedVoice else { return }
+        guard UserDefaults.standard.bool(forKey: Self.welcomeNoticeShownDefaultsKey) else { return }
         guard !pushToTalkController.isEnabled else { return }
         guard permissionsManager.allRequiredGranted else { return }
         guard permissionsManager.microphone != .denied else { return }
@@ -1070,7 +1186,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             isHudVisible: isAnyHudVisible,
             isVoiceActive: isSessionActive && !isVoiceMuted,
             allPermissionsGranted: permissionsManager.allRequiredGranted,
-            displayMode: hudDisplayMode
+            displayMode: hudDisplayMode,
+            actionSpeed: currentActionSpeed
         ))
     }
 
@@ -1108,6 +1225,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 updateStatusBar()
             }
         } else if msgType == "emergency_stop" {
+            BackgroundAXExecutor.clearBackgroundTargetPid()
             serverMode = "idle"
             serverWakeAwake = false
             screenCaptureEngine.setActingBurst(false)
@@ -1190,8 +1308,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 alert.alertStyle = .critical
                 alert.messageText = "Could not start local ADK Computer Use server"
                 alert.informativeText = error.localizedDescription
-                alert.addButton(withTitle: "OK")
-                alert.runModal()
+                alert.addButton(withTitle: "Retry")
+                alert.addButton(withTitle: "Open Server Log")
+                alert.addButton(withTitle: "Dismiss")
+                let response = alert.runModal()
+                guard !Task.isCancelled else { return }
+                switch response {
+                case .alertFirstButtonReturn:
+                    self.localServerTask = nil
+                    self.launchLocalServer(apiKey: self.apiKeyStore.resolveAPIKey() ?? apiKey)
+                case .alertSecondButtonReturn:
+                    self.openServerLog(nil)
+                default:
+                    break
+                }
             }
         }
     }
@@ -1240,8 +1370,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         overlay.start()
         overlay.targetDisplayID = screenCaptureEngine.currentDisplayID
-        if !isOnboardingActive && !userMinimizedHud && permissionsManager.allRequiredGranted {
+        if !isOnboardingActive && !userMinimizedHud && !permissionsManager.isOnboardingVisible {
             showActiveHud(glide: true)
+            if pendingAPIKeySavedNotice {
+                pendingAPIKeySavedNotice = false
+                hudPanel?.showBriefNotice("API key saved · Ready here", durationSeconds: 3.5)
+            } else {
+                showFirstRunWelcomeNoticeIfNeeded()
+            }
         }
         updateStatusBar()
         refreshCachedUIState()
@@ -1270,6 +1406,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // 1. PermissionsManager
+        permissionsManager.relaunchArgs = options.relaunchArguments
+        permissionsManager.onOpenSettingsRequested = { [weak self] in
+            self?.openSettings(nil)
+        }
+        permissionsManager.onSpeechRecognitionChanged = { [weak self] in
+            self?.syncLocalSpeechListening()
+        }
         permissionsManager.onPermissionsChanged = { [weak self] snapshot in
             guard let self else { return }
             self.hostClient?.sendPermissions(snapshot)
@@ -1306,6 +1449,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             } else if snapshot.microphone == .denied && self.pendingVoiceStart && self.isVoiceMuted {
                 self.clearPendingVoiceStart()
+                self.voiceUnmuteInitiatedByPTT = false
+                self.audioEngine.setMuted(true)
+                self.syncLocalSpeechListening()
+                self.dispatchMicState(muted: true, starting: false)
+                self.pushHudJSON([
+                    "type": "audio_error",
+                    "error": "Microphone permission denied. Enable it in System Settings.",
+                ])
+                self.updateStatusBar()
             }
 
             if self.permissionsManager.allRequiredGranted,
@@ -1345,6 +1497,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.captureStarted = false
+                self.captureRestartWorkItem?.cancel()
+                self.captureRestartWorkItem = nil
+                if PermissionsManager.isUserStoppedError(error) {
+                    self.captureRestartAttempts = 0
+                    self.pushHostCapabilities()
+                    self.dispatchHudEvent([
+                        "type": "capture_error",
+                        "reason": "user_stopped",
+                        "error": "Screen sharing was stopped from macOS. Start a session or unmute to resume.",
+                    ])
+                    self.updateStatusBar()
+                    return
+                }
                 let message = "Screen capture stopped: \(error.localizedDescription)"
                 if PermissionsManager.isExplicitPermissionError(error) {
                     self.permissionsManager.markScreenRecordingRevoked(reason: message)
@@ -1361,7 +1526,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         screenCaptureEngine.onStreamStalled = { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self, self.permissionsManager.screenRecording == .granted else { return }
+                guard let self,
+                      self.permissionsManager.screenRecording == .granted,
+                      !self.screenCaptureEngine.isStoppedByUser
+                else {
+                    return
+                }
                 self.captureStarted = false
                 self.captureRestartAttempts = 0
                 self.scheduleScreenCaptureRestart(delay: 0.25)
@@ -1375,6 +1545,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         safetyMonitor.onEmergencyStop = { [weak self] in
             guard let self else { return }
+            BackgroundAXExecutor.clearBackgroundTargetPid()
             self.hostClient?.sendEmergencyStop()
             self.pttReleaseWorkItem?.cancel()
             self.pttReleaseWorkItem = nil
@@ -1448,6 +1619,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.showActiveHud(glide: false)
             }
         }
+        safetyMonitor.onGlobalShortcutRegistrationChanged = { [weak self] registered, displayLabel in
+            self?.permissionsManager.updateShortcutRegistration(
+                registered: registered,
+                displayLabel: displayLabel
+            )
+        }
         safetyMonitor.onSessionShortcutPressed = { [weak self] in
             self?.pushHudJSON(["type": "session_shortcut", "key": "cmd+d"])
         }
@@ -1466,9 +1643,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         inputInjector.isComposerFocused = {
             uiState.isComposerFocused
-        }
-        inputInjector.isGhostCursorVisible = {
-            uiState.isGhostCursorVisible
         }
         let safety = safetyMonitor
         inputInjector.isScreenLocked = { [weak safety] in
@@ -1640,11 +1814,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
+                // Suppress frame emission synchronously before refreshing SCContentFilter
+                // so a password vault unlocked on the newly active Space can never leak.
+                captureEngine.setEmissionSuppressed(true)
+                captureEngine.invalidateCachedCaptureTarget()
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.workspaceSpaceEpoch &+= 1
-                    self.screenCaptureEngine.invalidateCachedCaptureTarget()
-                    self.screenCaptureEngine.requestImmediateFrame()
+                    self.refreshFilterAndReleaseSuppression(requestImmediateFrameOnRelease: true)
                     self.scheduleWorkspaceLifecycleEvent(spaceChanged: true)
                 }
             }
@@ -1820,10 +1997,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         overlay.onDismissOverlay = { [weak self] ids in
             self?.hostClient?.sendOverlayClear(ids: ids)
         }
-        overlay.onGhostCursorVisibilityChanged = { [weak self] visible in
-            self?.cachedUIState.setGhostCursorVisible(visible)
-        }
-        cachedUIState.setGhostCursorVisible(overlay.isGhostCursorVisible)
 
         // HudPanel
         hud.onReady = { [weak self, weak hud, weak client] in
@@ -1860,8 +2033,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         hud.onComposerText = { [weak self] text in
             guard let self else { return }
+            BackgroundAXExecutor.clearBackgroundTargetPid()
             self.safetyMonitor.resetToActive()
             self.safetyMonitor.noteUserCommandSubmitted()
+            if self.screenCaptureEngine.isStoppedByUser && self.permissionsManager.screenRecording == .granted {
+                self.startScreenCapture(userInitiated: true)
+            }
             self.hostClient?.sendUserText(text)
         }
         hud.onConfirmRespond = { [weak self] confirmId, approved, physical in
@@ -1881,8 +2058,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             switch action {
             case "start":
+                if self.screenCaptureEngine.isStoppedByUser && self.permissionsManager.screenRecording == .granted {
+                    self.startScreenCapture(userInitiated: true)
+                }
                 self.hostClient?.sendSessionStart()
             case "stop":
+                BackgroundAXExecutor.clearBackgroundTargetPid()
                 self.hostClient?.sendEmergencyStop()
                 self.hostClient?.sendSessionStop()
                 self.hasAutoStartedVoice = true
@@ -2040,12 +2221,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.inspectHudStateMessage(jsonStr)
             self.hudPanel?.dispatchEvent(jsonString: jsonStr)
         }
+        client.onServerError = { [weak self] _ in
+            guard let self else { return }
+            guard self.voiceLifecycle.handleSessionStartFailed() else { return }
+            self.pttReleaseWorkItem?.cancel()
+            self.pttReleaseWorkItem = nil
+            self.pendingVoiceStartTimeoutWorkItem?.cancel()
+            self.pendingVoiceStartTimeoutWorkItem = nil
+            self.pendingVoiceStartUserInitiated = false
+            self.voiceUnmuteInitiatedByPTT = false
+            self.hostClient?.resetDesiredMicMuted()
+            self.audioEngine.setMuted(true)
+            self.syncLocalSpeechListening()
+            self.releaseMicCaptureImmediately()
+            self.screenCaptureEngine.stopBurst()
+            self.dispatchMicState(muted: true, starting: false)
+            self.updateStatusBar()
+        }
         client.onSessionActiveChanged = { [weak self] active in
             guard let self else { return }
+            let wasActive = self.isSessionActive
             let transition = self.voiceLifecycle.handleSessionActiveChanged(active: active)
             switch transition {
             case .clearPendingVoiceStart:
                 self.clearPendingVoiceStart()
+                if !wasActive && !self.isVoiceMuted && !self.hasShownFirstVoiceLiveNotice {
+                    self.hasShownFirstVoiceLiveNotice = true
+                    self.hudPanel?.showBriefNotice(
+                        "Listening. Say what you want to do.",
+                        durationSeconds: 3.0
+                    )
+                }
             case .muteAndReleaseMic:
                 self.pttReleaseWorkItem?.cancel()
                 self.pttReleaseWorkItem = nil
@@ -2220,7 +2426,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let rawSpeed = settings["action_speed"] as? String,
                let speed = ActionSpeed(rawValue: rawSpeed.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
             {
+                self.actionSpeedUpdateSeq &+= 1
+                self.currentActionSpeed = speed
+                self.confirmedActionSpeed = speed
                 client?.defaultActionSpeed = speed
+                self.updateStatusBar()
             }
             if let rawShortcut = settings["shortcut"] as? String {
                 self.safetyMonitor.updateGlobalShortcut(from: rawShortcut)
@@ -2346,19 +2556,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func emitUserActivityEvent(_ activity: UserActivitySnapshot) {
-        let key = "idle:\(activity.userActive ? 1 : 0):\(activity.composerFocused ? 1 : 0):\(activity.secureInput ? 1 : 0):\(activity.screenLocked ? 1 : 0)"
+        let key = "idle:\(activity.userActive ? 1 : 0):\(activity.pointerOnly ? 1 : 0):\(activity.composerFocused ? 1 : 0):\(activity.secureInput ? 1 : 0):\(activity.screenLocked ? 1 : 0)"
+        var payload: [String: Any] = [
+            "user_active": activity.userActive,
+            "idle_ms": activity.idleMs,
+            "composer_focused": activity.composerFocused,
+            "secure_input": activity.secureInput,
+            "screen_locked": activity.screenLocked,
+        ]
+        if activity.userActive && activity.pointerOnly {
+            payload["reason"] = "mouse_move"
+        }
         emitOSReactiveEvent(
             source: "os:user_idle",
             kind: "opportunity",
             priority: 40,
             dedupeKey: key,
-            payload: [
-                "user_active": activity.userActive,
-                "idle_ms": activity.idleMs,
-                "composer_focused": activity.composerFocused,
-                "secure_input": activity.secureInput,
-                "screen_locked": activity.screenLocked,
-            ],
+            payload: payload,
             allowWhenLocked: true
         )
     }
@@ -2504,6 +2718,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func scheduleScreenCaptureRestart(delay: TimeInterval? = nil) {
         captureRestartWorkItem?.cancel()
+        captureRestartWorkItem = nil
+        guard !screenCaptureEngine.isStoppedByUser else {
+            return
+        }
         guard captureRestartAttempts < Self.maxCaptureRestartAttempts else {
             dispatchHudEvent([
                 "type": "capture_error",
@@ -2518,6 +2736,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor [weak self] in
                 guard let self,
                       !self.captureStarted,
+                      !self.screenCaptureEngine.isStoppedByUser,
                       self.permissionsManager.screenRecording == .granted
                 else {
                     return
@@ -2529,22 +2748,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + effectiveDelay, execute: work)
     }
 
-    private func startScreenCapture() {
+    private func startScreenCapture(userInitiated: Bool = false) {
         guard !captureStarted else { return }
+        if !userInitiated && screenCaptureEngine.isStoppedByUser {
+            return
+        }
         captureRestartWorkItem?.cancel()
         captureRestartWorkItem = nil
         captureStarted = true
         Task { [weak self] in
             guard let self else { return }
             do {
-                try await self.screenCaptureEngine.start()
+                try await self.screenCaptureEngine.start(userInitiated: userInitiated)
                 self.captureRestartAttempts = 0
                 self.overlayManager?.targetDisplayID = self.screenCaptureEngine.currentDisplayID
                 self.pushHostCapabilities()
+                // Never release suppression directly after start(); audit all running
+                // denylisted apps across Spaces first before allowing frame emission.
+                if self.screenCaptureEngine.isEmissionSuppressed || self.vaultRefreshRestartedForEpisode {
+                    self.refreshFilterAndReleaseSuppression(requestImmediateFrameOnRelease: true)
+                }
             } catch {
                 self.captureStarted = false
                 self.pushHostCapabilities()
-                if PermissionsManager.isExplicitPermissionError(error) {
+                if PermissionsManager.isUserStoppedError(error)
+                    || (error as? ScreenCaptureError) == .stoppedByUser
+                {
+                    self.captureRestartAttempts = 0
+                    self.updateStatusBar()
+                } else if PermissionsManager.isExplicitPermissionError(error) {
                     self.permissionsManager.markScreenRecordingRevoked(
                         reason: "Screen capture failed: \(error.localizedDescription)"
                     )
@@ -2648,7 +2880,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func isCGPointInsideComputerUseUI(_ cgPoint: CGPoint) -> Bool {
-        if let hudPanel, hudPanel.containsCGPoint(cgPoint) {
+        if let hudPanel, hudPanel.isPhysicalHit(at: cgPoint) {
             return true
         }
         return isCGPointInsideNonHudComputerUseUI(cgPoint)
@@ -2844,6 +3076,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                     var preinspectedAXInfo: AXElementInfo?
                     if modifiers.isEmpty {
+                        // Animate pointer before AXPress outside .fast (unless background AX is on)
+                        // so balanced/deliberate move visibly while keeping AXPress drift/uncertain guards.
+                        if pace != .fast && !BackgroundAXExecutor.isEnabled {
+                            _ = try await injector.moveCursor(to: resolved.point, pace: pace)
+                        }
                         let axAttempt = try injector.tryFastAXPress(
                             at: resolved.point,
                             normalizedX: resolved.normX,

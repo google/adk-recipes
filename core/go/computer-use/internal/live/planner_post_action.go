@@ -55,7 +55,7 @@ func (r *Planner) currentFrameAgeMs() float64 {
 }
 
 func (r *Planner) captureFreshFrameBytes() []byte {
-	if r.cfg.Mailbox == nil {
+	if r.cfg.Mailbox == nil || isSessionPrivacyPaused(r.cfg.SessionContext) {
 		return nil
 	}
 	f := r.cfg.Mailbox.Latest()
@@ -81,7 +81,7 @@ func (r *Planner) captureFreshFrameBytes() []byte {
 }
 
 func (r *Planner) captureCompactPostActionFrameBytes() []byte {
-	if r.cfg.Mailbox == nil {
+	if r.cfg.Mailbox == nil || isSessionPrivacyPaused(r.cfg.SessionContext) {
 		return nil
 	}
 	f := r.cfg.Mailbox.Latest()
@@ -92,7 +92,7 @@ func (r *Planner) captureCompactPostActionFrameBytes() []byte {
 }
 
 func (r *Planner) captureCrispDeepFrameBytes() []byte {
-	if r.cfg.Mailbox == nil {
+	if r.cfg.Mailbox == nil || isSessionPrivacyPaused(r.cfg.SessionContext) {
 		return nil
 	}
 	f := r.cfg.Mailbox.Latest()
@@ -338,7 +338,7 @@ func (r *Planner) waitAndCapturePostActionFrame(
 	deepReasoning bool,
 	settleDelay time.Duration,
 ) ([]byte, float64) {
-	if r.cfg.Mailbox == nil {
+	if r.cfg.Mailbox == nil || isSessionPrivacyPaused(r.cfg.SessionContext) {
 		return nil, 0
 	}
 	if r.skipSettleDelayInTest {
@@ -357,6 +357,9 @@ func (r *Planner) waitAndCapturePostActionFrame(
 		afterAnchorID := preFrameID
 		if cur := r.cfg.Mailbox.Latest(); cur != nil && cur.FrameID > afterAnchorID {
 			afterAnchorID = cur.FrameID
+		}
+		if isSessionPrivacyPaused(r.cfg.SessionContext) {
+			return nil, float64(time.Since(reactStart).Microseconds()) / 1000.0
 		}
 		if r.cfg.HostBridge != nil && r.cfg.HostBridge.IsConnected() {
 			reqCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
@@ -407,6 +410,9 @@ func (r *Planner) waitAndCapturePostActionFrame(
 				}
 			}
 		}
+		if isSessionPrivacyPaused(r.cfg.SessionContext) {
+			return nil, float64(time.Since(reactStart).Microseconds()) / 1000.0
+		}
 		// Host provides hardware DisplayTimeMs: accept the first frame whose
 		// DisplayTimeMs >= minDisplayMs (rejecting earlier pre-action / pre-settle
 		// frames with DisplayTimeMs > 0 && DisplayTimeMs < minDisplayMs).
@@ -430,6 +436,9 @@ func (r *Planner) waitAndCapturePostActionFrame(
 						time.Since(reactStart).Microseconds(),
 					) / 1000.0
 			}
+		}
+		if isSessionPrivacyPaused(r.cfg.SessionContext) {
+			return nil, float64(time.Since(reactStart).Microseconds()) / 1000.0
 		}
 		reqCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
 		_ = r.cfg.HostBridge.RequestFrame(reqCtx)

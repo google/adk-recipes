@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -502,6 +503,42 @@ func TestHostAndFramesWSHMAC4403AndStreaming(t *testing.T) {
 	latest := hub.Mailbox().Latest()
 	if latest == nil || latest.FrameID != 77 || !protocol.IsValidJPEG(latest.JPEG) {
 		t.Fatalf("expected valid frame 77 in FrameMailbox, got %+v", latest)
+	}
+
+	// 5. Binary 0x03 frame with precomputed dHash stores Hash without eager jpeg.Decode.
+	const wantPreHash uint64 = 0xf0e1d2c3b4a59687
+	distinctImg := image.NewRGBA(image.Rect(0, 0, 64, 64))
+	for i := 0; i < len(distinctImg.Pix); i += 4 {
+		distinctImg.Pix[i] = 180
+		distinctImg.Pix[i+1] = 60
+		distinctImg.Pix[i+2] = 20
+		distinctImg.Pix[i+3] = 255
+	}
+	var distinctBuf bytes.Buffer
+	if err := jpeg.Encode(&distinctBuf, distinctImg, &jpeg.Options{Quality: 75}); err != nil {
+		t.Fatalf("jpeg.Encode distinct: %v", err)
+	}
+	jpegBytes2 := distinctBuf.Bytes()
+	pkt03, err := protocol.EncodeBinaryVideoFrameWithHash(78, 64, 64, wantPreHash, jpegBytes2)
+	if err != nil {
+		t.Fatalf("EncodeBinaryVideoFrameWithHash: %v", err)
+	}
+	if err := framesConn.Write(ctx, websocket.MessageBinary, pkt03); err != nil {
+		t.Fatalf("write 0x03 binary video frame: %v", err)
+	}
+	deadline = time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if f := hub.Mailbox().Latest(); f != nil && f.FrameID == 78 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	latest03 := hub.Mailbox().Latest()
+	if latest03 == nil || latest03.FrameID != 78 || latest03.Hash != wantPreHash {
+		t.Fatalf("expected frame 78 with precomputed hash %016x, got %+v", wantPreHash, latest03)
+	}
+	if _, _, ok := latest03.Decoded.CachedBounds(); ok {
+		t.Fatal("expected 0x03 /frames ingest to skip eager jpeg.Decode")
 	}
 }
 
@@ -6597,5 +6634,348 @@ func TestShortcutCanvasIsolatedFromPlannerAndCloseGuard(t *testing.T) {
 	}
 	if got := hub.getShortcutCanvas(); got != nil {
 		t.Fatalf("expected nil shortcut Canvas after Hub.Close(), got %p", got)
+	}
+}
+
+func TestBackendSwitchAndAPIKeyEndpointsHotReload(t *testing.T) {
+	t.Setenv("ADK_COMPUTER_USE_BACKEND", "")
+	t.Setenv("ADK_COMPUTER_USE_PROJECT", "")
+	t.Setenv("ADK_COMPUTER_USE_LOCATION", "")
+	t.Setenv("ADK_COMPUTER_USE_PLANNER_LOCATION", "")
+	t.Setenv("GOOGLE_GENAI_USE_VERTEXAI", "")
+	t.Setenv("GOOGLE_CLOUD_PROJECT", "")
+	t.Setenv("GOOGLE_GEMINI_BASE_URL", "")
+	t.Setenv("GEMINI_API_KEY", "")
+	t.Setenv("GOOGLE_API_KEY", "")
+	live.SetSavedAPIKey("")
+	t.Cleanup(func() { live.SetSavedAPIKey("") })
+
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, "api_key")
+	st, err := store.Open(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	const adminTok = "test-admin-secret-token"
+	hub, err := NewHub(HubConfig{
+		Store:          st,
+		AdminToken:     adminTok,
+		APIKeyFilePath: keyPath,
+	})
+	if err != nil {
+		t.Fatalf("NewHub: %v", err)
+	}
+	t.Cleanup(func() { _ = hub.Close() })
+	ts := httptest.NewServer(hub.Handler())
+	t.Cleanup(ts.Close)
+
+	// Unauthenticated PUT /api/settings/api-key must be rejected.
+	unauthReq, _ := http.NewRequest(
+		http.MethodPut,
+		ts.URL+"/api/settings/api-key",
+		strings.NewReader(`{"api_key":"AIzaUnauthKey"}`),
+	)
+	unauthReq.Header.Set("Content-Type", "application/json")
+	unauthResp, err := http.DefaultClient.Do(unauthReq)
+	if err != nil {
+		t.Fatalf("unauth PUT api-key: %v", err)
+	}
+	_ = unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauth PUT api-key status = %d, want 401", unauthResp.StatusCode)
+	}
+
+	doAuthJSON := func(method, path, body string) (int, []byte) {
+		t.Helper()
+		req, _ := http.NewRequest(method, ts.URL+path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(adminTokenHeaderName, adminTok)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, raw
+	}
+
+	// 1. Save AI Studio key via PUT /api/settings/api-key: persists 0600 file, hot-reloads client, never echoes key.
+	const savedKey = "AIzaSavedHotReloadKey98765" //gitleaks:allow
+	status, raw := doAuthJSON(http.MethodPut, "/api/settings/api-key", `{"api_key":"`+savedKey+`"}`)
+	if status != http.StatusOK {
+		t.Fatalf("PUT api-key status = %d body=%s", status, string(raw))
+	}
+	if strings.Contains(string(raw), savedKey) {
+		t.Fatal("PUT /api/settings/api-key leaked the API key in response")
+	}
+	var resp1 struct {
+		protocol.Settings
+		BackendInfo protocol.BackendInfo `json:"backend_info"`
+	}
+	if err := json.Unmarshal(raw, &resp1); err != nil {
+		t.Fatalf("unmarshal PUT api-key: %v", err)
+	}
+	if resp1.BackendInfo.Backend != "aistudio" || !resp1.BackendInfo.Configured ||
+		!resp1.BackendInfo.HasAPIKey || resp1.BackendInfo.APIKeySource != "file" {
+		t.Fatalf("after PUT api-key backend_info = %+v", resp1.BackendInfo)
+	}
+	if gotFile, err := store.ReadAPIKeyFile(keyPath); err != nil || gotFile != savedKey {
+		t.Fatalf("ReadAPIKeyFile = (%q, %v), want %q", gotFile, err, savedKey)
+	}
+	if !hub.decisionsClient.Enabled() || hub.decisionsClient.Endpoint() != decisions.DefaultEndpoint {
+		t.Fatalf("decisionsClient not hot-reloaded to AI Studio: enabled=%v endpoint=%q",
+			hub.decisionsClient.Enabled(), hub.decisionsClient.Endpoint())
+	}
+
+	// 2. Switch explicitly to Vertex AI + project without losing the saved AI Studio key.
+	status, raw = doAuthJSON(http.MethodPatch, "/api/settings", `{"backend":"vertex","project":"hot-vertex-proj","location":"eu"}`)
+	if status != http.StatusOK {
+		t.Fatalf("PATCH backend=vertex status = %d body=%s", status, string(raw))
+	}
+	var resp2 struct {
+		protocol.Settings
+		BackendInfo protocol.BackendInfo `json:"backend_info"`
+	}
+	if err := json.Unmarshal(raw, &resp2); err != nil {
+		t.Fatalf("unmarshal PATCH vertex: %v", err)
+	}
+	if resp2.Settings.Backend != protocol.BackendVertex ||
+		resp2.BackendInfo.Backend != "vertex" || !resp2.BackendInfo.Configured ||
+		resp2.BackendInfo.Project != "hot-vertex-proj" ||
+		resp2.BackendInfo.LiveLocation != "eu" || resp2.BackendInfo.PlannerLocation != "global" ||
+		!resp2.BackendInfo.HasAPIKey || resp2.BackendInfo.APIKeySource != "file" {
+		t.Fatalf("after PATCH vertex = settings.Backend=%q info=%+v", resp2.Settings.Backend, resp2.BackendInfo)
+	}
+	wantVertexEP := decisions.VertexEndpoint("hot-vertex-proj", "global")
+	if hub.decisionsClient.Endpoint() != wantVertexEP {
+		t.Fatalf("decisionsClient endpoint = %q, want %q", hub.decisionsClient.Endpoint(), wantVertexEP)
+	}
+
+	// 3. Switch back to AI Studio in one click; project stays saved and AI Studio key is still active.
+	status, raw = doAuthJSON(http.MethodPatch, "/api/settings", `{"backend":"aistudio"}`)
+	if status != http.StatusOK {
+		t.Fatalf("PATCH backend=aistudio status = %d body=%s", status, string(raw))
+	}
+	var resp3 struct {
+		protocol.Settings
+		BackendInfo protocol.BackendInfo `json:"backend_info"`
+	}
+	if err := json.Unmarshal(raw, &resp3); err != nil {
+		t.Fatalf("unmarshal PATCH aistudio: %v", err)
+	}
+	if resp3.BackendInfo.Backend != "aistudio" || !resp3.BackendInfo.Configured || resp3.Settings.Project != "hot-vertex-proj" {
+		t.Fatalf("after switch back to aistudio = settings.Project=%q info=%+v", resp3.Settings.Project, resp3.BackendInfo)
+	}
+	if hub.decisionsClient.Endpoint() != decisions.DefaultEndpoint {
+		t.Fatalf("decisionsClient endpoint = %q, want AI Studio %q", hub.decisionsClient.Endpoint(), decisions.DefaultEndpoint)
+	}
+
+	// 4. DELETE /api/settings/api-key removes file and marks AI Studio unconfigured.
+	status, raw = doAuthJSON(http.MethodDelete, "/api/settings/api-key", `{}`)
+	if status != http.StatusOK {
+		t.Fatalf("DELETE api-key status = %d body=%s", status, string(raw))
+	}
+	var resp4 struct {
+		protocol.Settings
+		BackendInfo protocol.BackendInfo `json:"backend_info"`
+	}
+	if err := json.Unmarshal(raw, &resp4); err != nil {
+		t.Fatalf("unmarshal DELETE api-key: %v", err)
+	}
+	if resp4.BackendInfo.Backend != "aistudio" || resp4.BackendInfo.Configured || resp4.BackendInfo.HasAPIKey {
+		t.Fatalf("after DELETE api-key backend_info = %+v", resp4.BackendInfo)
+	}
+	if gotFile, err := store.ReadAPIKeyFile(keyPath); err != nil || gotFile != "" {
+		t.Fatalf("expected deleted api_key file, got (%q, %v)", gotFile, err)
+	}
+	if hub.decisionsClient.Enabled() {
+		t.Fatal("expected decisionsClient disabled after clearing API key in aistudio mode")
+	}
+}
+
+func TestAPIStatusNodeReadinessCachingAndLiveRecovery(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	hub, err := NewHub(HubConfig{
+		Store:  st,
+		Safety: safety.NewEngine(safety.EngineConfig{ChecksDisabled: true}),
+	})
+	if err != nil {
+		t.Fatalf("NewHub: %v", err)
+	}
+	t.Cleanup(func() { _ = hub.Close() })
+
+	var (
+		installed atomic.Bool
+		calls     atomic.Int32
+	)
+	hub.nodeReadyMu.Lock()
+	hub.nodeBinPath = ""
+	hub.resolveNodeFn = func(string) (string, error) {
+		calls.Add(1)
+		if !installed.Load() {
+			return "", errors.New("jscanvas requires node binary on PATH or in standard locations")
+		}
+		return "/opt/homebrew/bin/node", nil
+	}
+	hub.nodeReadyMu.Unlock()
+
+	ts := httptest.NewServer(hub.Handler())
+	t.Cleanup(ts.Close)
+
+	fetchStatus := func() map[string]any {
+		t.Helper()
+		resp, err := http.Get(ts.URL + "/api/status")
+		if err != nil {
+			t.Fatalf("GET /api/status: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /api/status = %d, want 200", resp.StatusCode)
+		}
+		var out map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatalf("decode /api/status: %v", err)
+		}
+		return out
+	}
+
+	// 1. Missing Node reports node_ready=false and non-empty node_error.
+	s1 := fetchStatus()
+	if s1["node_ready"] != false {
+		t.Fatalf("s1 node_ready = %v, want false", s1["node_ready"])
+	}
+	if errStr, _ := s1["node_error"].(string); !strings.Contains(errStr, "requires node binary") {
+		t.Fatalf("s1 node_error = %q, want node missing error", errStr)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("expected 1 resolver call, got %d", calls.Load())
+	}
+
+	// 2. Installing Node live is picked up on the next poll (missing state is not stuck cached).
+	installed.Store(true)
+	s2 := fetchStatus()
+	if s2["node_ready"] != true {
+		t.Fatalf("s2 node_ready = %v, want true after live install", s2["node_ready"])
+	}
+	if _, hasErr := s2["node_error"]; hasErr {
+		t.Fatalf("s2 must omit node_error when ready, got %v", s2["node_error"])
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("expected 2 resolver calls after live install, got %d", calls.Load())
+	}
+
+	// 3. Subsequent polls reuse cached resolved path without re-calling resolver.
+	s3 := fetchStatus()
+	if s3["node_ready"] != true {
+		t.Fatalf("s3 node_ready = %v, want true", s3["node_ready"])
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("expected cached node readiness (still 2 calls), got %d", calls.Load())
+	}
+}
+
+func TestTurnRunCredentialErrorEmitsTruthfulNoticeAndClearsGoal(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	hub, err := NewHub(HubConfig{
+		Store:  st,
+		Safety: safety.NewEngine(safety.EngineConfig{ChecksDisabled: true}),
+	})
+	if err != nil {
+		t.Fatalf("NewHub: %v", err)
+	}
+	t.Cleanup(func() { _ = hub.Close() })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	sess, err := live.Start(ctx, live.Config{
+		Mailbox:       hub.mailbox,
+		Executor:      hub.executor,
+		Overlays:      hub.overlays,
+		FastHandsMode: true,
+		FunnelConfig:  &live.FunnelConfig{},
+		Settings:      func() protocol.Settings { return protocol.DefaultSettings() },
+		LiveStarter: func(sctx context.Context, _ agent.Agent, _ agent.LiveRunConfig) (agent.LiveSession, iter.Seq2[*session.Event, error], error) {
+			seq := func(yield func(*session.Event, error) bool) { <-sctx.Done() }
+			return &noopLiveSession{sent: make(chan agent.LiveRequest, 4)}, seq, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("live.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = sess.Close() })
+	hub.mu.Lock()
+	hub.session = sess
+	hub.mu.Unlock()
+	sess.Funnel().SetGoal(1, "open settings", false)
+
+	obs := &observerClient{sendCh: make(chan []byte, 16), closed: make(chan struct{})}
+	hub.mu.Lock()
+	hub.observers[obs] = struct{}{}
+	hub.mu.Unlock()
+	t.Cleanup(func() {
+		hub.mu.Lock()
+		delete(hub.observers, obs)
+		hub.mu.Unlock()
+	})
+
+	tr := &turnRun{
+		hub:    hub,
+		spec:   turnSpec{Origin: originUserFastHands, Text: "open settings"},
+		clean:  "open settings",
+		funnel: sess.Funnel(),
+	}
+	credErr := errors.New("no Gemini credentials configured: set GEMINI_API_KEY (Google AI Studio) or GOOGLE_GENAI_USE_VERTEXAI=true and GOOGLE_CLOUD_PROJECT (Vertex AI)")
+	tr.finish(live.TurnResult{}, credErr)
+
+	if sess.Funnel().HasActiveGoal() {
+		t.Fatal("expected credential error to clear active Funnel goal instead of keeping 'continue' armed")
+	}
+
+	var errorCount, transcriptCount int
+	for {
+		select {
+		case raw := <-obs.sendCh:
+			var frame map[string]any
+			if err := json.Unmarshal(raw, &frame); err != nil {
+				continue
+			}
+			switch frame["type"] {
+			case "error":
+				msg, _ := frame["message"].(string)
+				if !strings.Contains(msg, "Settings") || !strings.Contains(msg, "GEMINI_API_KEY") {
+					t.Fatalf("error frame missing actionable credential hint: %q", msg)
+				}
+				if strings.Contains(strings.ToLower(msg), "hiccup") || strings.Contains(msg, "say 'continue'") {
+					t.Fatalf("error frame used hiccup/continue wording: %q", msg)
+				}
+				errorCount++
+			case "transcript":
+				text, _ := frame["text"].(string)
+				if !strings.Contains(text, "Settings") || !strings.Contains(text, "GEMINI_API_KEY") {
+					t.Fatalf("transcript frame missing actionable credential hint: %q", text)
+				}
+				transcriptCount++
+			}
+		default:
+			goto done
+		}
+	}
+done:
+	if errorCount != 1 || transcriptCount != 1 {
+		t.Fatalf("expected exactly 1 error and 1 transcript frame, got errorCount=%d transcriptCount=%d", errorCount, transcriptCount)
 	}
 }

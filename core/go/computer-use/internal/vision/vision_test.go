@@ -1075,3 +1075,60 @@ func TestBlockLumaSignatureDetectsInlineErrorAndToastIgnoresCaret(t *testing.T) 
 		t.Fatal("expected zero signature for nil image")
 	}
 }
+
+func TestNewDecodedFrameWithHashSkipsEagerDecodeAndValidatesBounds(t *testing.T) {
+	t.Parallel()
+
+	img := makeSyntheticPageRGBA(160, 120)
+	paintSolidRect(img, 10, 10, 60, 80, color.RGBA{R: 25, G: 80, B: 200, A: 255})
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 85}); err != nil {
+		t.Fatalf("jpeg.Encode: %v", err)
+	}
+	validJPEG := buf.Bytes()
+	wantHash, err := FrameDiffHash(validJPEG)
+	if err != nil {
+		t.Fatalf("FrameDiffHash: %v", err)
+	}
+
+	df, err := NewDecodedFrameWithHash(validJPEG, wantHash)
+	if err != nil {
+		t.Fatalf("NewDecodedFrameWithHash: %v", err)
+	}
+	// CachedBounds must be false before Image() is called, proving zero jpeg.Decode occurred.
+	if _, _, ok := df.CachedBounds(); ok {
+		t.Fatal("expected CachedBounds()==false before lazy pixel decode")
+	}
+	gotHash, err := df.FrameDiffHash()
+	if err != nil || gotHash != wantHash {
+		t.Fatalf("FrameDiffHash() = (%016x, %v), want (%016x, nil)", gotHash, err, wantHash)
+	}
+	if _, _, ok := df.CachedBounds(); ok {
+		t.Fatal("FrameDiffHash() with precomputed hash must NOT trigger jpeg.Decode")
+	}
+
+	// Pixel consumers still lazily decode once and cache bounds.
+	decImg, err := df.Image()
+	if err != nil || decImg == nil {
+		t.Fatalf("lazy Image() failed: %v", err)
+	}
+	w, h, ok := df.CachedBounds()
+	if !ok || w != 160 || h != 120 {
+		t.Fatalf("CachedBounds() after Image() = (%d,%d,%v), want (160,120,true)", w, h, ok)
+	}
+
+	// Empty, truncated, invalid, and oversized (decompression bomb) JPEGs must still be rejected.
+	if _, err := NewDecodedFrameWithHash(nil, wantHash); err == nil {
+		t.Fatal("expected error for empty JPEG")
+	}
+	if _, err := NewDecodedFrameWithHash(validJPEG[:len(validJPEG)/2], wantHash); err == nil || !strings.Contains(err.Error(), "EOI") {
+		t.Fatalf("expected truncated JPEG EOI error, got %v", err)
+	}
+	if _, err := NewDecodedFrameWithHash([]byte{0xff, 0xd8, 0xff, 0x00, 0x01, 0xff, 0xd9}, wantHash); err == nil {
+		t.Fatal("expected error for corrupt JPEG header")
+	}
+	bomb := makeFakeJPEGHeader(t, 20000, 100)
+	if _, err := NewDecodedFrameWithHash(bomb, wantHash); err == nil || !strings.Contains(err.Error(), "exceed safety limits") {
+		t.Fatalf("expected safety limits error for oversized JPEG, got %v", err)
+	}
+}

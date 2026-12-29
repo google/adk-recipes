@@ -1414,9 +1414,10 @@ func TestCDPEditingShortcutsCommandsAndSelectAllHelper(t *testing.T) {
 func TestCDPKeepaliveAndTransparentReconnectOnBrokenPipe(t *testing.T) {
 	t.Parallel()
 	var (
-		connNum        atomic.Int32
-		reEnableCount  atomic.Int32
-		evalSecondConn atomic.Int32
+		connNum            atomic.Int32
+		pageEnableCount    atomic.Int32
+		runtimeEnableCount atomic.Int32
+		evalSecondConn     atomic.Int32
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
@@ -1444,8 +1445,11 @@ func TestCDPKeepaliveAndTransparentReconnectOnBrokenPipe(t *testing.T) {
 			if json.Unmarshal(data, &req) != nil {
 				continue
 			}
-			if req.Method == "Page.enable" || req.Method == "Runtime.enable" {
-				reEnableCount.Add(1)
+			if req.Method == "Page.enable" {
+				pageEnableCount.Add(1)
+			}
+			if req.Method == "Runtime.enable" {
+				runtimeEnableCount.Add(1)
 			}
 			if req.Method == "Runtime.evaluate" {
 				evalSecondConn.Add(1)
@@ -1492,11 +1496,17 @@ func TestCDPKeepaliveAndTransparentReconnectOnBrokenPipe(t *testing.T) {
 	if connNum.Load() < 2 {
 		t.Fatalf("expected at least 2 CDP websocket connections (initial + reconnect), got %d", connNum.Load())
 	}
-	if reEnableCount.Load() < 2 || evalSecondConn.Load() < 1 {
+	if pageEnableCount.Load() < 1 || evalSecondConn.Load() < 1 {
 		t.Fatalf(
-			"expected Page/Runtime re-enabled and Eval served on connection #2, reEnable=%d eval=%d",
-			reEnableCount.Load(),
+			"expected Page re-enabled and Eval served on connection #2, pageEnable=%d eval=%d",
+			pageEnableCount.Load(),
 			evalSecondConn.Load(),
+		)
+	}
+	if runtimeEnableCount.Load() != 0 {
+		t.Fatalf(
+			"Runtime.enable must not be called on reconnect (replays buffered >16 MiB console messages), got %d",
+			runtimeEnableCount.Load(),
 		)
 	}
 }
