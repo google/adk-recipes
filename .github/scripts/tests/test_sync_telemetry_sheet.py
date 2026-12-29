@@ -322,6 +322,7 @@ def test_fetch_monitoring_ar_pulls_aggregates_daily_buckets_and_paginates() -> (
     ) as mocked:
         rows = mod.fetch_monitoring_ar_pulls(
             "adk-samples-repo-gcp-support",
+            "adk-recipes-registry",
             "test-access-token",
             days=30,
             now=fixed_now,
@@ -342,12 +343,13 @@ def test_fetch_monitoring_ar_pulls_validates_inputs() -> None:
     with pytest.raises(ValueError):
         mod.fetch_monitoring_ar_pulls(
             "adk-samples-repo-gcp-support",
+            'bad"repo',
             "tok",
-            repository_id='bad"repo',
         )
     with pytest.raises(ValueError):
         mod.fetch_monitoring_ar_pulls(
             "adk-samples-repo-gcp-support",
+            "adk-recipes-registry",
             "tok",
             days=0,
         )
@@ -458,6 +460,7 @@ def test_main_isolates_per_step_failures(
     monkeypatch.setenv(
         "BIGQUERY_TABLE", "cloudaudit_googleapis_com_data_access"
     )
+    monkeypatch.setenv("AR_REPOSITORY_ID", "adk-recipes-registry")
 
     fake_sheets = FakeSheetsClient()
     gh_metrics = {
@@ -517,6 +520,7 @@ def test_main_succeeds_with_zero_bq_rows_and_monitoring_totals(
     monkeypatch.setenv(
         "BIGQUERY_TABLE", "cloudaudit_googleapis_com_data_access"
     )
+    monkeypatch.setenv("AR_REPOSITORY_ID", "adk-recipes-registry")
 
     fake_sheets = FakeSheetsClient(
         {

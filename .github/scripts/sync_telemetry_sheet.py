@@ -54,7 +54,6 @@ SKILLS_SH_API_BASE = "https://skills.sh/api/search"
 SHEETS_API_BASE = "https://sheets.googleapis.com/v4/spreadsheets"
 BIGQUERY_API_BASE = "https://bigquery.googleapis.com/bigquery/v2/projects"
 MONITORING_API_BASE = "https://monitoring.googleapis.com/v3/projects"
-DEFAULT_AR_REPOSITORY = "adk-recipes-registry"
 DEFAULT_MONITORING_DAYS = 30
 
 DEFAULT_SKILLS_REPOS = (
@@ -81,6 +80,7 @@ REQUIRED_ENV_VARS = (
     "GOOGLE_CLOUD_PROJECT",
     "BIGQUERY_DATASET",
     "BIGQUERY_TABLE",
+    "AR_REPOSITORY_ID",
 )
 
 
@@ -288,9 +288,9 @@ def fetch_aggregated_ar_pulls(
 
 def fetch_monitoring_ar_pulls(
     project_id: str,
+    repository_id: str,
     google_access_token: str,
     *,
-    repository_id: str = DEFAULT_AR_REPOSITORY,
     days: int = DEFAULT_MONITORING_DAYS,
     now: datetime | None = None,
 ) -> list[list[Any]]:
@@ -560,6 +560,7 @@ def main() -> int:
     project_id = env_values["GOOGLE_CLOUD_PROJECT"]
     dataset_id = env_values["BIGQUERY_DATASET"]
     table_id = env_values["BIGQUERY_TABLE"]
+    ar_repo = env_values["AR_REPOSITORY_ID"]
     github_token = (
         os.environ.get("TELEMETRY_TRAFFIC_TOKEN", "").strip()
         or os.environ.get("GITHUB_TOKEN", "").strip()
@@ -613,13 +614,9 @@ def main() -> int:
         print(f"Error: {msg}", file=sys.stderr)
         errors.append(msg)
 
-    ar_repo = (
-        os.environ.get("AR_REPOSITORY_ID", DEFAULT_AR_REPOSITORY).strip()
-        or DEFAULT_AR_REPOSITORY
-    )
     try:
         monitoring_rows = fetch_monitoring_ar_pulls(
-            project_id, access_token, repository_id=ar_repo
+            project_id, ar_repo, access_token
         )
         ar_rows.extend(monitoring_rows)
     except Exception as exc:
