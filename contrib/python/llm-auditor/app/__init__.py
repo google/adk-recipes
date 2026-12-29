@@ -21,12 +21,24 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-try:
-    _, project_id = google.auth.default()
-    if project_id:
-        os.environ.setdefault("GOOGLE_CLOUD_PROJECT", project_id)
-except google.auth.exceptions.DefaultCredentialsError:
-    pass
+for _name in (
+    "ALLOW_ORIGINS",
+    "GOOGLE_CLOUD_AGENT_ENGINE_ID",
+    "GOOGLE_CLOUD_AGENT_ENGINE_LOCATION",
+    "GOOGLE_CLOUD_PROJECT",
+    "LOGS_BUCKET_NAME",
+    "SESSION_SERVICE_URI",
+):
+    if os.environ.get(_name) == "":
+        del os.environ[_name]
+
+if not os.environ.get("GOOGLE_CLOUD_PROJECT"):
+    try:
+        _, project_id = google.auth.default()
+        if project_id:
+            os.environ["GOOGLE_CLOUD_PROJECT"] = project_id
+    except google.auth.exceptions.DefaultCredentialsError:
+        pass
 
 from . import agent  # noqa: E402 -- must come after load_dotenv()
 

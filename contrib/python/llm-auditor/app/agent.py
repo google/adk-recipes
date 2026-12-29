@@ -15,6 +15,7 @@
 """LLM Auditor for verifying & refining LLM-generated answers using the web."""
 
 from google.adk.agents import SequentialAgent
+from google.adk.apps import App
 
 from .sub_agents.critic import critic_agent
 from .sub_agents.reviser import reviser_agent
@@ -30,3 +31,5 @@ llm_auditor = SequentialAgent(
 )
 
 root_agent = llm_auditor
+
+app = App(root_agent=root_agent, name="app")
