@@ -149,7 +149,7 @@ def build_attachment_declaration() -> types.FunctionDeclaration:
                 "file_uri": types.Schema(
                     type=types.Type.STRING,
                     description=(
-                        "The file_uri of a file_data part in the session, "
+                        "The file_uri of a file part in the session, "
                         "copied exactly."
                     ),
                 ),

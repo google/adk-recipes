@@ -124,6 +124,9 @@ _UNWANTED = shutil.ignore_patterns(
     "*.py[cod]",
     ".pytest_cache",
     "node_modules",
+    ".angular",
+    "test-results",
+    "playwright-report",
     "static_v2",
 )
 

@@ -1,0 +1,114 @@
+<!doctype html>
+<!--
+ Copyright 2026 Google LLC
+
+ Licensed under the Apache License, Version 2.0 (the "License");
+ you may not use this file except in compliance with the License.
+ You may obtain a copy of the License at
+
+     https://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing, software
+ distributed under the License is distributed on an "AS IS" BASIS,
+ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ See the License for the specific language governing permissions and
+ limitations under the License.
+-->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- Viewer mode: a read-only host opens <head> with
+         <meta name="aqua-viewer" content="1">. This script then keeps the
+         page's storage in its memory: localStorage and sessionStorage become
+         in-memory stores, IndexedDB and the Cache API are hidden. Classic,
+         inline, import-free and first, it runs while the shell is parsed,
+         before any module, so nothing reads the real storage first, however
+         the build splits the app into chunks. If a replacement fails, the page
+         stops loading. scripts/check-built-shell.mjs checks that the build
+         keeps it first. -->
+    <script>
+      (() => {
+        if (!document.querySelector('meta[name="aqua-viewer"][content="1"]'))
+          return;
+        const memory = () => {
+          const items = new Map();
+          return {
+            get length() {
+              return items.size;
+            },
+            key: (index) => [...items.keys()][index] ?? null,
+            getItem: (key) => items.get(String(key)) ?? null,
+            setItem: (key, value) => {
+              items.set(String(key), String(value));
+            },
+            removeItem: (key) => {
+              items.delete(String(key));
+            },
+            clear: () => {
+              items.clear();
+            },
+          };
+        };
+        try {
+          for (const [name, value] of [
+            ["localStorage", memory()],
+            ["sessionStorage", memory()],
+            ["indexedDB", undefined],
+            ["caches", undefined],
+          ]) {
+            Object.defineProperty(window, name, { value, enumerable: true });
+          }
+        } catch (error) {
+          // No module has run yet, and none parsed after this point will.
+          window.stop();
+          throw error;
+        }
+      })();
+    </script>
+    <meta name="aqua-trusted-types" content="1" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta name="color-scheme" content="light dark" />
+    <title>AQuA</title>
+    <meta
+      name="description"
+      content="A self-improving coding agent built on Google's ADK, with a web UI over A2A."
+    />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/favicon-32x32.png" sizes="32x32" type="image/png" />
+    <link rel="icon" href="/favicon-16x16.png" sizes="16x16" type="image/png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta name="theme-color" id="aqua-theme-color" content="#fcfbfa" />
+    <script>
+      (() => {
+        const root = document.documentElement;
+        let saved = null;
+        try {
+          saved =
+            localStorage.getItem("aqua.theme") ||
+            localStorage.getItem("lha.theme");
+        } catch {}
+        let dark = false;
+        if (saved === "dark" || saved === "light") {
+          root.dataset.theme = saved;
+          dark = saved === "dark";
+        } else {
+          delete root.dataset.theme;
+          try {
+            dark = Boolean(
+              window.matchMedia?.("(prefers-color-scheme: dark)").matches,
+            );
+          } catch {}
+        }
+        root.classList.toggle("dark", dark);
+        const meta = document.getElementById("aqua-theme-color");
+        if (meta) meta.setAttribute("content", dark ? "#111111" : "#fcfbfa");
+      })();
+    </script>
+  </head>
+  <body>
+    <aqua-root></aqua-root>
+  </body>
+</html>

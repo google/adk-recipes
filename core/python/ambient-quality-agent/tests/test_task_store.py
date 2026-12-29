@@ -33,6 +33,7 @@ from typing import Any
 
 import pytest
 from a2a.types import a2a_pb2
+from ambient_quality_agent.app_utils import task_store
 from ambient_quality_agent.app_utils.task_store import GcsTaskStore
 from ambient_quality_agent.tools import gcs
 from google.api_core import exceptions as api_exceptions
@@ -145,6 +146,48 @@ def test_contexts_groups_tasks_by_conversation(bucket: _Bucket) -> None:
     by_id = {c["context_id"]: sorted(c["task_ids"]) for c in contexts}
     assert by_id["ctx-a"] == ["t1", "t2"]
     assert by_id["ctx-b"] == ["t3"]
+
+
+def test_contexts_say_whether_a_diagnosis_was_recorded() -> None:
+    """Only a `record_root_cause` answer that says it recorded marks the chat."""
+
+    def build_task(
+        context_id: str, name: str, recorded: bool
+    ) -> dict[str, Any]:
+        return {
+            "id": f"task-{context_id}",
+            "contextId": context_id,
+            "history": [
+                {
+                    "role": "ROLE_USER",
+                    "parts": [
+                        {
+                            "data": {
+                                "id": "call-1",
+                                "name": name,
+                                "response": {"recorded": recorded},
+                            },
+                            "metadata": {"adk_type": "function_response"},
+                        }
+                    ],
+                }
+            ],
+        }
+
+    contexts = task_store.build_context_summaries(
+        [
+            build_task("recorded", "record_root_cause", True),
+            build_task("rejected", "record_root_cause", False),
+            build_task("other", "get_insight", True),
+        ],
+        {},
+    )
+
+    assert {c["context_id"]: c["has_root_cause"] for c in contexts} == {
+        "recorded": True,
+        "rejected": False,
+        "other": False,
+    }
 
 
 def test_contexts_are_newest_first(bucket: _Bucket) -> None:

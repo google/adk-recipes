@@ -26,6 +26,8 @@ from ambient_quality_agent.config import (
     DEFAULT_DATA_SAMPLING,
 )
 from ambient_quality_agent.core.nodes import _common
+from ambient_quality_agent.tools.ingestion.atif_fetcher import AtifFetcher
+from ambient_quality_agent.tools.ingestion.atif_source import AtifFileSource
 from ambient_quality_agent.tools.ingestion.sampling import SamplingMethod
 from ambient_quality_agent.tools.investigations.models import CustomOverrides
 
@@ -66,6 +68,31 @@ def test_the_fetcher_samples_as_the_investigation_says(
         )
 
     assert fetcher._sampling_method is expected
+
+
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        ({}, SamplingMethod.WEIGHTED),
+        ({"data_sampling": "uniform"}, SamplingMethod.UNIFORM),
+        ({"data_sampling": "weighted"}, SamplingMethod.WEIGHTED),
+    ],
+)
+def test_the_atif_fetcher_samples_as_the_investigation_says(
+    state: dict[str, Any], expected: SamplingMethod
+) -> None:
+    atif_state = {
+        "project_id": "p",
+        "observed_agent_name": "watched-agent",
+        "telemetry_ingestion_source": "atif_files",
+        "atif_uri": "gs://runs-bucket/agent-a",
+        **state,
+    }
+    fetcher = _common._create_default_fetcher(StateContext(atif_state))
+
+    assert isinstance(fetcher, AtifFetcher)
+    assert isinstance(fetcher._source, AtifFileSource)
+    assert fetcher._source.sampling_method is expected
 
 
 @pytest.mark.parametrize(

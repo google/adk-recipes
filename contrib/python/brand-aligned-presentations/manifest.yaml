@@ -3,6 +3,13 @@ status: "active"      # Options: [active | inactive]
 language: "python"    # Options: [python | java | go | kotlin | typescript]
 description: "Generate a brand-adherent deck that integrates custom research."
 
+deployable: true
+
+# large: true — 71 countable files after adding container serving files, 1 over
+# the 70-file contrib/default cap (21 unit-test modules + multi-agent sub-agents
+# and presentation tooling).
+large: true
+
 architecture:
   agent: "multi"       # Options: [single | multi]
   stateful: true       # Options: [true | false]

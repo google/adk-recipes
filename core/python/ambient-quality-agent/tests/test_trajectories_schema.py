@@ -101,7 +101,14 @@ _QUALIFIED_COLUMN = re.compile(r"\b(\w+)\.(\w+)\b")
 # subquery that flattens `insight_occurrences.trajectory_ids`, not a table, so
 # ``o.trajectory_id`` is that subquery's own output column and there is nothing
 # in a schema to hold it to. Its provenance is the UNNEST two lines above it.
-_ALIASED_TABLES: dict[str, str] = {"t": "trajectories"}
+_ALIASED_TABLES: dict[str, str] = {
+    "t": "trajectories",
+    # The findings read: an occurrence, the insights row its owner is resolved
+    # through, and the owner's own row.
+    "occ": "insight_occurrences",
+    "m": "insights",
+    "owner": "insights",
+}
 _NON_TABLE_QUALIFIERS = frozenset({"o"})
 
 
@@ -212,6 +219,7 @@ def _read_statements() -> list[str]:
         offset=0,
     )
     reader.get_investigation_trajectories([("run-1", "case-1")])
+    reader.list_trajectory_findings("case-1", limit=50)
     return [call.args[0] for call in client.query.call_args_list]
 
 
@@ -386,13 +394,14 @@ def test_queried_columns_exist_in_the_terraform_schema() -> None:
 def test_read_columns_exist_in_the_terraform_schemas() -> None:
     """The reads spell their columns into SQL, where nothing checks them.
 
-    Two tables rather than one: an outcome is a join against the insight
-    occurrences, so a rename on *either* side leaves this text asking for a
-    column that is gone, and only the deployed query finds out.
+    Three tables rather than one: an outcome is a join against the insight
+    occurrences, and a conversation's findings join those to the insights, so
+    a rename on *any* side leaves this text asking for a column that is gone,
+    and only the deployed query finds out.
     """
     declared = {
         table: set(_terraform_columns(table))
-        for table in ("trajectories", "insight_occurrences")
+        for table in ("trajectories", "insight_occurrences", "insights")
     }
     anywhere = set().union(*declared.values())
 

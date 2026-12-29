@@ -1,0 +1,1008 @@
+{
+  "logs": [
+    {
+      "jsonPayload": {
+        "content": "Answer weather questions with the get_weather tool.\n\nYou are an agent. Your internal name is \"weather_agent\". The description about you is \"Answers questions about the weather.\"."
+      },
+      "labels": {
+        "gen_ai.system": "gemini"
+      },
+      "logName": "projects/recorder-project/logs/gen_ai.system.message",
+      "otel": {
+        "resource": {
+          "attributes": {
+            "service.name": "adk-otel-recorder",
+            "telemetry.sdk.language": "python",
+            "telemetry.sdk.name": "opentelemetry",
+            "telemetry.sdk.version": "1.42.1"
+          }
+        },
+        "scope": {
+          "attributes": {
+            "gcp.client.name": "google.genai",
+            "gcp.client.repo": "googleapis/python-genai",
+            "gcp.client.version": "2.34.0",
+            "pypi.package.name": "opentelemetry-instrumentation-google-genai"
+          },
+          "name": "opentelemetry.instrumentation.google_genai",
+          "schema_url": "https://opentelemetry.io/schemas/1.30.0",
+          "version": "0.7b2"
+        }
+      },
+      "resource": {
+        "labels": {
+          "project_id": "recorder-project"
+        },
+        "type": "generic_node"
+      },
+      "spanId": "0000000000000004",
+      "timestamp": "2026-01-01T00:00:00.004Z",
+      "trace": "00000000000000000000000000000001",
+      "traceSampled": true
+    },
+    {
+      "jsonPayload": {
+        "content": {
+          "parts": [
+            {
+              "audio_transcription": null,
+              "code_execution_result": null,
+              "executable_code": null,
+              "file_data": null,
+              "function_call": null,
+              "function_response": null,
+              "inline_data": null,
+              "media_processing": null,
+              "media_resolution": null,
+              "part_metadata": null,
+              "speech_metadata": null,
+              "text": "What is the weather in Paris?",
+              "thought": null,
+              "thought_signature": null,
+              "tool_call": null,
+              "tool_response": null,
+              "video_metadata": null
+            }
+          ],
+          "role": "user"
+        }
+      },
+      "labels": {
+        "gen_ai.system": "gemini"
+      },
+      "logName": "projects/recorder-project/logs/gen_ai.user.message",
+      "otel": {
+        "resource": {
+          "attributes": {
+            "service.name": "adk-otel-recorder",
+            "telemetry.sdk.language": "python",
+            "telemetry.sdk.name": "opentelemetry",
+            "telemetry.sdk.version": "1.42.1"
+          }
+        },
+        "scope": {
+          "attributes": {
+            "gcp.client.name": "google.genai",
+            "gcp.client.repo": "googleapis/python-genai",
+            "gcp.client.version": "2.34.0",
+            "pypi.package.name": "opentelemetry-instrumentation-google-genai"
+          },
+          "name": "opentelemetry.instrumentation.google_genai",
+          "schema_url": "https://opentelemetry.io/schemas/1.30.0",
+          "version": "0.7b2"
+        }
+      },
+      "resource": {
+        "labels": {
+          "project_id": "recorder-project"
+        },
+        "type": "generic_node"
+      },
+      "spanId": "0000000000000004",
+      "timestamp": "2026-01-01T00:00:00.005Z",
+      "trace": "00000000000000000000000000000001",
+      "traceSampled": true
+    },
+    {
+      "jsonPayload": {
+        "content": {
+          "parts": [
+            {
+              "audio_transcription": null,
+              "code_execution_result": null,
+              "executable_code": null,
+              "file_data": null,
+              "function_call": {
+                "args": {
+                  "city": "Paris"
+                },
+                "id": null,
+                "name": "get_weather",
+                "partial_args": null,
+                "will_continue": null
+              },
+              "function_response": null,
+              "inline_data": null,
+              "media_processing": null,
+              "media_resolution": null,
+              "part_metadata": null,
+              "speech_metadata": null,
+              "text": null,
+              "thought": null,
+              "thought_signature": null,
+              "tool_call": null,
+              "tool_response": null,
+              "video_metadata": null
+            }
+          ],
+          "role": "model"
+        },
+        "finish_reason": "STOP",
+        "index": 0
+      },
+      "labels": {
+        "gen_ai.system": "gemini"
+      },
+      "logName": "projects/recorder-project/logs/gen_ai.choice",
+      "otel": {
+        "resource": {
+          "attributes": {
+            "service.name": "adk-otel-recorder",
+            "telemetry.sdk.language": "python",
+            "telemetry.sdk.name": "opentelemetry",
+            "telemetry.sdk.version": "1.42.1"
+          }
+        },
+        "scope": {
+          "attributes": {
+            "gcp.client.name": "google.genai",
+            "gcp.client.repo": "googleapis/python-genai",
+            "gcp.client.version": "2.34.0",
+            "pypi.package.name": "opentelemetry-instrumentation-google-genai"
+          },
+          "name": "opentelemetry.instrumentation.google_genai",
+          "schema_url": "https://opentelemetry.io/schemas/1.30.0",
+          "version": "0.7b2"
+        }
+      },
+      "resource": {
+        "labels": {
+          "project_id": "recorder-project"
+        },
+        "type": "generic_node"
+      },
+      "spanId": "0000000000000004",
+      "timestamp": "2026-01-01T00:00:00.006Z",
+      "trace": "00000000000000000000000000000001",
+      "traceSampled": true
+    },
+    {
+      "jsonPayload": {
+        "content": "Answer weather questions with the get_weather tool.\n\nYou are an agent. Your internal name is \"weather_agent\". The description about you is \"Answers questions about the weather.\"."
+      },
+      "labels": {
+        "gen_ai.system": "gemini"
+      },
+      "logName": "projects/recorder-project/logs/gen_ai.system.message",
+      "otel": {
+        "resource": {
+          "attributes": {
+            "service.name": "adk-otel-recorder",
+            "telemetry.sdk.language": "python",
+            "telemetry.sdk.name": "opentelemetry",
+            "telemetry.sdk.version": "1.42.1"
+          }
+        },
+        "scope": {
+          "attributes": {
+            "gcp.client.name": "google.genai",
+            "gcp.client.repo": "googleapis/python-genai",
+            "gcp.client.version": "2.34.0",
+            "pypi.package.name": "opentelemetry-instrumentation-google-genai"
+          },
+          "name": "opentelemetry.instrumentation.google_genai",
+          "schema_url": "https://opentelemetry.io/schemas/1.30.0",
+          "version": "0.7b2"
+        }
+      },
+      "resource": {
+        "labels": {
+          "project_id": "recorder-project"
+        },
+        "type": "generic_node"
+      },
+      "spanId": "0000000000000007",
+      "timestamp": "2026-01-01T00:00:00.013Z",
+      "trace": "00000000000000000000000000000001",
+      "traceSampled": true
+    },
+    {
+      "jsonPayload": {
+        "content": {
+          "parts": [
+            {
+              "audio_transcription": null,
+              "code_execution_result": null,
+              "executable_code": null,
+              "file_data": null,
+              "function_call": null,
+              "function_response": null,
+              "inline_data": null,
+              "media_processing": null,
+              "media_resolution": null,
+              "part_metadata": null,
+              "speech_metadata": null,
+              "text": "What is the weather in Paris?",
+              "thought": null,
+              "thought_signature": null,
+              "tool_call": null,
+              "tool_response": null,
+              "video_metadata": null
+            }
+          ],
+          "role": "user"
+        }
+      },
+      "labels": {
+        "gen_ai.system": "gemini"
+      },
+      "logName": "projects/recorder-project/logs/gen_ai.user.message",
+      "otel": {
+        "resource": {
+          "attributes": {
+            "service.name": "adk-otel-recorder",
+            "telemetry.sdk.language": "python",
+            "telemetry.sdk.name": "opentelemetry",
+            "telemetry.sdk.version": "1.42.1"
+          }
+        },
+        "scope": {
+          "attributes": {
+            "gcp.client.name": "google.genai",
+            "gcp.client.repo": "googleapis/python-genai",
+            "gcp.client.version": "2.34.0",
+            "pypi.package.name": "opentelemetry-instrumentation-google-genai"
+          },
+          "name": "opentelemetry.instrumentation.google_genai",
+          "schema_url": "https://opentelemetry.io/schemas/1.30.0",
+          "version": "0.7b2"
+        }
+      },
+      "resource": {
+        "labels": {
+          "project_id": "recorder-project"
+        },
+        "type": "generic_node"
+      },
+      "spanId": "0000000000000007",
+      "timestamp": "2026-01-01T00:00:00.014Z",
+      "trace": "00000000000000000000000000000001",
+      "traceSampled": true
+    },
+    {
+      "jsonPayload": {
+        "content": {
+          "parts": [
+            {
+              "audio_transcription": null,
+              "code_execution_result": null,
+              "executable_code": null,
+              "file_data": null,
+              "function_call": {
+                "args": {
+                  "city": "Paris"
+                },
+                "id": null,
+                "name": "get_weather",
+                "partial_args": null,
+                "will_continue": null
+              },
+              "function_response": null,
+              "inline_data": null,
+              "media_processing": null,
+              "media_resolution": null,
+              "part_metadata": null,
+              "speech_metadata": null,
+              "text": null,
+              "thought": null,
+              "thought_signature": null,
+              "tool_call": null,
+              "tool_response": null,
+              "video_metadata": null
+            }
+          ],
+          "role": "model"
+        }
+      },
+      "labels": {
+        "gen_ai.system": "gemini"
+      },
+      "logName": "projects/recorder-project/logs/gen_ai.user.message",
+      "otel": {
+        "resource": {
+          "attributes": {
+            "service.name": "adk-otel-recorder",
+            "telemetry.sdk.language": "python",
+            "telemetry.sdk.name": "opentelemetry",
+            "telemetry.sdk.version": "1.42.1"
+          }
+        },
+        "scope": {
+          "attributes": {
+            "gcp.client.name": "google.genai",
+            "gcp.client.repo": "googleapis/python-genai",
+            "gcp.client.version": "2.34.0",
+            "pypi.package.name": "opentelemetry-instrumentation-google-genai"
+          },
+          "name": "opentelemetry.instrumentation.google_genai",
+          "schema_url": "https://opentelemetry.io/schemas/1.30.0",
+          "version": "0.7b2"
+        }
+      },
+      "resource": {
+        "labels": {
+          "project_id": "recorder-project"
+        },
+        "type": "generic_node"
+      },
+      "spanId": "0000000000000007",
+      "timestamp": "2026-01-01T00:00:00.015Z",
+      "trace": "00000000000000000000000000000001",
+      "traceSampled": true
+    },
+    {
+      "jsonPayload": {
+        "content": {
+          "parts": [
+            {
+              "audio_transcription": null,
+              "code_execution_result": null,
+              "executable_code": null,
+              "file_data": null,
+              "function_call": null,
+              "function_response": {
+                "id": null,
+                "name": "get_weather",
+                "parts": null,
+                "response": {
+                  "city": "Paris",
+                  "temperature_celsius": 21,
+                  "weather": "sunny"
+                },
+                "scheduling": null,
+                "will_continue": null
+              },
+              "inline_data": null,
+              "media_processing": null,
+              "media_resolution": null,
+              "part_metadata": null,
+              "speech_metadata": null,
+              "text": null,
+              "thought": null,
+              "thought_signature": null,
+              "tool_call": null,
+              "tool_response": null,
+              "video_metadata": null
+            }
+          ],
+          "role": "user"
+        }
+      },
+      "labels": {
+        "gen_ai.system": "gemini"
+      },
+      "logName": "projects/recorder-project/logs/gen_ai.user.message",
+      "otel": {
+        "resource": {
+          "attributes": {
+            "service.name": "adk-otel-recorder",
+            "telemetry.sdk.language": "python",
+            "telemetry.sdk.name": "opentelemetry",
+            "telemetry.sdk.version": "1.42.1"
+          }
+        },
+        "scope": {
+          "attributes": {
+            "gcp.client.name": "google.genai",
+            "gcp.client.repo": "googleapis/python-genai",
+            "gcp.client.version": "2.34.0",
+            "pypi.package.name": "opentelemetry-instrumentation-google-genai"
+          },
+          "name": "opentelemetry.instrumentation.google_genai",
+          "schema_url": "https://opentelemetry.io/schemas/1.30.0",
+          "version": "0.7b2"
+        }
+      },
+      "resource": {
+        "labels": {
+          "project_id": "recorder-project"
+        },
+        "type": "generic_node"
+      },
+      "spanId": "0000000000000007",
+      "timestamp": "2026-01-01T00:00:00.016Z",
+      "trace": "00000000000000000000000000000001",
+      "traceSampled": true
+    },
+    {
+      "jsonPayload": {
+        "content": {
+          "parts": [
+            {
+              "audio_transcription": null,
+              "code_execution_result": null,
+              "executable_code": null,
+              "file_data": null,
+              "function_call": null,
+              "function_response": null,
+              "inline_data": null,
+              "media_processing": null,
+              "media_resolution": null,
+              "part_metadata": null,
+              "speech_metadata": null,
+              "text": "It is sunny in Paris, at 21 °C.",
+              "thought": null,
+              "thought_signature": null,
+              "tool_call": null,
+              "tool_response": null,
+              "video_metadata": null
+            }
+          ],
+          "role": "model"
+        },
+        "finish_reason": "STOP",
+        "index": 0
+      },
+      "labels": {
+        "gen_ai.system": "gemini"
+      },
+      "logName": "projects/recorder-project/logs/gen_ai.choice",
+      "otel": {
+        "resource": {
+          "attributes": {
+            "service.name": "adk-otel-recorder",
+            "telemetry.sdk.language": "python",
+            "telemetry.sdk.name": "opentelemetry",
+            "telemetry.sdk.version": "1.42.1"
+          }
+        },
+        "scope": {
+          "attributes": {
+            "gcp.client.name": "google.genai",
+            "gcp.client.repo": "googleapis/python-genai",
+            "gcp.client.version": "2.34.0",
+            "pypi.package.name": "opentelemetry-instrumentation-google-genai"
+          },
+          "name": "opentelemetry.instrumentation.google_genai",
+          "schema_url": "https://opentelemetry.io/schemas/1.30.0",
+          "version": "0.7b2"
+        }
+      },
+      "resource": {
+        "labels": {
+          "project_id": "recorder-project"
+        },
+        "type": "generic_node"
+      },
+      "spanId": "0000000000000007",
+      "timestamp": "2026-01-01T00:00:00.017Z",
+      "trace": "00000000000000000000000000000001",
+      "traceSampled": true
+    }
+  ],
+  "meta": {
+    "env": {
+      "ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS": "true",
+      "ADK_EXPERIMENTAL_TELEMETRY": "true",
+      "ADK_TELEMETRY_SCHEMA_VERSION_OPT_IN": "1",
+      "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT": "true"
+    },
+    "packages": {
+      "google-adk": "2.6.3",
+      "opentelemetry-instrumentation-google-genai": "0.7b2",
+      "opentelemetry-sdk": "1.42.1",
+      "opentelemetry-util-genai": "0.3b0"
+    },
+    "pair": "adk2.6-genai0.7",
+    "recording": "adk2.6-genai0.7/schema1_semconv-stable_content-capture_legacy-content",
+    "scenario": "smoke"
+  },
+  "payloads": {},
+  "spans": [
+    {
+      "apphub": {
+        "application": {
+          "container": null,
+          "id": null,
+          "location": null
+        },
+        "service": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        },
+        "workload": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        }
+      },
+      "attributes": null,
+      "dropped_attributes_count": 0,
+      "dropped_events_count": 0,
+      "dropped_links_count": 0,
+      "duration_nano": 21000000,
+      "end_time": "2026-01-01T00:00:00.021000Z",
+      "end_time_unix_nano": 1767225600021000000,
+      "events": [],
+      "instrumentation_scope": {
+        "attributes": null,
+        "dropped_attributes_count": 0,
+        "name": "gcp.vertex.agent",
+        "version": "2.6.3"
+      },
+      "kind": 1,
+      "links": [],
+      "name": "invocation",
+      "parent_span_id": null,
+      "receive_time": "2026-01-01T00:00:00.021000Z",
+      "receive_time_unix_nano": 1767225600021000000,
+      "resource": {
+        "attributes": {
+          "service.name": "adk-otel-recorder",
+          "telemetry.sdk.language": "python",
+          "telemetry.sdk.name": "opentelemetry",
+          "telemetry.sdk.version": "1.42.1"
+        },
+        "dropped_attributes_count": 0
+      },
+      "resource_schema_url": null,
+      "scope_schema_url": "https://opentelemetry.io/schemas/1.36.0",
+      "span_id": "0000000000000001",
+      "start_time": "2026-01-01T00:00:00.000000Z",
+      "start_time_unix_nano": 1767225600000000000,
+      "status": {
+        "code": null,
+        "message": null
+      },
+      "trace_id": "00000000000000000000000000000001",
+      "trace_state": null
+    },
+    {
+      "apphub": {
+        "application": {
+          "container": null,
+          "id": null,
+          "location": null
+        },
+        "service": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        },
+        "workload": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        }
+      },
+      "attributes": {
+        "gen_ai.agent.description": "Answers questions about the weather.",
+        "gen_ai.agent.name": "weather_agent",
+        "gen_ai.conversation.id": "session-1",
+        "gen_ai.operation.name": "invoke_agent"
+      },
+      "dropped_attributes_count": 0,
+      "dropped_events_count": 0,
+      "dropped_links_count": 0,
+      "duration_nano": 19000000,
+      "end_time": "2026-01-01T00:00:00.020000Z",
+      "end_time_unix_nano": 1767225600020000000,
+      "events": [],
+      "instrumentation_scope": {
+        "attributes": null,
+        "dropped_attributes_count": 0,
+        "name": "gcp.vertex.agent",
+        "version": "2.6.3"
+      },
+      "kind": 1,
+      "links": [],
+      "name": "invoke_agent weather_agent",
+      "parent_span_id": "0000000000000001",
+      "receive_time": "2026-01-01T00:00:00.020000Z",
+      "receive_time_unix_nano": 1767225600020000000,
+      "resource": {
+        "attributes": {
+          "service.name": "adk-otel-recorder",
+          "telemetry.sdk.language": "python",
+          "telemetry.sdk.name": "opentelemetry",
+          "telemetry.sdk.version": "1.42.1"
+        },
+        "dropped_attributes_count": 0
+      },
+      "resource_schema_url": null,
+      "scope_schema_url": "https://opentelemetry.io/schemas/1.36.0",
+      "span_id": "0000000000000002",
+      "start_time": "2026-01-01T00:00:00.001000Z",
+      "start_time_unix_nano": 1767225600001000000,
+      "status": {
+        "code": null,
+        "message": null
+      },
+      "trace_id": "00000000000000000000000000000001",
+      "trace_state": null
+    },
+    {
+      "apphub": {
+        "application": {
+          "container": null,
+          "id": null,
+          "location": null
+        },
+        "service": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        },
+        "workload": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        }
+      },
+      "attributes": {
+        "gcp.vertex.agent.event_id": "eb1167b3-67a9-4378-bc65-c1e582e2e662",
+        "gcp.vertex.agent.invocation_id": "e-e3e70682-c209-4cac-a29f-6fbed82c07cd",
+        "gcp.vertex.agent.llm_request": "{\"model\": \"gemini-2.5-flash\", \"config\": {\"http_options\": {}, \"system_instruction\": \"Answer weather questions with the get_weather tool.\\n\\nYou are an agent. Your internal name is \\\"weather_agent\\\". The description about you is \\\"Answers questions about the weather.\\\".\", \"tools\": [{\"function_declarations\": [{\"description\": \"Returns the current weather for a city.\\n\\nArgs:\\n    city: The city name.\\n\\nReturns:\\n    The city and its weather.\", \"name\": \"get_weather\", \"parameters_json_schema\": {\"properties\": {\"city\": {\"title\": \"City\", \"type\": \"string\"}}, \"required\": [\"city\"], \"title\": \"get_weatherParams\", \"type\": \"object\"}}]}]}, \"contents\": [{\"parts\": [{\"text\": \"What is the weather in Paris?\"}], \"role\": \"user\"}]}",
+        "gcp.vertex.agent.llm_response": "{\"model_version\":\"gemini-2.5-flash-001\",\"content\":{\"parts\":[{\"function_call\":{\"args\":{\"city\":\"Paris\"},\"name\":\"get_weather\"}}],\"role\":\"model\"},\"finish_reason\":\"STOP\",\"usage_metadata\":{\"candidates_token_count\":6,\"prompt_token_count\":52,\"total_token_count\":58}}",
+        "gcp.vertex.agent.session_id": "session-1",
+        "gen_ai.request.model": "gemini-2.5-flash",
+        "gen_ai.response.finish_reasons": [
+          "stop"
+        ],
+        "gen_ai.system": "gcp.vertex.agent",
+        "gen_ai.usage.input_tokens": "52",
+        "gen_ai.usage.output_tokens": "6"
+      },
+      "dropped_attributes_count": 0,
+      "dropped_events_count": 0,
+      "dropped_links_count": 0,
+      "duration_nano": 8000000,
+      "end_time": "2026-01-01T00:00:00.010000Z",
+      "end_time_unix_nano": 1767225600010000000,
+      "events": [],
+      "instrumentation_scope": {
+        "attributes": null,
+        "dropped_attributes_count": 0,
+        "name": "gcp.vertex.agent",
+        "version": "2.6.3"
+      },
+      "kind": 1,
+      "links": [],
+      "name": "call_llm",
+      "parent_span_id": "0000000000000002",
+      "receive_time": "2026-01-01T00:00:00.010000Z",
+      "receive_time_unix_nano": 1767225600010000000,
+      "resource": {
+        "attributes": {
+          "service.name": "adk-otel-recorder",
+          "telemetry.sdk.language": "python",
+          "telemetry.sdk.name": "opentelemetry",
+          "telemetry.sdk.version": "1.42.1"
+        },
+        "dropped_attributes_count": 0
+      },
+      "resource_schema_url": null,
+      "scope_schema_url": "https://opentelemetry.io/schemas/1.36.0",
+      "span_id": "0000000000000003",
+      "start_time": "2026-01-01T00:00:00.002000Z",
+      "start_time_unix_nano": 1767225600002000000,
+      "status": {
+        "code": null,
+        "message": null
+      },
+      "trace_id": "00000000000000000000000000000001",
+      "trace_state": null
+    },
+    {
+      "apphub": {
+        "application": {
+          "container": null,
+          "id": null,
+          "location": null
+        },
+        "service": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        },
+        "workload": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        }
+      },
+      "attributes": {
+        "code.function.name": "google.genai.AsyncModels.generate_content",
+        "gcp.vertex.agent.event_id": "eb1167b3-67a9-4378-bc65-c1e582e2e662",
+        "gcp.vertex.agent.invocation_id": "e-e3e70682-c209-4cac-a29f-6fbed82c07cd",
+        "gen_ai.agent.name": "weather_agent",
+        "gen_ai.conversation.id": "session-1",
+        "gen_ai.operation.name": "generate_content",
+        "gen_ai.request.model": "gemini-2.5-flash",
+        "gen_ai.response.finish_reasons": [
+          "stop"
+        ],
+        "gen_ai.system": "gemini",
+        "gen_ai.usage.input_tokens": "52",
+        "gen_ai.usage.output_tokens": "6"
+      },
+      "dropped_attributes_count": 0,
+      "dropped_events_count": 0,
+      "dropped_links_count": 0,
+      "duration_nano": 4000000,
+      "end_time": "2026-01-01T00:00:00.007000Z",
+      "end_time_unix_nano": 1767225600007000000,
+      "events": [],
+      "instrumentation_scope": {
+        "attributes": {
+          "gcp.client.name": "google.genai",
+          "gcp.client.repo": "googleapis/python-genai",
+          "gcp.client.version": "2.34.0",
+          "pypi.package.name": "opentelemetry-instrumentation-google-genai"
+        },
+        "dropped_attributes_count": 0,
+        "name": "opentelemetry.instrumentation.google_genai",
+        "version": "0.7b2"
+      },
+      "kind": 1,
+      "links": [],
+      "name": "generate_content gemini-2.5-flash",
+      "parent_span_id": "0000000000000003",
+      "receive_time": "2026-01-01T00:00:00.007000Z",
+      "receive_time_unix_nano": 1767225600007000000,
+      "resource": {
+        "attributes": {
+          "service.name": "adk-otel-recorder",
+          "telemetry.sdk.language": "python",
+          "telemetry.sdk.name": "opentelemetry",
+          "telemetry.sdk.version": "1.42.1"
+        },
+        "dropped_attributes_count": 0
+      },
+      "resource_schema_url": null,
+      "scope_schema_url": "https://opentelemetry.io/schemas/1.30.0",
+      "span_id": "0000000000000004",
+      "start_time": "2026-01-01T00:00:00.003000Z",
+      "start_time_unix_nano": 1767225600003000000,
+      "status": {
+        "code": null,
+        "message": null
+      },
+      "trace_id": "00000000000000000000000000000001",
+      "trace_state": null
+    },
+    {
+      "apphub": {
+        "application": {
+          "container": null,
+          "id": null,
+          "location": null
+        },
+        "service": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        },
+        "workload": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        }
+      },
+      "attributes": {
+        "gcp.vertex.agent.event_id": "23a7711a-8133-4876-b7eb-dcd9e87a1613",
+        "gcp.vertex.agent.llm_request": "{}",
+        "gcp.vertex.agent.llm_response": "{}",
+        "gcp.vertex.agent.tool_call_args": "{\"city\": \"Paris\"}",
+        "gcp.vertex.agent.tool_response": "{\"city\": \"Paris\", \"weather\": \"sunny\", \"temperature_celsius\": 21}",
+        "gen_ai.operation.name": "execute_tool",
+        "gen_ai.tool.call.id": "adk-f7c1bd87-4da5-4709-9471-3d60c8a70639",
+        "gen_ai.tool.description": "Returns the current weather for a city.\n\nArgs:\n    city: The city name.\n\nReturns:\n    The city and its weather.",
+        "gen_ai.tool.name": "get_weather",
+        "gen_ai.tool.type": "FunctionTool"
+      },
+      "dropped_attributes_count": 0,
+      "dropped_events_count": 0,
+      "dropped_links_count": 0,
+      "duration_nano": 1000000,
+      "end_time": "2026-01-01T00:00:00.009000Z",
+      "end_time_unix_nano": 1767225600009000000,
+      "events": [],
+      "instrumentation_scope": {
+        "attributes": null,
+        "dropped_attributes_count": 0,
+        "name": "gcp.vertex.agent",
+        "version": "2.6.3"
+      },
+      "kind": 1,
+      "links": [],
+      "name": "execute_tool get_weather",
+      "parent_span_id": "0000000000000003",
+      "receive_time": "2026-01-01T00:00:00.009000Z",
+      "receive_time_unix_nano": 1767225600009000000,
+      "resource": {
+        "attributes": {
+          "service.name": "adk-otel-recorder",
+          "telemetry.sdk.language": "python",
+          "telemetry.sdk.name": "opentelemetry",
+          "telemetry.sdk.version": "1.42.1"
+        },
+        "dropped_attributes_count": 0
+      },
+      "resource_schema_url": null,
+      "scope_schema_url": "https://opentelemetry.io/schemas/1.36.0",
+      "span_id": "0000000000000005",
+      "start_time": "2026-01-01T00:00:00.008000Z",
+      "start_time_unix_nano": 1767225600008000000,
+      "status": {
+        "code": null,
+        "message": null
+      },
+      "trace_id": "00000000000000000000000000000001",
+      "trace_state": null
+    },
+    {
+      "apphub": {
+        "application": {
+          "container": null,
+          "id": null,
+          "location": null
+        },
+        "service": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        },
+        "workload": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        }
+      },
+      "attributes": {
+        "gcp.vertex.agent.event_id": "fcbd04c3-4021-4ef7-8ca5-a5a19e4d6e3c",
+        "gcp.vertex.agent.invocation_id": "e-e3e70682-c209-4cac-a29f-6fbed82c07cd",
+        "gcp.vertex.agent.llm_request": "{\"model\": \"gemini-2.5-flash\", \"config\": {\"http_options\": {}, \"system_instruction\": \"Answer weather questions with the get_weather tool.\\n\\nYou are an agent. Your internal name is \\\"weather_agent\\\". The description about you is \\\"Answers questions about the weather.\\\".\", \"tools\": [{\"function_declarations\": [{\"description\": \"Returns the current weather for a city.\\n\\nArgs:\\n    city: The city name.\\n\\nReturns:\\n    The city and its weather.\", \"name\": \"get_weather\", \"parameters_json_schema\": {\"properties\": {\"city\": {\"title\": \"City\", \"type\": \"string\"}}, \"required\": [\"city\"], \"title\": \"get_weatherParams\", \"type\": \"object\"}}]}]}, \"contents\": [{\"parts\": [{\"text\": \"What is the weather in Paris?\"}], \"role\": \"user\"}, {\"parts\": [{\"function_call\": {\"args\": {\"city\": \"Paris\"}, \"name\": \"get_weather\"}}], \"role\": \"model\"}, {\"parts\": [{\"function_response\": {\"name\": \"get_weather\", \"response\": {\"city\": \"Paris\", \"weather\": \"sunny\", \"temperature_celsius\": 21}}}], \"role\": \"user\"}]}",
+        "gcp.vertex.agent.llm_response": "{\"model_version\":\"gemini-2.5-flash-001\",\"content\":{\"parts\":[{\"text\":\"It is sunny in Paris, at 21 °C.\"}],\"role\":\"model\"},\"finish_reason\":\"STOP\",\"usage_metadata\":{\"cached_content_token_count\":32,\"candidates_token_count\":12,\"prompt_token_count\":75,\"thoughts_token_count\":8,\"total_token_count\":95}}",
+        "gcp.vertex.agent.session_id": "session-1",
+        "gen_ai.request.model": "gemini-2.5-flash",
+        "gen_ai.response.finish_reasons": [
+          "stop"
+        ],
+        "gen_ai.system": "gcp.vertex.agent",
+        "gen_ai.usage.cache_read.input_tokens": "32",
+        "gen_ai.usage.input_tokens": "75",
+        "gen_ai.usage.output_tokens": "20",
+        "gen_ai.usage.reasoning.output_tokens": "8"
+      },
+      "dropped_attributes_count": 0,
+      "dropped_events_count": 0,
+      "dropped_links_count": 0,
+      "duration_nano": 8000000,
+      "end_time": "2026-01-01T00:00:00.019000Z",
+      "end_time_unix_nano": 1767225600019000000,
+      "events": [],
+      "instrumentation_scope": {
+        "attributes": null,
+        "dropped_attributes_count": 0,
+        "name": "gcp.vertex.agent",
+        "version": "2.6.3"
+      },
+      "kind": 1,
+      "links": [],
+      "name": "call_llm",
+      "parent_span_id": "0000000000000002",
+      "receive_time": "2026-01-01T00:00:00.019000Z",
+      "receive_time_unix_nano": 1767225600019000000,
+      "resource": {
+        "attributes": {
+          "service.name": "adk-otel-recorder",
+          "telemetry.sdk.language": "python",
+          "telemetry.sdk.name": "opentelemetry",
+          "telemetry.sdk.version": "1.42.1"
+        },
+        "dropped_attributes_count": 0
+      },
+      "resource_schema_url": null,
+      "scope_schema_url": "https://opentelemetry.io/schemas/1.36.0",
+      "span_id": "0000000000000006",
+      "start_time": "2026-01-01T00:00:00.011000Z",
+      "start_time_unix_nano": 1767225600011000000,
+      "status": {
+        "code": null,
+        "message": null
+      },
+      "trace_id": "00000000000000000000000000000001",
+      "trace_state": null
+    },
+    {
+      "apphub": {
+        "application": {
+          "container": null,
+          "id": null,
+          "location": null
+        },
+        "service": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        },
+        "workload": {
+          "criticality_type": null,
+          "environment_type": null,
+          "id": null
+        }
+      },
+      "attributes": {
+        "code.function.name": "google.genai.AsyncModels.generate_content",
+        "gcp.vertex.agent.event_id": "fcbd04c3-4021-4ef7-8ca5-a5a19e4d6e3c",
+        "gcp.vertex.agent.invocation_id": "e-e3e70682-c209-4cac-a29f-6fbed82c07cd",
+        "gen_ai.agent.name": "weather_agent",
+        "gen_ai.conversation.id": "session-1",
+        "gen_ai.operation.name": "generate_content",
+        "gen_ai.request.model": "gemini-2.5-flash",
+        "gen_ai.response.finish_reasons": [
+          "stop"
+        ],
+        "gen_ai.system": "gemini",
+        "gen_ai.usage.input_tokens": "75",
+        "gen_ai.usage.output_tokens": "12"
+      },
+      "dropped_attributes_count": 0,
+      "dropped_events_count": 0,
+      "dropped_links_count": 0,
+      "duration_nano": 6000000,
+      "end_time": "2026-01-01T00:00:00.018000Z",
+      "end_time_unix_nano": 1767225600018000000,
+      "events": [],
+      "instrumentation_scope": {
+        "attributes": {
+          "gcp.client.name": "google.genai",
+          "gcp.client.repo": "googleapis/python-genai",
+          "gcp.client.version": "2.34.0",
+          "pypi.package.name": "opentelemetry-instrumentation-google-genai"
+        },
+        "dropped_attributes_count": 0,
+        "name": "opentelemetry.instrumentation.google_genai",
+        "version": "0.7b2"
+      },
+      "kind": 1,
+      "links": [],
+      "name": "generate_content gemini-2.5-flash",
+      "parent_span_id": "0000000000000006",
+      "receive_time": "2026-01-01T00:00:00.018000Z",
+      "receive_time_unix_nano": 1767225600018000000,
+      "resource": {
+        "attributes": {
+          "service.name": "adk-otel-recorder",
+          "telemetry.sdk.language": "python",
+          "telemetry.sdk.name": "opentelemetry",
+          "telemetry.sdk.version": "1.42.1"
+        },
+        "dropped_attributes_count": 0
+      },
+      "resource_schema_url": null,
+      "scope_schema_url": "https://opentelemetry.io/schemas/1.30.0",
+      "span_id": "0000000000000007",
+      "start_time": "2026-01-01T00:00:00.012000Z",
+      "start_time_unix_nano": 1767225600012000000,
+      "status": {
+        "code": null,
+        "message": null
+      },
+      "trace_id": "00000000000000000000000000000001",
+      "trace_state": null
+    }
+  ]
+}

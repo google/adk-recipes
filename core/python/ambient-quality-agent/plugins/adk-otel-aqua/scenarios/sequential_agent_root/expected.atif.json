@@ -1,0 +1,149 @@
+{
+  "schema_version": "ATIF-v1.8",
+  "session_id": "${invoke_agent[trip_brief]#1.attr:gen_ai.conversation.id}",
+  "trajectory_id": "${invoke_agent[trip_brief]#1.attr:gen_ai.conversation.id}",
+  "agent": {
+    "name": "trip_brief",
+    "version": ""
+  },
+  "steps": [
+    {
+      "step_id": 1,
+      "source": "user",
+      "timestamp": "${invoke_agent[trip_brief]#1.start_time}",
+      "message": "Brief me on a two-day trip to Lisbon in May."
+    },
+    {
+      "step_id": 2,
+      "source": "agent",
+      "timestamp": "${invoke_agent[drafter]#1.start_time}",
+      "message": "",
+      "observation": {
+        "results": [
+          {
+            "subagent_trajectory_ref": [
+              {
+                "trajectory_id": "drafter:${invoke_agent[drafter]#1.span_id}"
+              }
+            ]
+          }
+        ]
+      },
+      "llm_call_count": 0,
+      "extra": {
+        "span_id": "${invoke_agent[trip_brief]#1.span_id}"
+      }
+    },
+    {
+      "step_id": 3,
+      "source": "agent",
+      "timestamp": "${invoke_agent[editor]#1.start_time}",
+      "message": "",
+      "observation": {
+        "results": [
+          {
+            "subagent_trajectory_ref": [
+              {
+                "trajectory_id": "editor:${invoke_agent[editor]#1.span_id}"
+              }
+            ]
+          }
+        ]
+      },
+      "llm_call_count": 0,
+      "extra": {
+        "span_id": "${invoke_agent[trip_brief]#1.span_id}"
+      }
+    }
+  ],
+  "final_metrics": {
+    "total_steps": 3
+  },
+  "extra": {
+    "aqua": {
+      "records_tool_errors": true
+    }
+  },
+  "subagent_trajectories": [
+    {
+      "schema_version": "ATIF-v1.8",
+      "session_id": "${invoke_agent[drafter]#1.attr:gen_ai.conversation.id}",
+      "trajectory_id": "drafter:${invoke_agent[drafter]#1.span_id}",
+      "agent": {
+        "name": "drafter",
+        "version": "",
+        "model_name": "gemini-2.5-flash"
+      },
+      "steps": [
+        {
+          "step_id": 1,
+          "source": "system",
+          "message": "Draft a two-line trip brief for the user's request.\n\nYou are an agent. Your internal name is \"drafter\". The description about you is \"Drafts the trip brief.\"."
+        },
+        {
+          "step_id": 2,
+          "source": "agent",
+          "timestamp": "${generate_content[drafter]#1.start_time}",
+          "model_name": "gemini-2.5-flash-001",
+          "message": "Day 1: Alfama and the castle. Day 2: Belem and the river front; May is warm and dry.",
+          "metrics": {
+            "prompt_tokens": 58,
+            "completion_tokens": 24
+          },
+          "llm_call_count": 1,
+          "extra": {
+            "invocation_id": "${generate_content[drafter]#1.attr:gcp.vertex.agent.invocation_id}",
+            "span_id": "${generate_content[drafter]#1.span_id}",
+            "event_id": "${generate_content[drafter]#1.attr:gcp.vertex.agent.event_id}",
+            "finish_reason": "stop"
+          }
+        }
+      ],
+      "final_metrics": {
+        "total_prompt_tokens": 58,
+        "total_completion_tokens": 24,
+        "total_steps": 2
+      }
+    },
+    {
+      "schema_version": "ATIF-v1.8",
+      "session_id": "${invoke_agent[editor]#1.attr:gen_ai.conversation.id}",
+      "trajectory_id": "editor:${invoke_agent[editor]#1.span_id}",
+      "agent": {
+        "name": "editor",
+        "version": "",
+        "model_name": "gemini-2.5-flash"
+      },
+      "steps": [
+        {
+          "step_id": 1,
+          "source": "system",
+          "message": "Shorten the draft trip brief and fix its style.\n\nYou are an agent. Your internal name is \"editor\". The description about you is \"Edits the trip brief.\"."
+        },
+        {
+          "step_id": 2,
+          "source": "agent",
+          "timestamp": "${generate_content[editor]#1.start_time}",
+          "model_name": "gemini-2.5-flash-001",
+          "message": "Day 1: Alfama, castle. Day 2: Belem, river. May: warm, dry.",
+          "metrics": {
+            "prompt_tokens": 97,
+            "completion_tokens": 19
+          },
+          "llm_call_count": 1,
+          "extra": {
+            "invocation_id": "${generate_content[editor]#1.attr:gcp.vertex.agent.invocation_id}",
+            "span_id": "${generate_content[editor]#1.span_id}",
+            "event_id": "${generate_content[editor]#1.attr:gcp.vertex.agent.event_id}",
+            "finish_reason": "stop"
+          }
+        }
+      ],
+      "final_metrics": {
+        "total_prompt_tokens": 97,
+        "total_completion_tokens": 19,
+        "total_steps": 2
+      }
+    }
+  ]
+}

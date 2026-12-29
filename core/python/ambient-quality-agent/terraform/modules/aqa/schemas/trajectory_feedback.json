@@ -1,0 +1,38 @@
+{
+  "schema": [
+    { "name": "feedback_id", "type": "STRING", "mode": "REQUIRED",
+      "description": "Unique identifier for the feedback item; newer created_at rows with the same ID supersede older ones." },
+    { "name": "trajectory_id", "type": "STRING", "mode": "REQUIRED",
+      "description": "Identifier of the rated conversation trajectory." },
+    { "name": "agent_name", "type": "STRING", "mode": "NULLABLE",
+      "description": "Observed agent telemetry name when multiple agents share one table; NULL for single-agent tables." },
+    { "name": "step_id", "type": "INT64", "mode": "NULLABLE",
+      "description": "Optional 1-based step ordinal for step-level grading; NULL for conversation-level feedback." },
+    { "name": "created_at", "type": "TIMESTAMP", "mode": "REQUIRED",
+      "description": "UTC timestamp when the rating was recorded. Partition column." },
+
+    { "name": "score", "type": "FLOAT", "mode": "REQUIRED",
+      "description": "Normalized rating in [0.0, 1.0]. Map thumbs-down/thumbs-up to 0.0/1.0, 1..N stars via (stars - 1) / (N - 1), and percentages via pct / 100.0." },
+    { "name": "tags", "type": "STRING", "mode": "REPEATED",
+      "description": "Structured reason tags attached to the rating (for example, hallucination or wrong_tool)." },
+    { "name": "comment", "type": "STRING", "mode": "NULLABLE",
+      "description": "Free-text comment submitted with the rating." },
+
+    { "name": "producer_type", "type": "STRING", "mode": "REQUIRED",
+      "description": "Category of producer who submitted the feedback (for example, 'user' for an end user or 'sme' for a subject matter expert)." },
+    { "name": "producer_id", "type": "STRING", "mode": "NULLABLE",
+      "description": "Identifier of the end user or subject matter expert (SME) who submitted the feedback." },
+
+    { "name": "provider", "type": "STRING", "mode": "REQUIRED",
+      "description": "Source provider identifier: static for rows stored directly in BigQuery, or an arbitrary external provider key." },
+    { "name": "provider_ref", "type": "STRING", "mode": "NULLABLE",
+      "description": "Provider-specific lookup reference for external feedback systems; NULL for static rows." },
+
+    { "name": "runtime_metadata", "type": "JSON", "mode": "NULLABLE",
+      "description": "Agent runtime or harness correlation attributes (for example, event_id or span_id)." },
+    { "name": "metadata", "type": "JSON", "mode": "NULLABLE",
+      "description": "Feedback-system or custom business attributes (for example, client surface, ticket link, or rubric version)." }
+  ],
+  "clustering": ["agent_name", "trajectory_id"],
+  "partitioning": { "type": "DAY", "field": "created_at", "expiration_days": 30 }
+}

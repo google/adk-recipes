@@ -28,12 +28,13 @@ FROM node:26.12.1-slim@sha256:94816674c62774da0d099a947bf4613b9e1972a2733abd0d0c
 WORKDIR /build
 
 # The manifests alone first, so the dependency layer survives a change to the
-# application source -- `npm ci` is ~30s, the build itself ~2s.
+# application source -- `npm ci` dominates the Node stage, while `ng build`
+# runs in seconds.
 COPY web/package.json web/package-lock.json ./web/
 RUN cd web && npm ci
 
 COPY web/ ./web/
-# vite.config.ts sets `outDir: "../static_v2"`, so this writes /build/static_v2.
+# angular.json sets `outputPath.base: "../static_v2"`, so this writes /build/static_v2.
 RUN cd web && npm run build
 
 # --- the service -------------------------------------------------------------- #
@@ -105,6 +106,10 @@ RUN test -d ambient_quality_shared || { \
       echo "ambient_quality_shared/ is missing from the build context." >&2; \
       echo "Deploy with agents-cli deploy, or ui/deploy_ui_cloud_run.sh." >&2; \
       exit 1; }
+RUN test -d routers || { \
+      echo "routers/ is missing from the build context." >&2; \
+      echo "Deploy with agents-cli deploy, or ui/deploy_ui_cloud_run.sh." >&2; \
+      exit 1; }
 
 # Beside app.py, which is where it looks for it. It is the only thing `/`
 # serves, so an image missing this layer answers 503 there. See the module
@@ -113,6 +118,5 @@ COPY --chown=dashboard:dashboard --from=web-builder /build/static_v2 ./static_v2
 
 EXPOSE 8080
 
-# uvicorn honors $PORT (Cloud Run injects it). One worker keeps the in-memory
-# per-conversation client map coherent; scale out with a shared session store.
+# uvicorn honors $PORT (Cloud Run injects it).
 CMD ["sh", "-c", "uvicorn app:app --host 0.0.0.0 --port ${PORT:-8080}"]

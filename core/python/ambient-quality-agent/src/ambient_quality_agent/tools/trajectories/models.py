@@ -241,6 +241,44 @@ class DailyOutcome(BaseModel):
     them was recorded without a probability."""
 
 
+class TrajectoryFinding(BaseModel):
+    """One stored finding about a trajectory, with the insight it is evidence of.
+
+    Findings are stored per insight occurrence, not per trajectory: an
+    occurrence lists every trajectory of its cluster and keeps a sample of
+    its findings with their words. A trajectory the occurrence lists without
+    a sampled finding is still evidence of the insight, and gives one entry
+    whose words are ``None``.
+    """
+
+    insight_id: str
+    """The insight the occurrence counts for: the target of a merged
+    duplicate."""
+
+    insight_label: str = ""
+    """That insight's label; empty when its record is missing."""
+
+    occurrence_id: str
+    """The occurrence that lists the trajectory."""
+
+    investigation_id: str
+    """The investigation that produced the occurrence."""
+
+    created_at: dt.datetime
+    """`InsightOccurrence.created_at` of the occurrence."""
+
+    expected_behavior: str | None = None
+    """What the agent should have done; ``None`` when the occurrence kept no
+    finding of this trajectory, or kept one with this text empty."""
+
+    actual_behavior: str | None = None
+    """What it did instead; ``None`` when the occurrence kept no finding of
+    this trajectory, or kept one with this text empty."""
+
+    agent_id: str | None = None
+    """The failing agent the finding names; ``None`` when it names none."""
+
+
 class TrajectoryStatus(enum.StrEnum):
     """Completeness status of a stored trajectory bundle.
 

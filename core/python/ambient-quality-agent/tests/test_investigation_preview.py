@@ -555,6 +555,9 @@ def test_a_sweep_fetcher_stores_trajectory_files_under_the_agent_key(
         mock.patch(
             "ambient_quality_agent.tools.ingestion.cloud_ops_fetcher.LogFetcher"
         ),
+        mock.patch(
+            "ambient_quality_agent.tools.ingestion.cloud_ops_atif_fetcher.LogFetcher"
+        ),
     ):
         fetcher = _common.build_fetcher(
             StateContext(state), recorder=NullTrajectoryRecorder()
@@ -773,3 +776,148 @@ def test_a_standalone_preview_archives_in_process(
     assert [trajectory_id for _, trajectory_id in store.trajectory_bundles] == [
         "s1"
     ]
+
+
+def _build_atif_doc(
+    session_id: str,
+    user_step: dict[str, Any],
+) -> dict[str, Any]:
+    """Builds a minimal ATIF trajectory document for preview tests.
+
+    Args:
+        session_id: Session and trajectory identifier for the document.
+        user_step: ATIF user step dict inserted between system and agent steps.
+
+    Returns:
+        Minimal valid ATIF v1.8 document dict.
+    """
+    return {
+        "schema_version": "ATIF-v1.8",
+        "session_id": session_id,
+        "trajectory_id": session_id,
+        "agent": {"name": "test-agent", "version": "3"},
+        "steps": [
+            {"step_id": 1, "source": "system", "message": "Be helpful."},
+            user_step,
+            {"step_id": 3, "source": "agent", "message": "Done."},
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("user_step", "expected_message"),
+    [
+        (
+            {"step_id": 2, "source": "user", "message": "Book a train."},
+            "Book a train.",
+        ),
+        (
+            {
+                "step_id": 2,
+                "source": "user",
+                "message": [
+                    {"type": "text", "text": "Check this map."},
+                    {
+                        "type": "image",
+                        "source": {
+                            "media_type": "image/png",
+                            "path": "data:image/png;omitted",
+                        },
+                    },
+                ],
+            },
+            "Check this map.",
+        ),
+        (
+            {
+                "step_id": 2,
+                "source": "user",
+                "message": "",
+                "extra": {
+                    "aqua": {
+                        "message": [
+                            {"type": "text", "text": "Summarize this PDF."},
+                            {
+                                "type": "file",
+                                "source": {
+                                    "media_type": "application/pdf",
+                                    "path": "data:application/pdf;omitted",
+                                },
+                            },
+                        ]
+                    }
+                },
+            },
+            "Summarize this PDF.",
+        ),
+    ],
+    ids=["string-message", "part-list", "aqua-bridge-parts"],
+)
+def test_preview_renders_atif_examples_with_step_count_message_and_trace_link(
+    harness: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+    user_step: dict[str, Any],
+    expected_message: str,
+) -> None:
+    doc = _build_atif_doc("atif-1", user_step)
+    fetcher = harness.fetcher
+    fetcher._matched = 1
+    _install(harness, monkeypatch)
+
+    def fetch_page() -> Page:
+        fetcher.recorder.add(
+            trajectory_id="atif-1",
+            session_id="atif-1",
+            trace_ids=("0000000000000000000000000000000a",),
+            status=IngestStatus.INGESTED,
+            agent_revision="3",
+            trajectory=doc,
+        )
+        fetcher.recorder.flush()
+        return Page(
+            dataset=EvaluationDataset(eval_cases=[]), next_page_token=None
+        )
+
+    fetcher.on_fetch_page = fetch_page
+
+    result = asyncio.run(_preview(harness))
+
+    assert len(result.examples) == 1
+    example = result.examples[0]
+    assert example.trajectory_id == "atif-1"
+    assert example.step_count == 3
+    assert example.first_user_message == expected_message
+    assert example.trace_url is not None
+    assert "0000000000000000000000000000000a" in example.trace_url
+    assert len(harness.store.bundles) == 1
+    assert harness.store.bundles[0].manifest.trajectory_format == "atif"
+
+
+def test_preview_note_distinguishes_unreadable_matches_from_no_matches(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fetcher = harness.fetcher
+    fetcher._matched = 4
+    _install(harness, monkeypatch)
+
+    def fetch_page() -> Page:
+        fetcher.recorder.add(
+            trajectory_id="atif-failed",
+            session_id="atif-failed",
+            trace_ids=("trace-1",),
+            status=IngestStatus.NOT_INGESTED,
+            trajectory=None,
+            reason="no content",
+        )
+        fetcher.recorder.flush()
+        return Page(
+            dataset=EvaluationDataset(eval_cases=[]), next_page_token=None
+        )
+
+    fetcher.on_fetch_page = fetch_page
+
+    result = asyncio.run(_preview(harness))
+
+    assert result.matched == 4
+    assert result.examples == ()
+    assert result.to_payload()["note"] == preview.UNREADABLE_MATCH_NOTE

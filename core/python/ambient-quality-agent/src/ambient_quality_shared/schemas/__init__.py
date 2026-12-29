@@ -18,9 +18,12 @@ Each file, in `bq` JSON schema format, lists the columns one telemetry source's
 ingestion queries require:
 
 * `agent_events.schema.json`: `big_query`, the BigQuery Agent Analytics table.
-* `all_spans.schema.json`: `cloud_ops`, the Cloud Trace span view. A trace dump
-  ships it as the load schema of its spans, so it also lists the span events'
-  `time`, which ingestion does not read.
+* `all_spans.schema.json`: `cloud_ops`, the narrower Cloud Trace span schema
+  required by `CloudOpsFetcher` and shipped by trace dumps (listing event
+  `time`, which ingestion does not read).
+* `all_spans_atif.schema.json`: `cloud_ops` ATIF ingestion
+  (`CloudOpsAtifFetcher`), matching the full Cloud Trace `_AllSpans` columns
+  that `adk_otel_aqua` decodes.
 * `gen_ai_client_inference_operation_details.schema.json`: `cloud_logging`, the
   log sink table.
 

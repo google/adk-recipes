@@ -1,7 +1,10 @@
 node_modules/
+.angular/
 out/
 build/
 dist/
+playwright-report/
+test-results/
 *.log
 .env.local
 .env*.local

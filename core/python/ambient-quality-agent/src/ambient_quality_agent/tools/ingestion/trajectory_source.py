@@ -12,7 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The protocol every ATIF source implements, and what a source returns.
+"""The protocol `AtifFetcher` sources implement, and what they return.
+
+File- and object-store ATIF sources implement `TrajectorySource` behind
+`AtifFetcher`; BigQuery ATIF fetchers subclass `BigQueryAtifFetcher` and share
+the same downstream `atif_ingest.ingest_atif_document` pipeline.
 
 A source lists the trajectories in a sweep window and returns complete
 documents: external subagents embedded, and each readable `source.path`
@@ -398,10 +402,10 @@ class TrajectorySource(Protocol):
         """Lists a sample of the root documents in a window with how each was picked.
 
         A sweep counts a window first and asks for its sample later, with a
-        limit that depends on the count. File sources sample uniformly;
-        query-backed sources may draw a weighted sample and populate each
-        `SampledKey.sampling` with its inclusion probability, weight, and
-        risk signals.
+        limit that depends on the count. Sources draw either a uniform sample
+        or a weighted priority sample and populate each `SampledKey.sampling`
+        with its inclusion probability (and weight and risk signals under
+        weighted sampling).
 
         Args:
             start: Start of the window, inclusive.

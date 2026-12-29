@@ -1,0 +1,136 @@
+[
+  {
+    "insertId": "00000000000001",
+    "labels": {
+      "event.name": "gen_ai.client.inference.operation.details",
+      "gcp.vertex.agent.event_id": "00000000-0000-4000-8000-000000000001",
+      "gcp.vertex.agent.invocation_id": "e-00000000-0000-4000-8000-0000000000a1",
+      "gen_ai.agent.name": "travel_desk_agent",
+      "gen_ai.conversation.id": "conversation-1",
+      "gen_ai.input.messages_ref": "gs://example-bucket/completions/71142436-1636-4062-95e5-dcafbfcd5aee_inputs.jsonl",
+      "gen_ai.output.messages_ref": "gs://example-bucket/completions/71142436-1636-4062-95e5-dcafbfcd5aee_outputs.jsonl",
+      "gen_ai.response.finish_reasons": "[\"stop\"]",
+      "gen_ai.system_instructions_ref": "gs://example-bucket/completions/e9a450494fd7bc9daacfc4b709d10bc4bdaa3deee2cf53deb63109c5676e49a0_system_instruction.jsonl",
+      "gen_ai.tool.definitions": "[{\"description\":\"Transfer the query to another agent.\\n\\nUse this tool to hand off control to another agent that is more suitable to\\nanswer the user's query according to the agent's description.\\n\\nArgs:\\n  agent_name: the agent name to transfer to.\",\"name\":\"transfer_to_agent\",\"parameters\":\"\",\"type\":\"function\"},{\"description\":\"Look up the travel policy that applies to a destination.\\n\\nArgs:\\n    destination: City the employee is travelling to, e.g. \\\"Zurich\\\".\\n\\nReturns:\\n    The nightly lodging cap, the daily meal allowance, and whether\\n    pre-approval is required.\",\"name\":\"lookup_travel_policy\",\"parameters\":\"\",\"type\":\"function\"},{\"description\":\"Look up an employee's travel profile.\\n\\nArgs:\\n    employee_id: The employee's id, e.g. \\\"e-4417\\\".\\n\\nReturns:\\n    The employee's name, home office, and travel grade, or an error if no\\n    employee has that id.\",\"name\":\"get_employee_profile\",\"parameters\":\"\",\"type\":\"function\"},{\"description\":\"Book a hotel for an employee at the rate for their travel grade.\\n\\nArgs:\\n    employee_id: The employee's id, e.g. \\\"e-4417\\\".\\n    city: City to book the hotel in.\\n    check_in: Date of the first night, in YYYY-MM-DD format.\\n    check_out: Date of the last night, in YYYY-MM-DD format.\\n\\nReturns:\\n    The confirmation number, the check-in and check-out dates, and the\\n    total cost in US dollars.\",\"name\":\"book_hotel\",\"parameters\":\"\",\"type\":\"function\"}]",
+      "gen_ai.tool.definitions_ref": "gs://example-bucket/completions/86b6396cf1ba54a63af5d04b360e4283213f9095b691c03c25cc09e70b1c0800_tool.definitions.jsonl",
+      "gen_ai.usage.input_tokens": "805",
+      "gen_ai.usage.output_tokens": "64",
+      "service.version": "4"
+    },
+    "logName": "projects/example-project/logs/aiplatform.googleapis.com%2Freasoning_engine_stdout",
+    "otel": {
+      "resource": {
+        "attributes": {
+          "cloud.account.id": "123456789012",
+          "cloud.platform": "gcp.agent_engine",
+          "cloud.provider": "gcp",
+          "cloud.region": "us-east1",
+          "cloud.resource_id": "//aiplatform.googleapis.com/projects/123456789012/locations/us-east1/reasoningEngines/1234567890123456789",
+          "gcp.project_id": "123456789012",
+          "gcp.resource_type": "aiplatform.googleapis.com/ReasoningEngine",
+          "gen_ai.main_agent.id": "urn:agent:projects-123456789012:projects:123456789012:locations:us-east1:aiplatform:reasoningEngines:example-agent",
+          "location": "us-east1",
+          "reasoning_engine_id": "1234567890123456789",
+          "resource_container": "projects/example-project",
+          "service.instance.id": "0123456789abcdef0123456789abcdef-1",
+          "service.name": "example-agent",
+          "service.version": "4",
+          "telemetry.sdk.language": "python",
+          "telemetry.sdk.name": "opentelemetry",
+          "telemetry.sdk.version": "1.42.1"
+        }
+      },
+      "scope": {
+        "attributes": {
+          "gcp.client.name": "google.genai",
+          "gcp.client.repo": "googleapis/python-genai",
+          "gcp.client.version": "2.33.0",
+          "pypi.package.name": "opentelemetry-instrumentation-google-genai"
+        },
+        "name": "opentelemetry.instrumentation.google_genai",
+        "schema_url": "https://opentelemetry.io/schemas/1.30.0",
+        "version": "0.7b1"
+      }
+    },
+    "receiveTimestamp": "2026-10-28T12:03:53.403053010Z",
+    "resource": {
+      "labels": {
+        "location": "us-east1",
+        "reasoning_engine_id": "1234567890123456789",
+        "resource_container": "projects/example-project"
+      },
+      "type": "aiplatform.googleapis.com/ReasoningEngine"
+    },
+    "spanId": "dbff5ff48b6649e6",
+    "timestamp": "2026-10-28T12:03:52.878597306Z",
+    "trace": "60a2c8c45a95c351594f46dd71f42eb9",
+    "traceSampled": true
+  },
+  {
+    "insertId": "00000000000002",
+    "labels": {
+      "event.name": "gen_ai.client.inference.operation.details",
+      "gcp.vertex.agent.event_id": "00000000-0000-4000-8000-000000000002",
+      "gcp.vertex.agent.invocation_id": "e-00000000-0000-4000-8000-0000000000a1",
+      "gen_ai.agent.name": "travel_desk_agent",
+      "gen_ai.conversation.id": "conversation-1",
+      "gen_ai.input.messages_ref": "gs://example-bucket/completions/21a30f79-2dd8-4357-8a17-b95e55f4b927_inputs.jsonl",
+      "gen_ai.output.messages_ref": "gs://example-bucket/completions/21a30f79-2dd8-4357-8a17-b95e55f4b927_outputs.jsonl",
+      "gen_ai.response.finish_reasons": "[\"stop\"]",
+      "gen_ai.system_instructions_ref": "gs://example-bucket/completions/e9a450494fd7bc9daacfc4b709d10bc4bdaa3deee2cf53deb63109c5676e49a0_system_instruction.jsonl",
+      "gen_ai.tool.definitions": "[{\"description\":\"Transfer the query to another agent.\\n\\nUse this tool to hand off control to another agent that is more suitable to\\nanswer the user's query according to the agent's description.\\n\\nArgs:\\n  agent_name: the agent name to transfer to.\",\"name\":\"transfer_to_agent\",\"parameters\":\"\",\"type\":\"function\"},{\"description\":\"Look up the travel policy that applies to a destination.\\n\\nArgs:\\n    destination: City the employee is travelling to, e.g. \\\"Zurich\\\".\\n\\nReturns:\\n    The nightly lodging cap, the daily meal allowance, and whether\\n    pre-approval is required.\",\"name\":\"lookup_travel_policy\",\"parameters\":\"\",\"type\":\"function\"},{\"description\":\"Look up an employee's travel profile.\\n\\nArgs:\\n    employee_id: The employee's id, e.g. \\\"e-4417\\\".\\n\\nReturns:\\n    The employee's name, home office, and travel grade, or an error if no\\n    employee has that id.\",\"name\":\"get_employee_profile\",\"parameters\":\"\",\"type\":\"function\"},{\"description\":\"Book a hotel for an employee at the rate for their travel grade.\\n\\nArgs:\\n    employee_id: The employee's id, e.g. \\\"e-4417\\\".\\n    city: City to book the hotel in.\\n    check_in: Date of the first night, in YYYY-MM-DD format.\\n    check_out: Date of the last night, in YYYY-MM-DD format.\\n\\nReturns:\\n    The confirmation number, the check-in and check-out dates, and the\\n    total cost in US dollars.\",\"name\":\"book_hotel\",\"parameters\":\"\",\"type\":\"function\"}]",
+      "gen_ai.tool.definitions_ref": "gs://example-bucket/completions/86b6396cf1ba54a63af5d04b360e4283213f9095b691c03c25cc09e70b1c0800_tool.definitions.jsonl",
+      "gen_ai.usage.input_tokens": "13601",
+      "gen_ai.usage.output_tokens": "54",
+      "service.version": "4"
+    },
+    "logName": "projects/example-project/logs/aiplatform.googleapis.com%2Freasoning_engine_stdout",
+    "otel": {
+      "resource": {
+        "attributes": {
+          "cloud.account.id": "123456789012",
+          "cloud.platform": "gcp.agent_engine",
+          "cloud.provider": "gcp",
+          "cloud.region": "us-east1",
+          "cloud.resource_id": "//aiplatform.googleapis.com/projects/123456789012/locations/us-east1/reasoningEngines/1234567890123456789",
+          "gcp.project_id": "123456789012",
+          "gcp.resource_type": "aiplatform.googleapis.com/ReasoningEngine",
+          "gen_ai.main_agent.id": "urn:agent:projects-123456789012:projects:123456789012:locations:us-east1:aiplatform:reasoningEngines:example-agent",
+          "location": "us-east1",
+          "reasoning_engine_id": "1234567890123456789",
+          "resource_container": "projects/example-project",
+          "service.instance.id": "0123456789abcdef0123456789abcdef-1",
+          "service.name": "example-agent",
+          "service.version": "4",
+          "telemetry.sdk.language": "python",
+          "telemetry.sdk.name": "opentelemetry",
+          "telemetry.sdk.version": "1.42.1"
+        }
+      },
+      "scope": {
+        "attributes": {
+          "gcp.client.name": "google.genai",
+          "gcp.client.repo": "googleapis/python-genai",
+          "gcp.client.version": "2.33.0",
+          "pypi.package.name": "opentelemetry-instrumentation-google-genai"
+        },
+        "name": "opentelemetry.instrumentation.google_genai",
+        "schema_url": "https://opentelemetry.io/schemas/1.30.0",
+        "version": "0.7b1"
+      }
+    },
+    "receiveTimestamp": "2026-10-28T12:03:57.513916259Z",
+    "resource": {
+      "labels": {
+        "location": "us-east1",
+        "reasoning_engine_id": "1234567890123456789",
+        "resource_container": "projects/example-project"
+      },
+      "type": "aiplatform.googleapis.com/ReasoningEngine"
+    },
+    "spanId": "c7bf47f8f54d2ff0",
+    "timestamp": "2026-10-28T12:03:56.780324523Z",
+    "trace": "60a2c8c45a95c351594f46dd71f42eb9",
+    "traceSampled": true
+  }
+]

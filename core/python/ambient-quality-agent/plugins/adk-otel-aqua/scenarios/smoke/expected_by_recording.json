@@ -1,0 +1,70 @@
+{
+  "adk2.12-genai0.7/schema1_semconv-stable_content-capture_legacy-content": {
+    "not_recorded": [],
+    "overrides": {}
+  },
+  "adk2.12-genai0.7/schema2_semconv-experimental_upload-hook": {
+    "not_recorded": [],
+    "overrides": {
+      "steps[*].model_name": "gemini-2.5-flash"
+    }
+  },
+  "adk2.12-genai0.7/schema2_semconv-stable_no-content": {
+    "fails_with": "no content"
+  },
+  "adk2.13-genai0.7/schema2_semconv-experimental_upload-hook": {
+    "not_recorded": [
+      "steps[*].metrics.cached_tokens",
+      "steps[*].metrics.extra",
+      "final_metrics.total_cached_tokens"
+    ],
+    "overrides": {
+      "steps[*].model_name": "gemini-2.5-flash",
+      "steps[3].metrics.completion_tokens": 12,
+      "final_metrics.total_completion_tokens": 18
+    }
+  },
+  "adk2.13-genai0.7/schema2_semconv-stable_upload-hook": {
+    "fails_with": "no content"
+  },
+  "adk2.13-genai1.3/schema1_event-only_legacy-content": {
+    "not_recorded": [],
+    "overrides": {}
+  },
+  "adk2.13-genai1.3/schema2_span-and-event": {
+    "not_recorded": [],
+    "overrides": {}
+  },
+  "adk2.13-genai1.3/schema2_upload-hook": {
+    "not_recorded": [],
+    "overrides": {}
+  },
+  "adk2.16-genai1.3/schema1_event-only_legacy-content": {
+    "not_recorded": [],
+    "overrides": {}
+  },
+  "adk2.16-genai1.3/schema2_span-and-event": {
+    "not_recorded": [],
+    "overrides": {}
+  },
+  "adk2.16-genai1.3/schema2_upload-hook": {
+    "not_recorded": [],
+    "overrides": {}
+  },
+  "adk2.6-genai0.7/schema1_semconv-stable_content-capture_legacy-content": {
+    "not_recorded": [],
+    "overrides": {}
+  },
+  "adk2.6-genai0.7/schema2_semconv-experimental_upload-hook": {
+    "not_recorded": [],
+    "overrides": {
+      "steps[*].model_name": "gemini-2.5-flash"
+    }
+  },
+  "adk2.9-genai0.7/schema2_semconv-experimental_upload-hook": {
+    "not_recorded": [],
+    "overrides": {
+      "steps[*].model_name": "gemini-2.5-flash"
+    }
+  }
+}

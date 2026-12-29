@@ -1,6 +1,7 @@
 type: "standalone"
 status: "active"
 language: "python"
+deployable: true
 description: "A multi-agent system that automates small business loan processing with human-in-the-loop approval and repair & resume support."
 
 architecture:

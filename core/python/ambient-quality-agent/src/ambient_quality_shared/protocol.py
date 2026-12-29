@@ -91,6 +91,24 @@ class WindowArgs(AgentKeyArgs, total=False):
     window_end: str
 
 
+class CounterArgs(WindowArgs, total=False):
+    """A time window and a trigger class for counter totals."""
+
+    # "ambient", "non_ambient", or "" for every investigation.
+    trigger: str
+
+
+class ListInvestigationsArgs(WindowArgs, total=False):
+    """A time window, a status filter and a page of the investigation list."""
+
+    # Status names separated by commas, "all", or "" for every status.
+    status: str
+    page_size: int
+    page_token: str
+    # 1-based; ignored when page_token is set.
+    page: int
+
+
 class GetInvestigationArgs(AgentKeyArgs):
     investigation_id: str
 
@@ -120,6 +138,16 @@ class ListInsightsArgs(WindowArgs, total=False):
     day: str
     # Text matched against the label or an id prefix, ignoring case.
     query: str
+    # UTC days of per-day figures, counted back from today; 0 for none.
+    daily_days: int
+    # "ambient", "non_ambient", or "" for every investigation.
+    daily_trigger: str
+
+
+class CountUnseenInsightsArgs(AgentKeyArgs):
+    # Each pair names an investigation and the one it is compared with:
+    # [investigation_id, earlier_investigation_id].
+    pairs: list[list[str]]
 
 
 class GetInsightArgs(AgentKeyArgs):
@@ -129,6 +157,8 @@ class GetInsightArgs(AgentKeyArgs):
     include_trajectories: NotRequired[bool]
     include_edits: NotRequired[bool]
     page_token: NotRequired[str]
+    daily_days: NotRequired[int]
+    daily_trigger: NotRequired[str]
 
 
 class DismissInsightArgs(AgentKeyArgs):
@@ -149,6 +179,16 @@ class ListInvestigationTrajectoriesArgs(WindowArgs, total=False):
 class GetTrajectoryBundleArgs(AgentKeyArgs):
     trajectory_id: str
     investigation_id: NotRequired[str]
+    # True to also read the stored findings about the trajectory.
+    include_findings: NotRequired[bool]
+
+
+class GetTrajectoryAttachmentArgs(AgentKeyArgs):
+    trajectory_id: str
+    sha256: str
+    investigation_id: NotRequired[str]
+    location: NotRequired[str]
+    include_bytes: NotRequired[bool]
 
 
 class AgentSelector(TypedDict, total=False):
@@ -227,16 +267,17 @@ class RecordAppliedArgs(AgentSelector, total=False):
 # The agent mounts these, the front-ends call them, and the mock server stands
 # in for the agent locally. All three read them from here.
 
-INVESTIGATIONS_LIST_ROUTE = Route("investigations/list", WindowArgs)
+INVESTIGATIONS_LIST_ROUTE = Route("investigations/list", ListInvestigationsArgs)
 INVESTIGATIONS_GET_ROUTE = Route("investigations/get", GetInvestigationArgs)
-INVESTIGATIONS_STATS_ROUTE = Route("investigations/stats", WindowArgs)
-INVESTIGATIONS_DAILY_ROUTE = Route("investigations/daily", WindowArgs)
+INVESTIGATIONS_STATS_ROUTE = Route("investigations/stats", CounterArgs)
+INVESTIGATIONS_DAILY_ROUTE = Route("investigations/daily", CounterArgs)
 INVESTIGATIONS_SCHEDULE_ROUTE = Route("investigations/schedule", AgentKeyArgs)
 INVESTIGATIONS_CANCEL_ROUTE = Route(
     "investigations/cancel", CancelInvestigationArgs
 )
 INSIGHTS_LIST_ROUTE = Route("insights/list", ListInsightsArgs)
 INSIGHTS_GET_ROUTE = Route("insights/get", GetInsightArgs)
+INSIGHTS_UNSEEN_ROUTE = Route("insights/unseen", CountUnseenInsightsArgs)
 INSIGHTS_DISMISS_ROUTE = Route("insights/dismiss", DismissInsightArgs)
 INSIGHTS_MERGE_ROUTE = Route("insights/merge", MergeInsightArgs)
 INVESTIGATION_TRAJECTORIES_OUTCOMES_ROUTE = Route(
@@ -246,6 +287,13 @@ INVESTIGATION_TRAJECTORIES_LIST_ROUTE = Route(
     "investigation_trajectories/list", ListInvestigationTrajectoriesArgs
 )
 TRAJECTORY_BUNDLE_ROUTE = Route("trajectories/bundle", GetTrajectoryBundleArgs)
+TRAJECTORY_ATTACHMENT_ROUTE = Route(
+    "trajectories/attachment", GetTrajectoryAttachmentArgs
+)
+ATTACHMENT_NOT_FOUND = "not_found"
+"""Error envelope key set true when an attachment is unlisted or gone (HTTP 404)."""
+ATTACHMENT_TOO_LARGE = "too_large"
+"""Error envelope key set true when inline attachment bytes exceed the cap (HTTP 413)."""
 GOAL_GET_ROUTE = Route("documents/goal/get", AgentKeyArgs)
 GOAL_SET_ROUTE = Route("documents/goal/set", SetGoalArgs)
 GOAL_VERSIONS_ROUTE = Route("documents/goal/versions", AgentKeyArgs)
@@ -267,6 +315,40 @@ METRICS_DESTROY_ROUTE = Route("metrics/destroy", DestroyMetricsArgs)
 MAX_BODY_BYTES = 1 << 20
 """The largest request body a command route accepts. A code-metric library is
 sent in one body, so this also bounds a library's size."""
+
+GOAL_MAX_BYTES = 8 * 1024
+"""UTF-8 bytes a goal may hold; a longer one is refused on save, not cut."""
+
+ERROR_GOAL_TOO_LONG_PREFIX = (
+    f"The goal is longer than {GOAL_MAX_BYTES // 1024} KiB; shorten it"
+)
+"""Error prefix returned when a goal exceeds `GOAL_MAX_BYTES`."""
+
+ERROR_GOAL_TOO_LONG = f"{ERROR_GOAL_TOO_LONG_PREFIX}."
+"""Error message returned when a goal exceeds `GOAL_MAX_BYTES`."""
+
+ERROR_NO_INSIGHT_FOUND_PREFIX = "No insight found"
+"""Error prefix returned when an insight lookup misses."""
+
+ERROR_NO_INVESTIGATION_FOUND_PREFIX = "No investigation found"
+"""Error prefix returned when an investigation lookup misses."""
+
+ERROR_NO_AGENT_ATTACHED_PREFIX = "No agent is attached"
+"""Error prefix returned when an operation targets an unattached agent."""
+
+ERROR_NO_MEMORY_PREFIX = "No memory with id"
+"""Error prefix returned when deleting a memory id that does not exist."""
+
+ERROR_MEMORY_ID_REQUIRED = "memory_id is required"
+"""Error message returned when `documents/memories/delete` omits `memory_id`."""
+
+ERROR_INVALID_SCHEDULE_FRAGMENT = (
+    "investigation_schedule must be a five-field cron expression"
+)
+"""Error fragment emitted when an investigation schedule cron string is invalid."""
+
+ERROR_REFUSING_TO_ATTACH_PREFIX = "Refusing to attach"
+"""Error prefix emitted by attach merge, selector, and source-compatibility refusals."""
 
 # The chat agent's A2A app name, the path segment under `/a2a/`. The CLI's `run`
 # and the dashboard's chat both reach the chat agent through it.

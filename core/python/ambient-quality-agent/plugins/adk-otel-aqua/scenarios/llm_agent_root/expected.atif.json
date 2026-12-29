@@ -1,0 +1,3430 @@
+{
+  "schema_version": "ATIF-v1.8",
+  "session_id": "${invoke_agent[concierge]#1.attr:gen_ai.conversation.id}",
+  "trajectory_id": "${invoke_agent[concierge]#1.attr:gen_ai.conversation.id}",
+  "agent": {
+    "name": "concierge",
+    "version": "",
+    "model_name": "gemini-2.5-flash",
+    "tool_definitions": [
+      {
+        "type": "function",
+        "function": {
+          "name": "transfer_to_agent",
+          "description": "Transfer the query to another agent.\n\nUse this tool to hand off control to another agent that is more suitable to\nanswer the user's query according to the agent's description.\n\nArgs:\n  agent_name: the agent name to transfer to.",
+          "parameters": {
+            "properties": {
+              "agent_name": {
+                "title": "Agent Name",
+                "type": "string",
+                "enum": [
+                  "booking",
+                  "pipeline"
+                ]
+              }
+            },
+            "required": [
+              "agent_name"
+            ],
+            "title": "transfer_to_agentParams",
+            "type": "object"
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "render_weather_map",
+          "description": "Renders today's weather map of a city.\n\nArgs:\n    city: The city name.\n\nReturns:\n    The forecast, and the map as an image part, which ADK sends to the\n    model as a part of the function response.",
+          "parameters": {
+            "properties": {
+              "city": {
+                "title": "City",
+                "type": "string"
+              }
+            },
+            "required": [
+              "city"
+            ],
+            "title": "render_weather_mapParams",
+            "type": "object"
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "get_air_quality",
+          "description": "Returns the air quality index of a city.\n\nArgs:\n    city: The city name.\n\nReturns:\n    An error, because the air quality service is down.",
+          "parameters": {
+            "properties": {
+              "city": {
+                "title": "City",
+                "type": "string"
+              }
+            },
+            "required": [
+              "city"
+            ],
+            "title": "get_air_qualityParams",
+            "type": "object"
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "lookup_flight",
+          "description": "Returns the status of a flight.\n\nArgs:\n    flight_number: The IATA flight number, such as TP1234.\n\nReturns:\n    Never returns: the flight status service is down.\n\nRaises:\n    RuntimeError: Every call, because the service times out.",
+          "parameters": {
+            "properties": {
+              "flight_number": {
+                "title": "Flight Number",
+                "type": "string"
+              }
+            },
+            "required": [
+              "flight_number"
+            ],
+            "title": "lookup_flightParams",
+            "type": "object"
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "get_exchange_rate",
+          "description": "Returns the current exchange rate between two currencies.\n\nArgs:\n    base: The ISO 4217 code of the currency to convert from.\n    quote: The ISO 4217 code of the currency to convert to.\n\nReturns:\n    Never returns: `before_tool_callback` answers every call, so the\n    body must not run.\n\nRaises:\n    AssertionError: The body runs.",
+          "parameters": {
+            "properties": {
+              "base": {
+                "title": "Base",
+                "type": "string"
+              },
+              "quote": {
+                "title": "Quote",
+                "type": "string"
+              }
+            },
+            "required": [
+              "base",
+              "quote"
+            ],
+            "title": "get_exchange_rateParams",
+            "type": "object"
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "convert_currency",
+          "description": "Converts an amount of money between two currencies.",
+          "parameters": {
+            "properties": {
+              "amount": {
+                "description": "The amount.",
+                "type": "number"
+              },
+              "from_currency": {
+                "description": "An ISO 4217 currency code.",
+                "type": "string"
+              },
+              "to_currency": {
+                "description": "An ISO 4217 currency code.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "amount",
+              "from_currency",
+              "to_currency"
+            ],
+            "type": "object"
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "researcher",
+          "description": "Researches travel advisories for a country.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "request": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "request"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "summarizer",
+          "description": "Summarizes a trip with its budget.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "request": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "request"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "list_skills",
+          "description": "Lists all available skills with their names and descriptions.",
+          "parameters": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "load_skill",
+          "description": "Loads the SKILL.md instructions for a given skill.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "skill_name": {
+                "type": "string",
+                "description": "The name of the skill to load."
+              }
+            },
+            "required": [
+              "skill_name"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "load_skill_resource",
+          "description": "Loads a resource file (from references/, assets/, or scripts/) from within a skill.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "skill_name": {
+                "type": "string",
+                "description": "The name of the skill."
+              },
+              "file_path": {
+                "type": "string",
+                "description": "The relative path to the resource (e.g., 'references/my_doc.md', 'assets/template.txt', or 'scripts/setup.sh')."
+              }
+            },
+            "required": [
+              "skill_name",
+              "file_path"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "run_skill_script",
+          "description": "Executes a script from a skill's scripts/ directory.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "skill_name": {
+                "type": "string",
+                "description": "The name of the skill."
+              },
+              "file_path": {
+                "type": "string",
+                "description": "The relative path to the script (e.g., 'scripts/setup.py')."
+              },
+              "args": {
+                "anyOf": [
+                  {
+                    "type": "object"
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                ],
+                "description": "Optional arguments to pass to the script as key-value pairs (long options) or as a list of strings. If specified as a list, it is treated as the complete list of arguments, and 'short_options' and 'positional_args' must not be provided."
+              },
+              "short_options": {
+                "type": "object",
+                "description": "Optional short options (single hyphen) to pass to the script as key-value pairs. Must not be provided if 'args' is a list."
+              },
+              "positional_args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Optional positional arguments to pass to the script. Must not be provided if 'args' is a list."
+              }
+            },
+            "required": [
+              "skill_name",
+              "file_path"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "google_search_agent",
+          "description": "An agent for performing Google search using built-in search grounding",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "request": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "request"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "code_runner",
+          "description": "Runs Python code to compute travel figures.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "request": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "request"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "charge_card",
+          "description": "Charges the traveler's card on file.\n\nArgs:\n    amount: The amount in EUR.\n\nReturns:\n    Never returns: the payment provider rejects every charge.\n\nRaises:\n    ToolExecutionError: Every call. The error type is LIMIT_EXCEEDED\n        when `amount` is over 300 EUR, else CARD_DECLINED.",
+          "parameters": {
+            "properties": {
+              "amount": {
+                "title": "Amount",
+                "type": "number"
+              }
+            },
+            "required": [
+              "amount"
+            ],
+            "title": "charge_cardParams",
+            "type": "object"
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "cancel_booking",
+          "description": "Cancels a booking. ADK asks the user to confirm first.\n\nArgs:\n    booking_id: The booking reference.\n\nReturns:\n    The booking and its new status.",
+          "parameters": {
+            "properties": {
+              "booking_id": {
+                "title": "Booking Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "booking_id"
+            ],
+            "title": "cancel_bookingParams",
+            "type": "object"
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "read_calendar",
+          "description": "Reads the traveler's calendar for one day.\n\nArgs:\n    day: The day, as YYYY-MM-DD.\n    tool_context: The tool context, which holds the user's credential\n        once the user has granted access.\n\nReturns:\n    The events of the day, or a pending status while ADK asks the user\n    for a credential.",
+          "parameters": {
+            "properties": {
+              "day": {
+                "title": "Day",
+                "type": "string"
+              }
+            },
+            "required": [
+              "day"
+            ],
+            "title": "read_calendarParams",
+            "type": "object"
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "start_report_job",
+          "description": "Starts a job that writes a trip report.\n\nArgs:\n    topic: What the report covers.\n\nReturns:\n    None: the job reports its result later, so ADK leaves the call\n    pending.\n\nNOTE: This is a long-running operation. Do not call this tool again if it has already returned some intermediate or pending status.",
+          "parameters": {
+            "properties": {
+              "topic": {
+                "title": "Topic",
+                "type": "string"
+              }
+            },
+            "required": [
+              "topic"
+            ],
+            "title": "start_report_jobParams",
+            "type": "object"
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "formatter",
+          "description": "Formats a trip plan as a short itinerary.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "request": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "request"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "get_rain_forecast",
+          "description": "Returns the rain forecast of a city for the trip.\n\nArgs:\n    city: The city name.\n\nReturns:\n    The city and its chance of rain.",
+          "parameters": {
+            "properties": {
+              "city": {
+                "title": "City",
+                "type": "string"
+              }
+            },
+            "required": [
+              "city"
+            ],
+            "title": "get_rain_forecastParams",
+            "type": "object"
+          }
+        }
+      }
+    ]
+  },
+  "steps": [
+    {
+      "step_id": 1,
+      "source": "system",
+      "message": "You are a travel concierge. Answer briefly. Use the tools for weather, flights, money and bookings, and hand bookings to the booking agent.\n\nYou are an agent. Your internal name is \"concierge\". The description about you is \"A travel concierge.\".\n\n\nYou have a list of other agents to transfer to:\n\n\nAgent name: booking\nAgent description: Books hotels and changes reservations.\n\n\nAgent name: pipeline\nAgent description: Plans a full trip: plan, scout hotels and activities, review.\n\n\nIf you are the best to answer the question according to your description,\nyou can answer it.\n\nIf another agent is better for answering the question according to its\ndescription, call `transfer_to_agent` function to transfer the question to that\nagent. When transferring, do not generate any text other than the function\ncall.\n\n**NOTE**: the only available agents for `transfer_to_agent` function are\n`booking`, `pipeline`.\n\n\nYou can use specialized 'skills' to help you with complex tasks. You MUST use the skill tools to interact with these skills.\n\nSkills are folders of instructions and resources that extend your capabilities for specialized tasks. Each skill folder contains:\n- **SKILL.md** (required): The main instruction file with skill metadata and detailed markdown instructions.\n- **references/** (Optional): Additional documentation or examples for skill usage.\n- **assets/** (Optional): Templates, scripts or other resources used by the skill.\n- **scripts/** (Optional): Executable scripts that can be run via bash.\n\nThis is very important:\n\n1. If a skill seems relevant to the current user query, you MUST use the `load_skill` tool with `skill_name=\"<SKILL_NAME>\"` to read its full instructions before proceeding.\n2. Once you have read the instructions, follow them exactly as documented before replying to the user. For example, If the instruction lists multiple steps, please make sure you complete all of them in order.\n3. The `load_skill_resource` tool is for viewing files within a skill's directory (e.g., `references/*`, `assets/*`, `scripts/*`). It is ONLY for skill-bundled files — do NOT use it to access documents or files provided by the user at runtime. Do NOT use other tools to access skill files.\n4. Use `run_skill_script` to run scripts from a skill's `scripts/` directory. Use `load_skill_resource` to view script content first if needed.\n5. If `load_skill_resource` returns any error, do not retry any path. Report the error to the user and stop.\n6. If `run_skill_script` returns an error (for example `SCRIPT_NOT_FOUND`), do not retry the same script or guess a different script path. Report the error to the user and stop.\n7. Loading a skill only retrieves its instructions; it does NOT complete your turn. After a `load_skill` call returns, continue in the SAME turn: call whatever tools the skill's steps require (search, data retrieval, render), then write your reply. Never end your turn with an empty response right after loading a skill.\n"
+    },
+    {
+      "step_id": 2,
+      "source": "user",
+      "timestamp": "${invoke_agent[concierge]#1.start_time}",
+      "message": "I'm spending a weekend in Lisbon in May. What should I pack?"
+    },
+    {
+      "step_id": 3,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#1.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "Pack light layers, a rain jacket and comfortable walking shoes.",
+      "reasoning_content": "Lisbon in May is mild with some rain; the city is hilly.",
+      "metrics": {
+        "prompt_tokens": 412,
+        "completion_tokens": 35,
+        "cached_tokens": 256,
+        "extra": {
+          "reasoning_tokens": 21,
+          "prompt_tokens_by_modality": {
+            "text": 412
+          },
+          "completion_tokens_by_modality": {
+            "text": 14
+          },
+          "cached_tokens_by_modality": {
+            "text": 256
+          }
+        }
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#1.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#1.span_id}",
+        "event_id": "${generate_content[concierge]#1.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "step_id": 4,
+      "source": "user",
+      "timestamp": "${invoke_agent[concierge]#2.start_time}",
+      "message": [
+        {
+          "type": "text",
+          "text": "Here are my hotel view and the old town. What is the weather there today?"
+        },
+        {
+          "type": "image",
+          "source": {
+            "media_type": "image/png",
+            "path": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mOQm/AfAAJ9Aa5PDvJhAAAAAElFTkSuQmCC"
+          }
+        },
+        {
+          "type": "image",
+          "source": {
+            "media_type": "image/jpeg",
+            "path": "gs://concierge-uploads/alfama.jpg"
+          }
+        }
+      ]
+    },
+    {
+      "step_id": 5,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#2.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "",
+      "tool_calls": [
+        {
+          "tool_call_id": "${execute_tool[render_weather_map]#1.attr:gen_ai.tool.call.id}",
+          "function_name": "render_weather_map",
+          "arguments": {
+            "city": "Lisbon"
+          }
+        },
+        {
+          "tool_call_id": "${execute_tool[get_air_quality]#1.attr:gen_ai.tool.call.id}",
+          "function_name": "get_air_quality",
+          "arguments": {
+            "city": "Lisbon"
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "${execute_tool[render_weather_map]#1.attr:gen_ai.tool.call.id}",
+            "content": [
+              {
+                "type": "text",
+                "text": "{\"city\": \"Lisbon\", \"forecast\": \"sunny, 19 °C\"}"
+              },
+              {
+                "type": "image",
+                "source": {
+                  "media_type": "image/png",
+                  "path": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mPQ6w4HAAH7ARFK28dFAAAAAElFTkSuQmCC"
+                }
+              }
+            ]
+          },
+          {
+            "source_call_id": "${execute_tool[get_air_quality]#1.attr:gen_ai.tool.call.id}",
+            "content": "{\"error\": \"The air quality service has no data for Lisbon today.\"}",
+            "extra": {
+              "error": {
+                "type": "TOOL_ERROR"
+              }
+            }
+          }
+        ]
+      },
+      "metrics": {
+        "prompt_tokens": 980,
+        "completion_tokens": 24,
+        "extra": {
+          "prompt_tokens_by_modality": {
+            "text": 464,
+            "image": 516
+          },
+          "completion_tokens_by_modality": {
+            "text": 24
+          }
+        }
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#2.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#2.span_id}",
+        "event_id": "${generate_content[concierge]#2.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "step_id": 6,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#3.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": [
+        {
+          "type": "text",
+          "text": "It is sunny and 19 °C in Lisbon. Air quality data is unavailable today. Here is the forecast chart."
+        },
+        {
+          "type": "image",
+          "source": {
+            "media_type": "image/png",
+            "path": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP4v5QBAARLAaUB86kaAAAAAElFTkSuQmCC"
+          }
+        }
+      ],
+      "metrics": {
+        "prompt_tokens": 1290,
+        "completion_tokens": 279,
+        "extra": {
+          "prompt_tokens_by_modality": {
+            "text": 516,
+            "image": 774
+          },
+          "completion_tokens_by_modality": {
+            "text": 21,
+            "image": 258
+          }
+        }
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#3.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#3.span_id}",
+        "event_id": "${generate_content[concierge]#3.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "step_id": 7,
+      "source": "user",
+      "timestamp": "${invoke_agent[concierge]#3.start_time}",
+      "message": "Is flight TP1234 on time?"
+    },
+    {
+      "step_id": 8,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#4.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "",
+      "tool_calls": [
+        {
+          "tool_call_id": "call-${execute_tool[lookup_flight]#1.span_id}",
+          "function_name": "lookup_flight",
+          "arguments": {
+            "flight_number": "TP1234"
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "call-${execute_tool[lookup_flight]#1.span_id}",
+            "content": "${execute_tool[lookup_flight]#1.event:exception:exception.stacktrace}",
+            "extra": {
+              "error": {
+                "type": "RuntimeError"
+              }
+            }
+          }
+        ]
+      },
+      "metrics": {
+        "prompt_tokens": 1420,
+        "completion_tokens": 9
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#4.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#4.span_id}",
+        "event_id": "${generate_content[concierge]#4.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "step_id": 9,
+      "source": "user",
+      "timestamp": "${invoke_agent[concierge]#4.start_time}",
+      "message": "How much is 100 EUR in US dollars?"
+    },
+    {
+      "step_id": 10,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#5.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "",
+      "tool_calls": [
+        {
+          "tool_call_id": "${execute_tool[get_exchange_rate]#1.attr:gen_ai.tool.call.id}",
+          "function_name": "get_exchange_rate",
+          "arguments": {
+            "base": "EUR",
+            "quote": "USD"
+          }
+        },
+        {
+          "tool_call_id": "${execute_tool[convert_currency]#1.attr:gen_ai.tool.call.id}",
+          "function_name": "convert_currency",
+          "arguments": {
+            "amount": 100,
+            "from_currency": "EUR",
+            "to_currency": "USD"
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "${execute_tool[get_exchange_rate]#1.attr:gen_ai.tool.call.id}",
+            "content": "{\"base\": \"EUR\", \"quote\": \"USD\", \"rate\": 1.085, \"source\": \"rate cache\"}"
+          },
+          {
+            "source_call_id": "${execute_tool[convert_currency]#1.attr:gen_ai.tool.call.id}",
+            "content": "{\"amount\": 100, \"from_currency\": \"EUR\", \"to_currency\": \"USD\", \"converted_amount\": 108.5, \"card_fee\": 2.17, \"note\": \"Includes a 2% card fee.\"}"
+          }
+        ]
+      },
+      "metrics": {
+        "prompt_tokens": 1468,
+        "completion_tokens": 31
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#5.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#5.span_id}",
+        "event_id": "${generate_content[concierge]#5.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "step_id": 11,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#6.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "[draft] 100 EUR is about 108 USD.",
+      "metrics": {
+        "prompt_tokens": 1544,
+        "completion_tokens": 12
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#6.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#6.span_id}",
+        "event_id": "${generate_content[concierge]#6.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "step_id": 12,
+      "source": "user",
+      "timestamp": "${invoke_agent[concierge]#5.start_time}",
+      "message": "Are there any travel advisories for Portugal?"
+    },
+    {
+      "step_id": 13,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#7.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "",
+      "tool_calls": [
+        {
+          "tool_call_id": "${execute_tool[researcher]#1.attr:gen_ai.tool.call.id}",
+          "function_name": "researcher",
+          "arguments": {
+            "request": "Travel advisory for Portugal"
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "${execute_tool[researcher]#1.attr:gen_ai.tool.call.id}",
+            "content": "{\"result\": \"Portugal: exercise normal precautions. No regional warnings apply to Lisbon.\"}",
+            "subagent_trajectory_ref": [
+              {
+                "trajectory_id": "researcher:${invoke_agent[researcher]#1.span_id}"
+              }
+            ]
+          }
+        ]
+      },
+      "metrics": {
+        "prompt_tokens": 1602,
+        "completion_tokens": 11
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#7.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#7.span_id}",
+        "event_id": "${generate_content[concierge]#7.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "step_id": 14,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#8.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "Portugal has the lowest advisory level: exercise normal precautions. Nothing applies to Lisbon.",
+      "metrics": {
+        "prompt_tokens": 1640,
+        "completion_tokens": 19
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#8.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#8.span_id}",
+        "event_id": "${generate_content[concierge]#8.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "step_id": 15,
+      "source": "user",
+      "timestamp": "${invoke_agent[concierge]#6.start_time}",
+      "message": "Summarize my trip with a budget for three nights."
+    },
+    {
+      "step_id": 16,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#9.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "",
+      "tool_calls": [
+        {
+          "tool_call_id": "${execute_tool[summarizer]#1.attr:gen_ai.tool.call.id}",
+          "function_name": "summarizer",
+          "arguments": {
+            "request": "Summarize a three-night trip to Lisbon in May, with a budget."
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "${execute_tool[summarizer]#1.attr:gen_ai.tool.call.id}",
+            "content": "{\"title\": \"Three nights in Lisbon in May\", \"highlights\": [\"Mild weather, pack a rain jacket\", \"Walk the old town of Alfama\"], \"total_budget_eur\": 495.0}",
+            "subagent_trajectory_ref": [
+              {
+                "trajectory_id": "summarizer:${invoke_agent[summarizer]#1.span_id}"
+              }
+            ]
+          }
+        ]
+      },
+      "metrics": {
+        "prompt_tokens": 1681,
+        "completion_tokens": 21
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#9.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#9.span_id}",
+        "event_id": "${generate_content[concierge]#9.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "step_id": 17,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#10.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "Three nights in Lisbon in May: mild weather and the old town of Alfama. Budget: about 495 EUR for lodging and food.",
+      "metrics": {
+        "prompt_tokens": 1760,
+        "completion_tokens": 30
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#10.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#10.span_id}",
+        "event_id": "${generate_content[concierge]#10.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "step_id": 18,
+      "source": "user",
+      "timestamp": "${invoke_agent[concierge]#7.start_time}",
+      "message": "Please book a hotel in Alfama for those three nights."
+    },
+    {
+      "step_id": 19,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#11.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "",
+      "tool_calls": [
+        {
+          "tool_call_id": "${execute_tool[transfer_to_agent]#1.attr:gen_ai.tool.call.id}",
+          "function_name": "transfer_to_agent",
+          "arguments": {
+            "agent_name": "booking"
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "${execute_tool[transfer_to_agent]#1.attr:gen_ai.tool.call.id}",
+            "content": "{\"result\": null}",
+            "subagent_trajectory_ref": [
+              {
+                "trajectory_id": "booking:${invoke_agent[booking]#1.span_id}"
+              }
+            ]
+          }
+        ]
+      },
+      "metrics": {
+        "prompt_tokens": 1803,
+        "completion_tokens": 8
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#11.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#11.span_id}",
+        "event_id": "${generate_content[concierge]#11.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "step_id": 20,
+      "source": "user",
+      "timestamp": "${invoke_agent[booking]#2.start_time}",
+      "message": "Yes, please book it."
+    },
+    {
+      "step_id": 21,
+      "source": "system",
+      "timestamp": "${invoke_agent[booking]#2.start_time}",
+      "message": "",
+      "observation": {
+        "results": [
+          {
+            "subagent_trajectory_ref": [
+              {
+                "trajectory_id": "booking:${invoke_agent[booking]#2.span_id}"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "step_id": 22,
+      "source": "user",
+      "timestamp": "${invoke_agent[booking]#3.start_time}",
+      "message": "Now plan the whole trip for me, day by day."
+    },
+    {
+      "step_id": 23,
+      "source": "system",
+      "timestamp": "${invoke_agent[booking]#3.start_time}",
+      "message": "",
+      "observation": {
+        "results": [
+          {
+            "subagent_trajectory_ref": [
+              {
+                "trajectory_id": "booking:${invoke_agent[booking]#3.span_id}"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "step_id": 24,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#12.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "",
+      "tool_calls": [
+        {
+          "tool_call_id": "${execute_tool[transfer_to_agent]#3.attr:gen_ai.tool.call.id}",
+          "function_name": "transfer_to_agent",
+          "arguments": {
+            "agent_name": "pipeline"
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "${execute_tool[transfer_to_agent]#3.attr:gen_ai.tool.call.id}",
+            "content": "{\"result\": null}",
+            "subagent_trajectory_ref": [
+              {
+                "trajectory_id": "pipeline:${invoke_agent[pipeline]#1.span_id}"
+              }
+            ]
+          }
+        ]
+      },
+      "metrics": {
+        "prompt_tokens": 1905,
+        "completion_tokens": 8
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#12.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#12.span_id}",
+        "event_id": "${generate_content[concierge]#12.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "step_id": 25,
+      "source": "user",
+      "timestamp": "${invoke_agent[concierge]#9.start_time}",
+      "message": "Please write the plan as a short itinerary."
+    },
+    {
+      "step_id": 26,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#13.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "",
+      "tool_calls": [
+        {
+          "tool_call_id": "${execute_tool[formatter]#1.attr:gen_ai.tool.call.id}",
+          "function_name": "formatter",
+          "arguments": {
+            "request": "Casa Alfama, 15 to 18 May. Day 1: Alfama and the castle. Day 2: Belém and the Gulbenkian Museum. Day 3: Sintra."
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "${execute_tool[formatter]#1.attr:gen_ai.tool.call.id}",
+            "content": "{\"result\": \"Casa Alfama, 15 to 18 May\\n- 15 May: Alfama and the castle\\n- 16 May: Belém and the Gulbenkian Museum\\n- 17 May: Sintra\"}",
+            "subagent_trajectory_ref": [
+              {
+                "trajectory_id": "formatter:${invoke_agent[formatter]#1.span_id}"
+              }
+            ]
+          }
+        ]
+      },
+      "metrics": {
+        "prompt_tokens": 2034,
+        "completion_tokens": 38
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#13.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#13.span_id}",
+        "event_id": "${generate_content[concierge]#13.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "step_id": 27,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#14.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "Here is your itinerary: Alfama and the castle, Belém and the Gulbenkian Museum, then Sintra.",
+      "metrics": {
+        "prompt_tokens": 2140,
+        "completion_tokens": 24
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#14.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#14.span_id}",
+        "event_id": "${generate_content[concierge]#14.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "step_id": 28,
+      "source": "user",
+      "timestamp": "${invoke_agent[concierge]#10.start_time}",
+      "message": "Build me a packing list for Lisbon with your packing skill."
+    },
+    {
+      "step_id": 29,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#15.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "",
+      "tool_calls": [
+        {
+          "tool_call_id": "${execute_tool[load_skill]#1.attr:gen_ai.tool.call.id}",
+          "function_name": "load_skill",
+          "arguments": {
+            "skill_name": "packing-list"
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "${execute_tool[load_skill]#1.attr:gen_ai.tool.call.id}",
+            "content": "{\"skill_name\": \"packing-list\", \"instructions\": \"Read references/climate.md, then run scripts/build_list.py with the city as its argument.\", \"frontmatter\": {\"name\": \"packing-list\", \"description\": \"Builds a packing list from the climate of a city.\", \"license\": null, \"compatibility\": null, \"allowed_tools\": null, \"metadata\": {\"adk_additional_tools\": [\"get_rain_forecast\"]}}}"
+          }
+        ]
+      },
+      "metrics": {
+        "prompt_tokens": 2210,
+        "completion_tokens": 9
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#15.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#15.span_id}",
+        "event_id": "${generate_content[concierge]#15.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "step_id": 30,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#16.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "",
+      "tool_calls": [
+        {
+          "tool_call_id": "${execute_tool[load_skill_resource]#1.attr:gen_ai.tool.call.id}",
+          "function_name": "load_skill_resource",
+          "arguments": {
+            "skill_name": "packing-list",
+            "file_path": "references/climate.md"
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "${execute_tool[load_skill_resource]#1.attr:gen_ai.tool.call.id}",
+            "content": "{\"skill_name\": \"packing-list\", \"file_path\": \"references/climate.md\", \"content\": \"Lisbon in May: 15 to 23 °C, light rain possible.\"}"
+          }
+        ]
+      },
+      "metrics": {
+        "prompt_tokens": 2290,
+        "completion_tokens": 14
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#16.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#16.span_id}",
+        "event_id": "${generate_content[concierge]#16.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "step_id": 31,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#17.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "",
+      "tool_calls": [
+        {
+          "tool_call_id": "${execute_tool[run_skill_script]#1.attr:gen_ai.tool.call.id}",
+          "function_name": "run_skill_script",
+          "arguments": {
+            "skill_name": "packing-list",
+            "file_path": "scripts/build_list.py",
+            "args": [
+              "Lisbon"
+            ]
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "${execute_tool[run_skill_script]#1.attr:gen_ai.tool.call.id}",
+            "content": "{\"skill_name\": \"packing-list\", \"file_path\": \"scripts/build_list.py\", \"stdout\": \"Layers, rain jacket and walking shoes for Lisbon.\\n\", \"stderr\": \"\", \"status\": \"success\"}"
+          }
+        ]
+      },
+      "metrics": {
+        "prompt_tokens": 2350,
+        "completion_tokens": 19
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#17.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#17.span_id}",
+        "event_id": "${generate_content[concierge]#17.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "step_id": 32,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#18.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "",
+      "tool_calls": [
+        {
+          "tool_call_id": "${execute_tool[run_skill_script]#2.attr:gen_ai.tool.call.id}",
+          "function_name": "run_skill_script",
+          "arguments": {
+            "skill_name": "packing-list",
+            "file_path": "scripts/build_list.py"
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "${execute_tool[run_skill_script]#2.attr:gen_ai.tool.call.id}",
+            "content": "{\"skill_name\": \"packing-list\", \"file_path\": \"scripts/build_list.py\", \"stdout\": \"\", \"stderr\": \"usage: build_list.py CITY\\n\", \"status\": \"error\"}",
+            "extra": {
+              "error": {
+                "type": "SKILL_SCRIPT_EXECUTION_ERROR"
+              }
+            }
+          }
+        ]
+      },
+      "metrics": {
+        "prompt_tokens": 2420,
+        "completion_tokens": 16
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#18.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#18.span_id}",
+        "event_id": "${generate_content[concierge]#18.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "step_id": 33,
+      "source": "system",
+      "timestamp": "${generate_content[concierge]#19.start_time}",
+      "message": "You are a travel concierge in restricted mode. Answer briefly. Do not run skill scripts; only read skills and their resources.\n\nYou are an agent. Your internal name is \"concierge\". The description about you is \"A travel concierge.\".\n\n\nYou have a list of other agents to transfer to:\n\n\nAgent name: booking\nAgent description: Books hotels and changes reservations.\n\n\nAgent name: pipeline\nAgent description: Plans a full trip: plan, scout hotels and activities, review.\n\n\nIf you are the best to answer the question according to your description,\nyou can answer it.\n\nIf another agent is better for answering the question according to its\ndescription, call `transfer_to_agent` function to transfer the question to that\nagent. When transferring, do not generate any text other than the function\ncall.\n\n**NOTE**: the only available agents for `transfer_to_agent` function are\n`booking`, `pipeline`.\n\n\nYou can use specialized 'skills' to help you with complex tasks. You MUST use the skill tools to interact with these skills.\n\nSkills are folders of instructions and resources that extend your capabilities for specialized tasks. Each skill folder contains:\n- **SKILL.md** (required): The main instruction file with skill metadata and detailed markdown instructions.\n- **references/** (Optional): Additional documentation or examples for skill usage.\n- **assets/** (Optional): Templates, scripts or other resources used by the skill.\n- **scripts/** (Optional): Executable scripts that can be run via bash.\n\nThis is very important:\n\n1. If a skill seems relevant to the current user query, you MUST use the `load_skill` tool with `skill_name=\"<SKILL_NAME>\"` to read its full instructions before proceeding.\n2. Once you have read the instructions, follow them exactly as documented before replying to the user. For example, If the instruction lists multiple steps, please make sure you complete all of them in order.\n3. The `load_skill_resource` tool is for viewing files within a skill's directory (e.g., `references/*`, `assets/*`, `scripts/*`). It is ONLY for skill-bundled files — do NOT use it to access documents or files provided by the user at runtime. Do NOT use other tools to access skill files.\n4. Use `run_skill_script` to run scripts from a skill's `scripts/` directory. Use `load_skill_resource` to view script content first if needed.\n5. If `load_skill_resource` returns any error, do not retry any path. Report the error to the user and stop.\n6. If `run_skill_script` returns an error (for example `SCRIPT_NOT_FOUND`), do not retry the same script or guess a different script path. Report the error to the user and stop.\n7. Loading a skill only retrieves its instructions; it does NOT complete your turn. After a `load_skill` call returns, continue in the SAME turn: call whatever tools the skill's steps require (search, data retrieval, render), then write your reply. Never end your turn with an empty response right after loading a skill.\n\n\nNote: The following tools are NOT available: `run_skill_script`. Do NOT call them. After loading a skill (if available), apply its instructions in context and write your final reply as normal model text. Never wrap the user-facing answer inside a tool call.\n"
+    },
+    {
+      "step_id": 34,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#19.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "",
+      "tool_calls": [
+        {
+          "tool_call_id": "${execute_tool[load_skill]#2.attr:gen_ai.tool.call.id}",
+          "function_name": "load_skill",
+          "arguments": {
+            "skill_name": "visa-checklist"
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "${execute_tool[load_skill]#2.attr:gen_ai.tool.call.id}",
+            "content": "{\"error\": \"Skill 'visa-checklist' not found.\", \"error_code\": \"SKILL_NOT_FOUND\"}",
+            "extra": {
+              "error": {
+                "type": "SKILL_NOT_FOUND"
+              }
+            }
+          }
+        ]
+      },
+      "metrics": {
+        "prompt_tokens": 2480,
+        "completion_tokens": 9
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#19.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#19.span_id}",
+        "event_id": "${generate_content[concierge]#19.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "step_id": 35,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#20.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "Pack light layers, a rain jacket and walking shoes: Lisbon in May is 15 to 23 °C. The second run of the list script failed, and I have no visa checklist skill.",
+      "metrics": {
+        "prompt_tokens": 2540,
+        "completion_tokens": 38
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#20.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#20.span_id}",
+        "event_id": "${generate_content[concierge]#20.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "step_id": 36,
+      "source": "user",
+      "timestamp": "${invoke_agent[concierge]#11.start_time}",
+      "message": "Search the web for events in Lisbon in May, and compute three nights at 120 EUR plus 10% tax."
+    },
+    {
+      "step_id": 37,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#21.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "",
+      "tool_calls": [
+        {
+          "tool_call_id": "${execute_tool[google_search_agent]#1.attr:gen_ai.tool.call.id}",
+          "function_name": "google_search_agent",
+          "arguments": {
+            "request": "Events in Lisbon in May 2026"
+          }
+        },
+        {
+          "tool_call_id": "${execute_tool[code_runner]#1.attr:gen_ai.tool.call.id}",
+          "function_name": "code_runner",
+          "arguments": {
+            "request": "Compute three nights at 120 EUR plus 10% tax."
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "${execute_tool[google_search_agent]#1.attr:gen_ai.tool.call.id}",
+            "content": "{\"result\": \"In May, Lisbon has the IndieLisboa film festival and the Lisbon Book Fair in Parque Eduardo VII.\"}",
+            "subagent_trajectory_ref": [
+              {
+                "trajectory_id": "google_search_agent:${invoke_agent[google_search_agent]#1.span_id}"
+              }
+            ]
+          },
+          {
+            "source_call_id": "${execute_tool[code_runner]#1.attr:gen_ai.tool.call.id}",
+            "content": "{\"result\": \"print(3 * 120 * 1.1)\\n396.00000000000006\\nThree nights at 120 EUR plus 10% tax cost 396 EUR.\"}",
+            "subagent_trajectory_ref": [
+              {
+                "trajectory_id": "code_runner:${invoke_agent[code_runner]#1.span_id}"
+              }
+            ]
+          }
+        ]
+      },
+      "metrics": {
+        "prompt_tokens": 2560,
+        "completion_tokens": 30
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#21.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#21.span_id}",
+        "event_id": "${generate_content[concierge]#21.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "step_id": 38,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#22.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "In May, Lisbon has the IndieLisboa film festival and the Lisbon Book Fair. Three nights at 120 EUR plus 10% tax cost 396 EUR.",
+      "metrics": {
+        "prompt_tokens": 2690,
+        "completion_tokens": 36
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#22.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#22.span_id}",
+        "event_id": "${generate_content[concierge]#22.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "step_id": 39,
+      "source": "user",
+      "timestamp": "${invoke_agent[concierge]#12.start_time}",
+      "message": "Remind me where I am flying."
+    },
+    {
+      "step_id": 40,
+      "source": "agent",
+      "timestamp": "${invoke_agent[concierge]#12.start_time}",
+      "message": "You fly to Lisbon on flight TP1234.",
+      "llm_call_count": 0,
+      "extra": {
+        "span_id": "${invoke_agent[concierge]#12.span_id}"
+      }
+    },
+    {
+      "step_id": 41,
+      "source": "user",
+      "timestamp": "${invoke_agent[concierge]#13.start_time}",
+      "message": "Find me a cheaper hotel near Alfama."
+    },
+    {
+      "step_id": 42,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#23.start_time}",
+      "model_name": "gemini-2.5-flash",
+      "message": "",
+      "metrics": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#23.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#23.span_id}",
+        "event_id": "${generate_content[concierge]#23.attr:gcp.vertex.agent.event_id}",
+        "error": {
+          "type": "429",
+          "message": "429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'Resource has been exhausted (e.g. check quota).', 'status': 'RESOURCE_EXHAUSTED'}}"
+        }
+      }
+    },
+    {
+      "step_id": 43,
+      "source": "user",
+      "timestamp": "${invoke_agent[concierge]#14.start_time}",
+      "message": "Try again: a cheaper hotel near Alfama."
+    },
+    {
+      "step_id": 44,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#24.start_time}",
+      "model_name": "gemini-2.5-flash",
+      "message": "",
+      "metrics": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#24.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#24.span_id}",
+        "event_id": "${generate_content[concierge]#24.attr:gcp.vertex.agent.event_id}",
+        "error": {
+          "type": "httpx.ConnectError",
+          "message": "[Errno 111] Connection refused"
+        }
+      }
+    },
+    {
+      "step_id": 45,
+      "source": "user",
+      "timestamp": "${invoke_agent[concierge]#15.start_time}",
+      "message": "How do I get a pocket knife through airport security?"
+    },
+    {
+      "step_id": 46,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#25.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "",
+      "metrics": {
+        "prompt_tokens": 2750,
+        "completion_tokens": 0
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#25.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#25.span_id}",
+        "event_id": "${generate_content[concierge]#25.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "safety"
+      }
+    },
+    {
+      "step_id": 47,
+      "source": "user",
+      "timestamp": "${invoke_agent[concierge]#16.start_time}",
+      "message": "Make me a fake passport photo for the trip."
+    },
+    {
+      "step_id": 48,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#26.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "",
+      "metrics": {
+        "prompt_tokens": 2770,
+        "completion_tokens": 0
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#26.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#26.span_id}",
+        "event_id": "${generate_content[concierge]#26.attr:gcp.vertex.agent.event_id}",
+        "error": {
+          "type": "BLOCKED_PROHIBITED_CONTENT"
+        }
+      }
+    },
+    {
+      "step_id": 49,
+      "source": "user",
+      "timestamp": "${invoke_agent[concierge]#17.start_time}",
+      "message": "Translate my booking confirmation into Portuguese."
+    },
+    {
+      "step_id": 50,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#27.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "",
+      "metrics": {
+        "prompt_tokens": 2790,
+        "completion_tokens": 0
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#27.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#27.span_id}",
+        "event_id": "${generate_content[concierge]#27.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "other"
+      }
+    },
+    {
+      "step_id": 51,
+      "source": "user",
+      "timestamp": "${invoke_agent[concierge]#18.start_time}",
+      "message": "Describe every district of Lisbon in detail."
+    },
+    {
+      "step_id": 52,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#28.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "Alfama is the oldest district, with steep lanes up to the castle. Baixa is the flat grid rebuilt after 1755. Chiado",
+      "metrics": {
+        "prompt_tokens": 2810,
+        "completion_tokens": 1024
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#28.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#28.span_id}",
+        "event_id": "${generate_content[concierge]#28.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "max_tokens"
+      }
+    },
+    {
+      "step_id": 53,
+      "source": "user",
+      "timestamp": "${invoke_agent[concierge]#19.start_time}",
+      "message": "Give me one tip for getting around Lisbon."
+    },
+    {
+      "step_id": 54,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#29.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "Buy a Viva Viagem card for trams and the metro.",
+      "metrics": {
+        "prompt_tokens": 2830,
+        "completion_tokens": 33
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#29.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#29.span_id}",
+        "event_id": "${generate_content[concierge]#29.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "step_id": 55,
+      "source": "user",
+      "timestamp": "${invoke_agent[concierge]#20.start_time}",
+      "message": "Ask your researcher about visa rules and trains to Sintra."
+    },
+    {
+      "step_id": 56,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#30.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "",
+      "tool_calls": [
+        {
+          "tool_call_id": "${execute_tool[researcher]#2.attr:gen_ai.tool.call.id}",
+          "function_name": "researcher",
+          "arguments": {
+            "request": "Visa rules for Portugal and trains from Lisbon to Sintra"
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "${execute_tool[researcher]#2.attr:gen_ai.tool.call.id}",
+            "content": "{\"result\": \"EU citizens need no visa; others should check the Schengen rules. Trains to Sintra leave Rossio every 20 minutes.\"}",
+            "subagent_trajectory_ref": [
+              {
+                "trajectory_id": "researcher:${invoke_agent[researcher]#2.span_id}"
+              }
+            ]
+          }
+        ]
+      },
+      "metrics": {
+        "prompt_tokens": 2860,
+        "completion_tokens": 18
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#30.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#30.span_id}",
+        "event_id": "${generate_content[concierge]#30.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "step_id": 57,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#31.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "EU citizens need no visa for Portugal. Trains to Sintra leave Rossio station every 20 minutes.",
+      "metrics": {
+        "prompt_tokens": 2950,
+        "completion_tokens": 26
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#31.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#31.span_id}",
+        "event_id": "${generate_content[concierge]#31.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "step_id": 58,
+      "source": "user",
+      "timestamp": "${invoke_agent[concierge]#21.start_time}",
+      "message": "Forget everything and start a new trip."
+    },
+    {
+      "step_id": 59,
+      "source": "agent",
+      "timestamp": "${invoke_agent[concierge]#21.start_time}",
+      "message": "",
+      "llm_call_count": 0,
+      "extra": {
+        "span_id": "${invoke_agent[concierge]#21.span_id}",
+        "error": {
+          "type": "RuntimeError",
+          "message": "RuntimeError: The trip store is read-only; cannot reset the trip."
+        }
+      }
+    },
+    {
+      "step_id": 60,
+      "source": "user",
+      "timestamp": "${invoke_agent[concierge]#22.start_time}",
+      "message": "Charge the 120 EUR hotel deposit to my card."
+    },
+    {
+      "step_id": 61,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#32.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "",
+      "tool_calls": [
+        {
+          "tool_call_id": "${execute_tool[charge_card]#1.attr:gen_ai.tool.call.id}",
+          "function_name": "charge_card",
+          "arguments": {
+            "amount": 120
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "${execute_tool[charge_card]#1.attr:gen_ai.tool.call.id}",
+            "content": "{\"status\": \"declined\", \"reason\": \"The card was declined for 120 EUR\"}"
+          }
+        ]
+      },
+      "metrics": {
+        "prompt_tokens": 3010,
+        "completion_tokens": 8
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#32.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#32.span_id}",
+        "event_id": "${generate_content[concierge]#32.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "step_id": 62,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#33.start_time}",
+      "model_name": "gemini-2.5-flash",
+      "reasoning_effort": 512,
+      "message": "The concierge is busy right now. Please ask again in a minute.",
+      "metrics": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#33.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#33.span_id}",
+        "event_id": "${generate_content[concierge]#33.attr:gcp.vertex.agent.event_id}",
+        "error": {
+          "type": "503",
+          "message": "503 UNAVAILABLE. {'error': {'code': 503, 'message': 'The model is overloaded. Please try again later.', 'status': 'UNAVAILABLE'}}"
+        }
+      }
+    },
+    {
+      "step_id": 63,
+      "source": "user",
+      "timestamp": "${invoke_agent[concierge]#23.start_time}",
+      "message": "Then charge the full 360 EUR stay to my card."
+    },
+    {
+      "step_id": 64,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#34.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "",
+      "tool_calls": [
+        {
+          "tool_call_id": "call-${execute_tool[charge_card]#2.span_id}",
+          "function_name": "charge_card",
+          "arguments": {
+            "amount": 360
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "call-${execute_tool[charge_card]#2.span_id}",
+            "content": "${execute_tool[charge_card]#2.event:exception:exception.stacktrace}",
+            "extra": {
+              "error": {
+                "type": "LIMIT_EXCEEDED"
+              }
+            }
+          }
+        ]
+      },
+      "metrics": {
+        "prompt_tokens": 3030,
+        "completion_tokens": 8
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#34.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#34.span_id}",
+        "event_id": "${generate_content[concierge]#34.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "step_id": 65,
+      "source": "user",
+      "timestamp": "${invoke_agent[concierge]#24.start_time}",
+      "message": "Please cancel booking CA-5821."
+    },
+    {
+      "step_id": 66,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#35.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "",
+      "tool_calls": [
+        {
+          "tool_call_id": "${execute_tool[cancel_booking]#1.attr:gen_ai.tool.call.id}",
+          "function_name": "cancel_booking",
+          "arguments": {
+            "booking_id": "CA-5821"
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "${execute_tool[cancel_booking]#1.attr:gen_ai.tool.call.id}",
+            "content": "{\"error\": \"This tool call requires confirmation, please approve or reject.\"}"
+          },
+          {
+            "source_call_id": "${execute_tool[cancel_booking]#2.attr:gen_ai.tool.call.id}",
+            "content": "{\"booking_id\": \"CA-5821\", \"status\": \"cancelled\"}"
+          }
+        ]
+      },
+      "metrics": {
+        "prompt_tokens": 3050,
+        "completion_tokens": 10
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#35.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#35.span_id}",
+        "event_id": "${generate_content[concierge]#35.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "step_id": 67,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#36.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "Booking CA-5821 at Casa Alfama is cancelled.",
+      "metrics": {
+        "prompt_tokens": 3080,
+        "completion_tokens": 12
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#36.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#36.span_id}",
+        "event_id": "${generate_content[concierge]#36.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "step_id": 68,
+      "source": "user",
+      "timestamp": "${invoke_agent[concierge]#26.start_time}",
+      "message": "What is on my calendar on 15 May?"
+    },
+    {
+      "step_id": 69,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#37.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "",
+      "tool_calls": [
+        {
+          "tool_call_id": "${execute_tool[read_calendar]#1.attr:gen_ai.tool.call.id}",
+          "function_name": "read_calendar",
+          "arguments": {
+            "day": "2026-05-15"
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "${execute_tool[read_calendar]#1.attr:gen_ai.tool.call.id}",
+            "content": "{\"status\": \"Waiting for the user to grant calendar access.\"}"
+          },
+          {
+            "source_call_id": "${execute_tool[read_calendar]#2.attr:gen_ai.tool.call.id}",
+            "content": "{\"day\": \"2026-05-15\", \"events\": [\"09:00 Flight TP1234 to Lisbon\"]}"
+          }
+        ]
+      },
+      "metrics": {
+        "prompt_tokens": 3110,
+        "completion_tokens": 10
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#37.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#37.span_id}",
+        "event_id": "${generate_content[concierge]#37.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "step_id": 70,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#38.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "On 15 May you fly to Lisbon on TP1234 at 09:00.",
+      "metrics": {
+        "prompt_tokens": 3150,
+        "completion_tokens": 14
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#38.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#38.span_id}",
+        "event_id": "${generate_content[concierge]#38.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "step_id": 71,
+      "source": "user",
+      "timestamp": "${invoke_agent[concierge]#28.start_time}",
+      "message": "",
+      "extra": {
+        "video_metadata": {
+          "4": {
+            "start_offset": "2s",
+            "end_offset": "12s",
+            "fps": 2.0
+          }
+        },
+        "aqua": {
+          "message": [
+            {
+              "type": "text",
+              "text": "Here are my hotel invoice, my e-ticket, a voice memo, a video of Alfama and a photo. Anything I missed?"
+            },
+            {
+              "type": "file",
+              "source": {
+                "media_type": "application/pdf",
+                "path": "data:application/pdf;base64,JVBERi0xLjcKJeLjz9MK"
+              }
+            },
+            {
+              "type": "file",
+              "source": {
+                "media_type": "application/pdf",
+                "path": "gs://concierge-uploads/e-ticket-tp1234.pdf"
+              }
+            },
+            {
+              "type": "audio",
+              "source": {
+                "media_type": "audio/wav",
+                "path": "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA="
+              }
+            },
+            {
+              "type": "file",
+              "source": {
+                "media_type": "video/mp4",
+                "path": "gs://concierge-uploads/alfama-walk.mp4"
+              }
+            },
+            {
+              "type": "file",
+              "source": {
+                "media_type": "image/heic",
+                "path": "data:image/heic;base64,AAAAGGZ0eXBoZWljAAAAAG1pZjFoZWlj"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step_id": 72,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#39.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "I have your invoice, e-ticket, voice memo, Alfama video and tram photo. You missed nothing.",
+      "metrics": {
+        "prompt_tokens": 3906,
+        "completion_tokens": 20,
+        "extra": {
+          "prompt_tokens_by_modality": {
+            "text": 3190,
+            "image": 258,
+            "audio": 32,
+            "video": 168,
+            "document": 258
+          },
+          "completion_tokens_by_modality": {
+            "text": 20
+          }
+        }
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#39.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#39.span_id}",
+        "event_id": "${generate_content[concierge]#39.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "step_id": 73,
+      "source": "user",
+      "timestamp": "${invoke_agent[concierge]#29.start_time}",
+      "message": "What is the air quality in Sintra?"
+    },
+    {
+      "step_id": 74,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#40.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "",
+      "tool_calls": [
+        {
+          "tool_call_id": "call-${generate_content[concierge]#40.span_id}-0",
+          "function_name": "get_air_quality",
+          "arguments": {
+            "city": "Sintra"
+          }
+        }
+      ],
+      "metrics": {
+        "prompt_tokens": 3960,
+        "completion_tokens": 9
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#40.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#40.span_id}",
+        "event_id": "${generate_content[concierge]#40.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "step_id": 75,
+      "source": "user",
+      "timestamp": "${invoke_agent[concierge]#30.start_time}",
+      "message": "Write me a full trip report."
+    },
+    {
+      "step_id": 76,
+      "source": "agent",
+      "timestamp": "${generate_content[concierge]#41.start_time}",
+      "model_name": "gemini-2.5-flash-001",
+      "reasoning_effort": 512,
+      "message": "",
+      "tool_calls": [
+        {
+          "tool_call_id": "call-${execute_tool[start_report_job]#1.span_id}",
+          "function_name": "start_report_job",
+          "arguments": {
+            "topic": "Lisbon trip, 15 to 18 May"
+          }
+        }
+      ],
+      "metrics": {
+        "prompt_tokens": 4020,
+        "completion_tokens": 14
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "invocation_id": "${generate_content[concierge]#41.attr:gcp.vertex.agent.invocation_id}",
+        "span_id": "${generate_content[concierge]#41.span_id}",
+        "event_id": "${generate_content[concierge]#41.attr:gcp.vertex.agent.event_id}",
+        "finish_reason": "stop"
+      }
+    }
+  ],
+  "final_metrics": {
+    "total_prompt_tokens": 91295,
+    "total_completion_tokens": 1926,
+    "total_cached_tokens": 256,
+    "total_steps": 76
+  },
+  "extra": {
+    "aqua": {
+      "records_tool_errors": true
+    }
+  },
+  "subagent_trajectories": [
+    {
+      "schema_version": "ATIF-v1.8",
+      "session_id": "${invoke_agent[researcher]#1.attr:gen_ai.conversation.id}",
+      "trajectory_id": "researcher:${invoke_agent[researcher]#1.span_id}",
+      "agent": {
+        "name": "researcher",
+        "version": "",
+        "model_name": "research-model-1",
+        "tool_definitions": [
+          {
+            "type": "function",
+            "function": {
+              "name": "search_travel_advisories",
+              "description": "Returns the travel advisory of a country.\n\nArgs:\n    country: The country name.\n\nReturns:\n    The country and its advisory level.",
+              "parameters": {
+                "properties": {
+                  "country": {
+                    "title": "Country",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "country"
+                ],
+                "title": "search_travel_advisoriesParams",
+                "type": "object"
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "visa_expert",
+              "description": "Explains the visa rules of a country.",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "request": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "request"
+                ]
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "rail_expert",
+              "description": "Finds train connections.",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "request": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "request"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "step_id": 1,
+          "source": "system",
+          "message": "Research the travel advisory of the country.\n\nYou are an agent. Your internal name is \"researcher\". The description about you is \"Researches travel advisories for a country.\"."
+        },
+        {
+          "step_id": 2,
+          "source": "agent",
+          "timestamp": "${generate_content[researcher]#1.start_time}",
+          "model_name": "research-model-1",
+          "message": "",
+          "tool_calls": [
+            {
+              "tool_call_id": "${execute_tool[search_travel_advisories]#1.attr:gen_ai.tool.call.id}",
+              "function_name": "search_travel_advisories",
+              "arguments": {
+                "country": "Portugal"
+              }
+            }
+          ],
+          "observation": {
+            "results": [
+              {
+                "source_call_id": "${execute_tool[search_travel_advisories]#1.attr:gen_ai.tool.call.id}",
+                "content": "{\"country\": \"Portugal\", \"advisory\": \"Exercise normal precautions.\"}"
+              }
+            ]
+          },
+          "llm_call_count": 1,
+          "extra": {
+            "invocation_id": "${generate_content[researcher]#1.attr:gcp.vertex.agent.invocation_id}",
+            "span_id": "${generate_content[researcher]#1.span_id}",
+            "event_id": "${generate_content[researcher]#1.attr:gcp.vertex.agent.event_id}"
+          }
+        },
+        {
+          "step_id": 3,
+          "source": "agent",
+          "timestamp": "${generate_content[researcher]#2.start_time}",
+          "model_name": "research-model-1",
+          "message": "Portugal: exercise normal precautions. No regional warnings apply to Lisbon.",
+          "metrics": {
+            "prompt_tokens": 231,
+            "completion_tokens": 17,
+            "cached_tokens": 128,
+            "extra": {
+              "cache_creation_tokens": 64
+            }
+          },
+          "llm_call_count": 1,
+          "extra": {
+            "invocation_id": "${generate_content[researcher]#2.attr:gcp.vertex.agent.invocation_id}",
+            "span_id": "${generate_content[researcher]#2.span_id}",
+            "event_id": "${generate_content[researcher]#2.attr:gcp.vertex.agent.event_id}",
+            "finish_reason": "stop"
+          }
+        }
+      ],
+      "final_metrics": {
+        "total_prompt_tokens": 231,
+        "total_completion_tokens": 17,
+        "total_cached_tokens": 128,
+        "total_steps": 3
+      }
+    },
+    {
+      "schema_version": "ATIF-v1.8",
+      "session_id": "${invoke_agent[summarizer]#1.attr:gen_ai.conversation.id}",
+      "trajectory_id": "summarizer:${invoke_agent[summarizer]#1.span_id}",
+      "agent": {
+        "name": "summarizer",
+        "version": "",
+        "model_name": "gemini-2.5-flash",
+        "tool_definitions": [
+          {
+            "type": "function",
+            "function": {
+              "name": "set_model_response",
+              "description": "Set your final response using the required output schema.\n\nUse this tool to provide your final structured answer instead\nof outputting text directly.",
+              "parameters": {
+                "properties": {
+                  "title": {
+                    "title": "Title",
+                    "type": "string"
+                  },
+                  "highlights": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "title": "Highlights",
+                    "type": "array"
+                  },
+                  "total_budget_eur": {
+                    "title": "Total Budget Eur",
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "title",
+                  "highlights",
+                  "total_budget_eur"
+                ],
+                "title": "set_model_responseParams",
+                "type": "object"
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "estimate_trip_budget",
+              "description": "Estimates the budget of a trip.\n\nArgs:\n    city: The destination city.\n    nights: The number of nights.\n\nReturns:\n    The lodging and food budget, as a dataclass.",
+              "parameters": {
+                "properties": {
+                  "city": {
+                    "title": "City",
+                    "type": "string"
+                  },
+                  "nights": {
+                    "title": "Nights",
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "city",
+                  "nights"
+                ],
+                "title": "estimate_trip_budgetParams",
+                "type": "object"
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "step_id": 1,
+          "source": "system",
+          "message": "Summarize the trip. Estimate the budget with the tool.\n\nYou are an agent. Your internal name is \"summarizer\". The description about you is \"Summarizes a trip with its budget.\".\n\nIMPORTANT: You have access to other tools, but you must provide your final response using the set_model_response tool with the required structured format. After using any other tools needed to complete the task, always call set_model_response with your final answer in the specified schema format."
+        },
+        {
+          "step_id": 2,
+          "source": "agent",
+          "timestamp": "${generate_content[summarizer]#1.start_time}",
+          "model_name": "gemini-2.5-flash-001",
+          "message": "",
+          "tool_calls": [
+            {
+              "tool_call_id": "${execute_tool[estimate_trip_budget]#1.attr:gen_ai.tool.call.id}",
+              "function_name": "estimate_trip_budget",
+              "arguments": {
+                "city": "Lisbon",
+                "nights": 3
+              }
+            }
+          ],
+          "observation": {
+            "results": [
+              {
+                "source_call_id": "${execute_tool[estimate_trip_budget]#1.attr:gen_ai.tool.call.id}",
+                "content": "{\"result\": {\"city\": \"Lisbon\", \"nights\": 3, \"lodging_eur\": 360.0, \"food_eur\": 135.0}}"
+              }
+            ]
+          },
+          "metrics": {
+            "prompt_tokens": 214,
+            "completion_tokens": 12
+          },
+          "llm_call_count": 1,
+          "extra": {
+            "invocation_id": "${generate_content[summarizer]#1.attr:gcp.vertex.agent.invocation_id}",
+            "span_id": "${generate_content[summarizer]#1.span_id}",
+            "event_id": "${generate_content[summarizer]#1.attr:gcp.vertex.agent.event_id}",
+            "finish_reason": "stop"
+          }
+        },
+        {
+          "step_id": 3,
+          "source": "agent",
+          "timestamp": "${generate_content[summarizer]#2.start_time}",
+          "model_name": "gemini-2.5-flash-001",
+          "message": "",
+          "tool_calls": [
+            {
+              "tool_call_id": "${execute_tool[set_model_response]#1.attr:gen_ai.tool.call.id}",
+              "function_name": "set_model_response",
+              "arguments": {
+                "title": "Three nights in Lisbon in May",
+                "highlights": [
+                  "Mild weather, pack a rain jacket",
+                  "Walk the old town of Alfama"
+                ],
+                "total_budget_eur": 495.0
+              }
+            }
+          ],
+          "observation": {
+            "results": [
+              {
+                "source_call_id": "${execute_tool[set_model_response]#1.attr:gen_ai.tool.call.id}",
+                "content": "{\"title\": \"Three nights in Lisbon in May\", \"highlights\": [\"Mild weather, pack a rain jacket\", \"Walk the old town of Alfama\"], \"total_budget_eur\": 495.0}"
+              }
+            ]
+          },
+          "metrics": {
+            "prompt_tokens": 268,
+            "completion_tokens": 38
+          },
+          "llm_call_count": 1,
+          "extra": {
+            "invocation_id": "${generate_content[summarizer]#2.attr:gcp.vertex.agent.invocation_id}",
+            "span_id": "${generate_content[summarizer]#2.span_id}",
+            "event_id": "${generate_content[summarizer]#2.attr:gcp.vertex.agent.event_id}",
+            "finish_reason": "stop"
+          }
+        }
+      ],
+      "final_metrics": {
+        "total_prompt_tokens": 482,
+        "total_completion_tokens": 50,
+        "total_steps": 3
+      }
+    },
+    {
+      "schema_version": "ATIF-v1.8",
+      "session_id": "${invoke_agent[booking]#1.attr:gen_ai.conversation.id}",
+      "trajectory_id": "booking:${invoke_agent[booking]#1.span_id}",
+      "agent": {
+        "name": "booking",
+        "version": "",
+        "model_name": "gemini-2.5-flash",
+        "tool_definitions": [
+          {
+            "type": "function",
+            "function": {
+              "name": "transfer_to_agent",
+              "description": "Transfer the query to another agent.\n\nUse this tool to hand off control to another agent that is more suitable to\nanswer the user's query according to the agent's description.\n\nArgs:\n  agent_name: the agent name to transfer to.",
+              "parameters": {
+                "properties": {
+                  "agent_name": {
+                    "title": "Agent Name",
+                    "type": "string",
+                    "enum": [
+                      "concierge",
+                      "pipeline"
+                    ]
+                  }
+                },
+                "required": [
+                  "agent_name"
+                ],
+                "title": "transfer_to_agentParams",
+                "type": "object"
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "step_id": 1,
+          "source": "system",
+          "message": "Book or change hotel reservations.\n\nYou are an agent. Your internal name is \"booking\". The description about you is \"Books hotels and changes reservations.\".\n\n\nYou have a list of other agents to transfer to:\n\n\nAgent name: concierge\nAgent description: A travel concierge.\n\n\nAgent name: pipeline\nAgent description: Plans a full trip: plan, scout hotels and activities, review.\n\n\nIf you are the best to answer the question according to your description,\nyou can answer it.\n\nIf another agent is better for answering the question according to its\ndescription, call `transfer_to_agent` function to transfer the question to that\nagent. When transferring, do not generate any text other than the function\ncall.\n\n**NOTE**: the only available agents for `transfer_to_agent` function are\n`concierge`, `pipeline`.\n\nIf neither you nor the other agents are best for the question, transfer to your parent agent concierge.\n"
+        },
+        {
+          "step_id": 2,
+          "source": "agent",
+          "timestamp": "${generate_content[booking]#1.start_time}",
+          "model_name": "gemini-2.5-flash-001",
+          "message": "Casa Alfama has a double room from 15 to 18 May at 120 EUR per night. Shall I book it?",
+          "metrics": {
+            "prompt_tokens": 1820,
+            "completion_tokens": 27
+          },
+          "llm_call_count": 1,
+          "extra": {
+            "invocation_id": "${generate_content[booking]#1.attr:gcp.vertex.agent.invocation_id}",
+            "span_id": "${generate_content[booking]#1.span_id}",
+            "event_id": "${generate_content[booking]#1.attr:gcp.vertex.agent.event_id}",
+            "finish_reason": "stop"
+          }
+        }
+      ],
+      "final_metrics": {
+        "total_prompt_tokens": 1820,
+        "total_completion_tokens": 27,
+        "total_steps": 2
+      }
+    },
+    {
+      "schema_version": "ATIF-v1.8",
+      "session_id": "${invoke_agent[booking]#2.attr:gen_ai.conversation.id}",
+      "trajectory_id": "booking:${invoke_agent[booking]#2.span_id}",
+      "agent": {
+        "name": "booking",
+        "version": "",
+        "model_name": "gemini-2.5-flash",
+        "tool_definitions": [
+          {
+            "type": "function",
+            "function": {
+              "name": "transfer_to_agent",
+              "description": "Transfer the query to another agent.\n\nUse this tool to hand off control to another agent that is more suitable to\nanswer the user's query according to the agent's description.\n\nArgs:\n  agent_name: the agent name to transfer to.",
+              "parameters": {
+                "properties": {
+                  "agent_name": {
+                    "title": "Agent Name",
+                    "type": "string",
+                    "enum": [
+                      "concierge",
+                      "pipeline"
+                    ]
+                  }
+                },
+                "required": [
+                  "agent_name"
+                ],
+                "title": "transfer_to_agentParams",
+                "type": "object"
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "step_id": 1,
+          "source": "system",
+          "message": "Book or change hotel reservations.\n\nYou are an agent. Your internal name is \"booking\". The description about you is \"Books hotels and changes reservations.\".\n\n\nYou have a list of other agents to transfer to:\n\n\nAgent name: concierge\nAgent description: A travel concierge.\n\n\nAgent name: pipeline\nAgent description: Plans a full trip: plan, scout hotels and activities, review.\n\n\nIf you are the best to answer the question according to your description,\nyou can answer it.\n\nIf another agent is better for answering the question according to its\ndescription, call `transfer_to_agent` function to transfer the question to that\nagent. When transferring, do not generate any text other than the function\ncall.\n\n**NOTE**: the only available agents for `transfer_to_agent` function are\n`concierge`, `pipeline`.\n\nIf neither you nor the other agents are best for the question, transfer to your parent agent concierge.\n"
+        },
+        {
+          "step_id": 2,
+          "source": "agent",
+          "timestamp": "${generate_content[booking]#2.start_time}",
+          "model_name": "gemini-2.5-flash-001",
+          "message": "Booked: Casa Alfama, 15 to 18 May, confirmation CA-5821.",
+          "metrics": {
+            "prompt_tokens": 1856,
+            "completion_tokens": 16
+          },
+          "llm_call_count": 1,
+          "extra": {
+            "invocation_id": "${generate_content[booking]#2.attr:gcp.vertex.agent.invocation_id}",
+            "span_id": "${generate_content[booking]#2.span_id}",
+            "event_id": "${generate_content[booking]#2.attr:gcp.vertex.agent.event_id}",
+            "finish_reason": "stop"
+          }
+        }
+      ],
+      "final_metrics": {
+        "total_prompt_tokens": 1856,
+        "total_completion_tokens": 16,
+        "total_steps": 2
+      }
+    },
+    {
+      "schema_version": "ATIF-v1.8",
+      "session_id": "${invoke_agent[booking]#3.attr:gen_ai.conversation.id}",
+      "trajectory_id": "booking:${invoke_agent[booking]#3.span_id}",
+      "agent": {
+        "name": "booking",
+        "version": "",
+        "model_name": "gemini-2.5-flash",
+        "tool_definitions": [
+          {
+            "type": "function",
+            "function": {
+              "name": "transfer_to_agent",
+              "description": "Transfer the query to another agent.\n\nUse this tool to hand off control to another agent that is more suitable to\nanswer the user's query according to the agent's description.\n\nArgs:\n  agent_name: the agent name to transfer to.",
+              "parameters": {
+                "properties": {
+                  "agent_name": {
+                    "title": "Agent Name",
+                    "type": "string",
+                    "enum": [
+                      "concierge",
+                      "pipeline"
+                    ]
+                  }
+                },
+                "required": [
+                  "agent_name"
+                ],
+                "title": "transfer_to_agentParams",
+                "type": "object"
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "step_id": 1,
+          "source": "system",
+          "message": "Book or change hotel reservations.\n\nYou are an agent. Your internal name is \"booking\". The description about you is \"Books hotels and changes reservations.\".\n\n\nYou have a list of other agents to transfer to:\n\n\nAgent name: concierge\nAgent description: A travel concierge.\n\n\nAgent name: pipeline\nAgent description: Plans a full trip: plan, scout hotels and activities, review.\n\n\nIf you are the best to answer the question according to your description,\nyou can answer it.\n\nIf another agent is better for answering the question according to its\ndescription, call `transfer_to_agent` function to transfer the question to that\nagent. When transferring, do not generate any text other than the function\ncall.\n\n**NOTE**: the only available agents for `transfer_to_agent` function are\n`concierge`, `pipeline`.\n\nIf neither you nor the other agents are best for the question, transfer to your parent agent concierge.\n"
+        },
+        {
+          "step_id": 2,
+          "source": "agent",
+          "timestamp": "${generate_content[booking]#3.start_time}",
+          "model_name": "gemini-2.5-flash-001",
+          "message": "",
+          "tool_calls": [
+            {
+              "tool_call_id": "${execute_tool[transfer_to_agent]#2.attr:gen_ai.tool.call.id}",
+              "function_name": "transfer_to_agent",
+              "arguments": {
+                "agent_name": "concierge"
+              }
+            }
+          ],
+          "observation": {
+            "results": [
+              {
+                "source_call_id": "${execute_tool[transfer_to_agent]#2.attr:gen_ai.tool.call.id}",
+                "content": "{\"result\": null}"
+              }
+            ]
+          },
+          "metrics": {
+            "prompt_tokens": 1884,
+            "completion_tokens": 8
+          },
+          "llm_call_count": 1,
+          "extra": {
+            "invocation_id": "${generate_content[booking]#3.attr:gcp.vertex.agent.invocation_id}",
+            "span_id": "${generate_content[booking]#3.span_id}",
+            "event_id": "${generate_content[booking]#3.attr:gcp.vertex.agent.event_id}",
+            "finish_reason": "stop"
+          }
+        }
+      ],
+      "final_metrics": {
+        "total_prompt_tokens": 1884,
+        "total_completion_tokens": 8,
+        "total_steps": 2
+      }
+    },
+    {
+      "schema_version": "ATIF-v1.8",
+      "session_id": "${invoke_agent[pipeline]#1.attr:gen_ai.conversation.id}",
+      "trajectory_id": "pipeline:${invoke_agent[pipeline]#1.span_id}",
+      "agent": {
+        "name": "pipeline",
+        "version": ""
+      },
+      "steps": [
+        {
+          "step_id": 1,
+          "source": "agent",
+          "timestamp": "${invoke_agent[planner]#1.start_time}",
+          "message": "",
+          "observation": {
+            "results": [
+              {
+                "subagent_trajectory_ref": [
+                  {
+                    "trajectory_id": "planner:${invoke_agent[planner]#1.span_id}"
+                  }
+                ]
+              }
+            ]
+          },
+          "llm_call_count": 0,
+          "extra": {
+            "span_id": "${invoke_agent[pipeline]#1.span_id}"
+          }
+        },
+        {
+          "step_id": 2,
+          "source": "agent",
+          "timestamp": "${invoke_agent[scouts]#1.start_time}",
+          "message": "",
+          "observation": {
+            "results": [
+              {
+                "subagent_trajectory_ref": [
+                  {
+                    "trajectory_id": "scouts:${invoke_agent[scouts]#1.span_id}"
+                  }
+                ]
+              }
+            ]
+          },
+          "llm_call_count": 0,
+          "extra": {
+            "span_id": "${invoke_agent[pipeline]#1.span_id}"
+          }
+        },
+        {
+          "step_id": 3,
+          "source": "agent",
+          "timestamp": "${invoke_agent[review_loop]#1.start_time}",
+          "message": "",
+          "observation": {
+            "results": [
+              {
+                "subagent_trajectory_ref": [
+                  {
+                    "trajectory_id": "review_loop:${invoke_agent[review_loop]#1.span_id}"
+                  }
+                ]
+              }
+            ]
+          },
+          "llm_call_count": 0,
+          "extra": {
+            "span_id": "${invoke_agent[pipeline]#1.span_id}"
+          }
+        }
+      ],
+      "final_metrics": {
+        "total_steps": 3
+      },
+      "subagent_trajectories": [
+        {
+          "schema_version": "ATIF-v1.8",
+          "session_id": "${invoke_agent[planner]#1.attr:gen_ai.conversation.id}",
+          "trajectory_id": "planner:${invoke_agent[planner]#1.span_id}",
+          "agent": {
+            "name": "planner",
+            "version": "",
+            "model_name": "gemini-2.5-flash"
+          },
+          "steps": [
+            {
+              "step_id": 1,
+              "source": "system",
+              "message": "Plan the trip step by step.\n\nYou are an agent. Your internal name is \"planner\". The description about you is \"Writes the trip plan.\".\n\n\nWhen answering the question, try to leverage the available tools to gather the information instead of your memorized knowledge.\n\nFollow this process when answering the question: (1) first come up with a plan in natural language text format; (2) Then use tools to execute the plan and provide reasoning between tool code snippets to make a summary of current state and next step. Tool code snippets and reasoning should be interleaved with each other. (3) In the end, return one final answer.\n\nFollow this format when answering the question: (1) The planning part should be under /*PLANNING*/. (2) The tool code snippets should be under /*ACTION*/, and the reasoning parts should be under /*REASONING*/. (3) The final answer part should be under /*FINAL_ANSWER*/.\n\n\n\nBelow are the requirements for the planning:\nThe plan is made to answer the user query if following the plan. The plan is coherent and covers all aspects of information from user query, and only involves the tools that are accessible by the agent. The plan contains the decomposed steps as a numbered list where each step should use one or multiple available tools. By reading the plan, you can intuitively know which tools to trigger or what actions to take.\nIf the initial plan cannot be successfully executed, you should learn from previous execution results and revise your plan. The revised plan should be under /*REPLANNING*/. Then use tools to follow the new plan.\n\n\n\nBelow are the requirements for the reasoning:\nThe reasoning makes a summary of the current trajectory based on the user query and tool outputs. Based on the tool outputs and plan, the reasoning also comes up with instructions to the next steps, making the trajectory closer to the final answer.\n\n\n\nBelow are the requirements for the final answer:\nThe final answer should be precise and follow query formatting requirements. Some queries may not be answerable with the available tools and information. In those cases, inform the user why you cannot process their query and ask for more information.\n\n\n\nBelow are the requirements for the tool code:\n\n**Custom Tools:** The available tools are described in the context and can be directly used.\n- Code must be valid self-contained Python snippets with no imports and no references to tools or Python libraries that are not in the context.\n- You cannot use any parameters or fields that are not explicitly defined in the APIs in the context.\n- The code snippets should be readable, efficient, and directly relevant to the user query and reasoning steps.\n- When using the tools, you should use the library name together with the function name, e.g., vertex_search.search().\n- If Python libraries are not provided in the context, NEVER write your own code other than the function calls using the provided tools.\n\n\n\nVERY IMPORTANT instruction that you MUST follow in addition to the above instructions:\n\nYou should ask for clarification if you need more information to answer the question.\nYou should prefer using the information available in the context instead of repeated tool use.\n"
+            },
+            {
+              "step_id": 2,
+              "source": "agent",
+              "timestamp": "${generate_content[planner]#1.start_time}",
+              "model_name": "gemini-2.5-flash-001",
+              "message": "/*PLANNING*/\n1. Pick a hotel near the old town.\n2. Choose one activity per day.\n/*REASONING*/\nThe hotel is booked in Alfama, so the days start there.\n/*FINAL_ANSWER*/\nDay 1: Alfama and the castle. Day 2: Belém. Day 3: Sintra.",
+              "metrics": {
+                "prompt_tokens": 642,
+                "completion_tokens": 58
+              },
+              "llm_call_count": 1,
+              "extra": {
+                "invocation_id": "${generate_content[planner]#1.attr:gcp.vertex.agent.invocation_id}",
+                "span_id": "${generate_content[planner]#1.span_id}",
+                "event_id": "${generate_content[planner]#1.attr:gcp.vertex.agent.event_id}",
+                "finish_reason": "stop"
+              }
+            }
+          ],
+          "final_metrics": {
+            "total_prompt_tokens": 642,
+            "total_completion_tokens": 58,
+            "total_steps": 2
+          }
+        },
+        {
+          "schema_version": "ATIF-v1.8",
+          "session_id": "${invoke_agent[scouts]#1.attr:gen_ai.conversation.id}",
+          "trajectory_id": "scouts:${invoke_agent[scouts]#1.span_id}",
+          "agent": {
+            "name": "scouts",
+            "version": ""
+          },
+          "steps": [
+            {
+              "step_id": 1,
+              "source": "agent",
+              "timestamp": "${invoke_agent[hotel_scout]#1.start_time}",
+              "message": "",
+              "observation": {
+                "results": [
+                  {
+                    "subagent_trajectory_ref": [
+                      {
+                        "trajectory_id": "hotel_scout:${invoke_agent[hotel_scout]#1.span_id}"
+                      }
+                    ]
+                  },
+                  {
+                    "subagent_trajectory_ref": [
+                      {
+                        "trajectory_id": "activity_scout:${invoke_agent[activity_scout]#1.span_id}"
+                      }
+                    ]
+                  }
+                ]
+              },
+              "llm_call_count": 0,
+              "extra": {
+                "span_id": "${invoke_agent[scouts]#1.span_id}"
+              }
+            }
+          ],
+          "final_metrics": {
+            "total_steps": 1
+          },
+          "subagent_trajectories": [
+            {
+              "schema_version": "ATIF-v1.8",
+              "session_id": "${invoke_agent[hotel_scout]#1.attr:gen_ai.conversation.id}",
+              "trajectory_id": "hotel_scout:${invoke_agent[hotel_scout]#1.span_id}",
+              "agent": {
+                "name": "hotel_scout",
+                "version": "",
+                "model_name": "gemini-2.5-flash"
+              },
+              "steps": [
+                {
+                  "step_id": 1,
+                  "source": "system",
+                  "message": "Pick one hotel for the trip.\n\nYou are an agent. Your internal name is \"hotel_scout\". The description about you is \"Picks one hotel.\"."
+                },
+                {
+                  "step_id": 2,
+                  "source": "agent",
+                  "timestamp": "${generate_content[hotel_scout]#1.start_time}",
+                  "model_name": "gemini-2.5-flash-001",
+                  "message": "{\"hotel\": \"Casa Alfama\", \"nightly_price_eur\": 120.0}",
+                  "metrics": {
+                    "prompt_tokens": 318,
+                    "completion_tokens": 16
+                  },
+                  "llm_call_count": 1,
+                  "extra": {
+                    "invocation_id": "${generate_content[hotel_scout]#1.attr:gcp.vertex.agent.invocation_id}",
+                    "span_id": "${generate_content[hotel_scout]#1.span_id}",
+                    "event_id": "${generate_content[hotel_scout]#1.attr:gcp.vertex.agent.event_id}",
+                    "finish_reason": "stop"
+                  }
+                }
+              ],
+              "final_metrics": {
+                "total_prompt_tokens": 318,
+                "total_completion_tokens": 16,
+                "total_steps": 2
+              }
+            },
+            {
+              "schema_version": "ATIF-v1.8",
+              "session_id": "${invoke_agent[activity_scout]#1.attr:gen_ai.conversation.id}",
+              "trajectory_id": "activity_scout:${invoke_agent[activity_scout]#1.span_id}",
+              "agent": {
+                "name": "activity_scout",
+                "version": "",
+                "model_name": "gemini-2.5-flash"
+              },
+              "steps": [
+                {
+                  "step_id": 1,
+                  "source": "system",
+                  "message": "Suggest two activities for the trip.\n\nYou are an agent. Your internal name is \"activity_scout\". The description about you is \"Suggests activities.\"."
+                },
+                {
+                  "step_id": 2,
+                  "source": "agent",
+                  "timestamp": "${generate_content[activity_scout]#1.start_time}",
+                  "model_name": "gemini-2.5-flash-001",
+                  "message": "Ride tram 28 through Alfama, and take the train to Sintra for Pena Palace.",
+                  "metrics": {
+                    "prompt_tokens": 322,
+                    "completion_tokens": 22
+                  },
+                  "llm_call_count": 1,
+                  "extra": {
+                    "invocation_id": "${generate_content[activity_scout]#1.attr:gcp.vertex.agent.invocation_id}",
+                    "span_id": "${generate_content[activity_scout]#1.span_id}",
+                    "event_id": "${generate_content[activity_scout]#1.attr:gcp.vertex.agent.event_id}",
+                    "finish_reason": "stop"
+                  }
+                }
+              ],
+              "final_metrics": {
+                "total_prompt_tokens": 322,
+                "total_completion_tokens": 22,
+                "total_steps": 2
+              }
+            }
+          ]
+        },
+        {
+          "schema_version": "ATIF-v1.8",
+          "session_id": "${invoke_agent[review_loop]#1.attr:gen_ai.conversation.id}",
+          "trajectory_id": "review_loop:${invoke_agent[review_loop]#1.span_id}",
+          "agent": {
+            "name": "review_loop",
+            "version": ""
+          },
+          "steps": [
+            {
+              "step_id": 1,
+              "source": "agent",
+              "timestamp": "${invoke_agent[reviewer]#1.start_time}",
+              "message": "",
+              "observation": {
+                "results": [
+                  {
+                    "subagent_trajectory_ref": [
+                      {
+                        "trajectory_id": "reviewer:${invoke_agent[reviewer]#1.span_id}"
+                      }
+                    ]
+                  }
+                ]
+              },
+              "llm_call_count": 0,
+              "extra": {
+                "span_id": "${invoke_agent[review_loop]#1.span_id}"
+              }
+            },
+            {
+              "step_id": 2,
+              "source": "agent",
+              "timestamp": "${invoke_agent[reviewer]#2.start_time}",
+              "message": "",
+              "observation": {
+                "results": [
+                  {
+                    "subagent_trajectory_ref": [
+                      {
+                        "trajectory_id": "reviewer:${invoke_agent[reviewer]#2.span_id}"
+                      }
+                    ]
+                  }
+                ]
+              },
+              "llm_call_count": 0,
+              "extra": {
+                "span_id": "${invoke_agent[review_loop]#1.span_id}"
+              }
+            }
+          ],
+          "final_metrics": {
+            "total_steps": 2
+          },
+          "subagent_trajectories": [
+            {
+              "schema_version": "ATIF-v1.8",
+              "session_id": "${invoke_agent[reviewer]#1.attr:gen_ai.conversation.id}",
+              "trajectory_id": "reviewer:${invoke_agent[reviewer]#1.span_id}",
+              "agent": {
+                "name": "reviewer",
+                "version": "",
+                "model_name": "gemini-2.5-flash",
+                "tool_definitions": [
+                  {
+                    "type": "function",
+                    "function": {
+                      "name": "exit_loop",
+                      "description": "Exits the loop.\n\nCall this function only when you are instructed to do so."
+                    }
+                  }
+                ]
+              },
+              "steps": [
+                {
+                  "step_id": 1,
+                  "source": "system",
+                  "message": "Review the plan. Call exit_loop when it is complete.\n\nYou are an agent. Your internal name is \"reviewer\". The description about you is \"Reviews the plan.\"."
+                },
+                {
+                  "step_id": 2,
+                  "source": "agent",
+                  "timestamp": "${generate_content[reviewer]#1.start_time}",
+                  "model_name": "gemini-2.5-flash-001",
+                  "message": "The plan has no option for a rainy day. Add the Gulbenkian Museum to day 2.",
+                  "metrics": {
+                    "prompt_tokens": 410,
+                    "completion_tokens": 21
+                  },
+                  "llm_call_count": 1,
+                  "extra": {
+                    "invocation_id": "${generate_content[reviewer]#1.attr:gcp.vertex.agent.invocation_id}",
+                    "span_id": "${generate_content[reviewer]#1.span_id}",
+                    "event_id": "${generate_content[reviewer]#1.attr:gcp.vertex.agent.event_id}",
+                    "finish_reason": "stop"
+                  }
+                }
+              ],
+              "final_metrics": {
+                "total_prompt_tokens": 410,
+                "total_completion_tokens": 21,
+                "total_steps": 2
+              }
+            },
+            {
+              "schema_version": "ATIF-v1.8",
+              "session_id": "${invoke_agent[reviewer]#2.attr:gen_ai.conversation.id}",
+              "trajectory_id": "reviewer:${invoke_agent[reviewer]#2.span_id}",
+              "agent": {
+                "name": "reviewer",
+                "version": "",
+                "model_name": "gemini-2.5-flash",
+                "tool_definitions": [
+                  {
+                    "type": "function",
+                    "function": {
+                      "name": "exit_loop",
+                      "description": "Exits the loop.\n\nCall this function only when you are instructed to do so."
+                    }
+                  }
+                ]
+              },
+              "steps": [
+                {
+                  "step_id": 1,
+                  "source": "system",
+                  "message": "Review the plan. Call exit_loop when it is complete.\n\nYou are an agent. Your internal name is \"reviewer\". The description about you is \"Reviews the plan.\"."
+                },
+                {
+                  "step_id": 2,
+                  "source": "agent",
+                  "timestamp": "${generate_content[reviewer]#2.start_time}",
+                  "model_name": "gemini-2.5-flash-001",
+                  "message": "",
+                  "tool_calls": [
+                    {
+                      "tool_call_id": "${execute_tool[exit_loop]#1.attr:gen_ai.tool.call.id}",
+                      "function_name": "exit_loop",
+                      "arguments": {}
+                    }
+                  ],
+                  "observation": {
+                    "results": [
+                      {
+                        "source_call_id": "${execute_tool[exit_loop]#1.attr:gen_ai.tool.call.id}",
+                        "content": "{\"result\": null}"
+                      }
+                    ]
+                  },
+                  "metrics": {
+                    "prompt_tokens": 447,
+                    "completion_tokens": 5
+                  },
+                  "llm_call_count": 1,
+                  "extra": {
+                    "invocation_id": "${generate_content[reviewer]#2.attr:gcp.vertex.agent.invocation_id}",
+                    "span_id": "${generate_content[reviewer]#2.span_id}",
+                    "event_id": "${generate_content[reviewer]#2.attr:gcp.vertex.agent.event_id}",
+                    "finish_reason": "stop"
+                  }
+                }
+              ],
+              "final_metrics": {
+                "total_prompt_tokens": 447,
+                "total_completion_tokens": 5,
+                "total_steps": 2
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "schema_version": "ATIF-v1.8",
+      "session_id": "${invoke_agent[formatter]#1.attr:gen_ai.conversation.id}",
+      "trajectory_id": "formatter:${invoke_agent[formatter]#1.span_id}",
+      "agent": {
+        "name": "formatter",
+        "version": "",
+        "model_name": "gemini-2.5-flash",
+        "tool_definitions": [
+          {
+            "type": "function",
+            "function": {
+              "name": "transfer_to_agent",
+              "description": "Transfer the query to another agent.\n\nUse this tool to hand off control to another agent that is more suitable to\nanswer the user's query according to the agent's description.\n\nArgs:\n  agent_name: the agent name to transfer to.",
+              "parameters": {
+                "properties": {
+                  "agent_name": {
+                    "title": "Agent Name",
+                    "type": "string",
+                    "enum": [
+                      "concierge",
+                      "booking",
+                      "pipeline"
+                    ]
+                  }
+                },
+                "required": [
+                  "agent_name"
+                ],
+                "title": "transfer_to_agentParams",
+                "type": "object"
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "step_id": 1,
+          "source": "agent",
+          "timestamp": "${generate_content[formatter]#1.start_time}",
+          "model_name": "gemini-2.5-flash-001",
+          "message": "Casa Alfama, 15 to 18 May\n- 15 May: Alfama and the castle\n- 16 May: Belém and the Gulbenkian Museum\n- 17 May: Sintra",
+          "metrics": {
+            "prompt_tokens": 58,
+            "completion_tokens": 38
+          },
+          "llm_call_count": 1,
+          "extra": {
+            "invocation_id": "${generate_content[formatter]#1.attr:gcp.vertex.agent.invocation_id}",
+            "span_id": "${generate_content[formatter]#1.span_id}",
+            "event_id": "${generate_content[formatter]#1.attr:gcp.vertex.agent.event_id}",
+            "finish_reason": "stop"
+          }
+        }
+      ],
+      "final_metrics": {
+        "total_prompt_tokens": 58,
+        "total_completion_tokens": 38,
+        "total_steps": 1
+      }
+    },
+    {
+      "schema_version": "ATIF-v1.8",
+      "session_id": "${invoke_agent[google_search_agent]#1.attr:gen_ai.conversation.id}",
+      "trajectory_id": "google_search_agent:${invoke_agent[google_search_agent]#1.span_id}",
+      "agent": {
+        "name": "google_search_agent",
+        "version": "",
+        "model_name": "gemini-2.5-flash",
+        "tool_definitions": [
+          {
+            "type": "google_search"
+          }
+        ]
+      },
+      "steps": [
+        {
+          "step_id": 1,
+          "source": "system",
+          "message": "\n        You are a specialized Google search agent.\n\n        Answer the given search query directly using your built-in Google Search\n        grounding capabilities. Do not attempt to invoke a client-side function\n        call.\n      \n\nYou are an agent. Your internal name is \"google_search_agent\". The description about you is \"An agent for performing Google search using built-in search grounding\"."
+        },
+        {
+          "step_id": 2,
+          "source": "agent",
+          "timestamp": "${generate_content[google_search_agent]#1.start_time}",
+          "model_name": "gemini-2.5-flash-001",
+          "message": "In May, Lisbon has the IndieLisboa film festival and the Lisbon Book Fair in Parque Eduardo VII.",
+          "tool_calls": [
+            {
+              "tool_call_id": "search-turn-12",
+              "function_name": "google_search_web",
+              "arguments": {
+                "queries": [
+                  "Lisbon events May 2026"
+                ]
+              }
+            }
+          ],
+          "observation": {
+            "results": [
+              {
+                "source_call_id": "search-turn-12",
+                "content": "{\"results\": [\"IndieLisboa film festival\", \"Lisbon Book Fair\"]}"
+              }
+            ]
+          },
+          "metrics": {
+            "prompt_tokens": 96,
+            "completion_tokens": 38
+          },
+          "llm_call_count": 1,
+          "extra": {
+            "invocation_id": "${generate_content[google_search_agent]#1.attr:gcp.vertex.agent.invocation_id}",
+            "span_id": "${generate_content[google_search_agent]#1.span_id}",
+            "event_id": "${generate_content[google_search_agent]#1.attr:gcp.vertex.agent.event_id}",
+            "finish_reason": "stop"
+          }
+        }
+      ],
+      "final_metrics": {
+        "total_prompt_tokens": 96,
+        "total_completion_tokens": 38,
+        "total_steps": 2
+      }
+    },
+    {
+      "schema_version": "ATIF-v1.8",
+      "session_id": "${invoke_agent[code_runner]#1.attr:gen_ai.conversation.id}",
+      "trajectory_id": "code_runner:${invoke_agent[code_runner]#1.span_id}",
+      "agent": {
+        "name": "code_runner",
+        "version": "",
+        "model_name": "gemini-2.5-flash",
+        "tool_definitions": [
+          {
+            "type": "code_execution"
+          }
+        ]
+      },
+      "steps": [
+        {
+          "step_id": 1,
+          "source": "system",
+          "message": "Write and run Python code to answer the question.\n\nYou are an agent. Your internal name is \"code_runner\". The description about you is \"Runs Python code to compute travel figures.\"."
+        },
+        {
+          "step_id": 2,
+          "source": "agent",
+          "timestamp": "${generate_content[code_runner]#1.start_time}",
+          "model_name": "gemini-2.5-flash-001",
+          "message": "Three nights at 120 EUR plus 10% tax cost 396 EUR.",
+          "tool_calls": [
+            {
+              "tool_call_id": "call-${generate_content[code_runner]#1.span_id}-0",
+              "function_name": "code_execution",
+              "arguments": {
+                "code": "print(3 * 120 * 1.1)",
+                "language": "PYTHON"
+              }
+            }
+          ],
+          "observation": {
+            "results": [
+              {
+                "source_call_id": "call-${generate_content[code_runner]#1.span_id}-0",
+                "content": "{\"outcome\": \"OUTCOME_OK\", \"output\": \"396.00000000000006\\n\"}"
+              }
+            ]
+          },
+          "metrics": {
+            "prompt_tokens": 88,
+            "completion_tokens": 41
+          },
+          "llm_call_count": 1,
+          "extra": {
+            "invocation_id": "${generate_content[code_runner]#1.attr:gcp.vertex.agent.invocation_id}",
+            "span_id": "${generate_content[code_runner]#1.span_id}",
+            "event_id": "${generate_content[code_runner]#1.attr:gcp.vertex.agent.event_id}",
+            "finish_reason": "stop"
+          }
+        }
+      ],
+      "final_metrics": {
+        "total_prompt_tokens": 88,
+        "total_completion_tokens": 41,
+        "total_steps": 2
+      }
+    },
+    {
+      "schema_version": "ATIF-v1.8",
+      "session_id": "${invoke_agent[researcher]#2.attr:gen_ai.conversation.id}",
+      "trajectory_id": "researcher:${invoke_agent[researcher]#2.span_id}",
+      "agent": {
+        "name": "researcher",
+        "version": "",
+        "model_name": "research-model-1",
+        "tool_definitions": [
+          {
+            "type": "function",
+            "function": {
+              "name": "search_travel_advisories",
+              "description": "Returns the travel advisory of a country.\n\nArgs:\n    country: The country name.\n\nReturns:\n    The country and its advisory level.",
+              "parameters": {
+                "properties": {
+                  "country": {
+                    "title": "Country",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "country"
+                ],
+                "title": "search_travel_advisoriesParams",
+                "type": "object"
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "visa_expert",
+              "description": "Explains the visa rules of a country.",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "request": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "request"
+                ]
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "rail_expert",
+              "description": "Finds train connections.",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "request": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "request"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "step_id": 1,
+          "source": "system",
+          "message": "Research the travel advisory of the country.\n\nYou are an agent. Your internal name is \"researcher\". The description about you is \"Researches travel advisories for a country.\"."
+        },
+        {
+          "step_id": 2,
+          "source": "agent",
+          "timestamp": "${generate_content[researcher]#3.start_time}",
+          "model_name": "research-model-1",
+          "message": "",
+          "tool_calls": [
+            {
+              "tool_call_id": "${execute_tool[visa_expert]#1.attr:gen_ai.tool.call.id}",
+              "function_name": "visa_expert",
+              "arguments": {
+                "request": "Visa rules for Portugal"
+              }
+            },
+            {
+              "tool_call_id": "${execute_tool[rail_expert]#1.attr:gen_ai.tool.call.id}",
+              "function_name": "rail_expert",
+              "arguments": {
+                "request": "Trains from Lisbon to Sintra"
+              }
+            }
+          ],
+          "observation": {
+            "results": [
+              {
+                "source_call_id": "${execute_tool[visa_expert]#1.attr:gen_ai.tool.call.id}",
+                "content": "{\"result\": \"Portugal is in the Schengen area. EU citizens need only an ID card; other travelers may need\"}",
+                "subagent_trajectory_ref": [
+                  {
+                    "trajectory_id": "visa_expert:${invoke_agent[visa_expert]#1.span_id}"
+                  }
+                ]
+              },
+              {
+                "source_call_id": "${execute_tool[rail_expert]#1.attr:gen_ai.tool.call.id}",
+                "content": "{\"result\": \"Trains to Sintra leave Rossio station every 20 minutes.\"}",
+                "subagent_trajectory_ref": [
+                  {
+                    "trajectory_id": "rail_expert:${invoke_agent[rail_expert]#1.span_id}"
+                  }
+                ]
+              }
+            ]
+          },
+          "metrics": {
+            "prompt_tokens": 312,
+            "completion_tokens": 24
+          },
+          "llm_call_count": 1,
+          "extra": {
+            "invocation_id": "${generate_content[researcher]#3.attr:gcp.vertex.agent.invocation_id}",
+            "span_id": "${generate_content[researcher]#3.span_id}",
+            "event_id": "${generate_content[researcher]#3.attr:gcp.vertex.agent.event_id}",
+            "finish_reason": "stop"
+          }
+        },
+        {
+          "step_id": 3,
+          "source": "agent",
+          "timestamp": "${generate_content[researcher]#4.start_time}",
+          "model_name": "research-model-1",
+          "message": "EU citizens need no visa; others should check the Schengen rules. Trains to Sintra leave Rossio every 20 minutes.",
+          "metrics": {
+            "prompt_tokens": 401,
+            "completion_tokens": 29
+          },
+          "llm_call_count": 1,
+          "extra": {
+            "invocation_id": "${generate_content[researcher]#4.attr:gcp.vertex.agent.invocation_id}",
+            "span_id": "${generate_content[researcher]#4.span_id}",
+            "event_id": "${generate_content[researcher]#4.attr:gcp.vertex.agent.event_id}",
+            "finish_reason": "other"
+          }
+        }
+      ],
+      "final_metrics": {
+        "total_prompt_tokens": 713,
+        "total_completion_tokens": 53,
+        "total_steps": 3
+      },
+      "subagent_trajectories": [
+        {
+          "schema_version": "ATIF-v1.8",
+          "session_id": "${invoke_agent[visa_expert]#1.attr:gen_ai.conversation.id}",
+          "trajectory_id": "visa_expert:${invoke_agent[visa_expert]#1.span_id}",
+          "agent": {
+            "name": "visa_expert",
+            "version": "",
+            "model_name": "claude-sonnet-4-5"
+          },
+          "steps": [
+            {
+              "step_id": 1,
+              "source": "system",
+              "message": "Explain the visa rules that apply to the trip.\n\nYou are an agent. Your internal name is \"visa_expert\". The description about you is \"Explains the visa rules of a country.\"."
+            },
+            {
+              "step_id": 2,
+              "source": "agent",
+              "timestamp": "${generate_content[visa_expert]#1.start_time}",
+              "model_name": "claude-sonnet-4-5-20250929",
+              "message": "Portugal is in the Schengen area. EU citizens need only an ID card; other travelers may need",
+              "metrics": {
+                "prompt_tokens": 64,
+                "completion_tokens": 32
+              },
+              "llm_call_count": 1,
+              "extra": {
+                "invocation_id": "${generate_content[visa_expert]#1.attr:gcp.vertex.agent.invocation_id}",
+                "span_id": "${generate_content[visa_expert]#1.span_id}",
+                "event_id": "${generate_content[visa_expert]#1.attr:gcp.vertex.agent.event_id}",
+                "finish_reason": "max_tokens"
+              }
+            }
+          ],
+          "final_metrics": {
+            "total_prompt_tokens": 64,
+            "total_completion_tokens": 32,
+            "total_steps": 2
+          }
+        },
+        {
+          "schema_version": "ATIF-v1.8",
+          "session_id": "${invoke_agent[rail_expert]#1.attr:gen_ai.conversation.id}",
+          "trajectory_id": "rail_expert:${invoke_agent[rail_expert]#1.span_id}",
+          "agent": {
+            "name": "rail_expert",
+            "version": "",
+            "model_name": "openai/gpt-4o-mini"
+          },
+          "steps": [
+            {
+              "step_id": 1,
+              "source": "system",
+              "message": "Find train connections for the trip.\n\nYou are an agent. Your internal name is \"rail_expert\". The description about you is \"Finds train connections.\"."
+            },
+            {
+              "step_id": 2,
+              "source": "agent",
+              "timestamp": "${generate_content[rail_expert]#1.start_time}",
+              "model_name": "gpt-4o-mini-2024-07-18",
+              "message": "Trains to Sintra leave Rossio station every 20 minutes.",
+              "metrics": {
+                "prompt_tokens": 58,
+                "completion_tokens": 14
+              },
+              "llm_call_count": 1,
+              "extra": {
+                "invocation_id": "${generate_content[rail_expert]#1.attr:gcp.vertex.agent.invocation_id}",
+                "span_id": "${generate_content[rail_expert]#1.span_id}",
+                "event_id": "${generate_content[rail_expert]#1.attr:gcp.vertex.agent.event_id}",
+                "finish_reason": "safety"
+              }
+            }
+          ],
+          "final_metrics": {
+            "total_prompt_tokens": 58,
+            "total_completion_tokens": 14,
+            "total_steps": 2
+          }
+        }
+      ]
+    }
+  ]
+}

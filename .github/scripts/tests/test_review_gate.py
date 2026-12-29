@@ -50,24 +50,45 @@ def status(context, state="SUCCESS"):
     }
 
 
-def pr(contexts=(), requests=1, labels=(), number=7, draft=False):
+def pr(contexts=(), requests=1, labels=(), number=7, draft=False, oid=None):
+    commit = {
+        "statusCheckRollup": {"contexts": {"nodes": list(contexts)}},
+    }
+    if oid is not None:
+        commit["oid"] = oid
     return {
         "number": number,
         "state": "OPEN",
         "isDraft": draft,
         "labels": {"nodes": [{"name": n} for n in labels]},
         "reviewRequests": {"totalCount": requests},
-        "commits": {
-            "nodes": [
-                {
-                    "commit": {
-                        "statusCheckRollup": {
-                            "contexts": {"nodes": list(contexts)}
-                        }
-                    }
-                }
-            ]
-        },
+        "commits": {"nodes": [{"commit": commit}]},
+    }
+
+
+def workflow_run(
+    name="🟦 TypeScript Tests",
+    *,
+    workflow_id=101,
+    run_id=1001,
+    event="pull_request",
+    status="completed",
+    conclusion="action_required",
+    created_at="2026-12-21T00:00:00Z",
+    updated_at="2026-12-21T00:00:01Z",
+    run_attempt=1,
+):
+    return {
+        "id": run_id,
+        "workflow_id": workflow_id,
+        "name": name,
+        "event": event,
+        "status": status,
+        "conclusion": conclusion,
+        "created_at": created_at,
+        "updated_at": updated_at,
+        "run_attempt": run_attempt,
+        "html_url": f"https://github.com/o/r/actions/runs/{run_id}",
     }
 
 
@@ -600,3 +621,235 @@ def test_post_and_non_transient_errors_do_not_retry(monkeypatch):
             {"reviewers": ["alice"], "team_reviewers": []},
         )
     assert attempts["count"] == 1
+
+
+# --- REST actions/runs action_required detection ---------------------------
+
+
+def test_action_required_workflow_runs_block_even_when_rollup_is_green():
+    ready = g.readiness(
+        pr([run("House Rules", workflow="📐 AI PR Review — House Rules")]),
+        CFG,
+        workflow_runs=[
+            workflow_run(
+                "🟦 TypeScript Format PR Checks", workflow_id=1, run_id=10
+            ),
+            workflow_run("🟦 TypeScript Tests", workflow_id=2, run_id=11),
+        ],
+    )
+    assert ready.failing == []
+    assert [c.name for c in ready.awaiting_approval] == [
+        "🟦 TypeScript Format PR Checks",
+        "🟦 TypeScript Tests",
+    ]
+    assert ready.blocked is True
+    assert g.decide(ready, has_requests=True, gate=None).action == "bounce"
+
+
+def test_status_action_required_without_completed_also_blocks():
+    awaiting, pending = g.evaluate_workflow_runs(
+        [
+            workflow_run(
+                "Global Checks", status="action_required", conclusion=None
+            )
+        ],
+        CFG,
+    )
+    assert [c.name for c in awaiting] == ["Global Checks"]
+    assert pending is False
+
+
+def test_approved_workflow_run_in_progress_holds_and_then_releases():
+    # Newer run for the same workflow_id is in_progress: no longer awaiting
+    # approval, but still pending so a bounced PR stays held.
+    ready = g.readiness(
+        pr([run("ok")], requests=0),
+        CFG,
+        workflow_runs=[
+            workflow_run(
+                "🟦 TypeScript Tests",
+                workflow_id=2,
+                run_id=11,
+                status="completed",
+                conclusion="action_required",
+                created_at="2026-12-21T00:00:00Z",
+            ),
+            workflow_run(
+                "🟦 TypeScript Tests",
+                workflow_id=2,
+                run_id=12,
+                status="in_progress",
+                conclusion=None,
+                created_at="2026-12-21T00:05:00Z",
+            ),
+        ],
+    )
+    assert ready.awaiting_approval == []
+    assert ready.pending is True
+    assert (
+        g.decide(ready, has_requests=False, gate=blocked_gate()).action
+        == "none"
+    )
+
+    # Once the newer run finishes green, the PR is released.
+    ready_green = g.readiness(
+        pr([run("ok")], requests=0),
+        CFG,
+        workflow_runs=[
+            workflow_run(
+                "🟦 TypeScript Tests",
+                workflow_id=2,
+                run_id=11,
+                status="completed",
+                conclusion="action_required",
+                created_at="2026-12-21T00:00:00Z",
+            ),
+            workflow_run(
+                "🟦 TypeScript Tests",
+                workflow_id=2,
+                run_id=12,
+                status="completed",
+                conclusion="success",
+                created_at="2026-12-21T00:05:00Z",
+            ),
+        ],
+    )
+    assert ready_green.awaiting_approval == []
+    assert ready_green.pending is False
+    assert (
+        g.decide(ready_green, has_requests=False, gate=blocked_gate()).action
+        == "release"
+    )
+
+
+def test_ignored_workflows_and_non_pr_events_are_skipped_in_workflow_runs():
+    awaiting, pending = g.evaluate_workflow_runs(
+        [
+            workflow_run(
+                "Review Gate",
+                workflow_id=1,
+                status="in_progress",
+                conclusion=None,
+            ),
+            workflow_run(
+                "🔒 AI PR Review — Security",
+                workflow_id=2,
+                status="completed",
+                conclusion="action_required",
+            ),
+            workflow_run(
+                "Canary",
+                workflow_id=3,
+                event="workflow_dispatch",
+                status="completed",
+                conclusion="action_required",
+            ),
+            workflow_run(
+                "Main Push",
+                workflow_id=4,
+                event="push",
+                status="in_progress",
+                conclusion=None,
+            ),
+        ],
+        CFG,
+    )
+    assert awaiting == []
+    assert pending is False
+
+
+def test_deduplicates_workflow_already_present_in_failing_checks():
+    ready = g.readiness(
+        pr(
+            [
+                run(
+                    "Biome",
+                    workflow="🟦 TypeScript Format PR Checks",
+                    conclusion="ACTION_REQUIRED",
+                )
+            ]
+        ),
+        CFG,
+        workflow_runs=[
+            workflow_run(
+                "🟦 TypeScript Format PR Checks", workflow_id=1, run_id=10
+            )
+        ],
+    )
+    assert len(ready.failing) == 1
+    assert ready.awaiting_approval == []
+
+
+def test_blocked_body_renders_awaiting_approval_section():
+    stored = g.Reviewers(users=["eliasecchig"])
+    body = g.blocked_body(
+        g.Readiness(
+            failing=[],
+            pending=False,
+            awaiting_approval=[
+                g.Check(
+                    "🟦 TypeScript Tests",
+                    "https://github.com/o/r/actions/runs/1",
+                )
+            ],
+        ),
+        stored,
+        CFG.label,
+    )
+    assert "**Workflows awaiting maintainer approval (1)**" in body
+    assert "**Failing checks" not in body
+    assert "A maintainer needs to approve the waiting workflow runs" in body
+    assert "Fix the failing checks" not in body
+
+
+def test_process_fetches_workflow_runs_for_head_sha_and_bounces(
+    api, monkeypatch
+):
+    monkeypatch.setattr(g, "fetch_gate_comment", lambda n: None)
+    monkeypatch.setattr(
+        g, "fetch_requested", lambda n: g.Reviewers(users=["eliasecchig"])
+    )
+    seen_shas = []
+
+    def fake_fetch_runs(sha):
+        seen_shas.append(sha)
+        return [workflow_run("🟦 TypeScript Tests", workflow_id=2, run_id=99)]
+
+    monkeypatch.setattr(g, "fetch_workflow_runs", fake_fetch_runs)
+
+    summary = g.process(
+        pr([run("ok")], requests=1, oid="37b6476dd803e6d5"), CFG, dry_run=False
+    )
+    assert seen_shas == ["37b6476dd803e6d5"]
+    assert "bounce" in summary
+    assert "1 awaiting approval" in summary
+    methods = [(m, p) for m, p, _ in api]
+    assert ("POST", "issues/7/labels") in methods
+    assert ("DELETE", "pulls/7/requested_reviewers") in methods
+
+
+def test_fetch_workflow_runs_paginates_until_total_count(monkeypatch):
+    monkeypatch.setattr(g, "REPO", "o/r")
+    pages = {
+        1: {
+            "total_count": 101,
+            "workflow_runs": [workflow_run(run_id=i) for i in range(100)],
+        },
+        2: {
+            "total_count": 101,
+            "workflow_runs": [workflow_run(run_id=100)],
+        },
+    }
+    requested_paths = []
+
+    def fake_rest_json(method, path, payload=None):
+        assert method == "GET"
+        requested_paths.append(path)
+        page = int(path.rsplit("page=", 1)[1])
+        return pages[page]
+
+    monkeypatch.setattr(g, "rest_json", fake_rest_json)
+    runs = g.fetch_workflow_runs("deadbeef")
+    assert len(runs) == 101
+    assert len(requested_paths) == 2
+    assert "head_sha=deadbeef" in requested_paths[0]

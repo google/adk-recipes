@@ -306,3 +306,46 @@ def _queried(trajectory_ids: list[str]) -> mock.MagicMock:
     client = _returning([_row()])
     _reader(client).get_trajectory_bundles(trajectory_ids)
     return client
+
+
+# --- the attachments of the chosen copy, without its steps ------------------ #
+
+
+def test_asking_for_no_attachments_queries_nothing() -> None:
+    client = mock.MagicMock()
+
+    assert _reader(client).get_trajectory_attachments([]) == {}
+    client.query.assert_not_called()
+
+
+def test_attachments_come_from_the_copy_a_bundle_read_chooses() -> None:
+    """One copy per trajectory, by the bundle read's own preference, and no
+    step row read: the dashboard asks once per attachment it shows."""
+    entry = {
+        "location": "steps[0].message[1]",
+        "uri": f"gs://jobs/aqa-trajectory-files/{_AGENT}/2026-11-01/{'a' * 64}",
+        "media_type": "image/png",
+        "sha256": "a" * 64,
+        "size_bytes": 3,
+    }
+    client = _returning(
+        [
+            {"trajectory_id": "t1", "attachments": [entry]},
+            {"trajectory_id": "t2", "attachments": None},
+        ]
+    )
+
+    found = _reader(client).get_trajectory_attachments(["t2", "t1", "t1"])
+
+    assert {k: [a.model_dump() for a in v] for k, v in found.items()} == {
+        "t1": [entry],
+        "t2": [],
+    }
+    sql = _sql(client)
+    assert "trajectory_payloads`" in sql
+    assert "trajectory_payload_turns" not in sql
+    assert PAYLOAD_PREFERENCE in sql
+    assert _params(client) == {
+        "agent_name": _AGENT,
+        "trajectory_ids": ["t1", "t2"],
+    }

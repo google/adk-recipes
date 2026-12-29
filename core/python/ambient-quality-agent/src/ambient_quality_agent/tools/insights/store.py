@@ -27,7 +27,7 @@ through `InsightReader`.
 from __future__ import annotations
 
 import datetime as dt
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -43,7 +43,7 @@ class InsightWriter(Protocol):
     """Write interface used by `insight_correlation` during an investigation.
 
     Kept narrower than `InsightStore` so workflow test doubles and
-    `quality.store.JsonInsightStore` only need to implement the four correlation
+    `quality.store.JsonInsightStore` only need to implement the correlation
     operations without operator curation methods.
     """
 
@@ -94,6 +94,21 @@ class InsightWriter(Protocol):
         Raises:
             Exception: Whatever the judge raised, if it raised for every agent
                 it was asked about.
+        """
+
+    def list_open_insights(self) -> list[Insight]:
+        """List the insights a sweep's candidates may attach to, newest first.
+
+        The same selection `find_existing_insights` offers its judge: resolved
+        and merged insights are skipped, dismissed ones kept. The
+        correlation loop ranks this list directly, so both paths attach a
+        candidate to the same set of insights.
+
+        Ordered by ``updated_at`` descending, ``insight_id`` breaking ties.
+
+        Returns:
+            This agent's open insights across every attributed agent; callers
+            scope them by `Insight.agent_id`.
         """
 
     def save_investigation_result(
@@ -154,6 +169,34 @@ class InsightWriter(Protocol):
         """
 
 
+@runtime_checkable
+class CandidateRecorder(Protocol):
+    """Optional hook for a writer that measures what correlation grouped.
+
+    The batch path shows a sweep's candidates to the writer by asking
+    `InsightWriter.find_existing_insights` to match them. The correlation loop
+    matches a cluster in the call that builds it, so nothing carries the
+    candidates to the writer, and the occurrence saved for each one keeps only
+    `clustering.MAX_EXAMPLES` of its findings. An offline evaluation harness
+    that reports which findings landed together implements this; a
+    deployment's store does not, and `insight_correlation` skips the call for a
+    writer without it.
+    """
+
+    def record_candidates(
+        self,
+        candidates: Sequence[Cluster],
+        matched_by_cluster: Mapping[int, str | None],
+    ) -> None:
+        """Records the candidates a sweep built and the insight each matched.
+
+        Args:
+            candidates: The sweep's candidate clusters, by position.
+            matched_by_cluster: Candidate position to the id of the open
+                insight it matched, or ``None`` where it matched none.
+        """
+
+
 class InsightStore(InsightWriter, Protocol):
     """A complete store: everything a sweep writes, plus what an operator does.
 
@@ -188,11 +231,12 @@ class InsightStore(InsightWriter, Protocol):
         must leave A answering C, not B -- anything already pointing at the
         source moves with it.
 
-        Refuses, returning ``False``, when the source does not exist, when the
-        target does not exist, or when the target is itself already merged into
-        something. The check and the move are one step: the dashboard fires
-        several of these concurrently at one target, so a separate check could
-        be true when it ran and false when the write landed.
+        Refuses, returning ``False``, on self-merge, when the source or target
+        does not exist, or when either the source or the target is already
+        merged into something. The check and the move are one step: the
+        dashboard fires several of these concurrently at one target, so a
+        separate check could be true when it ran and false when the write
+        landed.
 
         Not undoable, on either implementation.
 
@@ -201,6 +245,6 @@ class InsightStore(InsightWriter, Protocol):
             target_insight_id: Target canonical insight identifier.
 
         Returns:
-            True if the merge succeeded, False if either insight is unknown
-            or the target is already merged.
+            True if the merge succeeded, False on self-merge, if either
+            insight is unknown, or if the source or target is already merged.
         """

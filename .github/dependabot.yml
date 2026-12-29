@@ -347,3 +347,13 @@ updates:
     open-pull-requests-limit: 0
     ignore:
       - dependency-name: "*"
+
+  - package-ecosystem: "swift" # zizmor: ignore[dependabot-cooldown]
+    directories:
+      - "/"
+      - "**/*"
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 0
+    ignore:
+      - dependency-name: "*"

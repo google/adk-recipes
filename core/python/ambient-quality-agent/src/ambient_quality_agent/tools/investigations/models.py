@@ -34,12 +34,17 @@ Terraform schemas.
 from __future__ import annotations
 
 import datetime as dt
-import enum
+import hashlib
 import json
 import logging
 import uuid
 from typing import Any, Literal
 
+from ambient_quality_shared.models import (
+    IN_FLIGHT_STATUSES,  # noqa: F401 - re-exported for callers
+    TERMINAL_STATUSES,  # noqa: F401 - re-exported for callers
+    InvestigationStatus,
+)
 from pydantic import (
     AliasChoices,
     BaseModel,
@@ -96,31 +101,6 @@ def _to_json_obj(value: Any) -> Any:
     return value if not isinstance(value, str) else None
 
 
-class InvestigationStatus(enum.StrEnum):
-    """Lifecycle states of an investigation.
-
-    Subclasses ``StrEnum`` to serialize as the plain string stored in the
-    ``status`` column.
-    """
-
-    SCHEDULED = "scheduled"
-    """Waiting for a delayed trigger at ``due_at`` after an observed-agent
-    update. Kept separate from ``PENDING`` because the trigger delay can exceed
-    the pending lease, and no job is queued or running while waiting."""
-    PENDING = "pending"
-    """Durable job submitted to run in a separate long-running invocation."""
-    RUNNING = "running"
-    DONE = "done"
-    FAILED = "failed"
-    SKIPPED = "skipped"
-    """Exited before running the workflow because its idempotency marker was
-    already claimed (`job_execution.execute_investigation`), or because its
-    delayed trigger fired while another investigation was already running."""
-    CANCELLED = "cancelled"
-    """A user asked to stop it. A running investigation stops at its next
-    write; what it already stored stays."""
-
-
 class InvestigationCancelledError(Exception):
     """Raised when a write is made for an investigation a user has cancelled.
 
@@ -130,27 +110,28 @@ class InvestigationCancelledError(Exception):
     """
 
 
-TERMINAL_STATUSES = frozenset(
-    {
-        InvestigationStatus.DONE,
-        InvestigationStatus.FAILED,
-        InvestigationStatus.SKIPPED,
-        InvestigationStatus.CANCELLED,
-    }
-)
-"""Statuses that end an investigation and stamp ``finished_at``."""
-
-IN_FLIGHT_STATUSES = frozenset(
-    {InvestigationStatus.PENDING, InvestigationStatus.RUNNING}
-)
-"""Statuses of an investigation with active or queued work. Excludes
-``SCHEDULED`` because nothing runs until its delayed trigger fires."""
-
 STALE_IN_FLIGHT_MINUTES = 30
 """Minutes an in-flight investigation may go without stage progress before
 readers stop treating it as active. Kept in sync with ``STALE_AFTER_MS`` in
-``ui/web/lib/investigation-state.ts`` and ``STALE_AFTER_SECONDS`` in
+``ui/web/src/app/lib/investigation-state.ts`` and ``STALE_AFTER_SECONDS`` in
 ``tools/mock_aqa_server.py``."""
+
+
+def compute_trigger_investigation_id(trigger_key: str) -> str:
+    """Derives the ID of the investigation a trigger starts from the trigger's key.
+
+    Every delivery of a trigger computes the same ID, so the copies of one
+    trigger land on one investigation record.
+
+    Args:
+        trigger_key: The trigger's idempotency key (an audit event id, or an
+            agent and time bucket for a scheduled tick).
+
+    Returns:
+        A 32-hex-digit investigation ID, the length of a generated one.
+    """
+    return hashlib.sha256(trigger_key.encode()).hexdigest()[:32]
+
 
 SCHEDULED_INVESTIGATION_GRACE_MINUTES = 60
 """Minutes past its due time a ``SCHEDULED`` investigation may wait for its
@@ -178,6 +159,70 @@ Excluded from `InvestigationStore.get_last_finished_window_end` and health
 checks because manual and custom investigations can target arbitrary time
 windows.
 """
+
+DEPLOYMENT_TRIGGER_TYPES = frozenset({"task_fire", "update"})
+"""Trigger types recorded when an observed agent deployment triggers a check."""
+
+AMBIENT_TRIGGER_CLASS = "ambient"
+"""Names every ``trigger_type`` outside `NON_AMBIENT_TRIGGER_TYPES` in a
+trigger filter (`parse_trigger_class`)."""
+
+NON_AMBIENT_TRIGGER_CLASS = "non_ambient"
+"""Names the trigger types of `NON_AMBIENT_TRIGGER_TYPES` in a trigger filter
+(`parse_trigger_class`)."""
+
+
+def parse_trigger_class(
+    text: str, name: str = "trigger"
+) -> tuple[bool | None, str | None]:
+    """Parses a trigger filter into the ``ambient`` argument of the stores.
+
+    A caller names a class rather than trigger types, so the set of ambient
+    types is defined once, by `NON_AMBIENT_TRIGGER_TYPES`. Unrecognized values
+    return an error to prevent serving figures of an unintended set of
+    investigations.
+
+    Args:
+        text: `AMBIENT_TRIGGER_CLASS`, `NON_AMBIENT_TRIGGER_CLASS`, or an empty
+            string for every investigation; case is ignored.
+        name: Parameter name for formatting the error message.
+
+    Returns:
+        A tuple of (ambient, error_message). ``ambient`` is True for ambient
+        investigations only, False for the others only, and None for all. On
+        success, error_message is None.
+    """
+    normalized = (text or "").strip().lower()
+    if not normalized:
+        return None, None
+    if normalized == AMBIENT_TRIGGER_CLASS:
+        return True, None
+    if normalized == NON_AMBIENT_TRIGGER_CLASS:
+        return False, None
+    return (
+        None,
+        f"invalid {name} {text!r}; expected one of: "
+        f"{AMBIENT_TRIGGER_CLASS}, {NON_AMBIENT_TRIGGER_CLASS}.",
+    )
+
+
+def matches_trigger_class(
+    trigger_type: str | None, ambient: bool | None
+) -> bool:
+    """Checks whether a trigger type belongs to the class a filter asks for.
+
+    Args:
+        trigger_type: The ``trigger_type`` of an investigation; a missing one
+            is ambient.
+        ambient: True to accept ambient types only, False to accept
+            `NON_AMBIENT_TRIGGER_TYPES` only, None to accept every type.
+
+    Returns:
+        True if the trigger type is in the class.
+    """
+    if ambient is None:
+        return True
+    return ((trigger_type or "") not in NON_AMBIENT_TRIGGER_TYPES) == ambient
 
 
 class CustomOverrides(BaseModel):

@@ -1,0 +1,246 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+@use "@angular/material" as mat;
+
+// Strong keyboard focus indicators, Windows High Contrast (forced-colors),
+// and reduced-motion accessibility rules (ui/web/DESIGN.md Sections 2 and 3).
+@mixin accessibility-modes() {
+  // Material's strong focus indicators in the on-surface color, at Material's
+  // default width.
+  @include mat.strong-focus-indicators(
+    (
+      border-color: var(--mat-sys-on-surface),
+    )
+  );
+
+  // The same ring for interactive elements without a Material focus
+  // indicator: 3px on-surface, 2px away from the element. Excluded: controls
+  // that are or contain a Material focus indicator and Material selects (they
+  // would get a second ring), and containers that only receive focus from
+  // script (`tabindex="-1"`).
+  :where(a, button, input, textarea, select, summary, [tabindex]):not(
+      :has(> .mat-focus-indicator),
+      .mat-focus-indicator,
+      .mat-mdc-select,
+      [tabindex="-1"]
+    ):focus-visible {
+    outline: 3px solid var(--mat-sys-on-surface);
+    outline-offset: 2px;
+  }
+
+  // The ring of a text link has the 4px corners of Material's indicator. A
+  // link with a shape of its own (a rail row, a tile) keeps that shape.
+  :where(a):focus-visible {
+    border-radius: var(--mat-sys-corner-extra-small);
+  }
+
+  // A ring follows the shape of its control. Material's indicator has 4px
+  // corners unless the component sets its own, so a chip gets its pill.
+  .mat-mdc-chip {
+    --mat-focus-indicator-border-radius: var(--mat-sys-corner-full);
+  }
+
+  // A switch shows keyboard focus around its track with the ring above, not
+  // around its handle: the track takes the pill shape for the ring and
+  // Material's indicator on the handle is off.
+  .mdc-switch {
+    border-radius: var(--mat-sys-corner-full);
+  }
+
+  .mat-mdc-slide-toggle {
+    --mat-focus-indicator-display: none;
+  }
+
+  // Material clips a header cell, which cuts the indicator around a sort
+  // header, or around the label of a header that does not sort, at the top
+  // and at the start of the cell.
+  .mat-mdc-header-cell.mat-sort-header,
+  .mat-mdc-header-cell:has(aqua-tip-label) {
+    overflow: visible;
+  }
+
+  // Right-align sortable numeric and age column headers directly above their values.
+  .mat-mdc-header-cell.num-col .mat-sort-header-container,
+  .mat-mdc-header-cell.age-col .mat-sort-header-container {
+    justify-content: flex-end;
+  }
+
+  // With the arrow slot before the label the container is row-reverse, so
+  // its main start is the right edge.
+  .mat-mdc-header-cell.num-col
+    .mat-sort-header-container.mat-sort-header-position-before,
+  .mat-mdc-header-cell.age-col
+    .mat-sort-header-container.mat-sort-header-position-before {
+    justify-content: flex-start;
+  }
+
+  // Forced-colors mode strips shadows and background tints; restore crisp
+  // system-color boundaries for selected segments, active tabs, nav items,
+  // and sheets without layout-shifting borders on inline controls.
+  @media (forced-colors: active) {
+    [aria-pressed="true"],
+    [aria-selected="true"],
+    button[aria-checked="true"],
+    [aria-current="page"],
+    .mdc-list-item--activated {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
+
+    // A checked entry of a menu keeps the outline while it holds the focus:
+    // Material removes the outline of a focused entry.
+    .mat-mdc-menu-item.mat-mdc-menu-item[aria-checked="true"] {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
+
+    .mat-mdc-menu-item.mat-mdc-menu-item[aria-checked="true"]:focus-visible {
+      outline: 3px solid CanvasText;
+      outline-offset: -3px;
+    }
+
+    [aria-pressed="true"]:focus-visible,
+    [aria-selected="true"]:focus-visible,
+    button[aria-checked="true"]:focus-visible,
+    [aria-current="page"]:focus-visible,
+    .mdc-list-item--activated:focus-visible {
+      outline: 3px solid CanvasText;
+      outline-offset: 2px;
+    }
+
+    mat-card.mat-mdc-card,
+    .mat-mdc-card.mdc-card,
+    aqua-section-sheet > .mat-mdc-card,
+    aqua-section-sheet mat-card.mat-mdc-card,
+    .mat-mdc-dialog-container .mat-mdc-dialog-surface,
+    .cdk-overlay-pane .mat-mdc-menu-panel,
+    aqua-kpi-strip .strip > .tile {
+      border: 1px solid CanvasText;
+    }
+
+    // One edge on each box: the border above, or the border a panel has at
+    // rest, stands in for the edge Material adds in this mode.
+    .mat-mdc-card.mat-mdc-card::after,
+    .mat-mdc-dialog-surface.mat-mdc-dialog-surface::before {
+      border: 0;
+    }
+
+    .mat-mdc-menu-panel.mat-mdc-menu-panel,
+    .mat-expansion-panel.mat-expansion-panel {
+      outline: none;
+    }
+
+    // A notice and an alert stand out by a fill, which forced colors
+    // remove: the edge of a card marks them instead.
+    .aqua-notice,
+    .aqua-notice-list,
+    .aqua-alert-line {
+      border: 1px solid CanvasText;
+    }
+  }
+
+  // Reduced motion (ui/web/DESIGN.md Section 3): movement stops and fades
+  // stay. Overlays and controls keep their timing, so an overlay still fades
+  // in and a state change still eases; the entrance of a page and the modal
+  // drawers set a shorter fade in their components.
+  @media (prefers-reduced-motion: reduce) {
+    // 1. The design system's distances rest at 0 and its fade scale at 1, so
+    //    an entrance or an overlay timed with them fades without moving.
+    html {
+      --app-motion-distance-small: 0px;
+      --app-motion-distance-medium: 0px;
+      --app-motion-fade-scale: 1;
+    }
+
+    // 2. Material's own parts stop, because what they animate is movement:
+    //    ink bars, floating labels, drawn checkmarks, sliding thumbs, turning
+    //    arcs. Two groups are left out. The parts that _motion.scss times:
+    //    with the rest values above they only fade or change color (overlay
+    //    panels, the scrim, the snackbar, the tooltip, and the fills, state
+    //    layers and outlines of controls). And elements of the app that only
+    //    carry a Material class, such as a tooltip or menu trigger or a table
+    //    row: what they ease is their own color.
+    :is([class*="mat-"], [class*="mdc-"], [class*="cdk-"]):not(
+        .mat-mdc-menu-panel,
+        .mat-select-panel-animations-enabled,
+        .mat-autocomplete-panel-animations-enabled,
+        .mat-mdc-tooltip,
+        .mat-mdc-tooltip-surface,
+        .mat-mdc-dialog-inner-container,
+        .mat-mdc-dialog-surface,
+        .mat-mdc-snack-bar-container,
+        .cdk-overlay-backdrop,
+        .mat-mdc-button-base,
+        .mat-mdc-menu-item,
+        .mat-mdc-option,
+        .mat-button-toggle,
+        .mat-button-toggle-focus-overlay,
+        .mdc-notched-outline__leading,
+        .mdc-notched-outline__notch,
+        .mdc-notched-outline__trailing,
+        .mat-mdc-tooltip-trigger,
+        .mat-mdc-menu-trigger,
+        .mat-mdc-row
+      ),
+    :is([class*="mat-"], [class*="mdc-"], [class*="cdk-"]):not(
+        .mat-mdc-button-persistent-ripple
+      )::before,
+    :is([class*="mat-"], [class*="mdc-"], [class*="cdk-"])::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+
+    // 3. A stopped spinner rests as one long arc: its two half-arcs hold the
+    //    angles they have at the middle of a turn, where they meet. Material's
+    //    animations keep their last frame, so they are removed, not shortened.
+    .mat-mdc-progress-spinner .mdc-circular-progress__indeterminate-container,
+    .mat-mdc-progress-spinner .mdc-circular-progress__spinner-layer,
+    .mat-mdc-progress-spinner
+      .mdc-circular-progress__indeterminate-circle-graphic {
+      animation: none !important;
+    }
+
+    .mat-mdc-progress-spinner
+      .mdc-circular-progress__circle-left
+      .mdc-circular-progress__indeterminate-circle-graphic {
+      transform: rotate(130deg);
+    }
+
+    .mat-mdc-progress-spinner
+      .mdc-circular-progress__circle-right
+      .mdc-circular-progress__indeterminate-circle-graphic {
+      transform: rotate(-130deg);
+    }
+
+    // 4. A stopped indeterminate progress bar holds one segment inside the
+    //    track, from 20% to 65% of its width.
+    .mat-mdc-progress-bar.mdc-linear-progress--indeterminate
+      .mdc-linear-progress__primary-bar {
+      left: 20%;
+      width: 45%;
+    }
+
+    .mat-mdc-progress-bar.mdc-linear-progress--indeterminate
+      .mdc-linear-progress__secondary-bar {
+      display: none;
+    }
+
+    // 5. Scripted and anchor scrolling jump to their target.
+    * {
+      scroll-behavior: auto !important;
+    }
+  }
+}

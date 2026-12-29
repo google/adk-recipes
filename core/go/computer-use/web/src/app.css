@@ -1,0 +1,949 @@
+/*
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/* ADK Computer Use Control Center — Agent Command Center (ACC) v2 Design System
+   Pure neutral paper/charcoal surface ramp, sapphire-azure accents, Material 3
+   semantic CSS roles, native system UI typography,
+   flat inset-edge cards, neutral on-surface state layers, and zero external CDNs. */
+
+:root {
+  color-scheme: light;
+
+  /* Typography families */
+  --sans: system-ui, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, sans-serif;
+  --mono: ui-monospace, 'SF Mono', Menlo, Monaco, Consolas, monospace;
+
+  /* ACC v2 Light — GM3 core semantic roles */
+  --color-primary: #0065b0;
+  --color-on-primary: #ffffff;
+  --color-secondary: #166a9c;
+  --color-on-secondary: #ffffff;
+  --color-secondary-container: #c5e5ff;
+  --color-on-secondary-container: #0d4263;
+  --color-error: #c22733;
+  --color-background: #fcfbfa;
+  --color-surface: #fcfbfa;
+  --color-on-surface: #1c1c1c;
+  --color-on-surface-variant: #4a4a4a;
+  --color-outline: #757575;
+  --color-outline-variant: #c6c6c6;
+  --color-inverse-surface: #2e2e2e;
+  --color-inverse-on-surface: #f3f3f2;
+  --color-surface-container-low: #f5f4f3;
+  --color-surface-container-high: #eae9e8;
+  --color-surface-container-highest: #e0dfde;
+  --color-selection-background: #c7e1fd;
+  --color-selection-text: #121212;
+
+  /* ACC v2 Light — System surface, ink, accent & semantic roles */
+  --sys-color-surface: #fcfbfa;
+  --sys-color-surface-bright: #ffffff;
+  --sys-color-nav-rail-surface: #ffffff;
+  --sys-color-surface-dim: #f1f0ef;
+  --sys-color-surface-cool: #e5eef8;
+  --sys-color-surface-cool-container: rgba(18, 68, 128, 0.08);
+  --sys-color-on-surface: #121212;
+  --sys-color-on-surface-variant: rgba(18, 18, 18, 0.58);
+  --sys-color-on-surface-low: rgba(18, 18, 18, 0.08);
+
+  --sys-color-accent: #a9d0fa;
+  --sys-color-accent-container: #e3f0fe;
+  --sys-color-accent-fixed: #1b89e4;
+
+  --sys-color-positive: #007644;
+  --sys-color-positive-container: #d5f4df;
+  --sys-color-on-positive-container: #00663a;
+  --sys-color-warning: #9e5c00;
+  --sys-color-warning-container: #ffe7d1;
+  --sys-color-on-warning-container: #8b5000;
+  --sys-color-error: #c22733;
+  --sys-color-error-container: #ffe3e1;
+  --sys-color-on-error-container: #ad202c;
+
+  --sys-color-tooltip-surface: #1a1a1a;
+  --sys-color-tooltip-on-surface: #fcfbfa;
+
+  --sys-color-elevation-1: rgba(0, 0, 0, 0.05);
+  --sys-color-elevation-2: rgba(0, 0, 0, 0.12);
+
+  --sys-color-state-hover: rgba(0, 0, 0, 0.08);
+  --sys-color-state-focus: rgba(0, 0, 0, 0.1);
+  --sys-color-state-pressed: rgba(0, 0, 0, 0.12);
+  --sys-color-state-disabled: rgba(0, 0, 0, 0.12);
+  --sys-color-state-disabled-label: rgba(0, 0, 0, 0.38);
+
+  --sys-color-code-background: #161616;
+  --sys-color-code-primary-text: #f2f2f2;
+  --sys-color-code-grey-text: #989898;
+
+  /* ACC v2 composite surface, geometry, elevation & motion tokens */
+  --acc-stage-surface: var(--sys-color-surface);
+  --acc-card-edge: color-mix(in srgb, var(--sys-color-on-surface-low) 75%, transparent);
+  --acc-card-corner: 24px;
+  --acc-panel-corner: 16px;
+  --acc-control-corner: 12px;
+  --acc-pill-corner: 9999px;
+
+  --shadow-ui-1: 0 0 20px 0 var(--sys-color-elevation-1);
+  --shadow-ui-2: 0 0 20px 0 var(--sys-color-elevation-2);
+  --acc-ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --acc-ease-standard: cubic-bezier(0.2, 0, 0, 1);
+}
+
+:root[data-theme='dark'],
+:root.dark {
+  color-scheme: dark;
+
+  /* ACC v2 Dark — GM3 core semantic roles */
+  --color-primary: #99c9fc;
+  --color-on-primary: #062d50;
+  --color-secondary: #9acff8;
+  --color-on-secondary: #0d334c;
+  --color-secondary-container: #134b6e;
+  --color-on-secondary-container: #c5e5ff;
+  --color-error: #feb4af;
+  --color-background: #111111;
+  --color-surface: #111111;
+  --color-on-surface: #eaeaea;
+  --color-on-surface-variant: #c6c6c6;
+  --color-outline: #8e8e8e;
+  --color-outline-variant: #4a4a4a;
+  --color-inverse-surface: #eaeaea;
+  --color-inverse-on-surface: #111111;
+  --color-surface-container-low: #1c1c1c;
+  --color-surface-container-high: #282828;
+  --color-surface-container-highest: #323232;
+  --color-selection-background: #305477;
+  --color-selection-text: #f2f2f2;
+
+  /* ACC v2 Dark — System surface, ink, accent & semantic roles */
+  --sys-color-surface: #111111;
+  --sys-color-surface-bright: #222222;
+  --sys-color-nav-rail-surface: #222222;
+  --sys-color-surface-dim: #191919;
+  --sys-color-surface-cool: #1c2127;
+  --sys-color-surface-cool-container: rgba(174, 206, 250, 0.09);
+  --sys-color-on-surface: #eaeaea;
+  --sys-color-on-surface-variant: rgba(234, 234, 234, 0.6);
+  --sys-color-on-surface-low: rgba(234, 234, 234, 0.12);
+
+  --sys-color-accent: #114777;
+  --sys-color-accent-container: #0a3153;
+  --sys-color-accent-fixed: #1b89e4;
+
+  --sys-color-positive: #3fc67f;
+  --sys-color-positive-container: #112c1c;
+  --sys-color-on-positive-container: #57ce8c;
+  --sys-color-warning: #fda74d;
+  --sys-color-warning-container: #3f250a;
+  --sys-color-on-warning-container: #ffb266;
+  --sys-color-error: #ff7d7a;
+  --sys-color-error-container: #451918;
+  --sys-color-on-error-container: #ff928d;
+
+  --sys-color-tooltip-surface: #f5f5f5;
+  --sys-color-tooltip-on-surface: #111111;
+
+  --sys-color-elevation-1: rgba(0, 0, 0, 0.3);
+  --sys-color-elevation-2: rgba(0, 0, 0, 0.42);
+
+  --sys-color-state-hover: rgba(255, 255, 255, 0.08);
+  --sys-color-state-focus: rgba(255, 255, 255, 0.1);
+  --sys-color-state-pressed: rgba(255, 255, 255, 0.12);
+  --sys-color-state-disabled: rgba(255, 255, 255, 0.12);
+  --sys-color-state-disabled-label: rgba(255, 255, 255, 0.38);
+
+  --sys-color-code-background: #191919;
+  --sys-color-code-primary-text: #f2f2f2;
+  --sys-color-code-grey-text: #989898;
+
+  /* Dark surface ladder: shell base #111111 -> canvas #191919 -> cards/rail/composer #222222 */
+  --ladder-surface: #111111;
+  --ladder-surface-dim: #191919;
+  --ladder-surface-bright: #222222;
+  --acc-stage-surface: var(--ladder-surface-dim);
+  --acc-card-edge: color-mix(in srgb, var(--sys-color-on-surface-low) 50%, transparent);
+}
+
+:root[data-theme='dark'] .ui-canvas,
+:root.dark .ui-canvas {
+  --sys-color-surface: var(--ladder-surface-dim);
+  --sys-color-surface-dim: var(--ladder-surface-bright);
+}
+
+:root[data-theme='dark'] .ui-canvas .acc-card,
+:root.dark .ui-canvas .acc-card {
+  --sys-color-surface: var(--ladder-surface);
+  --sys-color-surface-dim: var(--ladder-surface-dim);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+/* Ligature safety: prevent contextual/standard ligatures on text and form fields. */
+html,
+body,
+input,
+textarea,
+select,
+[contenteditable] {
+  font-feature-settings: 'calt' 0, 'liga' 0;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  overscroll-behavior: none;
+  background: var(--sys-color-surface);
+  color: var(--sys-color-on-surface);
+  font-family: var(--sans);
+  font-size: 15px;
+  line-height: 20px;
+  font-variation-settings: 'wdth' 92, 'wght' 400;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  -webkit-tap-highlight-color: transparent;
+}
+
+:focus-visible {
+  outline: 2px solid var(--sys-color-on-surface);
+  outline-offset: 2px;
+}
+
+::selection {
+  background-color: var(--color-selection-background);
+  color: var(--color-selection-text);
+}
+
+code {
+  font-family: var(--mono);
+  font-size: 0.9em;
+  font-variant-numeric: tabular-nums;
+}
+
+kbd,
+.kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--acc-card-edge);
+  background: var(--sys-color-surface-dim);
+  color: var(--sys-color-on-surface);
+  font: 500 13px / 1 var(--mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ACC v2 Typography Scale */
+.display-medium {
+  margin: 0;
+  color: var(--sys-color-on-surface);
+  font-family: var(--sans);
+  font-size: 36px;
+  font-weight: 320;
+  line-height: 44px;
+  letter-spacing: 0;
+  font-variation-settings: 'wdth' 100, 'wght' 320, 'ROND' 100;
+}
+
+.headline-medium {
+  margin: 0;
+  color: var(--sys-color-on-surface);
+  font-family: var(--sans);
+  font-size: 24px;
+  font-weight: 380;
+  line-height: 28px;
+  letter-spacing: 0;
+  font-variation-settings: 'wdth' 100, 'wght' 380, 'ROND' 20;
+}
+
+.headline-small {
+  margin: 0;
+  color: var(--sys-color-on-surface);
+  font-family: var(--sans);
+  font-size: 20px;
+  font-weight: 470;
+  line-height: 24px;
+  letter-spacing: 0;
+  font-variation-settings: 'wdth' 94, 'wght' 470, 'ROND' 20;
+}
+
+.body-large {
+  font-family: var(--sans);
+  font-size: 17px;
+  font-weight: 400;
+  line-height: 24px;
+  font-variation-settings: 'wdth' 92, 'wght' 400;
+}
+
+.body-large-emphasized {
+  font-family: var(--sans);
+  font-size: 17px;
+  font-weight: 540;
+  line-height: 24px;
+  font-variation-settings: 'wdth' 92, 'wght' 540;
+}
+
+.body-medium {
+  font-family: var(--sans);
+  font-size: 15px;
+  font-weight: 400;
+  line-height: 20px;
+  font-variation-settings: 'wdth' 92, 'wght' 400;
+}
+
+.body-medium-emphasized {
+  font-family: var(--sans);
+  font-size: 15px;
+  font-weight: 540;
+  line-height: 20px;
+  font-variation-settings: 'wdth' 92, 'wght' 540;
+}
+
+.body-small {
+  font-family: var(--sans);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 17px;
+  font-variation-settings: 'wdth' 92, 'wght' 400;
+}
+
+.body-small-emphasized {
+  font-family: var(--sans);
+  font-size: 13px;
+  font-weight: 540;
+  line-height: 17px;
+  font-variation-settings: 'wdth' 92, 'wght' 540;
+}
+
+.code-text {
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ACC v2 Neutral On-Surface State Layer (8% hover, 10% focus, 12% pressed) */
+.ui-state-layer {
+  position: relative;
+  isolation: isolate;
+}
+
+.ui-state-layer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-color: var(--sys-color-state-hover);
+  opacity: 0;
+  transition: opacity 150ms var(--acc-ease);
+  pointer-events: none;
+}
+
+.ui-state-layer:not(:disabled):hover::after {
+  opacity: 1;
+}
+
+.ui-state-layer:not(:disabled):focus-visible::after {
+  background-color: var(--sys-color-state-focus);
+  opacity: 1;
+}
+
+.ui-state-layer:not(:disabled):active::after {
+  background-color: var(--sys-color-state-pressed);
+  opacity: 1;
+}
+
+/* ACC v2 Flat Section Cards (surface-bright + 1px inset --acc-card-edge, zero drop shadow) */
+.acc-card {
+  background: var(--sys-color-surface-bright);
+  border-radius: var(--acc-card-corner);
+  box-shadow: inset 0 0 0 1px var(--acc-card-edge);
+  padding: 24px;
+}
+
+.acc-card.compact {
+  border-radius: var(--acc-panel-corner);
+  padding: 16px;
+}
+
+/* ACC v2 Pill Buttons (accent fill + on-surface ink for single committing action) */
+.btn {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 16px;
+  border-radius: var(--acc-pill-corner);
+  border: 1px solid var(--acc-card-edge);
+  background: var(--sys-color-surface-bright);
+  color: var(--sys-color-on-surface);
+  font-family: var(--sans);
+  font-size: 14px;
+  font-weight: 470;
+  line-height: 20px;
+  font-variation-settings: 'wdth' 94, 'wght' 470;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 150ms var(--acc-ease),
+    border-color 150ms var(--acc-ease),
+    color 150ms var(--acc-ease);
+}
+
+.btn::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--sys-color-state-hover);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms var(--acc-ease);
+}
+
+.btn:not(:disabled):hover::after {
+  opacity: 1;
+}
+
+.btn:not(:disabled):active::after {
+  background: var(--sys-color-state-pressed);
+  opacity: 1;
+}
+
+.btn:disabled {
+  background: var(--sys-color-state-disabled);
+  border-color: transparent;
+  color: var(--sys-color-state-disabled-label);
+  cursor: default;
+}
+
+.btn.sm {
+  min-height: 32px;
+  padding: 0 14px;
+  font-size: 13px;
+  line-height: 17px;
+}
+
+.btn.tonal {
+  border-color: transparent;
+  background: var(--sys-color-on-surface-low);
+  color: var(--sys-color-on-surface);
+}
+
+/* Single committing primary CTA per surface: ACC --sys-color-accent fill + --sys-color-on-surface ink */
+.btn.primary {
+  border-color: transparent;
+  background: var(--sys-color-accent);
+  color: var(--sys-color-on-surface);
+}
+
+.btn.danger {
+  border-color: transparent;
+  background: var(--sys-color-error-container);
+  color: var(--sys-color-on-error-container);
+}
+
+.btn.danger-solid {
+  border-color: transparent;
+  background: var(--sys-color-error);
+  color: var(--sys-color-surface-bright);
+}
+
+.btn.danger-text {
+  border-color: color-mix(in srgb, var(--sys-color-error) 28%, transparent);
+  background: transparent;
+  color: var(--sys-color-error);
+}
+
+.btn.quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--sys-color-on-surface);
+}
+
+/* ACC v2 Icon-only Action Buttons (36px box, 20px primary on-surface glyph, neutral 8% state layer) */
+.icon-btn {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: none;
+  border-radius: var(--acc-pill-corner);
+  background: transparent;
+  color: var(--sys-color-on-surface);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    background-color 150ms var(--acc-ease),
+    color 150ms var(--acc-ease);
+}
+
+.icon-btn::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--sys-color-state-hover);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms var(--acc-ease);
+}
+
+.icon-btn:not(:disabled):hover::after {
+  opacity: 1;
+}
+
+.icon-btn:not(:disabled):active::after {
+  background: var(--sys-color-state-pressed);
+  opacity: 1;
+}
+
+.icon-btn:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.icon-btn.tonal {
+  background: var(--sys-color-on-surface-low);
+}
+
+.icon-btn.danger {
+  color: var(--sys-color-error);
+}
+
+/* ACC v2 Segmented Choice Group (tonal track + pill selection, zero font-weight shift) */
+.choice-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--acc-pill-corner);
+  background: var(--sys-color-surface-dim);
+  box-shadow: inset 0 0 0 1px var(--acc-card-edge);
+  max-width: 100%;
+}
+
+.choice-group > button {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 0 13px;
+  border: none;
+  border-radius: var(--acc-pill-corner);
+  background: transparent;
+  color: var(--sys-color-on-surface-variant);
+  font-family: var(--sans);
+  font-size: 13px;
+  font-weight: 470;
+  line-height: 17px;
+  font-variation-settings: 'wdth' 92, 'wght' 470;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 150ms var(--acc-ease),
+    color 150ms var(--acc-ease);
+}
+
+.choice-group > button::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--sys-color-state-hover);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms var(--acc-ease);
+}
+
+.choice-group > button:hover::after {
+  opacity: 1;
+}
+
+.choice-group > button.on {
+  background: var(--sys-color-accent-container);
+  color: var(--color-on-secondary-container);
+}
+
+.choice-group.bool-toggle > button {
+  min-width: 50px;
+}
+
+.choice-group.bool-toggle > button.on.is-on {
+  background: var(--sys-color-accent-container);
+  color: var(--color-on-secondary-container);
+}
+
+.choice-group.bool-toggle > button.on:not(.is-on) {
+  background: var(--sys-color-surface-bright);
+  color: var(--sys-color-on-surface);
+  box-shadow: inset 0 0 0 1px var(--acc-card-edge);
+}
+
+.choice-group .choice-sub {
+  font-size: 13px;
+  color: inherit;
+  opacity: 0.72;
+}
+
+/* ACC v2 Form Inputs (on-surface focus border, zero drop shadow) */
+.input {
+  width: 100%;
+  min-height: 40px;
+  padding: 0 14px;
+  border-radius: var(--acc-control-corner);
+  border: 1px solid var(--acc-card-edge);
+  background: var(--sys-color-surface-dim);
+  color: var(--sys-color-on-surface);
+  font-family: var(--sans);
+  font-size: 15px;
+  line-height: 20px;
+  font-variation-settings: 'wdth' 92, 'wght' 400;
+  transition:
+    border-color 150ms var(--acc-ease),
+    background-color 150ms var(--acc-ease);
+}
+
+.input::placeholder {
+  color: var(--sys-color-on-surface-variant);
+}
+
+.input:hover:not(:focus) {
+  border-color: var(--color-outline-variant);
+}
+
+.input:focus,
+.input:focus-visible {
+  outline: none;
+  border-color: var(--sys-color-on-surface);
+  background: var(--sys-color-surface-bright);
+}
+
+.input.mono {
+  font-family: var(--mono);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+textarea.input {
+  min-height: 96px;
+  padding: 12px 14px;
+  line-height: 22px;
+  resize: vertical;
+}
+
+/* Shared Control Center page framing & view utilities */
+.page-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 20px;
+  min-height: 44px;
+}
+
+.header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.page-body {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.muted {
+  color: var(--sys-color-on-surface-variant);
+}
+
+.text-positive {
+  color: var(--sys-color-positive);
+}
+
+.text-error {
+  color: var(--sys-color-error);
+}
+
+.full {
+  width: 100%;
+}
+
+.empty-inline {
+  margin: 0;
+}
+
+.card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.card-title {
+  margin: 0;
+}
+
+/* Notices */
+.banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: var(--acc-panel-corner);
+}
+
+.banner.danger {
+  background: var(--sys-color-error-container);
+  color: var(--sys-color-on-error-container);
+}
+
+.banner.warn {
+  background: var(--sys-color-warning-container);
+  color: var(--sys-color-on-warning-container);
+}
+
+.banner.info {
+  background: var(--sys-color-accent-container);
+  color: var(--color-on-secondary-container);
+}
+
+.banner > svg {
+  flex-shrink: 0;
+}
+
+.banner > .btn {
+  margin-left: auto;
+}
+
+/* Status chips & dots */
+.status-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 24px;
+  padding: 0 10px;
+  border-radius: var(--acc-pill-corner);
+  white-space: nowrap;
+}
+
+.status-chip.neutral {
+  background: var(--sys-color-on-surface-low);
+  color: var(--sys-color-on-surface);
+}
+
+.status-chip.accent {
+  background: var(--sys-color-accent-container);
+  color: var(--color-on-secondary-container);
+}
+
+.status-chip.ok,
+.status-chip.tier-safe,
+.status-chip.outcome-completed {
+  background: var(--sys-color-positive-container);
+  color: var(--sys-color-on-positive-container);
+}
+
+.status-chip.warn,
+.status-chip.tier-review_pause,
+.status-chip.tier-confirm_required,
+.status-chip.outcome-stopped,
+.status-chip.outcome-in_progress {
+  background: var(--sys-color-warning-container);
+  color: var(--sys-color-on-warning-container);
+}
+
+.status-chip.err,
+.status-chip.tier-block,
+.status-chip.outcome-blocked,
+.status-chip.outcome-error {
+  background: var(--sys-color-error-container);
+  color: var(--sys-color-on-error-container);
+}
+
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--sys-color-on-surface-variant);
+  opacity: 0.55;
+}
+
+.status-dot.host-connected {
+  background: var(--sys-color-positive);
+  opacity: 1;
+}
+
+.status-dot.host-preview {
+  background: var(--sys-color-accent-fixed);
+  opacity: 1;
+}
+
+/* Actionable bare empty state (ACC [empty states]) */
+.empty-lockup {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+  padding: 64px 24px;
+  color: var(--sys-color-on-surface);
+}
+
+.empty-lockup.compact {
+  padding: 40px 24px;
+}
+
+.empty-lockup p {
+  margin: 0;
+  max-width: 680px;
+}
+
+.empty-lockup > .btn {
+  margin-top: 8px;
+}
+
+/* Settings & guardrail rows */
+.setting-rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.setting-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 24px;
+  padding: 14px 0;
+  border-top: 1px solid var(--sys-color-on-surface-low);
+}
+
+.setting-row:first-child {
+  border-top: none;
+  padding-top: 0;
+}
+
+.setting-row:last-child {
+  padding-bottom: 0;
+}
+
+.setting-copy {
+  flex: 1 1 240px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+/* Floating Toast (ACC inverse tooltip surface + elevation-1) */
+.toast {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 60;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border-radius: var(--acc-pill-corner);
+  background: var(--sys-color-tooltip-surface);
+  color: var(--sys-color-tooltip-on-surface);
+  box-shadow: var(--shadow-ui-1);
+  animation: fadeReveal 160ms var(--acc-ease) both;
+}
+
+@keyframes fadeReveal {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* ACC v2 streaming word fade (200ms opacity-only on strong ease-out, zero layout shift) */
+.acc-word-in {
+  animation: acc-word-in 200ms var(--acc-ease) both;
+}
+
+@keyframes acc-word-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .acc-word-in,
+  .toast {
+    animation: none;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

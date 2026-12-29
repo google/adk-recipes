@@ -14,12 +14,16 @@ maintainers = [
     { name = "Neil Desai", email = "nmdesai@google.com" },
 ]
 dependencies = [
-    "google-adk>=1.31.0",
+    "google-adk[gcp,otel-gcp]>=1.31.0",
     "google-cloud-firestore>=2.21.0",
     "google-cloud-storage>=2.18.0",
     "reportlab>=4.4.10",
     "google-cloud-aiplatform[adk,agent-engines]>=1.93.0",
     "python-dotenv>=1.0.0",
+    "a2a-sdk[http-server]>=1.0,<2",
+    "aiohttp>=3.13.4",
+    "gcsfs>=2024.11.0",
+    "opentelemetry-resourcedetector-gcp<=1.12.0a0",
 ]
 
 [dependency-groups]

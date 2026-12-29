@@ -26,8 +26,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from ambient_quality_agent.tools.documents import goal as goal_doc
 from ambient_quality_agent.tools.orchestrator import document_tools
+from ambient_quality_shared.protocol import (
+    ERROR_GOAL_TOO_LONG_PREFIX,
+    GOAL_MAX_BYTES,
+)
 from google.adk.tools import ToolContext
 
 
@@ -50,10 +53,12 @@ async def set_goal(goal: str, tool_context: ToolContext) -> dict[str, Any]:
         or after a decline; or an ``error``.
     """
     removing = not goal.strip()
-    if len(goal.strip().encode("utf-8")) > goal_doc.GOAL_MAX_BYTES:
+    if len(goal.strip().encode("utf-8")) > GOAL_MAX_BYTES:
         return {
-            "error": f"The goal is longer than {goal_doc.GOAL_MAX_BYTES // 1024} "
-            "KiB; shorten it before asking the user to approve it."
+            "error": (
+                f"{ERROR_GOAL_TOO_LONG_PREFIX} "
+                "before asking the user to approve it."
+            )
         }
     confirmation = tool_context.tool_confirmation
     if confirmation is None:

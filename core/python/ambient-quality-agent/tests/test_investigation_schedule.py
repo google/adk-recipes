@@ -21,6 +21,8 @@ import dataclasses
 import datetime as dt
 import json
 import threading
+import types
+from collections.abc import Iterator
 from typing import Any
 from unittest import mock
 
@@ -36,7 +38,10 @@ from ambient_quality_agent.core.investigation import job_scheduling as schedule
 from ambient_quality_agent.core.investigation import locking
 from ambient_quality_agent.core.investigation import model as runs
 from ambient_quality_agent.core.session_state import RouteContext
-from ambient_quality_agent.tools.investigations.models import CustomOverrides
+from ambient_quality_agent.tools.investigations.models import (
+    CustomOverrides,
+    compute_trigger_investigation_id,
+)
 from ambient_quality_agent.tools.observed_agent_config import (
     effective_config,
     store,
@@ -549,12 +554,13 @@ def test_launch_investigation_scheduled_derives_a_clock_key(
     monkeypatch.setattr(
         schedule, "_read_utc_clock", lambda: base + dt.timedelta(seconds=30)
     )
+    # Same five-minute bucket: same key, so the same run ID, and the repeat
+    # is skipped rather than stored again.
     r2 = asyncio.run(schedule._launch_investigation(ctx, ambient=True))
-    assert (
-        get_stored_investigation(
-            ctx.state, r2["investigation_id"]
-        ).idempotency_key
-        == rec1.idempotency_key  # gitleaks:allow
+    assert r2["status"] == "skipped"
+    assert r2["reason"] == "duplicate"
+    assert rec1.investigation_id == compute_trigger_investigation_id(
+        rec1.idempotency_key
     )
 
     monkeypatch.setattr(
@@ -601,13 +607,9 @@ def test_launch_investigation_anchor_keys_on_the_sender_clock(
     key = get_stored_investigation(
         ctx.state, first["investigation_id"]
     ).idempotency_key
-    assert (
-        key
-        == get_stored_investigation(
-            ctx.state, retry["investigation_id"]
-        ).idempotency_key
-    )
     assert key is not None
+    assert retry["status"] == "skipped"
+    assert retry["reason"] == "duplicate"
 
 
 def test_launch_investigation_adhoc_uses_day_window_and_no_keys(
@@ -1320,7 +1322,11 @@ def test_a_refused_custom_run_is_not_handed_someone_elses_sweep(
 
     result = _custom(StateContext())
 
-    assert "not started" in result["error"]
+    # The dashboard shows this sentence, so it uses the dashboard's word.
+    assert result["error"] == (
+        f"an investigation of {cfg.observed_agent_name!r} is already running "
+        "as someone-elses-run; your investigation was not started"
+    )
     assert result["running_investigation_id"] == "someone-elses-run"
     assert "investigation_id" not in result
     assert investigation_store.rows == []
@@ -1461,11 +1467,12 @@ def test_the_fired_trigger_advances_the_scheduled_record(
 def test_a_redelivered_trigger_does_not_rewrite_a_run_that_moved_on(
     mock_submit: mock.MagicMock,
 ) -> None:
-    """The record already started; the duplicate gets an ID of its own and is
-    left for the idempotency marker to skip."""
+    """The record already finished; the repeat computes its ID, finds it, and
+    is skipped without touching it or starting a job."""
     ctx = CallbackContext(state={})
-    _seed_scheduled_run(ctx, "sched01")
-    asyncio.run(runs.update_investigation(ctx.state, "sched01", status="done"))
+    run_id = compute_trigger_investigation_id("op-1")
+    _seed_scheduled_run(ctx, run_id)
+    asyncio.run(runs.update_investigation(ctx.state, run_id, status="done"))
 
     result = asyncio.run(
         schedule._launch_investigation(
@@ -1473,15 +1480,17 @@ def test_a_redelivered_trigger_does_not_rewrite_a_run_that_moved_on(
             idempotency_key="op-1",
             ambient=True,
             trigger_type="task_fire",
-            scheduled_investigation_id="sched01",
+            scheduled_investigation_id=run_id,
         )
     )
 
-    assert result["investigation_id"] != "sched01"
+    assert result["status"] == "skipped"
+    assert result["reason"] == "duplicate"
     assert (
-        get_stored_investigation(ctx.state, "sched01").status
+        get_stored_investigation(ctx.state, run_id).status
         == runs.InvestigationStatus.DONE
     )
+    mock_submit.assert_not_called()
 
 
 def test_a_submission_fails_the_scheduled_runs_whose_trigger_was_lost(
@@ -1552,5 +1561,253 @@ def test_a_scheduled_run_whose_trigger_finds_a_sweep_running_is_skipped(
     assert result["investigation_id"] == "holder01"
     record = get_stored_investigation(ctx.state, "sched01")
     assert record.status == runs.InvestigationStatus.SKIPPED
-    assert "holder01" in (record.error or "")
+    # Shown on the skipped investigation, in the dashboard's word.
+    assert record.error == (
+        "an investigation was already running as holder01; skipped"
+    )
     mock_submit.assert_not_called()
+
+
+# --- repeated triggers end to end on PostgreSQL ------------------------------------ #
+
+
+@pytest.fixture
+def sql_trigger_store(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[types.SimpleNamespace]:
+    """Point the investigation registry at the Cloud SQL store on a real database.
+
+    Connections are opened with `pg8000.dbapi`, as the Cloud SQL connector
+    opens them in a deployment.
+
+    Yields:
+        Namespace with the `engine` of the test database.
+    """
+    import pg8000.dbapi
+    import sqlalchemy
+    from ambient_quality_agent.tools.sql.agent_config_store import (
+        SqlAgentConfigStore,
+    )
+    from ambient_quality_agent.tools.sql.investigation_store import (
+        SqlInvestigationStore,
+    )
+
+    from tests._sql_helpers import open_postgres_engine
+
+    with open_postgres_engine() as migrated:
+        url = migrated.url
+
+        def _connect_like_the_connector() -> Any:
+            return pg8000.dbapi.connect(
+                user=url.username,
+                password=url.password,
+                host=url.host or "localhost",
+                port=url.port or 5432,
+                database=url.database,
+            )
+
+        eng = sqlalchemy.create_engine(
+            "postgresql+pg8000://", creator=_connect_like_the_connector
+        )
+        try:
+            SqlAgentConfigStore(eng).save_agent_record(
+                store.AgentRecord(
+                    config=ObservedAgentConfig(
+                        observed_agent_name=_WATCHED,
+                        observed_project_id="proj-1",
+                        agent_key=_WATCHED,
+                    )
+                )
+            )
+            sql_store = SqlInvestigationStore(eng, _WATCHED)
+            monkeypatch.setattr(runs, "store_factory", lambda _state: sql_store)
+            yield types.SimpleNamespace(engine=eng)
+        finally:
+            eng.dispose()
+
+
+def _deliver_trigger(
+    key: str | None = None,
+    scheduled_id: str | None = None,
+    anchor: dt.datetime | None = None,
+) -> Any:
+    """Delivers a trigger through the real trigger code.
+
+    Args:
+        key: The `task_fire` trigger's key; None for a scheduled tick.
+        scheduled_id: The scheduled run the trigger fires for, if any.
+        anchor: The tick's schedule time, for a scheduled tick.
+
+    Returns:
+        What `_launch_investigation` answers.
+    """
+    return asyncio.run(
+        schedule._launch_investigation(
+            CallbackContext(state={}),
+            idempotency_key=key,
+            ambient=True,
+            trigger_type="task_fire" if key else "scheduled",
+            scheduled_investigation_id=scheduled_id,
+            anchor=anchor,
+        )
+    )
+
+
+def _deliver_together(calls: list[Any]) -> list[Any]:
+    """Runs deliveries from threads released at the same moment.
+
+    Args:
+        calls: Zero-argument callables, one per delivery.
+
+    Returns:
+        Their answers, in the order they finished.
+
+    Raises:
+        BaseException: The first error a delivery raised.
+    """
+    barrier = threading.Barrier(len(calls))
+    answers: list[Any] = []
+    errors: list[BaseException] = []
+
+    def deliver(call: Any) -> None:
+        barrier.wait()
+        try:
+            answers.append(call())
+        except BaseException as exc:  # re-raised in the caller's thread
+            errors.append(exc)
+
+    threads = [threading.Thread(target=deliver, args=(c,)) for c in calls]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    if errors:
+        raise errors[0]
+    return answers
+
+
+def _list_runs(engine: Any) -> list[tuple[str, str]]:
+    """Lists the stored runs, oldest first.
+
+    Args:
+        engine: Engine of the test database.
+
+    Returns:
+        `(investigation_id, status)` of each run.
+    """
+    from ambient_quality_agent.tools.sql.schema import investigations
+    from sqlalchemy import select
+
+    with engine.connect() as conn:
+        rows = conn.execute(
+            select(
+                investigations.c.investigation_id, investigations.c.status
+            ).order_by(investigations.c.created_at)
+        ).all()
+    return [(row.investigation_id, row.status) for row in rows]
+
+
+_SKIPPED = {
+    "status": "skipped",
+    "reason": "duplicate",
+    "error": "duplicate trigger; skipped",
+}
+
+
+@pytest.mark.postgres
+def test_a_trigger_delivered_twice_runs_once_on_postgres(
+    mock_submit: mock.MagicMock, sql_trigger_store: types.SimpleNamespace
+) -> None:
+    """The repeat finds its run under the shared ID and is skipped."""
+    first = _deliver_trigger("op-1")
+
+    assert _deliver_trigger("op-1") == _SKIPPED
+    assert first["investigation_id"] == compute_trigger_investigation_id("op-1")
+    assert _list_runs(sql_trigger_store.engine) == [
+        (first["investigation_id"], "pending")
+    ]
+    assert mock_submit.call_count == 1
+
+
+@pytest.mark.postgres
+def test_a_retried_tick_runs_once_on_postgres(
+    mock_submit: mock.MagicMock, sql_trigger_store: types.SimpleNamespace
+) -> None:
+    """Cloud Scheduler retries one fire: same schedule time, one run."""
+    anchor = dt.datetime(2026, 1, 2, 3, 40, tzinfo=dt.UTC)
+    first = _deliver_trigger(anchor=anchor)
+
+    assert _deliver_trigger(anchor=anchor) == _SKIPPED
+    assert [run_id for run_id, _ in _list_runs(sql_trigger_store.engine)] == [
+        first["investigation_id"]
+    ]
+    assert mock_submit.call_count == 1
+
+
+@pytest.mark.postgres
+def test_two_copies_of_a_scheduled_trigger_start_one_job_on_postgres(
+    mock_submit: mock.MagicMock, sql_trigger_store: types.SimpleNamespace
+) -> None:
+    """Delivered at the same moment, one copy starts the run."""
+    for i in range(5):
+        key = f"op-race-{i}"
+        sched_id = compute_trigger_investigation_id(key)
+        create_investigation(
+            {},
+            runs.Investigation(
+                investigation_id=sched_id,
+                status=runs.InvestigationStatus.SCHEDULED,
+                observed_agent_key=_WATCHED,
+                trigger_type="update",
+                idempotency_key=key,
+                due_at=dt.datetime.now(tz=dt.UTC).isoformat(),
+            ),
+        )
+
+        answers = _deliver_together(
+            [lambda k=key, s=sched_id: _deliver_trigger(k, s)] * 2
+        )
+
+        assert _SKIPPED in answers
+        assert get_stored_investigation({}, sched_id).status == "pending"
+    assert mock_submit.call_count == 5
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize(
+    ("earlier", "runs_again"),
+    [
+        pytest.param("failed", True, id="earlier-run-failed"),
+        pytest.param("pending", False, id="earlier-run-still-pending"),
+        pytest.param("done", False, id="earlier-run-done"),
+    ],
+)
+def test_a_late_trigger_on_postgres(
+    mock_submit: mock.MagicMock,
+    sql_trigger_store: types.SimpleNamespace,
+    earlier: str,
+    runs_again: bool,
+) -> None:
+    """A late copy restarts a failed run and leaves any other run alone."""
+    run_id = compute_trigger_investigation_id("op-1")
+    create_investigation(
+        {},
+        runs.Investigation(
+            investigation_id=run_id,
+            status=earlier,
+            observed_agent_key=_WATCHED,
+            trigger_type="task_fire",
+            idempotency_key="op-1",
+        ),
+    )
+
+    answer = _deliver_trigger("op-1")
+
+    if runs_again:
+        assert answer["investigation_id"] == run_id
+        assert _list_runs(sql_trigger_store.engine) == [(run_id, "pending")]
+        assert mock_submit.call_count == 1
+    else:
+        assert answer == _SKIPPED
+        assert _list_runs(sql_trigger_store.engine) == [(run_id, earlier)]
+        mock_submit.assert_not_called()

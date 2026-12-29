@@ -17,9 +17,10 @@
 `agents-cli-extension.yaml` at the repository root makes AQuA an agents-cli
 extension: it overrides `infra single-project` and `deploy` so that, given
 `--apply-aqua` and `--deploy-aqua`, AQuA is provisioned and deployed alongside
-the agent it observes, and adds `aqua` for querying it. Each override is a
-wrapper -- it runs the built-in first, then AQuA's step when asked for. See
-`acli_infra.py` and `acli_deploy.py`.
+the agent it observes, adds `aqua` for querying it, and declares the
+`hub.aqua*` ACC hub hooks (`hub_aqua.py`). Each override is a wrapper -- it
+runs the built-in first, then AQuA's step when asked for. See `acli_infra.py`
+and `acli_deploy.py`.
 
 Four properties of the extension system shape everything here:
 
@@ -54,6 +55,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
@@ -89,8 +91,15 @@ UI_BUILD_DIR_NAME = "ui-build"
 # runs with cwd inside the vendored tree, so the file is copied out afterwards.
 METADATA_FILE = "deployment_metadata.json"
 
-# Manifest file that `agents-cli` searches for when walking up to find the project root.
+# Agents CLI 2.0 project configuration directory and manifest path.
+V2_CONFIG_DIR = ".agents-cli"
+V2_MANIFEST_FILE = f"{V2_CONFIG_DIR}/manifest.yaml"
+
+# Manifest file that `agents-cli` 1.x searches for at the project root.
 MANIFEST_FILE = "agents-cli-manifest.yaml"
+
+# Candidate project manifest paths checked in precedence order (2.0 before 1.x).
+PROJECT_MANIFEST_PATHS = (V2_MANIFEST_FILE, MANIFEST_FILE)
 
 # Ignore pattern that `ensure_state_dir_ignored` writes to ignore files.
 _IGNORE_ENTRY = f"/{STATE_DIR_NAME}/"
@@ -145,25 +154,31 @@ _TELEMETRY_TABLES = {
 _DEFAULT_TELEMETRY_TABLE = "gen_ai_client_inference_operation_details"
 
 
+# Third-party `(package_spec, import_name)` pairs required by AQuA's CLI.
+# Keep the pinned versions in step with the `aqua` command in
+# `agents-cli-extension.yaml`; the versions are this repository's uv.lock pins,
+# which `agents-cli hub deploy` installs.
+AQUA_CLI_DEPENDENCIES: tuple[tuple[str, str], ...] = (
+    ("click==8.4.2", "click"),
+    ("google-auth==2.56.3", "google.auth"),
+    ("httpx==0.28.1", "httpx"),
+    ("pathspec==1.1.1", "pathspec"),
+    ("requests==2.34.2", "requests"),
+)
+
 # `agents-cli aqua`, run as the manifest's `aqua` command runs it: AQuA's CLI
 # needs third-party imports these stdlib-only wrappers do not have. Invoked by
 # path rather than through `agents-cli aqua`, because the wrappers run with
-# overrides disabled. Keep the `--with` list in step with the `aqua` command in
-# `agents-cli-extension.yaml`.
+# overrides disabled.
 AQUA_CLI_COMMAND = (
     "uv",
     "run",
     "--no-project",
-    "--with",
-    "click",
-    "--with",
-    "google-auth",
-    "--with",
-    "httpx",
-    "--with",
-    "pathspec",
-    "--with",
-    "requests",
+    *(
+        token
+        for package, _ in AQUA_CLI_DEPENDENCIES
+        for token in ("--with", package)
+    ),
     "python",
     str(Path(__file__).resolve().parent / "acli_aqua.py"),
 )
@@ -206,6 +221,22 @@ def resolve_extension_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def _terminate_process_group(proc: subprocess.Popen[str]) -> None:
+    """Terminate ``proc`` and any descendants in its POSIX process group.
+
+    Args:
+        proc: Running child process started with `start_new_session=True` on
+            POSIX.
+    """
+    if os.name == "posix":
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        return
+    proc.kill()
+
+
 def run(
     argv: Sequence[str],
     *,
@@ -213,8 +244,13 @@ def run(
     env: Mapping[str, str] | None = None,
     capture: bool = False,
     capture_stdout: bool = False,
+    timeout: float | None = None,
 ) -> subprocess.CompletedProcess:
     """Run a command with no shell, inheriting the environment plus ``env``.
+
+    When ``timeout`` is set on POSIX, starts the command in its own session and
+    kills the entire process group on timeout so wrapper processes (such as
+    `uv`) cannot leave grandchild uploads running in the background.
 
     Args:
         argv: Command-line arguments vector.
@@ -223,21 +259,55 @@ def run(
         capture: If True, captures stdout and stderr.
         capture_stdout: If True, captures stdout alone, so the command's
             progress on stderr still reaches the terminal as it runs.
+        timeout: Optional timeout in seconds.
 
     Returns:
         CompletedProcess instance containing execution results.
+
+    Raises:
+        subprocess.TimeoutExpired: If ``timeout`` expires before the command
+            finishes.
     """
-    return subprocess.run(  # noqa: S603 - explicit argument list without shell execution
+    resolved_cwd = str(cwd) if cwd else None
+    resolved_env = {**os.environ, **env} if env else None
+    if timeout is None:
+        return subprocess.run(  # noqa: S603 - explicit argument list without shell execution
+            list(argv),
+            cwd=resolved_cwd,
+            env=resolved_env,
+            capture_output=capture,
+            stdout=subprocess.PIPE if capture_stdout and not capture else None,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+
+    stdout_pipe = subprocess.PIPE if (capture or capture_stdout) else None
+    stderr_pipe = subprocess.PIPE if capture else None
+    with subprocess.Popen(  # noqa: S603 - explicit argument list without shell execution
         list(argv),
-        cwd=str(cwd) if cwd else None,
-        env={**os.environ, **env} if env else None,
-        capture_output=capture,
-        stdout=subprocess.PIPE if capture_stdout and not capture else None,
+        cwd=resolved_cwd,
+        env=resolved_env,
+        stdout=stdout_pipe,
+        stderr=stderr_pipe,
         text=True,
         encoding="utf-8",
         errors="replace",
-        check=False,
-    )
+        start_new_session=(os.name == "posix"),
+    ) as proc:
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _terminate_process_group(proc)
+            proc.communicate()
+            raise
+        except BaseException:
+            _terminate_process_group(proc)
+            raise
+        return subprocess.CompletedProcess(
+            list(argv), proc.returncode, stdout, stderr
+        )
 
 
 def resolve_agents_cli_path() -> str:
@@ -346,29 +416,39 @@ def load_infra_outputs() -> dict[str, Any]:
     return outputs if isinstance(outputs, dict) else {}
 
 
-def find_project_root() -> Path | None:
+def find_project_root(start: Path | None = None) -> Path | None:
     """Find the observed project root by walking parent directories for the manifest.
 
-    Walks directories directly to locate the manifest before running built-in
-    commands that do not require an existing project.
+    Walks directories directly to locate either `.agents-cli/manifest.yaml`
+    (Agents CLI 2.0) or `agents-cli-manifest.yaml` (Agents CLI 1.x) before
+    running built-in commands that do not require an existing project.
+
+    Args:
+        start: Directory to start searching upward from (defaults to cwd).
 
     Returns:
         Path to project root, or None if not found.
     """
-    cwd = Path.cwd()
-    for directory in (cwd, *cwd.parents):
-        if (directory / MANIFEST_FILE).is_file():
+    origin = Path(os.path.abspath(start)) if start is not None else Path.cwd()
+    for directory in (origin, *origin.parents):
+        if any(
+            (directory / relative).is_file()
+            for relative in PROJECT_MANIFEST_PATHS
+        ):
             return directory
     return None
 
 
-def is_aqua_own_checkout() -> bool:
-    """Check whether the working directory is AQuA's own repository checkout.
+def is_aqua_own_checkout(start: Path | None = None) -> bool:
+    """Check whether ``start`` (or cwd) is inside AQuA's own repository checkout.
+
+    Args:
+        start: Directory to inspect (defaults to cwd).
 
     Returns:
-        True if the current project root matches the extension root.
+        True if the resolved project root matches the extension root.
     """
-    project_root = find_project_root()
+    project_root = find_project_root(start)
     return (
         project_root is not None
         and project_root.resolve() == resolve_extension_root()

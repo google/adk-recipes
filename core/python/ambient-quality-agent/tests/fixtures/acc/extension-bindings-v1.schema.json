@@ -1,0 +1,165 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/google/agents-cli/main/schemas/extension-bindings-v1.schema.json",
+  "title": "Extension Bindings (extension-bindings/v1)",
+  "description": "Output of `GET /api/v1/extensions/{extension}/bindings` (wrapping the extension's `hub.<ext>.bindings` hook): declares the extension's shape (`owns`, `binds`, `overlays`, or `all`) for Applies-to in the drawer and lists the agents the extension binds or decorates without creating duplicate agent rows (#780, #782). An extension may also ask for one agents-table column (`column`) and give each binding the icons and label its cell shows.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "extension", "applies_to", "bindings", "notes"],
+  "properties": {
+    "schema": {
+      "const": "extension-bindings/v1"
+    },
+    "extension": {
+      "type": "string",
+      "minLength": 1
+    },
+    "applies_to": {
+      "type": "string",
+      "enum": ["owns", "binds", "overlays", "all"],
+      "description": "Extension shape governing the drawer's Applies-to control: `owns` (read-only summary of extension-owned agents), `binds` (bound agents + primary bind action), `overlays` (per-agent selector), or `all` (global)."
+    },
+    "column": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title"],
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        }
+      },
+      "description": "Optional. The one column the extension asks for in ACC's agent tables (for example `Channels`). ACC shows it while the extension is installed and at least one listed agent has a binding; a bound agent's cell draws its `icons`, then its `label`."
+    },
+    "bind": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title", "ready"],
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "ready": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "bound": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Optional heading for the bound-agents table (for example `Published agents`)."
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240,
+          "description": "Optional CLI command shown when ACC cannot run the bind job directly (for example on a remote team instance)."
+        }
+      },
+      "description": "Optional, for `binds`. How the extension names binding an agent: `title` is the action (for example `Publish an agent`: the Agents tab's add action and its dialog's title), `ready` the section of agents it is installed for but binds no endpoint yet (for example `Ready to publish`), optional `bound` the bound table's title, and optional `command` the CLI fallback."
+    },
+    "bindings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/binding"
+      }
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Skipped hooks, invalid bindings, and hook notes as sentences."
+    },
+    "unread": {
+      "description": "Fleets or hooks this read could not read: each failed, timed out, or printed no answer, and its note is in `notes`. Absent when every hook answered.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/unreadEntry"
+      }
+    }
+  },
+  "$defs": {
+    "binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["agent", "summary"],
+      "properties": {
+        "agent": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Name of the bound or decorated agent."
+        },
+        "target": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional catalog target of the bound agent or binding destination."
+        },
+        "fleet": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional fleet address associated with this binding."
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240,
+          "description": "Concise summary shown in the drawer and on the agent's Overview binding chip."
+        },
+        "status": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Optional status label or level for this binding."
+        },
+        "panel": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+          "maxLength": 40,
+          "description": "Optional agent panel id to open directly when clicking this bound agent in the drawer."
+        },
+        "icons": {
+          "type": "array",
+          "maxItems": 4,
+          "uniqueItems": true,
+          "items": {
+            "enum": ["slack", "google-chat", "ms-teams", "whatsapp"]
+          },
+          "description": "Optional brand marks for the binding's cell in the extension's column, from the same set as panel row icons; ACC draws its own image for each."
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Optional short text for the binding's cell in the extension's column, after its icons."
+        }
+      }
+    },
+    "unreadEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "reason"],
+      "properties": {
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "fleet": {
+          "type": ["string", "null"]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

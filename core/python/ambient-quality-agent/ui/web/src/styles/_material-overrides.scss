@@ -1,0 +1,1271 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+@use "@angular/material" as mat;
+@use "./tokens.generated" as tok;
+
+// Maps the design system onto Angular Material 22 (see ui/web/DESIGN.md).
+// The role mapping and the per-component values below follow the design
+// system's Material mapping one to one; `npm run check` does not prove that,
+// the maintainers' conformance check does. Do not add values here that the
+// design system does not define.
+//
+// Role mapping:
+// - `--mat-sys-primary` is the fixed brand accent, paired with white.
+// - `--mat-sys-secondary` / `--mat-sys-tertiary` are the theme-adapting accent
+//   fill, paired with `on-surface`; filled buttons use it.
+// - `--mat-sys-outline` and `--mat-sys-outline-variant` are both the hairline.
+// The pill select of a paginator and of a toolbar. Half the height of the
+// field, which is the height of a button, produces true pill ends without
+// expanding MDC's notched-outline leading cap (which sizes from
+// container-shape).
+@mixin pill-select() {
+  --mat-form-field-outlined-container-shape: calc(
+    var(--app-button-height-small) / 2
+  );
+  --mat-select-enabled-trigger-text-color: var(--mat-sys-on-surface);
+  --mat-select-enabled-arrow-color: var(--mat-sys-on-surface-variant);
+}
+
+@mixin material-system-overrides() {
+  // Neutral tones of the base palette that two component tokens read (select
+  // option text, drawer scrim). `theme-overrides` does not accept them.
+  --mat-sys-neutral10: #1f1f1f;
+  --mat-sys-neutral-variant20: #2d312f;
+
+  @include mat.theme-overrides(
+    (
+      // Surfaces & backgrounds.
+      surface: light-dark(#{tok.$surface-light}, #{tok.$surface-dark}),
+      surface-bright: light-dark(
+        #{tok.$surface-bright-light},
+        #{tok.$surface-bright-dark}
+      ),
+      surface-dim: light-dark(
+        #{tok.$surface-dim-light},
+        #{tok.$surface-dim-dark}
+      ),
+      surface-container-lowest: light-dark(
+        #{tok.$surface-light},
+        #{tok.$surface-dark}
+      ),
+      surface-container-low: light-dark(
+        #{tok.$surface-light},
+        #{tok.$surface-dark}
+      ),
+      surface-container: light-dark(
+        #{tok.$surface-dim-light},
+        #{tok.$surface-dim-dark}
+      ),
+      surface-container-high: light-dark(
+        #{tok.$surface-dim-light},
+        #{tok.$surface-dim-dark}
+      ),
+      surface-container-highest: light-dark(
+        #{tok.$surface-dim-light},
+        #{tok.$surface-dim-dark}
+      ),
+      surface-variant: light-dark(
+        #{tok.$surface-dim-light},
+        #{tok.$surface-dim-dark}
+      ),
+      background: light-dark(#{tok.$surface-light}, #{tok.$surface-dark}),
+      surface-tint: transparent,
+      // Foregrounds.
+      on-surface: light-dark(
+        #{tok.$on-surface-light},
+        #{tok.$on-surface-dark}
+      ),
+      on-surface-variant: light-dark(
+        #{tok.$on-surface-variant-light},
+        #{tok.$on-surface-variant-dark}
+      ),
+      on-background: light-dark(
+        #{tok.$on-surface-light},
+        #{tok.$on-surface-dark}
+      ),
+      // Inverse roles (tooltips).
+      inverse-surface: var(--mat-sys-on-surface),
+      inverse-on-surface: var(--mat-sys-surface),
+      inverse-primary: light-dark(
+        #{tok.$accent-container-light},
+        #{tok.$accent-container-dark}
+      ),
+      // Hairlines and outlines.
+      outline: light-dark(
+        #{tok.$on-surface-low-light},
+        #{tok.$on-surface-low-dark}
+      ),
+      outline-variant: light-dark(
+        #{tok.$on-surface-low-light},
+        #{tok.$on-surface-low-dark}
+      ),
+      // Primary (fixed brand blue for carets, switches, badges) & Accent
+      // (secondary/tertiary for filled CTAs and containers).
+      primary: #{tok.$accent-fixed},
+      on-primary: #{tok.$white},
+      primary-container: light-dark(
+        #{tok.$accent-container-light},
+        #{tok.$accent-container-dark}
+      ),
+      on-primary-container: var(--mat-sys-on-surface),
+      secondary: light-dark(#{tok.$accent-light}, #{tok.$accent-dark}),
+      on-secondary: var(--mat-sys-on-surface),
+      secondary-container: light-dark(
+        #{tok.$accent-container-light},
+        #{tok.$accent-container-dark}
+      ),
+      on-secondary-container: var(--mat-sys-on-surface),
+      tertiary: light-dark(#{tok.$accent-light}, #{tok.$accent-dark}),
+      on-tertiary: var(--mat-sys-on-surface),
+      tertiary-container: light-dark(
+        #{tok.$accent-container-light},
+        #{tok.$accent-container-dark}
+      ),
+      on-tertiary-container: var(--mat-sys-on-surface),
+      // Feedback (error).
+      error: light-dark(#{tok.$error-light}, #{tok.$error-dark}),
+      on-error: #{tok.$white},
+      error-container: light-dark(
+        #{tok.$error-container-light},
+        #{tok.$error-container-dark}
+      ),
+      on-error-container: light-dark(
+        #{tok.$on-error-container-light},
+        #{tok.$on-error-container-dark}
+      ),
+      // Shadow & scrim base.
+      shadow: #{tok.$black},
+      scrim: #{tok.$black},
+      // Ambient soft 20px glow elevation levels (light-dark wraps <color> only).
+      level1: #{tok.$elevation-level1-geometry} light-dark(
+        #{tok.$elevation-level1-color-light},
+        #{tok.$elevation-level1-color-dark}
+      ),
+      level2: #{tok.$elevation-level2-geometry} light-dark(
+        #{tok.$elevation-level2-color-light},
+        #{tok.$elevation-level2-color-dark}
+      ),
+      level3: var(--mat-sys-level2),
+      level4: var(--mat-sys-level2),
+      level5: var(--mat-sys-level2),
+      // Canonical shape scale.
+      corner-none: #{tok.$corner-none},
+      corner-extra-small: #{tok.$corner-extra-small},
+      corner-small: #{tok.$corner-small},
+      corner-medium: #{tok.$corner-medium},
+      corner-large: #{tok.$corner-large},
+      corner-extra-large: #{tok.$corner-extra-large},
+      corner-full: #{tok.$corner-full},
+      // Canonical typography scale (rem values assume 16px root).
+      display-large-font: var(--app-font-display),
+      display-large-size: #{tok.$display-l-size},
+      display-large-line-height: #{tok.$display-l-line-height},
+      display-large-weight: #{tok.$display-l-weight},
+      display-large-tracking: 0,
+      display-large: #{tok.$display-l-weight} #{tok.$display-l-size} /
+        #{tok.$display-l-line-height} var(--app-font-display),
+      display-medium-font: var(--app-font-display),
+      display-medium-size: #{tok.$display-m-size},
+      display-medium-line-height: #{tok.$display-m-line-height},
+      display-medium-weight: #{tok.$display-m-weight},
+      display-medium-tracking: 0,
+      display-medium: #{tok.$display-m-weight} #{tok.$display-m-size} /
+        #{tok.$display-m-line-height} var(--app-font-display),
+      display-small-font: var(--app-font-display),
+      display-small-size: #{tok.$display-s-size},
+      display-small-line-height: #{tok.$display-s-line-height},
+      display-small-weight: #{tok.$display-s-weight},
+      display-small-tracking: 0,
+      display-small: #{tok.$display-s-weight} #{tok.$display-s-size} /
+        #{tok.$display-s-line-height} var(--app-font-display),
+      headline-large-font: var(--app-font-display),
+      headline-large-size: #{tok.$headline-l-size},
+      headline-large-line-height: #{tok.$headline-l-line-height},
+      headline-large-weight: #{tok.$headline-l-weight},
+      headline-large-tracking: 0,
+      headline-large: #{tok.$headline-l-weight} #{tok.$headline-l-size} /
+        #{tok.$headline-l-line-height} var(--app-font-display),
+      headline-medium-font: var(--app-font-display),
+      headline-medium-size: #{tok.$headline-m-size},
+      headline-medium-line-height: #{tok.$headline-m-line-height},
+      headline-medium-weight: #{tok.$headline-m-weight},
+      headline-medium-tracking: 0,
+      headline-medium: #{tok.$headline-m-weight} #{tok.$headline-m-size} /
+        #{tok.$headline-m-line-height} var(--app-font-display),
+      headline-small-font: var(--app-font-display),
+      headline-small-size: #{tok.$headline-s-size},
+      headline-small-line-height: #{tok.$headline-s-line-height},
+      headline-small-weight: #{tok.$headline-s-weight},
+      headline-small-tracking: 0,
+      headline-small: #{tok.$headline-s-weight} #{tok.$headline-s-size} /
+        #{tok.$headline-s-line-height} var(--app-font-display),
+      title-large-font: var(--app-font-display),
+      title-large-size: #{tok.$headline-s-size},
+      title-large-line-height: #{tok.$headline-s-line-height},
+      title-large-weight: #{tok.$headline-s-weight},
+      title-large-tracking: 0,
+      title-large: #{tok.$headline-s-weight} #{tok.$headline-s-size} /
+        #{tok.$headline-s-line-height} var(--app-font-display),
+      title-medium-font: var(--app-font-sans),
+      title-medium-size: #{tok.$body-l-size},
+      title-medium-line-height: #{tok.$body-l-line-height},
+      title-medium-weight: #{tok.$body-l-emphasized-weight},
+      title-medium-tracking: 0,
+      title-medium: #{tok.$body-l-emphasized-weight} #{tok.$body-l-size} /
+        #{tok.$body-l-line-height} var(--app-font-sans),
+      title-small-font: var(--app-font-sans),
+      title-small-size: #{tok.$body-m-size},
+      title-small-line-height: #{tok.$body-m-line-height},
+      title-small-weight: #{tok.$body-m-emphasized-weight},
+      title-small-tracking: 0,
+      title-small: #{tok.$body-m-emphasized-weight} #{tok.$body-m-size} /
+        #{tok.$body-m-line-height} var(--app-font-sans),
+      body-large-font: var(--app-font-sans),
+      body-large-size: #{tok.$body-l-size},
+      body-large-line-height: #{tok.$body-l-line-height},
+      body-large-weight: #{tok.$body-l-weight},
+      body-large-tracking: 0,
+      body-large: #{tok.$body-l-weight} #{tok.$body-l-size} /
+        #{tok.$body-l-line-height} var(--app-font-sans),
+      body-medium-font: var(--app-font-sans),
+      body-medium-size: #{tok.$body-m-size},
+      body-medium-line-height: #{tok.$body-m-line-height},
+      body-medium-weight: #{tok.$body-m-weight},
+      body-medium-tracking: 0,
+      body-medium: #{tok.$body-m-weight} #{tok.$body-m-size} /
+        #{tok.$body-m-line-height} var(--app-font-sans),
+      body-small-font: var(--app-font-sans),
+      body-small-size: #{tok.$body-s-size},
+      body-small-line-height: #{tok.$body-s-line-height},
+      body-small-weight: #{tok.$body-s-weight},
+      body-small-tracking: 0,
+      body-small: #{tok.$body-s-weight} #{tok.$body-s-size} /
+        #{tok.$body-s-line-height} var(--app-font-sans),
+      label-large-font: var(--app-font-sans),
+      label-large-size: #{tok.$body-m-size},
+      label-large-line-height: #{tok.$body-m-line-height},
+      label-large-weight: #{tok.$body-m-weight},
+      label-large-weight-prominent: #{tok.$body-m-emphasized-weight},
+      label-large-tracking: 0,
+      label-large: #{tok.$body-m-weight} #{tok.$body-m-size} /
+        #{tok.$body-m-line-height} var(--app-font-sans),
+      label-medium-font: var(--app-font-sans),
+      label-medium-size: #{tok.$label-m-size},
+      label-medium-line-height: #{tok.$label-m-line-height},
+      label-medium-weight: #{tok.$label-m-weight},
+      label-medium-weight-prominent: #{tok.$body-m-emphasized-weight},
+      label-medium-tracking: 0,
+      label-medium: #{tok.$label-m-weight} #{tok.$label-m-size} /
+        #{tok.$label-m-line-height} var(--app-font-sans),
+      label-small-font: var(--app-font-sans),
+      label-small-size: #{tok.$body-s-size},
+      label-small-line-height: #{tok.$body-s-line-height},
+      label-small-weight: #{tok.$body-s-weight},
+      label-small-tracking: 0,
+      label-small: #{tok.$body-s-weight} #{tok.$body-s-size} /
+        #{tok.$body-s-line-height} var(--app-font-sans),
+    )
+  );
+}
+
+// Per-component values where the design system differs from Material 3. Each
+// block refers to `--mat-sys-*` roles where it can.
+@mixin material-component-overrides() {
+  @include mat.autocomplete-overrides(
+    (
+      // Elevated panel: level 1 on surface-bright, 28px corners.
+      background-color: var(--mat-sys-surface-bright),
+      container-elevation-shadow: var(--mat-sys-level1),
+      container-shape: var(--mat-sys-corner-extra-large),
+    )
+  );
+
+  @include mat.badge-overrides(
+    (
+      background-color: var(--mat-sys-primary),
+      text-color: var(--mat-sys-on-primary),
+      disabled-state-background-color: var(--mat-sys-surface-variant),
+      disabled-state-text-color: var(--mat-sys-on-surface-variant),
+    )
+  );
+
+  @include mat.button-overrides(
+    (
+      // Elevation: system levels (level 1, level 2 on hover).
+      protected-container-elevation-shadow: var(--mat-sys-level1),
+      protected-focus-container-elevation-shadow: var(--mat-sys-level1),
+      protected-hover-container-elevation-shadow: var(--mat-sys-level2),
+      protected-pressed-container-elevation-shadow: var(--mat-sys-level1),
+      // Height: the app uses the "small" step of the button size ladder.
+      filled-container-height: var(--app-button-height),
+      outlined-container-height: var(--app-button-height),
+      protected-container-height: var(--app-button-height),
+      text-container-height: var(--app-button-height),
+      tonal-container-height: var(--app-button-height),
+      // Label text color.
+      outlined-label-text-color: var(--mat-sys-on-surface),
+      protected-label-text-color: var(--mat-sys-on-surface),
+      text-label-text-color: var(--mat-sys-on-surface),
+      tonal-label-text-color: var(--mat-sys-on-surface),
+      // Label text size.
+      filled-label-text-size: var(--mat-sys-label-large-size),
+      outlined-label-text-size: var(--mat-sys-label-large-size),
+      protected-label-text-size: var(--mat-sys-label-large-size),
+      text-label-text-size: var(--mat-sys-label-large-size),
+      tonal-label-text-size: var(--mat-sys-label-large-size),
+      // Label text weight.
+      filled-label-text-weight: var(--mat-sys-label-large-weight),
+      outlined-label-text-weight: var(--mat-sys-label-large-weight),
+      protected-label-text-weight: var(--mat-sys-label-large-weight),
+      text-label-text-weight: var(--mat-sys-label-large-weight),
+      tonal-label-text-weight: var(--mat-sys-label-large-weight),
+      // One disabled look for every control: the fill and the ink of the
+      // send buttons, the chips and the toggles.
+      filled-disabled-container-color: var(--app-state-disabled),
+      filled-disabled-label-text-color: var(--app-state-disabled-label),
+      tonal-disabled-container-color: var(--app-state-disabled),
+      tonal-disabled-label-text-color: var(--app-state-disabled-label),
+      outlined-disabled-outline-color: var(--app-state-disabled),
+      outlined-disabled-label-text-color: var(--app-state-disabled-label),
+      text-disabled-label-text-color: var(--app-state-disabled-label),
+      // Focus overlay: 8% on-surface (Material 3 default is 12%).
+      filled-focus-state-layer-opacity: 0.08,
+      outlined-focus-state-layer-opacity: 0.08,
+      protected-focus-state-layer-opacity: 0.08,
+      text-focus-state-layer-opacity: 0.08,
+      tonal-focus-state-layer-opacity: 0.08,
+      // Padding of the size step, smaller on a side that holds an icon.
+      filled-horizontal-padding: var(--app-button-padding),
+      outlined-horizontal-padding: var(--app-button-padding),
+      protected-horizontal-padding: var(--app-button-padding),
+      text-horizontal-padding: var(--app-button-padding),
+      text-with-icon-horizontal-padding: var(--app-button-padding),
+      tonal-horizontal-padding: var(--app-button-padding),
+      filled-icon-offset: var(--app-button-icon-offset),
+      outlined-icon-offset: var(--app-button-icon-offset),
+      protected-icon-offset: var(--app-button-icon-offset),
+      text-icon-offset: var(--app-button-icon-offset),
+      tonal-icon-offset: var(--app-button-icon-offset),
+      // Pressed state: flat 12% on-surface overlay, no ripple.
+      filled-ripple-color: transparent,
+      filled-state-layer-color: var(--mat-sys-on-surface),
+      outlined-ripple-color: transparent,
+      outlined-state-layer-color: var(--mat-sys-on-surface),
+      protected-ripple-color: transparent,
+      protected-state-layer-color: var(--mat-sys-on-surface),
+      text-ripple-color: transparent,
+      text-state-layer-color: var(--mat-sys-on-surface),
+      tonal-ripple-color: transparent,
+      tonal-state-layer-color: var(--mat-sys-on-surface),
+      // Tonal, raised and filled (accent) fills.
+      tonal-container-color: var(--mat-sys-surface-dim),
+      protected-container-color: var(--mat-sys-surface-bright),
+      filled-container-color: var(--mat-sys-secondary),
+      filled-label-text-color: var(--mat-sys-on-surface),
+    )
+  );
+
+  @include mat.fab-overrides(
+    (
+      container-color: var(--mat-sys-secondary),
+      foreground-color: var(--mat-sys-on-surface),
+      small-container-color: var(--mat-sys-secondary),
+      small-foreground-color: var(--mat-sys-on-surface),
+      focus-state-layer-opacity: 0.08,
+      small-focus-state-layer-opacity: 0.08,
+      ripple-color: transparent,
+      small-ripple-color: transparent,
+      extended-label-text-font: var(--mat-sys-label-large-font),
+      extended-label-text-size: var(--mat-sys-label-large-size),
+      extended-label-text-weight: var(--mat-sys-label-large-weight),
+      extended-label-text-tracking: var(--mat-sys-label-large-tracking),
+      container-elevation-shadow: var(--mat-sys-level3),
+      focus-container-elevation-shadow: var(--mat-sys-level3),
+      hover-container-elevation-shadow: var(--mat-sys-level4),
+      pressed-container-elevation-shadow: var(--mat-sys-level3),
+      extended-container-elevation-shadow: var(--mat-sys-level3),
+      extended-focus-container-elevation-shadow: var(--mat-sys-level3),
+      extended-hover-container-elevation-shadow: var(--mat-sys-level4),
+      extended-pressed-container-elevation-shadow: var(--mat-sys-level3),
+      small-container-elevation-shadow: var(--mat-sys-level3),
+      small-focus-container-elevation-shadow: var(--mat-sys-level3),
+      small-hover-container-elevation-shadow: var(--mat-sys-level4),
+      small-pressed-container-elevation-shadow: var(--mat-sys-level3),
+    )
+  );
+
+  @include mat.button-toggle-overrides(
+    (
+      // Recessed track: surface-dim in light (#f1f0ef) and base surface in dark
+      // (#111111) so the surface-bright (#222222) selected pill stays raised on
+      // both #191919 canvas and #222222 cards.
+      background-color: light-dark(
+        #{tok.$surface-dim-light},
+        #{tok.$surface-dark}
+      ),
+      divider-color: light-dark(
+        #{tok.$surface-dim-light},
+        #{tok.$surface-dark}
+      ),
+      text-color: var(--mat-sys-on-surface),
+      selected-state-background-color: var(--mat-sys-surface-bright),
+      selected-state-text-color: var(--mat-sys-on-surface),
+      // Focus overlay: 8%, as on a button.
+      focus-state-layer-opacity: 0.08,
+      // 28px total height with Material's 1px border on each side.
+      height: calc(var(--app-button-height-xsmall) + 2px),
+      label-text-font: var(--mat-sys-body-small-font),
+      label-text-size: var(--mat-sys-body-small-size),
+      label-text-line-height: var(--mat-sys-body-small-line-height),
+      label-text-weight: var(--mat-sys-body-small-weight),
+      label-text-tracking: var(--mat-sys-body-small-tracking),
+    )
+  );
+
+  @include mat.card-overrides(
+    (
+      // Flat in-page cards on surface-bright with a quiet 6% inset hairline;
+      // ambient level1/level2 shadows stay reserved for floating overlays.
+      elevated-container-color: var(--mat-sys-surface-bright),
+      elevated-container-elevation: var(--app-card-ring),
+      outlined-container-color: var(--mat-sys-surface-bright),
+      outlined-outline-width: var(--app-border-width),
+      elevated-container-shape: var(--mat-sys-corner-large),
+      outlined-container-shape: var(--mat-sys-corner-large),
+      filled-container-shape: var(--mat-sys-corner-large),
+      subtitle-text-color: var(--mat-sys-on-surface-variant),
+    )
+  );
+
+  @include mat.icon-button-overrides(
+    (
+      // Size "small": 36px box with a crisp 20px glyph matching toolbar controls.
+      icon-color: var(--mat-sys-on-surface),
+      disabled-icon-color: var(--app-state-disabled-label),
+      state-layer-color: var(--mat-sys-on-surface),
+      focus-state-layer-opacity: 0.08,
+      ripple-color: transparent,
+      state-layer-size: var(--app-icon-button-small-size),
+      icon-size: var(--app-icon-m-size),
+    )
+  );
+
+  @include mat.checkbox-overrides(
+    (
+      selected-icon-color: var(--mat-sys-on-surface),
+      selected-hover-icon-color: var(--mat-sys-on-surface),
+      selected-focus-icon-color: var(--mat-sys-on-surface),
+      selected-pressed-icon-color: var(--mat-sys-on-surface),
+      selected-checkmark-color: var(--mat-sys-surface),
+      unselected-icon-color: var(--mat-sys-on-surface-variant),
+      unselected-hover-icon-color: var(--mat-sys-on-surface),
+      unselected-focus-icon-color: var(--mat-sys-on-surface),
+      selected-hover-state-layer-color: var(--mat-sys-on-surface),
+      selected-focus-state-layer-color: var(--mat-sys-on-surface),
+      selected-pressed-state-layer-color: var(--mat-sys-on-surface),
+      unselected-hover-state-layer-color: var(--mat-sys-on-surface),
+      unselected-focus-state-layer-color: var(--mat-sys-on-surface),
+      unselected-pressed-state-layer-color: var(--mat-sys-on-surface),
+      disabled-selected-icon-color: var(--app-state-disabled-label),
+      disabled-unselected-icon-color: var(--app-state-disabled-label),
+      disabled-selected-checkmark-color: var(--mat-sys-surface),
+      disabled-label-color: var(--app-state-disabled-label),
+      label-text-color: var(--mat-sys-on-surface),
+    )
+  );
+
+  @include mat.chips-overrides(
+    (
+      // Pill at the button height.
+      container-shape-radius: var(--mat-sys-corner-full),
+      container-height: var(--app-button-height),
+      elevated-selected-container-color: var(--mat-sys-surface-dim),
+      label-text-color: var(--mat-sys-on-surface),
+      with-icon-icon-color: var(--mat-sys-on-surface),
+      with-trailing-icon-trailing-icon-color: var(--mat-sys-on-surface),
+      hover-state-layer-color: var(--mat-sys-on-surface),
+      focus-state-layer-color: var(--mat-sys-on-surface),
+      // Focus overlay: 8%, as on a button, also on a selected chip.
+      focus-state-layer-opacity: 0.08,
+      selected-focus-state-layer-opacity: 0.08,
+      focus-outline-color: var(--mat-sys-outline),
+      trailing-action-state-layer-color: var(--mat-sys-on-surface),
+      with-icon-icon-size: var(--app-icon-l-size),
+      disabled-outline-color: var(--app-state-disabled),
+      flat-disabled-selected-container-color: var(--app-state-disabled),
+      disabled-label-text-color: var(--app-state-disabled-label),
+      with-icon-disabled-icon-color: var(--app-state-disabled-label),
+      with-icon-disabled-icon-opacity: 1,
+      with-trailing-icon-disabled-trailing-icon-color: var(
+        --app-state-disabled-label
+      ),
+      with-trailing-icon-disabled-trailing-icon-opacity: 1,
+    )
+  );
+
+  @include mat.datepicker-overrides(
+    (
+      calendar-container-background-color: var(--mat-sys-surface-bright),
+      calendar-container-elevation-shadow: var(--mat-sys-level1),
+      calendar-container-shape: var(--mat-sys-corner-medium),
+      calendar-period-button-text-size: var(--mat-sys-title-large-size),
+      calendar-period-button-text-weight: var(--mat-sys-title-large-weight),
+      calendar-header-text-size: var(--mat-sys-body-small-size),
+      calendar-header-text-weight: var(--mat-sys-body-small-weight),
+      calendar-text-size: var(--mat-sys-body-large-size),
+      toggle-active-state-icon-color: var(--mat-sys-on-surface-variant),
+    )
+  );
+
+  @include mat.dialog-overrides(
+    (
+      container-color: var(--mat-sys-surface-bright),
+      // The hairline of a float keeps the edge visible over a card in the
+      // dark theme, where the shadow adds nothing.
+      container-elevation-shadow: var(--app-float-shadow),
+      container-shape: var(--mat-sys-corner-extra-large),
+      supporting-text-color: var(--mat-sys-on-surface),
+    )
+  );
+
+  @include mat.divider-overrides(
+    (
+      width: var(--app-border-width),
+    )
+  );
+
+  @include mat.expansion-overrides(
+    (
+      // Flat surface-bright panel with 16px corners matching in-page cards, 40px header.
+      container-background-color: var(--mat-sys-surface-bright),
+      container-shape: var(--mat-sys-corner-large),
+      container-elevation-shadow: var(--mat-sys-level0),
+      header-collapsed-state-height: 40px,
+      header-expanded-state-height: 40px,
+      header-text-font: var(--mat-sys-title-small-font),
+      header-text-size: var(--mat-sys-title-small-size),
+      header-text-line-height: var(--mat-sys-title-small-line-height),
+      header-text-weight: var(--mat-sys-title-small-weight),
+      header-text-tracking: var(--mat-sys-title-small-tracking),
+      header-text-color: var(--mat-sys-on-surface),
+      header-description-color: var(--mat-sys-on-surface-variant),
+      header-indicator-color: var(--mat-sys-on-surface-variant),
+      header-hover-state-layer-color: var(--app-state-hover),
+      header-focus-state-layer-color: var(--app-state-focus),
+      header-disabled-state-text-color: var(--app-state-disabled-label),
+      container-text-color: var(--mat-sys-on-surface-variant),
+      container-text-font: var(--mat-sys-body-medium-font),
+      container-text-size: var(--mat-sys-body-medium-size),
+      container-text-line-height: var(--mat-sys-body-medium-line-height),
+      container-text-weight: var(--mat-sys-body-medium-weight),
+      container-text-tracking: var(--mat-sys-body-medium-tracking),
+      actions-divider-color: var(--mat-sys-outline-variant),
+    )
+  );
+
+  @include mat.form-field-overrides(
+    (
+      // 16px corners. The focused outline stays 1px. Hover and focus outlines
+      // and labels, also in the error state, use on-surface-variant.
+      outlined-container-shape: var(--mat-sys-corner-large),
+      filled-container-shape: var(--mat-sys-corner-large),
+      outlined-focus-outline-width: var(--app-border-width),
+      outlined-hover-outline-color: var(--mat-sys-on-surface-variant),
+      outlined-focus-outline-color: var(--mat-sys-on-surface-variant),
+      outlined-hover-label-text-color: var(--mat-sys-on-surface-variant),
+      outlined-focus-label-text-color: var(--mat-sys-on-surface-variant),
+      outlined-error-label-text-color: var(--mat-sys-on-surface-variant),
+      outlined-error-hover-label-text-color: var(--mat-sys-on-surface-variant),
+      outlined-error-focus-label-text-color: var(--mat-sys-on-surface-variant),
+      filled-hover-active-indicator-color: var(--mat-sys-on-surface-variant),
+      filled-focus-active-indicator-color: var(--mat-sys-on-surface-variant),
+      filled-focus-label-text-color: var(--mat-sys-on-surface-variant),
+      filled-error-label-text-color: var(--mat-sys-on-surface-variant),
+      filled-error-hover-label-text-color: var(--mat-sys-on-surface-variant),
+      filled-error-focus-label-text-color: var(--mat-sys-on-surface-variant),
+    )
+  );
+
+  @include mat.list-overrides(
+    (
+      list-item-label-text-font: var(--mat-sys-body-medium-font),
+      list-item-label-text-line-height: var(--mat-sys-body-medium-line-height),
+      list-item-label-text-size: var(--mat-sys-body-medium-size),
+      list-item-label-text-tracking: var(--mat-sys-body-medium-tracking),
+      list-item-label-text-weight: var(--mat-sys-body-medium-weight),
+      list-item-supporting-text-font: var(--mat-sys-body-small-font),
+      list-item-supporting-text-line-height: var(
+        --mat-sys-body-small-line-height
+      ),
+      list-item-supporting-text-size: var(--mat-sys-body-small-size),
+      list-item-supporting-text-tracking: var(--mat-sys-body-small-tracking),
+      list-item-supporting-text-weight: var(--mat-sys-body-small-weight),
+      list-item-trailing-supporting-text-font: var(--mat-sys-body-small-font),
+      list-item-trailing-supporting-text-line-height: var(
+        --mat-sys-body-small-line-height
+      ),
+      list-item-trailing-supporting-text-size: var(--mat-sys-body-small-size),
+      list-item-trailing-supporting-text-tracking: var(
+        --mat-sys-body-small-tracking
+      ),
+      list-item-trailing-supporting-text-weight: var(
+        --mat-sys-body-small-weight
+      ),
+      list-item-disabled-label-text-opacity: var(--app-opacity-disabled-label),
+    )
+  );
+
+  @include mat.menu-overrides(
+    (
+      container-color: var(--mat-sys-surface-bright),
+      container-elevation-shadow: var(--app-float-shadow),
+      container-shape: var(--mat-sys-corner-small),
+      item-label-text-font: var(--mat-sys-body-small-font),
+      item-label-text-size: var(--mat-sys-body-small-size),
+      item-label-text-line-height: var(--mat-sys-body-small-line-height),
+      item-label-text-weight: var(--mat-sys-body-small-weight),
+      item-label-text-tracking: var(--mat-sys-body-small-tracking),
+      item-hover-state-layer-color: var(--app-state-hover),
+      item-focus-state-layer-color: var(--app-state-focus),
+    )
+  );
+
+  @include mat.paginator-overrides(
+    (
+      // Inherit the flat surface-bright card, use quiet secondary ink for
+      // chrome, and tighten the page-size control to match toolbar pills.
+      container-background-color: transparent,
+      container-text-color: var(--mat-sys-on-surface-variant),
+      enabled-icon-color: var(--mat-sys-on-surface-variant),
+      disabled-icon-color: var(--app-state-disabled-label),
+      container-size: 52px,
+      form-field-container-height: var(--app-button-height-small),
+      form-field-container-vertical-padding: 5px,
+      page-size-select-width: 76px,
+      page-size-select-touch-target-height: 36px,
+    )
+  );
+
+  @include mat.progress-bar-overrides(
+    (
+      active-indicator-color: var(--mat-sys-on-surface),
+      track-color: var(--mat-sys-outline-variant),
+      track-shape: var(--mat-sys-corner-full),
+    )
+  );
+
+  @include mat.progress-spinner-overrides(
+    (
+      active-indicator-color: var(--mat-sys-on-surface),
+    )
+  );
+
+  @include mat.radio-overrides(
+    (
+      selected-icon-color: var(--mat-sys-on-surface),
+      selected-hover-icon-color: var(--mat-sys-on-surface),
+      selected-focus-icon-color: var(--mat-sys-on-surface),
+      selected-pressed-icon-color: var(--mat-sys-on-surface),
+      checked-ripple-color: var(--mat-sys-on-surface),
+    )
+  );
+
+  @include mat.select-overrides(
+    (
+      container-elevation-shadow: var(--app-float-shadow),
+      panel-background-color: var(--mat-sys-surface-bright),
+      focused-arrow-color: var(--mat-sys-on-surface-variant),
+      invalid-arrow-color: var(--mat-sys-on-surface-variant),
+    )
+  );
+
+  // Option rows. Light: surface-dim marks the selected option. Dark:
+  // surface-dim is barely darker than the surface-bright panel, so the 8%
+  // on-surface layer is used instead.
+  @include mat.option-overrides(
+    (
+      selected-state-layer-color: light-dark(
+        #{tok.$surface-dim-light},
+        #{tok.$state-hover-dark}
+      ),
+      hover-state-layer-color: var(--app-state-hover),
+      focus-state-layer-color: var(--app-state-focus),
+      label-text-font: var(--mat-sys-body-small-font),
+      label-text-line-height: var(--mat-sys-body-small-line-height),
+      label-text-size: var(--mat-sys-body-small-size),
+      label-text-tracking: var(--mat-sys-body-small-tracking),
+      label-text-weight: var(--mat-sys-body-small-weight),
+    )
+  );
+
+  @include mat.pseudo-checkbox-overrides(
+    (
+      full-selected-icon-color: var(--mat-sys-on-surface),
+      full-selected-checkmark-color: var(--mat-sys-surface),
+    )
+  );
+
+  @include mat.slide-toggle-overrides(
+    (
+      // The selected handle stays white with a black icon in both themes.
+      selected-hover-handle-color: var(--mat-sys-on-primary),
+      selected-focus-handle-color: var(--mat-sys-on-primary),
+      selected-pressed-handle-color: var(--mat-sys-on-primary),
+      selected-icon-color: var(--mat-sys-shadow),
+      track-outline-color: var(--mat-sys-on-surface-variant),
+      unselected-handle-color: var(--mat-sys-on-surface-variant),
+      unselected-icon-color: var(--mat-sys-surface),
+      unselected-hover-state-layer-color: var(--mat-sys-on-surface-variant),
+      unselected-focus-state-layer-color: var(--mat-sys-on-surface-variant),
+      unselected-pressed-state-layer-color: var(--mat-sys-on-surface-variant),
+      disabled-label-text-color: var(--app-state-disabled-label),
+    )
+  );
+
+  @include mat.slider-overrides(
+    (
+      active-track-color: var(--mat-sys-on-surface),
+      inactive-track-color: var(--mat-sys-on-surface-variant),
+      handle-color: var(--mat-sys-on-surface),
+      hover-handle-color: var(--mat-sys-on-surface),
+      focus-handle-color: var(--mat-sys-on-surface),
+      handle-elevation: var(--mat-sys-level0),
+      hover-state-layer-color: var(--app-state-hover),
+      focus-state-layer-color: var(--app-state-pressed),
+      label-container-color: var(--mat-sys-on-surface),
+      label-label-text-color: var(--mat-sys-surface),
+      with-tick-marks-active-container-color: var(--mat-sys-surface),
+    )
+  );
+
+  @include mat.table-overrides(
+    (
+      // One canonical dense table typography: 13px/540 muted headers, 15px body cells.
+      header-headline-color: var(--mat-sys-on-surface-variant),
+      header-headline-font: var(--mat-sys-body-small-font),
+      header-headline-line-height: var(--mat-sys-body-small-line-height),
+      header-headline-size: var(--mat-sys-body-small-size),
+      header-headline-tracking: var(--mat-sys-body-small-tracking),
+      header-headline-weight: var(--mat-sys-title-small-weight),
+      row-item-label-text-font: var(--mat-sys-body-medium-font),
+      row-item-label-text-line-height: var(--mat-sys-body-medium-line-height),
+      row-item-label-text-size: var(--mat-sys-body-medium-size),
+      row-item-label-text-tracking: var(--mat-sys-body-medium-tracking),
+      row-item-label-text-weight: var(--mat-sys-body-medium-weight),
+    )
+  );
+
+  @include mat.tabs-overrides(
+    (
+      active-focus-indicator-color: var(--mat-sys-on-surface),
+      active-hover-indicator-color: var(--mat-sys-on-surface),
+      active-indicator-color: var(--mat-sys-on-surface),
+      divider-color: var(--mat-sys-outline-variant),
+      inactive-hover-label-text-color: var(--mat-sys-on-surface-variant),
+      inactive-label-text-color: var(--mat-sys-on-surface-variant),
+      label-text-font: var(--mat-sys-body-large-font),
+      label-text-line-height: var(--mat-sys-body-large-line-height),
+      label-text-size: var(--mat-sys-body-large-size),
+      label-text-tracking: var(--mat-sys-body-large-tracking),
+      label-text-weight: var(--mat-sys-body-large-weight),
+    )
+  );
+
+  @include mat.timepicker-overrides(
+    (
+      container-background-color: var(--mat-sys-surface-bright),
+      container-elevation-shadow: var(--mat-sys-level1),
+      container-shape: var(--mat-sys-corner-extra-large),
+    )
+  );
+
+  @include mat.snack-bar-overrides(
+    (
+      // A bright surface with on-surface text and 24px corners; its shadow,
+      // size and action are global rules below.
+      container-color: var(--mat-sys-surface-bright),
+      container-shape: var(--app-radius-large-max),
+      supporting-text-color: var(--mat-sys-on-surface),
+      button-color: var(--mat-sys-on-surface),
+    )
+  );
+
+  @include mat.toolbar-overrides(
+    (
+      standard-height: 52px,
+      mobile-height: 64px,
+    )
+  );
+
+  @include mat.tooltip-overrides(
+    (
+      // Inverse pill with 12px corners; its padding is a global rule below.
+      container-shape: var(--mat-sys-corner-medium),
+    )
+  );
+}
+
+// Global rules for Angular Material internals that have no token. Each rule
+// either belongs to the design system's Material mapping or fixes a layout
+// defect without changing a design value.
+@mixin material-global-overrides() {
+  // Autocomplete panel: options inset by 8px with 20px corners, concentric
+  // with the 28px panel.
+  div.mat-mdc-autocomplete-panel {
+    padding: var(--app-space-s);
+
+    .mat-mdc-option {
+      border-radius: var(--app-radius-large-increased);
+
+      .mat-focus-indicator::before {
+        border-radius: var(--app-radius-large-increased);
+      }
+    }
+  }
+
+  // A chip shows its focus layer for the keyboard only, as a button: after
+  // a click it keeps the focus and would look hovered.
+  .mat-mdc-chip.cdk-mouse-focused .mat-mdc-chip-focus-overlay,
+  .mat-mdc-chip.cdk-touch-focused .mat-mdc-chip-focus-overlay {
+    opacity: 0;
+  }
+
+  // A pressed chip has the flat 12% layer of a pressed button.
+  .mat-mdc-chip:not(.mat-mdc-chip-disabled):active
+    .mat-mdc-chip-focus-overlay {
+    opacity: 0.12;
+  }
+
+  // A chip in a toolbar is as high as the controls beside it: the margins of
+  // a chip set would make the row taller than its controls. A chip set in a
+  // control row that is not the shared toolbar names itself
+  // (`.aqua-toolbar-chips`).
+  .aqua-toolbar .mat-mdc-chip-set .mdc-evolution-chip-set__chips,
+  .aqua-toolbar .mat-mdc-chip-set .mdc-evolution-chip,
+  .mat-mdc-chip-set.aqua-toolbar-chips .mdc-evolution-chip-set__chips,
+  .mat-mdc-chip-set.aqua-toolbar-chips .mdc-evolution-chip {
+    margin: 0;
+  }
+
+  // Menu rows are the design system's menu item in every menu: 36px rows with
+  // an 8px radius, inset 8px from the panel and 2px apart, with 8px inline
+  // padding, a 20px leading icon and a 12px gap. The spacing and icon size are
+  // set on the row, so the theme's own menu tokens stay as mapped.
+  .mat-mdc-menu-panel .mat-mdc-menu-item {
+    --mat-menu-item-leading-spacing: var(--app-space-s);
+    --mat-menu-item-trailing-spacing: var(--app-space-s);
+    --mat-menu-item-with-icon-leading-spacing: var(--app-space-s);
+    --mat-menu-item-with-icon-trailing-spacing: var(--app-space-s);
+    --mat-menu-item-spacing: var(--app-space-m);
+    --mat-menu-item-icon-size: var(--app-icon-m-size);
+    box-sizing: border-box;
+    width: calc(100% - 2 * var(--app-space-s));
+    min-height: 36px;
+    margin: 0 var(--app-space-s);
+    padding-block: var(--app-space-xs);
+    border-radius: var(--mat-sys-corner-small);
+    // The focus ring has the corners of the row.
+    --mat-focus-indicator-border-radius: var(--mat-sys-corner-small);
+  }
+
+  .mat-mdc-menu-panel .mat-mdc-menu-item + .mat-mdc-menu-item {
+    margin-top: var(--app-space-xxs);
+  }
+
+  // Snackbar: the raised level in place of Material's fixed three-layer drop
+  // shadow, an 80px minimum height with 20px padding, a 12px gap between the
+  // message and the action, and the action as a small tonal button. Material
+  // has no tokens for these.
+  .mat-mdc-snack-bar-container .mat-mdc-snackbar-surface {
+    // With the hairline of a float: over a card its fill is the card's.
+    box-shadow: var(--app-float-shadow-raised);
+    min-height: 80px;
+    padding: var(--app-space-xl);
+  }
+
+  // A page with a box at its window bottom (the composer of the chat) lifts
+  // the snackbar over that box; the snackbar service sets the distance.
+  .mat-mdc-snack-bar-container.mat-mdc-snack-bar-container {
+    margin-bottom: calc(var(--app-space-s) + var(--app-snackbar-lift, 0px));
+  }
+
+  .mat-mdc-snack-bar-container .mat-mdc-simple-snack-bar {
+    align-items: center;
+  }
+
+  .mat-mdc-snack-bar-container .mat-mdc-snack-bar-label {
+    padding: 0;
+  }
+
+  .mat-mdc-snack-bar-container .mat-mdc-snack-bar-label:not(:last-child) {
+    padding-inline-end: var(--app-space-m);
+  }
+
+  .mat-mdc-snack-bar-container .mat-mdc-snack-bar-action {
+    background-color: var(--mat-sys-surface-dim);
+  }
+
+  // Tooltip padding. Material has no token for it.
+  .mat-mdc-tooltip .mat-mdc-tooltip-surface {
+    padding: var(--app-space-s) var(--app-space-l);
+  }
+
+  // A tooltip over the code surface, which is dark in both themes, has the
+  // hairline of that surface: in the light theme its fill is the same dark.
+  .mat-mdc-tooltip.aqua-tooltip-on-code .mat-mdc-tooltip-surface {
+    outline: 1px solid var(--app-code-border);
+  }
+
+  // The buttons of a dialog that wrap keep the gap they have side by side.
+  .mat-mdc-dialog-actions {
+    row-gap: var(--app-space-s);
+  }
+
+  // A name without a place to break (an identifier) wraps inside its option
+  // and is not cut at the edge of the panel.
+  .mat-mdc-option .mdc-list-item__primary-text {
+    overflow-wrap: anywhere;
+  }
+
+  // Size mat-icon inside icon buttons to the configured icon-size token (20px
+  // in 36px buttons) rather than Material's fixed 24px box, preventing 4px
+  // overflow and vertical baseline drift in compact table rows and toolbars.
+  .mat-mdc-icon-button .mat-icon {
+    width: var(--mat-icon-button-icon-size);
+    height: var(--mat-icon-button-icon-size);
+    line-height: 1;
+    vertical-align: top;
+  }
+
+  // Segmented toggle: the design system's segmented button on Material's
+  // single-select toggle group. The segments have equal widths and one pill
+  // marks the selected one; the group draws the pill, so no label moves when
+  // the selection changes, and the pill can slide (see _motion.scss).
+  // Material's tokens still give the track, the pill and the labels their
+  // colors, sizes and shape. Up to six segments.
+  .mat-button-toggle-group[role="radiogroup"]:not(.mat-button-toggle-vertical) {
+    display: inline-grid;
+    grid-auto-flow: column;
+    grid-auto-columns: 1fr;
+    // The track is the group's own fill, so the pill shows under every label
+    // while it slides.
+    background-color: var(--mat-button-toggle-background-color);
+
+    // Each segment is a pill of its own, which shapes its state layer, its
+    // ripple, its focus indicator and the outline that marks the selection
+    // in forced-colors mode. The line Material draws between two segments
+    // would show on the pill, so there is none.
+    > .mat-button-toggle {
+      --mat-focus-indicator-border-radius: var(
+        --mat-button-toggle-shape,
+        var(--mat-sys-corner-extra-large)
+      );
+
+      border-radius: inherit;
+      background-color: transparent;
+      overflow: hidden;
+    }
+
+    > .mat-button-toggle + .mat-button-toggle {
+      border-inline-start: 0;
+    }
+
+    // An unselected label is dimmed until it is hovered, as the design
+    // system dims it on its translucent track. The pill and the track differ
+    // by 1.1:1 only, which marks the selection too faintly on its own,
+    // above all in the dark theme.
+    > .mat-button-toggle:not(
+        .mat-button-toggle-checked,
+        .mat-button-toggle-disabled,
+        :hover
+      ) {
+      color: var(--mat-sys-on-surface-variant);
+    }
+
+    .mat-button-toggle-button {
+      border-radius: inherit;
+    }
+
+    // Forced colors: Material fills the selected segment with a tall border
+    // on its overlay. Square, the segment's own pill shape clips it.
+    @media (forced-colors: active) {
+      .mat-button-toggle-focus-overlay {
+        border-radius: 0;
+      }
+    }
+
+    &::before {
+      content: "";
+      position: absolute;
+      inset-block: 0;
+      inset-inline-start: 0;
+      border-radius: inherit;
+      background-color: var(--mat-button-toggle-selected-state-background-color);
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    &:has(> .mat-button-toggle-checked)::before {
+      opacity: 1;
+    }
+
+    @for $n from 1 through 6 {
+      &:has(> .mat-button-toggle:nth-child(#{$n}):last-child)::before {
+        width: calc(100% / #{$n});
+      }
+
+      &:has(> .mat-button-toggle-checked:nth-child(#{$n}))::before {
+        translate: calc(100% * #{$n - 1}) 0;
+      }
+
+      &:dir(rtl):has(> .mat-button-toggle-checked:nth-child(#{$n}))::before {
+        translate: calc(-100% * #{$n - 1}) 0;
+      }
+    }
+
+    // A pressed segment has the flat 12% layer of a pressed button.
+    > .mat-button-toggle:not(
+        .mat-button-toggle-checked,
+        .mat-button-toggle-disabled
+      ):active
+      .mat-button-toggle-focus-overlay {
+      opacity: 0.12;
+    }
+
+    // The pill is the selected segment's fill, and that segment has no hover
+    // layer of its own.
+    > .mat-button-toggle-checked:not(.cdk-keyboard-focused):hover
+      .mat-button-toggle-focus-overlay {
+      opacity: 0;
+    }
+
+    > .mat-button-toggle-checked .mat-button-toggle-button {
+      cursor: default;
+    }
+
+    // The pill marks the selection. Material's check mark would widen the
+    // selected segment and push its label aside, so it is not drawn and the
+    // room it takes is given back.
+    .mat-button-toggle-checkbox-wrapper {
+      display: none;
+    }
+
+    > .mat-button-toggle-checked
+      .mat-button-toggle-button:has(.mat-button-toggle-checkbox-wrapper) {
+      padding-inline-start: 0;
+    }
+  }
+
+  // Expansion panels are flat with the same quiet 6% hairline as in-page cards.
+  // Material has no border token for them.
+  .mat-expansion-panel {
+    border: var(--app-border-width) solid var(--app-card-edge);
+  }
+
+  // One header for every panel. It is at least as high as the header token
+  // and grows when its text wraps. The description follows the title
+  // directly, in the regular weight, and moves under the title when the line
+  // is full. The selectors name the panel so they outrank Material's own.
+  .mat-expansion-panel .mat-expansion-panel-header,
+  .mat-expansion-panel .mat-expansion-panel-header.mat-expanded {
+    height: auto;
+    min-height: var(--mat-expansion-header-collapsed-state-height);
+    padding-block: var(--app-space-s);
+  }
+
+  // The text of a panel starts where the text of a sheet does: 16px from the
+  // outer edge, of which the hairline is one.
+  .mat-expansion-panel .mat-expansion-panel-header,
+  .mat-expansion-panel .mat-expansion-panel-body {
+    padding-inline: calc(var(--app-space-l) - var(--app-border-width));
+  }
+
+  // An open panel shows the hover layer of a closed one: its header folds
+  // the panel as the header of a closed one opens it.
+  @media (hover: hover) {
+    .mat-expansion-panel.mat-expanded
+      .mat-expansion-panel-header:not([aria-disabled="true"]):hover {
+      background: var(--mat-expansion-header-hover-state-layer-color);
+    }
+  }
+
+  .mat-expansion-panel-header > .mat-content {
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 var(--app-space-s);
+    margin-inline-end: var(--app-space-s);
+  }
+
+  .mat-expansion-panel-header .mat-expansion-panel-header-title,
+  .mat-expansion-panel-header .mat-expansion-panel-header-description {
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    gap: 0 var(--app-space-s);
+    margin-inline-end: 0;
+  }
+
+  .mat-expansion-panel-header .mat-expansion-panel-header-description {
+    font-weight: var(--mat-sys-body-medium-weight);
+  }
+
+  // An accordion is one block: no gap opens around an open item, only the
+  // outer corners of the list are round, and one hairline stands between
+  // two items.
+  .mat-accordion .mat-expansion-panel.mat-expansion-panel-spacing {
+    margin: 0;
+  }
+
+  .mat-accordion .mat-expansion-panel.mat-expanded:not(:first-of-type) {
+    border-top-left-radius: 0;
+    border-top-right-radius: 0;
+  }
+
+  .mat-accordion .mat-expansion-panel.mat-expanded:not(:last-of-type) {
+    border-bottom-right-radius: 0;
+    border-bottom-left-radius: 0;
+  }
+
+  .mat-accordion .mat-expansion-panel + .mat-expansion-panel {
+    border-top-width: 0;
+  }
+
+  // Keep the type scale's width axis inside Material controls whose internal
+  // rules or browser form styles reset `font`.
+  button.mat-button-toggle-button,
+  .mat-mdc-menu-item,
+  .mat-mdc-menu-item .mat-mdc-menu-item-text,
+  .mdc-button__label,
+  .mat-mdc-button-touch-target,
+  .mdc-evolution-chip__action--primary,
+  .mat-mdc-basic-chip .mdc-evolution-chip__action--primary {
+    font-variation-settings: inherit;
+  }
+
+  // A button whose label is longer than the button allows ends in an
+  // ellipsis: the label of a Material button is an element of its own.
+  .aqua-button-clip .mdc-button__label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  // The hint and the error of a field start where its text starts. The
+  // field in the selector outranks the rule of the component.
+  .mat-mdc-form-field .mat-mdc-form-field-hint-wrapper,
+  .mat-mdc-form-field .mat-mdc-form-field-error-wrapper {
+    padding-inline: var(--app-space-xl);
+  }
+
+  // The agent menu of the phone top bar starts on its button, 118px from the
+  // window edge, and keeps the 16px gutter of the page to the other edge: a
+  // long name breaks inside this width.
+  @media (max-width: 599px) {
+    .aqua-agent-menu.mat-mdc-menu-panel {
+      max-width: min(280px, calc(100vw - 118px - 2 * var(--app-space-s)));
+    }
+  }
+
+  // With more agents than the window is high the menu scrolls inside and
+  // keeps 16px or more to the window edge that its button is not at.
+  .aqua-agent-menu.mat-mdc-menu-panel {
+    max-height: calc(100vh - 72px);
+  }
+
+  // An agent that cannot be read is an entry that does nothing and says
+  // why: the component sets the disabled ink on its name and its icon, so
+  // the line of the reason is not dimmed with the row.
+  .aqua-agent-menu .mat-mdc-menu-item.mat-mdc-menu-item-disabled {
+    opacity: 1;
+  }
+
+  // A hint is help text, in the muted ink of a field label.
+  .mat-mdc-form-field .mat-mdc-form-field-hint {
+    color: var(--mat-sys-on-surface-variant);
+  }
+
+  // An error or a hint breaks inside a word, so that a value it quotes
+  // stays in the box of the field.
+  .mat-mdc-form-field .mat-mdc-form-field-error,
+  .mat-mdc-form-field .mat-mdc-form-field-hint {
+    overflow-wrap: anywhere;
+  }
+
+  // The select of a toolbar (`.aqua-toolbar-select`) is the pill select of
+  // the paginator: as high as a button, so a toolbar line stays 36px.
+  .aqua-toolbar-select {
+    --mat-form-field-container-height: var(--app-button-height-small);
+    --mat-form-field-container-vertical-padding: 5px;
+    --mat-select-trigger-text-size: var(--mat-sys-body-medium-size);
+    --mat-select-trigger-text-line-height: var(
+      --mat-sys-body-medium-line-height
+    );
+
+    @include pill-select();
+  }
+
+  // Paginator footer: pill page-size select, tabular range numerals, and
+  // aligned inline padding so rightmost focus rings stay unclipped inside cards.
+  .mat-mdc-paginator {
+    // A paginator that wraps to two lines keeps a space over, between and
+    // under them.
+    .mat-mdc-paginator-container {
+      padding: var(--app-space-s) var(--app-space-l);
+      gap: var(--app-space-s) var(--app-space-xs);
+    }
+
+    .mat-mdc-paginator-page-size {
+      margin-inline-end: 0;
+    }
+
+    .mat-mdc-paginator-page-size-select {
+      @include pill-select();
+    }
+
+    .mat-mdc-paginator-range-label {
+      font-variant-numeric: tabular-nums;
+      word-spacing: var(--app-tabular-word-spacing);
+    }
+  }
+
+  // Material table cells use `background: inherit`, which paints a hovered
+  // row's translucent layer a second time on every cell.
+  .mat-mdc-table .mat-mdc-row > .mat-mdc-cell:not(.mat-mdc-table-sticky) {
+    background-color: transparent;
+  }
+
+  // Material sets `font: inherit` on its input control with a doubled class
+  // selector, which outranks `.aqua-mono`. The tripled class keeps the code
+  // face on code-like fields (cron, SQL).
+  .mat-mdc-form-field-input-control.aqua-mono.aqua-mono {
+    font-family: var(--app-font-mono);
+    font-variation-settings: normal;
+  }
+
+  // An inline SVG sits on the text baseline, which leaves line-box space under
+  // the glyph and makes the icon host taller than the icon. Inside a button
+  // that lifts the glyph above the label. A block SVG has no such gap.
+  .mat-icon > svg {
+    display: block;
+  }
+
+  // Icons inside text buttons use the button icon size of the size ladder.
+  // Material has no token for it and draws them at 18px.
+  .mdc-button.mdc-button > .mat-icon {
+    width: var(--app-button-icon-size);
+    height: var(--app-button-icon-size);
+    font-size: var(--app-button-icon-size);
+  }
+}

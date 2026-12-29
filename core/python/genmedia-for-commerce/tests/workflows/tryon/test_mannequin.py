@@ -168,3 +168,27 @@ def test_the_module_needs_nothing_from_the_package():
         "os",
         "pathlib",
     }
+
+
+def _rgba_original() -> bytes:
+    rgba = np.dstack([ORIGINAL, np.full((H, W), 255, np.uint8)])
+    rgba[(ORIGINAL == BG).all(axis=2)] = (0, 0, 0, 0)  # zero-RGB transparent BG
+    return _png(Image.fromarray(rgba, mode="RGBA"))
+
+
+def test_transparent_rgba_original_composites_onto_white():
+    out = _rgb(mannequin.paste_back(_rgba_original(), _png(EDIT)))
+    # Transparent background stays white (not blackened or flagged as person).
+    assert (out[0, 0] == (255, 255, 255)).all()
+    assert np.abs(out[HEAD].astype(int) - EDIT[HEAD]).max() <= 2
+
+
+def test_normalize_flattens_rgba_cutout_onto_white_before_sending():
+    models = _Models(_response(_image_part(_png(EDIT))))
+    client = SimpleNamespace(models=models)
+    mannequin.normalize(_rgba_original(), client=client, model="m")
+    sent = Image.open(
+        io.BytesIO(models.calls[0]["contents"][1].inline_data.data)
+    )
+    assert sent.mode == "RGB"
+    assert sent.getpixel((0, 0)) == (255, 255, 255)

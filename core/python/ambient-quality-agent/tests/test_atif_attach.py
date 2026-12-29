@@ -1543,14 +1543,14 @@ def test_rediscover_is_refused_on_an_atif_agent(
 def test_engine_cli_and_dashboard_refuse_the_same_checks(
     name: str, status: str, refuses: bool
 ) -> None:
-    import app as ui_app
+    from routers.config import find_refusal
 
     check = {"name": name, "status": status, "target": "t", "detail": "d"}
 
     assert is_refusing_check(check) is refuses
     assert commands._refuses_table([check]) is refuses
     assert bool(aqua_cli._validate_access({"checks": [check]})) is refuses
-    assert bool(ui_app._find_refusal([check])) is refuses
+    assert bool(find_refusal([check])) is refuses
 
 
 def test_rediscover_with_atif_uri_is_refused_on_an_atif_agent(

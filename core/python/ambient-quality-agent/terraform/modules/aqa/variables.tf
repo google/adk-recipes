@@ -119,11 +119,12 @@ variable "trace_retention_days" {
 
 variable "trajectory_payload_retention_days" {
   description = <<-EOT
-    How long an archived conversation is kept, as a partition expiration on
-    `trajectory_payloads` and `trajectory_payload_turns`. These hold customer
-    conversation content, which is what a retention policy is normally about;
-    the `trajectories` index beside them carries no content and is kept
-    indefinitely, which is why it takes no setting.
+    How long an archived conversation or managed feedback row is kept, as a
+    partition expiration on `trajectory_payloads`, `trajectory_payload_turns`,
+    `trajectory_feedback`, and `trajectory_feedback_snapshots`. These hold
+    customer conversation content and user comments, which is what a retention
+    policy is normally about; the `trajectories` index beside them carries no
+    content and is kept indefinitely, which is why it takes no setting.
 
     Files linked from those conversations (images, PDFs, audio) under
     `aqa-trajectory-files/` in the jobs bucket are deleted by a lifecycle rule

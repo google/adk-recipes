@@ -24,7 +24,7 @@ Wiring::
 
     build_review_document()
         ├─► agentdata.AgentDataDocument.from_eval_case()
-        └─► atif.AtifDocument()
+        └─► atif.AtifDocument.from_trajectory()
               │ ReviewDocument
               ▼
         prompts.build_review_prompt()
@@ -130,9 +130,8 @@ def build_review_document(
             document carries its own.
         toolset: Toolset name from `toolsets.TOOLSETS`; None uses
             `prompts.REVIEW_TOOLSET`.
-        trajectory_file_store: Optional trajectory file store used for
-            `AgentData` trajectories to identify stored files readable by
-            `ask_about_file`.
+        trajectory_file_store: Optional trajectory file store used to identify
+            stored files readable by `ask_about_file`.
 
     Returns:
         `atif.AtifDocument` for an `AtifTrajectory`, otherwise
@@ -148,7 +147,11 @@ def build_review_document(
             f"{', '.join(toolsets.TOOLSETS)}"
         )
     if isinstance(trajectory, atif.AtifTrajectory):
-        return atif.AtifDocument(trajectory, toolset=active_toolset)
+        return atif.AtifDocument.from_trajectory(
+            trajectory,
+            toolset=active_toolset,
+            trajectory_file_store=trajectory_file_store,
+        )
     return agentdata.AgentDataDocument.from_eval_case(
         trajectory,
         revisions,

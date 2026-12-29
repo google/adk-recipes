@@ -19,12 +19,15 @@ from __future__ import annotations
 import io
 import json
 import urllib.error
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import check_github_dir_changes as m
 import pytest
+import yaml
 
 TEST_REPO = "google/adk-recipes"
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # ---------------------------------------------------------------------------
 # find_github_files
@@ -82,6 +85,60 @@ TEST_REPO = "google/adk-recipes"
 )
 def test_find_github_files(changed, expected):
     assert m.find_github_files(changed) == expected
+
+
+@pytest.mark.parametrize(
+    ("changed", "expected"),
+    [
+        (
+            [
+                ".github/policy.yml",
+                "tools/check_github_dir_changes.py",
+                ".agents/skills/github-pr-review/scripts/check_house_rules.py",
+                "pyproject.toml",
+                "uv.lock",
+                "biome.json",
+                ".golangci.yml",
+                "AGENTS.md",
+            ],
+            [
+                ".github/policy.yml",
+                "tools/check_github_dir_changes.py",
+                ".agents/skills/github-pr-review/scripts/check_house_rules.py",
+                "pyproject.toml",
+                "uv.lock",
+                "biome.json",
+                ".golangci.yml",
+                "AGENTS.md",
+            ],
+        ),
+        # Recipe-level pyproject.toml, uv.lock, biome.json, AGENTS.md, and
+        # nested tools/ directories must remain editable by recipe contributors.
+        (
+            [
+                "core/python/rag-agent-search/pyproject.toml",
+                "core/python/rag-agent-search/uv.lock",
+                "core/python/rag-agent-search/AGENTS.md",
+                "core/python/rag-agent-search/tools/helper.py",
+                "contrib/typescript/financial-advisor/biome.json",
+                "plugins/retail/skills/search/SKILL.md",
+                "docs/README.md",
+            ],
+            [],
+        ),
+        (
+            [
+                "./tools/validate_structure.py",
+                "/pyproject.toml",
+                ".agents-other/file.md",
+                "tools-extra/file.py",
+            ],
+            ["tools/validate_structure.py", "pyproject.toml"],
+        ),
+    ],
+)
+def test_find_protected_files(changed, expected):
+    assert m.find_protected_files(changed) == expected
 
 
 # ---------------------------------------------------------------------------
@@ -319,8 +376,9 @@ def test_main_passes_when_no_github_files_changed(monkeypatch, capsys):
     )
     code = m.main([])
     assert code == 0
-    assert "[PASS] No files under .github/ modified in this PR." in (
-        capsys.readouterr().out
+    assert (
+        "[PASS] No admin-only repository infrastructure files modified in this PR."
+        in capsys.readouterr().out
     )
 
 
@@ -403,7 +461,64 @@ def test_main_fails_with_multiple_github_files(monkeypatch, capsys):
     assert code == 1
     out = capsys.readouterr().out
     assert out.count("::error file=.github/") == 3
-    assert "3 unauthorized files modified under .github/" in out
+    assert "3 unauthorized admin-only files modified" in out
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "tools/check_github_dir_changes.py",
+        ".agents/skills/github-pr-review/scripts/check_house_rules.py",
+        "pyproject.toml",
+        "uv.lock",
+        "biome.json",
+        ".golangci.yml",
+        "AGENTS.md",
+    ],
+)
+def test_main_fails_when_non_admin_modifies_other_protected_paths(
+    monkeypatch, capsys, path
+):
+    monkeypatch.setattr("sys.stdin", io.StringIO(f"{path}\n"))
+    code = m.main(
+        [
+            "--author",
+            "contributor123",
+            "--author-association",
+            "FIRST_TIME_CONTRIBUTOR",
+            "--repo",
+            TEST_REPO,
+            "--is-admin",
+            "false",
+        ]
+    )
+    assert code == 1
+    out = capsys.readouterr().out
+    assert f"::error file={path}::" in out
+
+
+def test_main_passes_when_non_admin_modifies_recipe_pyproject_and_tools(
+    monkeypatch, capsys
+):
+    monkeypatch.setattr(
+        "sys.stdin",
+        io.StringIO(
+            "contrib/python/my-agent/pyproject.toml\n"
+            "contrib/python/my-agent/uv.lock\n"
+            "core/python/my-agent/AGENTS.md\n"
+            "contrib/python/my-agent/tools/search.py\n"
+        ),
+    )
+    code = m.main(
+        [
+            "--author",
+            "contributor123",
+            "--is-admin",
+            "false",
+        ]
+    )
+    assert code == 0
+    assert "[PASS]" in capsys.readouterr().out
 
 
 def test_main_passes_for_dependabot_workflow_only_changes(monkeypatch, capsys):
@@ -424,7 +539,14 @@ def test_main_passes_for_dependabot_workflow_only_changes(monkeypatch, capsys):
 
 @pytest.mark.parametrize(
     "path",
-    [".github/dependabot.yml", ".github/scripts/foo.py", ".github/CODEOWNERS"],
+    [
+        ".github/dependabot.yml",
+        ".github/scripts/foo.py",
+        ".github/CODEOWNERS",
+        "tools/check_github_dir_changes.py",
+        "pyproject.toml",
+        "uv.lock",
+    ],
 )
 def test_main_fails_for_dependabot_outside_workflows(monkeypatch, capsys, path):
     monkeypatch.setattr(
@@ -493,3 +615,42 @@ def test_main_reads_from_changed_files_flag(tmp_path, capsys):
     assert (
         "::error file=.github/workflows/test.yml::" in capsys.readouterr().out
     )
+
+
+# ---------------------------------------------------------------------------
+# global-checks.yml security invariants
+# ---------------------------------------------------------------------------
+
+
+def test_global_checks_workflow_enforces_from_trusted_base_branch():
+    """global-checks.yml must run from `main` via pull_request_target without
+    checking out PR code or holding write permissions."""
+    wf_path = REPO_ROOT / ".github" / "workflows" / "global-checks.yml"
+    doc = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+
+    triggers = doc.get("on") or doc.get(True) or {}
+    assert "pull_request_target" in triggers
+    assert "pull_request" not in triggers
+
+    # Top-level permissions empty; job holds only read scopes.
+    assert doc.get("permissions") == {}
+    job = doc["jobs"]["check-github-dir-permissions"]
+    assert job["name"] == "Check .github/ directory permissions"
+    perms = job.get("permissions") or {}
+    assert set(perms.values()) <= {"read"}
+
+    # Base checkout only: never check out the PR head ref.
+    checkout_steps = [
+        s
+        for s in job["steps"]
+        if "actions/checkout" in str(s.get("uses") or "")
+    ]
+    assert len(checkout_steps) == 1
+    checkout_with = checkout_steps[0].get("with") or {}
+    assert "ref" not in checkout_with
+    assert "allow-unsafe-pr-checkout" not in checkout_with
+
+    # Changed files fetched via REST API including previous_filename (renames).
+    run_script = "\n".join(str(s.get("run") or "") for s in job["steps"])
+    assert "pulls/${PR_NUMBER}/files" in run_script
+    assert "previous_filename" in run_script

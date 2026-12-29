@@ -72,6 +72,81 @@ def test_list_investigations_returns_the_recent_runs(
     ] == ["r1"]
 
 
+def test_list_investigations_forwards_the_page_and_the_status(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured: list[dict] = []
+
+    async def fake_list(context, **filters):
+        captured.append(filters)
+        return {"investigations": [], "total": 0, "next_page_token": None}
+
+    monkeypatch.setattr(routes.model, "list_investigations", fake_list)
+
+    response = client.post(
+        "/investigations/list",
+        json={
+            "window_start": "2026-05-25T00:00:00Z",
+            "status": "failed",
+            "page_size": "25",
+            "page_token": "tok",
+            "page": 3,
+        },
+    )
+    client.post("/investigations/list")
+
+    assert response.json() == {
+        "investigations": [],
+        "total": 0,
+        "next_page_token": None,
+    }
+    assert captured == [
+        {
+            "window_start": "2026-05-25T00:00:00Z",
+            "window_end": "",
+            "status": "failed",
+            "page_size": 25,
+            "page_token": "tok",
+            "page": 3,
+        },
+        {
+            "window_start": "",
+            "window_end": "",
+            "status": "",
+            "page_size": 0,
+            "page_token": "",
+            "page": 0,
+        },
+    ]
+
+
+def test_list_investigations_passes_the_total_and_the_token_back(
+    client: TestClient,
+) -> None:
+    for n in range(3):
+        create_investigation(
+            {},
+            runs.Investigation(
+                investigation_id=f"r{n}",
+                created_at=f"2026-01-0{n + 1}T00:00:00+00:00",
+            ),
+        )
+
+    first = client.post("/investigations/list", json={"page_size": 2}).json()
+    second = client.post(
+        "/investigations/list",
+        json={"page_size": 2, "page_token": first["next_page_token"]},
+    ).json()
+
+    assert [r["investigation_id"] for r in first["investigations"]] == [
+        "r1",
+        "r2",
+    ]
+    assert first["total"] == 3
+    assert [r["investigation_id"] for r in second["investigations"]] == ["r0"]
+    assert second["next_page_token"] is None
+
+
 def test_get_investigation_returns_the_named_run(client: TestClient) -> None:
     create_investigation(
         {},
@@ -167,6 +242,8 @@ def test_list_insights_forwards_its_filters(
         day="",
         page=0,
         query="",
+        daily_days=0,
+        daily_trigger="",
     ):
         captured.update(
             status=status,
@@ -180,6 +257,8 @@ def test_list_insights_forwards_its_filters(
             day=day,
             page=page,
             query=query,
+            daily_days=daily_days,
+            daily_trigger=daily_trigger,
         )
         return {"insights": [], "total": 0, "next_page_token": None}
 
@@ -195,6 +274,8 @@ def test_list_insights_forwards_its_filters(
             "day": "2026-09-20",
             "page": 3,
             "query": "employee id",
+            "daily_days": "31",
+            "daily_trigger": "ambient",
         },
     )
 
@@ -212,6 +293,8 @@ def test_list_insights_forwards_its_filters(
         "day": "2026-09-20",
         "page": 3,
         "query": "employee id",
+        "daily_days": 31,
+        "daily_trigger": "ambient",
     }
 
 
@@ -234,6 +317,8 @@ def test_list_insights_without_a_body_uses_the_tool_defaults(
         day="",
         page=0,
         query="",
+        daily_days=0,
+        daily_trigger="",
     ):
         captured.update(
             status=status,
@@ -247,6 +332,8 @@ def test_list_insights_without_a_body_uses_the_tool_defaults(
             day=day,
             page=page,
             query=query,
+            daily_days=daily_days,
+            daily_trigger=daily_trigger,
         )
         return {"insights": []}
 
@@ -267,6 +354,8 @@ def test_list_insights_without_a_body_uses_the_tool_defaults(
         "day": "",
         "page": 0,
         "query": "",
+        "daily_days": 0,
+        "daily_trigger": "",
     }
 
 
@@ -311,6 +400,8 @@ def test_get_insight_forwards_its_arguments(
         include_trajectories=None,
         include_edits=True,
         page_token="",
+        daily_days=0,
+        daily_trigger="",
     ):
         captured.update(
             insight_id=insight_id,
@@ -318,6 +409,8 @@ def test_get_insight_forwards_its_arguments(
             include_traces=include_traces,
             include_trajectories=include_trajectories,
             include_edits=include_edits,
+            daily_days=daily_days,
+            daily_trigger=daily_trigger,
         )
         return {"insight": {"insight_id": insight_id}, "occurrences": []}
 
@@ -329,6 +422,8 @@ def test_get_insight_forwards_its_arguments(
             "insight_id": "ins-1",
             "investigation_id": "run-9",
             "include_traces": False,
+            "daily_days": 31,
+            "daily_trigger": "ambient",
         },
     )
 
@@ -342,6 +437,8 @@ def test_get_insight_forwards_its_arguments(
         # `include_traces` -- decides rather than the route.
         "include_trajectories": None,
         "include_edits": True,
+        "daily_days": 31,
+        "daily_trigger": "ambient",
     }
 
 
@@ -579,6 +676,94 @@ def test_trajectory_outcomes_forwards_the_window(
     }
 
 
+def test_stats_and_daily_forward_the_trigger(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured: list[dict] = []
+
+    async def fake_read(context, *, window_start="", window_end="", trigger=""):
+        captured.append(
+            {
+                "window_start": window_start,
+                "window_end": window_end,
+                "trigger": trigger,
+            }
+        )
+        return {}
+
+    monkeypatch.setattr(routes.model, "get_investigation_stats", fake_read)
+    monkeypatch.setattr(routes.model, "get_daily_trends", fake_read)
+
+    for path in ("/investigations/stats", "/investigations/daily"):
+        client.post(
+            path,
+            json={
+                "window_start": "2026-05-25T00:00:00Z",
+                "trigger": "ambient",
+            },
+        )
+        client.post(path)
+
+    filtered = {
+        "window_start": "2026-05-25T00:00:00Z",
+        "window_end": "",
+        "trigger": "ambient",
+    }
+    unfiltered = {"window_start": "", "window_end": "", "trigger": ""}
+    assert captured == [filtered, unfiltered, filtered, unfiltered]
+
+
+@pytest.mark.parametrize(
+    ("path", "target", "name", "fields"),
+    [
+        (
+            "/investigations/list",
+            "model",
+            "list_investigations",
+            ("status", "page_token"),
+        ),
+        (
+            "/investigations/stats",
+            "model",
+            "get_investigation_stats",
+            ("trigger",),
+        ),
+        ("/investigations/daily", "model", "get_daily_trends", ("trigger",)),
+        (
+            "/insights/list",
+            "insight_tools",
+            "list_insights",
+            ("daily_trigger",),
+        ),
+        ("/insights/get", "insight_tools", "get_insight", ("daily_trigger",)),
+    ],
+)
+def test_a_null_text_filter_reads_as_no_filter(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+    target: str,
+    name: str,
+    fields: tuple[str, ...],
+) -> None:
+    """A client that serializes an unset filter as JSON null means no filter;
+    the text ``None`` would be refused as a value, or read as a page token
+    that hides the page number."""
+    captured: dict = {}
+
+    async def fake_tool(context, **filters):
+        captured.update(filters)
+        return {}
+
+    monkeypatch.setattr(getattr(routes, target), name, fake_tool)
+
+    client.post(path, json={"insight_id": "ins-1", **dict.fromkeys(fields)})
+
+    assert {field: captured[field] for field in fields} == dict.fromkeys(
+        fields, ""
+    )
+
+
 def test_list_investigation_trajectories_forwards_every_filter(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -623,6 +808,31 @@ def test_list_investigation_trajectories_forwards_every_filter(
         "window_end": "",
         "page_token": "",
     }
+
+
+def test_the_unseen_insights_route_hands_the_pairs_to_the_tool(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured: dict[str, Any] = {}
+
+    async def fake_count(context, **kwargs):
+        captured.update(kwargs)
+        return {"unseen_insights": {"r2": 1}}
+
+    monkeypatch.setattr(
+        routes.insight_tools, "count_unseen_insights", fake_count
+    )
+
+    response = client.post("/insights/unseen", json={"pairs": [["r2", "r1"]]})
+
+    assert response.status_code == 200
+    assert response.json() == {"unseen_insights": {"r2": 1}}
+    assert captured == {"pairs": [["r2", "r1"]]}
+
+    # A body without a list of pairs counts nothing.
+    captured.clear()
+    client.post("/insights/unseen", json={"pairs": "r2:r1"})
+    assert captured == {"pairs": []}
 
 
 def test_an_unusable_outcome_is_the_tools_answer_and_not_a_bad_request(
@@ -1181,6 +1391,7 @@ def test_scheduling_runs_under_the_selected_agent(
         protocol.GOAL_VERSIONS_ROUTE,
         protocol.MEMORIES_LIST_ROUTE,
         protocol.INSIGHTS_LIST_ROUTE,
+        protocol.INSIGHTS_UNSEEN_ROUTE,
         protocol.INVESTIGATION_TRAJECTORIES_OUTCOMES_ROUTE,
         protocol.INVESTIGATION_TRAJECTORIES_LIST_ROUTE,
         protocol.HEALTH_ROUTE,

@@ -108,7 +108,7 @@ def test_a_scheduled_run_is_a_run_record_with_its_due_time(monkeypatch, runner):
 
     assert res.exit_code == aqua_cli.EXIT_OK
     assert json.loads(res.stdout)["due_at"] == record["due_at"]
-    assert "scheduled" in aqua_cli._INVESTIGATION_STATUSES
+    assert "scheduled" in aqua_cli.INVESTIGATION_STATUSES
 
 
 def test_show_config_reads_the_config_route(monkeypatch, runner):

@@ -153,6 +153,41 @@ def test_cleanup_failed_insights_deletes_occurrences_then_orphans_in_order() -> 
     assert _params(first) == {"investigation_id": "run-1", "agent_name": _AGENT}
 
 
+# --- list_open_insights -------------------------------------------------------
+
+
+def test_list_open_insights_reads_what_the_judge_would_be_offered() -> None:
+    client = mock.MagicMock()
+    client.query.return_value.result.return_value = [
+        {
+            "insight_id": "ins-1",
+            "agent_name": _AGENT,
+            "agent_id": None,
+            "label": "made no tool call",
+            "status": "NEW",
+            "created_at": _NOW,
+            "updated_at": _NOW,
+            "resolved_at": None,
+            "dismissed_at": _NOW,
+            "merged_into_insight_id": None,
+            "merged_at": None,
+        }
+    ]
+
+    (insight,) = _store(client).list_open_insights()
+
+    assert insight.insight_id == "ins-1"
+    assert insight.observed_agent_key == _AGENT
+    # NULL attribution reads as "", which scopes to the observed agent.
+    assert insight.agent_id == ""
+    assert insight.dismissed_at == _NOW
+    sql = _sql(client.query.call_args)
+    assert f"status != '{InsightStatus.RESOLVED.value}'" in sql
+    assert "merged_into_insight_id IS NULL" in sql
+    assert "ORDER BY updated_at DESC, insight_id" in sql
+    assert _params(client.query.call_args) == {"agent_name": _AGENT}
+
+
 # --- find_existing_insights ---------------------------------------------------
 
 

@@ -9,9 +9,16 @@
 # `npm ci` installed a layer earlier, so the failure looks like a broken build
 # rather than a stale directory.
 web/node_modules/
+web/.angular/
+web/out-tsc/
+web/dist/
+web/test-results/
+web/playwright-report/
+web/e2e/
+web/*.tsbuildinfo
 
-# Vite's output, built by the image's Node stage. A copy from a laptop would
-# take precedence over the one just built.
+# Angular's build output, built by the image's Node stage. A copy from a laptop
+# would take precedence over the one just built.
 static_v2/
 
 # The deploy script is executed locally and is not needed in the container image.

@@ -1,0 +1,1117 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+@use "./styles/fonts";
+@use "./styles/theme";
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+// Scrolling to an anchor or to a focused control leaves 16px above it, below
+// the phone's sticky 64px top bar where there is one, and 16px below it, so
+// the window edge does not cut a focus ring. A snackbar that stays adds its
+// room below, so a focused control does not end under it.
+html {
+  font-size: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  scroll-padding-top: 16px;
+  scroll-padding-bottom: calc(16px + var(--app-snackbar-room));
+}
+
+@media (max-width: 599px) {
+  html {
+    scroll-padding-top: 80px;
+  }
+}
+
+// The caret of every text field has the accent, also in the fields the app
+// draws itself (the ask bar, the composer, the search dialog).
+input,
+textarea {
+  caret-color: var(--app-accent-fixed);
+}
+
+body {
+  min-height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--mat-sys-surface);
+  color: var(--mat-sys-on-surface);
+  font-family: var(--app-font-sans);
+  font-size: var(--mat-sys-body-medium-size);
+  line-height: var(--mat-sys-body-medium-line-height);
+  letter-spacing: 0;
+  font-variation-settings: var(--app-axes-body-m);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+button,
+input,
+textarea,
+select {
+  font-variation-settings: inherit;
+}
+
+code,
+pre,
+kbd,
+.aqua-mono {
+  font-family: var(--app-font-mono);
+  font-variation-settings: normal;
+  // Every glyph of the code font is equally wide: the space too.
+  word-spacing: normal;
+}
+
+input.aqua-mono,
+textarea.aqua-mono {
+  font-family: var(--app-font-mono);
+  font-variation-settings: normal;
+}
+
+// The heading above a sheet, and the heading of a card under a group
+// heading, which is one level lower and looks it. One definition for the
+// section sheet and for the blocks that draw a heading above a card of
+// their own (a group of insights, the evidence of one investigation).
+.aqua-section-heading {
+  margin: 0;
+  font-family: var(--app-font-display);
+  font-size: var(--mat-sys-body-large-size);
+  line-height: var(--mat-sys-body-large-line-height);
+  font-weight: var(--mat-sys-title-medium-weight);
+  letter-spacing: var(--mat-sys-body-large-tracking);
+  font-variation-settings: var(--app-axes-headline-s);
+  color: var(--mat-sys-on-surface);
+}
+
+.aqua-card-heading {
+  margin: 0;
+  font-size: var(--mat-sys-body-medium-size);
+  line-height: var(--mat-sys-body-medium-line-height);
+  font-weight: var(--mat-sys-title-small-weight);
+  letter-spacing: var(--mat-sys-body-medium-tracking);
+  font-variation-settings: var(--app-axes-body-m);
+  color: var(--mat-sys-on-surface);
+}
+
+// An icon that says what kind of thing the text after it is, where the text
+// alone does not: who speaks, the kind of a metric, the object a link opens.
+// Muted and small, in the icon slot of its line (`.aqua-icon-slot`). Two
+// classes, so the size wins over the default size of the icon component.
+.aqua-kind-line .aqua-kind-icon {
+  width: var(--app-icon-s-size);
+  height: var(--app-icon-s-size);
+  flex-shrink: 0;
+  color: var(--mat-sys-on-surface-variant);
+}
+
+// A line of text that starts with such an icon. The icon stands on the first
+// line where the text takes more than one.
+.aqua-kind-line {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--app-space-xs);
+  min-width: 0;
+}
+
+.aqua-kind-line > .aqua-icon-slot {
+  align-self: flex-start;
+}
+
+// The neutral pill: a count beside a heading, a signal of a conversation, a
+// name in a list of settings. It has the size and the corners of a label
+// badge, on the low tint of the ink.
+.aqua-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  height: max(var(--app-space-xxl), 1.5rem);
+  padding: 0 var(--app-space-s);
+  border-radius: var(--mat-sys-corner-medium);
+  background-color: var(--app-on-surface-low);
+  color: var(--mat-sys-on-surface);
+  font-size: var(--mat-sys-body-small-size);
+  line-height: var(--mat-sys-body-small-line-height);
+  font-weight: var(--mat-sys-body-small-weight);
+  white-space: nowrap;
+}
+
+@media (forced-colors: active) {
+  .aqua-pill {
+    border: var(--app-border-width) solid CanvasText;
+  }
+}
+
+// A notice of a page or of a section: the corners and the inset of a card,
+// so it stands in the grid of the cards around it. It starts with the status
+// mark of its tone, the icon and the title in the status color, and has its
+// text in the on-surface ink. One definition for every page; a notice with
+// several items is one block with a row for each, divided by hairlines. An
+// alert (`.aqua-notice-warning`, `.aqua-notice-error`) has the container
+// fill of its tone, so it stands out from the sheets. `.aqua-notice-neutral`
+// has the look of the base: the fill and the hairline of a sheet, the muted
+// icon and the on-surface title.
+.aqua-notice,
+.aqua-notice-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--app-space-m);
+  box-sizing: border-box;
+  min-width: 0;
+  padding: var(--app-space-m) var(--app-space-l);
+  color: var(--mat-sys-on-surface);
+}
+
+.aqua-notice,
+.aqua-notice-list {
+  border-radius: var(--mat-sys-corner-large);
+  background-color: var(--mat-sys-surface-bright);
+  box-shadow: var(--app-card-ring);
+}
+
+.aqua-notice-list {
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  list-style: none;
+}
+
+.aqua-notice-row + .aqua-notice-row {
+  border-top: var(--app-border-width) solid var(--mat-sys-outline-variant);
+}
+
+// As tall as the line of the title, so the two stand on one line. Two
+// classes, so the size wins over the default size of the icon component.
+.aqua-notice .aqua-notice-icon,
+.aqua-notice-row .aqua-notice-icon {
+  width: var(--app-icon-m-size);
+  height: var(--app-icon-m-size);
+  flex-shrink: 0;
+  color: var(--mat-sys-on-surface-variant);
+}
+
+.aqua-notice-copy {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: var(--app-space-xxs);
+  align-self: center;
+  min-width: 0;
+}
+
+.aqua-notice-title,
+.aqua-notice-body,
+.aqua-notice-note {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.aqua-notice-title {
+  font-size: var(--mat-sys-body-medium-size);
+  line-height: var(--mat-sys-body-medium-line-height);
+  font-weight: var(--mat-sys-title-small-weight);
+}
+
+.aqua-notice-body {
+  font-size: var(--mat-sys-body-medium-size);
+  line-height: var(--mat-sys-body-medium-line-height);
+  font-weight: var(--mat-sys-body-medium-weight);
+}
+
+.aqua-notice-note {
+  font-size: var(--mat-sys-body-small-size);
+  line-height: var(--mat-sys-body-small-line-height);
+  color: var(--mat-sys-on-surface-variant);
+}
+
+// The fill of an alert carries its tone; it has no hairline. In a list each
+// row has the fill of its own tone.
+.aqua-notice-warning {
+  background-color: var(--app-warning-container);
+}
+
+.aqua-notice-error {
+  background-color: var(--mat-sys-error-container);
+}
+
+.aqua-notice.aqua-notice-warning,
+.aqua-notice.aqua-notice-error {
+  box-shadow: none;
+}
+
+.aqua-notice-warning .aqua-notice-icon {
+  color: var(--app-warning);
+}
+
+.aqua-notice-warning .aqua-notice-title {
+  color: var(--app-status-warning-text);
+}
+
+.aqua-notice-error .aqua-notice-icon {
+  color: var(--mat-sys-error);
+}
+
+.aqua-notice-error .aqua-notice-title {
+  color: var(--app-status-error-text);
+}
+
+// The action of a notice stands at its end, on the center line of its text.
+.aqua-notice-action {
+  flex-shrink: 0;
+  align-self: center;
+}
+
+// On a phone the action stands under the text, at the start of the text.
+@media (max-width: 599px) {
+  .aqua-notice,
+  .aqua-notice-row {
+    flex-wrap: wrap;
+  }
+
+  .aqua-notice-copy {
+    flex-basis: calc(100% - var(--app-icon-m-size) - var(--app-space-m));
+  }
+
+  .aqua-notice-icon ~ .aqua-notice-action {
+    margin-inline-start: calc(var(--app-icon-m-size) + var(--app-space-m));
+  }
+}
+
+// An alert on one line, inside a pane or the body of a panel, where a notice
+// would be too large: the container fill of its tone with `12px` corners,
+// the `16px` icon of the tone and the status text in `body-small`.
+.aqua-alert-line {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--app-space-s);
+  box-sizing: border-box;
+  min-width: 0;
+  margin: 0;
+  padding: var(--app-space-s) var(--app-space-m);
+  border-radius: var(--mat-sys-corner-medium);
+  font-size: var(--mat-sys-body-small-size);
+  line-height: var(--mat-sys-body-small-line-height);
+  overflow-wrap: anywhere;
+}
+
+// Two classes, so the size wins over the default size of the icon component.
+.aqua-alert-line .aqua-alert-line-icon {
+  width: var(--app-icon-s-size);
+  height: var(--app-icon-s-size);
+  flex-shrink: 0;
+}
+
+.aqua-alert-line-error {
+  background-color: var(--mat-sys-error-container);
+  color: var(--app-status-error-text);
+}
+
+.aqua-alert-line-error .aqua-alert-line-icon {
+  color: var(--mat-sys-error);
+}
+
+.aqua-alert-line-warning {
+  background-color: var(--app-warning-container);
+  color: var(--app-status-warning-text);
+}
+
+.aqua-alert-line-warning .aqua-alert-line-icon {
+  color: var(--app-warning);
+}
+
+// The 16px spinner of a busy button stands in the 20px place of the button's
+// icon, before the word: a block box centers it there, and the margins are
+// the icon's own offset and spacing plus the 2px the spinner is smaller on
+// each side. It has the color of the label, also on a destructive button.
+.aqua-button-spinner {
+  --mat-progress-spinner-active-indicator-color: currentColor;
+
+  display: block;
+  flex-shrink: 0;
+  margin-inline: calc(var(--app-button-icon-offset) + var(--app-space-xxs))
+    calc(var(--app-space-s) + var(--app-space-xxs));
+}
+
+// The pane of a hover card is as tall and as wide as its card, wherever it
+// stands in the window.
+.aqua-datatip-pane {
+  display: flex;
+  width: max-content;
+}
+
+// Inline text link: the color of the surrounding text, a dotted underline that
+// turns solid on hover.
+.aqua-link,
+.aqua-prose a,
+.aqua-prose-inline a {
+  color: inherit;
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-thickness: var(--app-link-underline-thickness);
+  text-underline-offset: var(--app-link-underline-offset);
+}
+
+.aqua-link:hover,
+.aqua-prose a:hover,
+.aqua-prose-inline a:hover {
+  text-decoration-style: solid;
+}
+
+// A link whose underline is on its words, after a kind icon, answers the
+// pointer over the icon too.
+a:hover .aqua-link {
+  text-decoration-style: solid;
+}
+
+// Muted dotted underline for headings, labels, and column headers that reveal
+// a hover datatip card on hover, focus, or click/tap. Uses outline ink at rest
+// so it stays distinct from `.aqua-link` (which uses currentColor).
+.aqua-tip-trigger {
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: var(--mat-sys-outline);
+  text-decoration-thickness: var(--app-link-underline-thickness);
+  text-underline-offset: var(--app-link-underline-offset);
+  cursor: help;
+  transition: text-decoration-color var(--app-duration-fast)
+    var(--app-easing-standard);
+
+  &:hover,
+  &:focus-visible,
+  &[aria-expanded="true"] {
+    text-decoration-color: var(--mat-sys-on-surface-variant);
+  }
+}
+
+// A block that has nothing to show holds one sentence: body-medium, muted,
+// at the start of the sheet's padding (ui/web/DESIGN.md Section 5).
+.aqua-empty-line {
+  margin: 0;
+  font-size: var(--mat-sys-body-medium-size);
+  line-height: var(--mat-sys-body-medium-line-height);
+  color: var(--mat-sys-on-surface-variant);
+}
+
+// A sentence about the rows of a table, above or under it: what the rows
+// are measured in, or which rows the table holds.
+.aqua-table-note {
+  margin: 0;
+  padding: var(--app-space-m) var(--app-space-l) 0;
+  font-size: var(--mat-sys-body-small-size);
+  line-height: var(--mat-sys-body-small-line-height);
+  color: var(--mat-sys-on-surface-variant);
+}
+
+// Figures of one width, for columns of numbers and for numbers that change
+// in place. The font makes the space as wide as a figure with them: the word
+// spacing takes that back, so the words beside the numbers are spaced as the
+// text around them.
+.aqua-tabular {
+  font-variant-numeric: tabular-nums;
+  word-spacing: var(--app-tabular-word-spacing);
+}
+
+// One shared dense data table primitive across all routes: 13px/540 muted
+// column headers, 15px body cells, 16px card edge inset, 10px row padding,
+// clean bottom edge, and neutral 8% hover / 12% pressed on clickable rows.
+table.aqua-table {
+  width: 100%;
+  background-color: transparent;
+
+  tr {
+    height: auto;
+  }
+
+  th {
+    padding-block: var(--app-space-m) var(--app-space-s);
+    padding-inline: 0 var(--app-space-l);
+    vertical-align: middle;
+    font-size: var(--mat-sys-body-small-size);
+    line-height: var(--mat-sys-body-small-line-height);
+    font-weight: var(--mat-sys-title-small-weight);
+    color: var(--mat-sys-on-surface-variant);
+    white-space: nowrap;
+  }
+
+  td {
+    padding-block: calc(var(--app-space-s) + var(--app-space-xxs));
+    padding-inline: 0 var(--app-space-l);
+    vertical-align: middle;
+    font-size: var(--mat-sys-body-medium-size);
+    line-height: var(--mat-sys-body-medium-line-height);
+  }
+
+  th:first-child,
+  td:first-child {
+    padding-inline-start: var(--app-space-l);
+  }
+
+  th:last-child,
+  td:last-child {
+    padding-inline-end: var(--app-space-l);
+  }
+
+  // Tables inside padded sheets or expansion panels sit flush with their
+  // container's own horizontal inset.
+  &.aqua-table-inset {
+    th {
+      padding-block: var(--app-space-xs) var(--app-space-s);
+    }
+
+    th:first-child,
+    td:first-child {
+      padding-inline-start: 0;
+    }
+
+    th:last-child,
+    td:last-child {
+      padding-inline-end: 0;
+    }
+
+    // The container has its own padding under the last row.
+    tr:last-child td {
+      padding-bottom: 0;
+    }
+  }
+
+  tr:last-child td {
+    border-bottom: 0;
+  }
+
+  // A row that opens something is as tall as a row that holds a 24px label
+  // badge: the rows of a table are equally tall with and without a badge, an
+  // icon or a row action.
+  tr.aqua-table-clickable {
+    height: calc(
+      var(--app-space-xxl) + 2 * (var(--app-space-s) + var(--app-space-xxs)) +
+        var(--app-border-width)
+    );
+    cursor: pointer;
+    transition: background-color var(--app-duration-fast)
+      var(--app-easing-standard);
+
+    &:hover {
+      background-color: var(--app-state-hover);
+    }
+
+    &:active {
+      background-color: var(--app-state-pressed);
+    }
+  }
+}
+
+// Centers an inline icon on the exact first-line height (`1lh`) of adjacent text
+// so 16px/20px glyphs beside Body S (13/17) or Body M (15/20) never sit low.
+.aqua-icon-slot {
+  display: inline-flex;
+  height: 1lh;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+}
+
+.aqua-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+// Motion keyframes and status shimmer backed by generated design-system
+// motion tokens. Under prefers-reduced-motion: reduce the distances are 0, so
+// a keyframe that moves only fades (styles/_accessibility.scss).
+@keyframes aqua-motion-rise {
+  from {
+    opacity: 0;
+    transform: translateY(var(--app-motion-distance-small));
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+// Content that arrives after its page fades in over the fast duration: a row
+// of a list or a table, and a hover card. Under reduced motion the fade
+// stays.
+.aqua-enter-fade {
+  animation: aqua-motion-fade-in var(--app-motion-duration-fast)
+    var(--app-motion-easing-standard) backwards;
+}
+
+// Entrance and exit under reduced motion: a fade alone.
+@keyframes aqua-motion-fade-in {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes aqua-motion-fade-out {
+  from {
+    opacity: 1;
+  }
+
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes aqua-motion-drawer-in {
+  from {
+    transform: translateX(-100%);
+  }
+
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes aqua-motion-drawer-out {
+  from {
+    transform: translateX(0);
+  }
+
+  to {
+    transform: translateX(-100%);
+  }
+}
+
+@keyframes aqua-motion-backdrop-out {
+  from {
+    opacity: 0.32;
+  }
+
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes aqua-motion-backdrop-in {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 0.32;
+  }
+}
+
+// Skeleton shine: one band crosses every bar in step.
+@keyframes aqua-skeleton-wave {
+  from {
+    background-position: 100% 0;
+  }
+
+  to {
+    background-position: 0% 0;
+  }
+}
+
+@keyframes aqua-shimmer-sweep {
+  from {
+    background-position: 150% 0;
+  }
+
+  to {
+    background-position: 0% 0;
+  }
+}
+
+.aqua-shimmer-status {
+  @media (prefers-reduced-motion: no-preference) {
+    background-image: linear-gradient(
+      90deg,
+      color-mix(in srgb, var(--mat-sys-on-surface) 38%, transparent) 0%,
+      color-mix(in srgb, var(--mat-sys-on-surface) 38%, transparent) 42.5%,
+      color-mix(in srgb, var(--mat-sys-on-surface) 63%, transparent) 50%,
+      color-mix(in srgb, var(--mat-sys-on-surface) 38%, transparent) 57.5%,
+      color-mix(in srgb, var(--mat-sys-on-surface) 38%, transparent) 100%
+    );
+    background-size: 300% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: aqua-shimmer-sweep var(--app-duration-extra-long-1500)
+      var(--app-easing-linear) infinite;
+  }
+
+  @media (forced-colors: active) {
+    background: none;
+    color: inherit;
+    animation: none;
+  }
+}
+
+// Markdown typography inside MarkdownComponent. Blocks are spaced by the
+// column gap; a heading, a list, a table and a rule add block margins of
+// their own to it.
+.aqua-prose {
+  display: flex;
+  flex-direction: column;
+  gap: var(--app-space-l);
+  color: inherit;
+  font-size: var(--mat-sys-body-large-size);
+  font-weight: var(--mat-sys-body-large-weight);
+  line-height: var(--mat-sys-body-large-line-height);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+
+  p,
+  li,
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6,
+  strong,
+  em {
+    margin-block: 0;
+  }
+
+  // A list directly under a paragraph sits closer to it.
+  p + ul,
+  p + ol {
+    margin-top: calc(-1 * var(--app-space-s));
+  }
+
+  h1 {
+    margin-top: var(--app-space-xxl);
+    font-family: var(--app-font-display);
+    font-size: var(--mat-sys-headline-large-size);
+    font-weight: var(--mat-sys-headline-large-weight);
+    line-height: var(--mat-sys-headline-large-line-height);
+    font-variation-settings: var(--app-axes-headline-l);
+  }
+
+  h2 {
+    margin-top: var(--app-space-s);
+    font-family: var(--app-font-display);
+    font-size: var(--mat-sys-headline-medium-size);
+    font-weight: var(--mat-sys-headline-medium-weight);
+    line-height: var(--mat-sys-headline-medium-line-height);
+    font-variation-settings: var(--app-axes-headline-m);
+  }
+
+  // Levels 3-6 pull the block under them closer.
+  h3,
+  h4,
+  h5,
+  h6 {
+    margin-bottom: calc(-1 * var(--app-space-s));
+  }
+
+  h3 {
+    font-family: var(--app-font-display);
+    font-size: var(--mat-sys-headline-small-size);
+    font-weight: var(--mat-sys-headline-small-weight);
+    line-height: var(--mat-sys-headline-small-line-height);
+    font-variation-settings: var(--app-axes-headline-s);
+  }
+
+  h4 {
+    font-size: var(--mat-sys-title-medium-size);
+    font-weight: var(--mat-sys-title-medium-weight);
+    line-height: var(--mat-sys-title-medium-line-height);
+  }
+
+  h5 {
+    font-size: var(--mat-sys-title-small-size);
+    font-weight: var(--mat-sys-title-small-weight);
+    line-height: var(--mat-sys-title-small-line-height);
+  }
+
+  h6 {
+    font-size: var(--mat-sys-body-small-size);
+    font-weight: var(--mat-sys-title-small-weight);
+    line-height: var(--mat-sys-body-small-line-height);
+    color: var(--mat-sys-on-surface-variant);
+  }
+
+  ul {
+    list-style: circle outside;
+    padding-inline-start: var(--app-space-xxxl);
+    margin-block: 0;
+  }
+
+  ol {
+    list-style: decimal outside;
+    padding-inline-start: var(--app-space-xxxl);
+    margin-block: 0;
+  }
+
+  li {
+    margin: var(--app-space-s) 0;
+    padding-inline-start: var(--app-space-xs);
+  }
+
+  li > p {
+    margin: 0;
+  }
+
+  // Inline code: a pill on the text line. Code inside a block styles itself.
+  :not(pre) > code {
+    font-size: var(--mat-sys-body-medium-size);
+    font-weight: var(--mat-sys-body-medium-weight);
+    line-height: var(--mat-sys-body-medium-line-height);
+    padding: 2px 6px;
+    border-radius: var(--mat-sys-corner-full);
+    background-color: var(--mat-sys-surface-dim);
+    color: var(--mat-sys-on-surface-variant);
+  }
+
+  // Fenced code: the always-dark code surface. It scrolls sideways inside
+  // itself and never widens the column.
+  pre {
+    margin: 0;
+    max-width: 100%;
+    overflow: auto;
+    padding: 26px var(--app-space-xxxl) 32px 32px;
+    border-radius: var(--app-radius-extra-large-max);
+    background-color: var(--app-code-bg);
+    color: var(--app-code-fg);
+    font-size: var(--mat-sys-body-medium-size);
+    font-weight: var(--mat-sys-body-medium-weight);
+    line-height: var(--mat-sys-body-medium-line-height);
+    white-space: pre;
+    overflow-wrap: normal;
+    word-break: normal;
+    direction: ltr;
+    text-align: left;
+
+    code {
+      font-size: inherit;
+      color: var(--app-code-fg);
+    }
+
+    // The ring of the code surface: in the ink of the code, inside the
+    // block, as on <aqua-code>.
+    &:focus-visible {
+      outline: 3px solid var(--app-code-fg);
+      outline-offset: -3px;
+    }
+  }
+
+  blockquote {
+    margin: 0;
+    padding-block: var(--app-space-xs);
+    padding-inline: var(--app-space-s) 0;
+    border-inline-start: 3px solid var(--app-on-surface-low);
+    color: var(--mat-sys-on-surface-variant);
+  }
+
+  blockquote > :last-child {
+    margin-bottom: 0;
+  }
+
+  // A wide table scrolls sideways inside itself; cell words stay whole.
+  table {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+    border-collapse: collapse;
+    margin: var(--app-space-s) 0;
+    overflow-wrap: normal;
+    word-break: normal;
+  }
+
+  th {
+    padding-block: 0 var(--app-space-m);
+    padding-inline: 0 var(--app-space-xxl);
+    text-align: start;
+    vertical-align: bottom;
+    font-weight: var(--mat-sys-body-large-weight);
+    color: var(--mat-sys-on-surface-variant);
+    border-bottom: var(--app-border-width) solid var(--app-on-surface-low);
+    white-space: nowrap;
+  }
+
+  td {
+    padding-block: var(--app-space-l);
+    padding-inline: 0 var(--app-space-xxl);
+    text-align: start;
+    vertical-align: top;
+    border-bottom: var(--app-border-width) solid var(--app-on-surface-low);
+  }
+
+  // A column keeps the alignment its source gives it: a column of numbers
+  // stands at the end, in tabular figures, as in the tables of the app.
+  th[align="right"],
+  td[align="right"] {
+    text-align: end;
+    font-variant-numeric: tabular-nums;
+  }
+
+  th[align="center"],
+  td[align="center"] {
+    text-align: center;
+  }
+
+  td:first-child {
+    font-weight: var(--mat-sys-title-medium-weight);
+  }
+
+  tbody:last-child > tr:last-child > td {
+    border-bottom: none;
+  }
+
+  strong {
+    font-weight: var(--mat-sys-title-medium-weight);
+  }
+
+  // Bold inside text that is already emphasized steps up again.
+  td:first-child strong,
+  h4 strong,
+  h5 strong,
+  h6 strong {
+    font-weight: 700;
+  }
+
+  em {
+    font-style: italic;
+  }
+
+  del {
+    color: var(--mat-sys-on-surface-variant);
+    text-decoration: line-through;
+  }
+
+  mark {
+    border-radius: var(--mat-sys-corner-extra-small);
+    background: var(--mat-sys-primary-container);
+    color: var(--mat-sys-on-surface);
+    padding-inline: 2px;
+  }
+
+  sub,
+  sup {
+    line-height: 0;
+  }
+
+  hr {
+    width: 100%;
+    border: 0;
+    border-top: var(--app-border-width) solid var(--app-on-surface-low);
+    margin: var(--app-space-l) 0;
+  }
+
+  img {
+    max-width: 100%;
+    height: auto;
+  }
+}
+
+// Compact size for cards and narrow fields: text one step down, tighter gaps.
+.aqua-prose.aqua-prose-condensed {
+  gap: var(--app-space-m);
+  font-size: var(--mat-sys-body-medium-size);
+  font-weight: var(--mat-sys-body-medium-weight);
+  line-height: var(--mat-sys-body-medium-line-height);
+
+  p + ul,
+  p + ol {
+    margin-top: calc(-1 * var(--app-space-xs));
+  }
+
+  h1 {
+    margin-top: var(--app-space-l);
+    font-size: var(--mat-sys-headline-medium-size);
+    font-weight: var(--mat-sys-headline-medium-weight);
+    line-height: var(--mat-sys-headline-medium-line-height);
+    font-variation-settings: var(--app-axes-headline-m);
+  }
+
+  h2 {
+    margin-top: var(--app-space-xs);
+    font-size: var(--mat-sys-headline-small-size);
+    font-weight: var(--mat-sys-headline-small-weight);
+    line-height: var(--mat-sys-headline-small-line-height);
+    font-variation-settings: var(--app-axes-headline-s);
+  }
+
+  h3,
+  h4,
+  h5,
+  h6 {
+    margin-bottom: calc(-1 * var(--app-space-xs));
+  }
+
+  h3 {
+    font-family: inherit;
+    font-size: var(--mat-sys-title-medium-size);
+    font-weight: var(--mat-sys-title-medium-weight);
+    line-height: var(--mat-sys-title-medium-line-height);
+    font-variation-settings: var(--app-axes-body-l);
+  }
+
+  h4 {
+    font-size: var(--mat-sys-title-small-size);
+    font-weight: var(--mat-sys-title-small-weight);
+    line-height: var(--mat-sys-title-small-line-height);
+  }
+
+  h5 {
+    font-size: var(--mat-sys-body-small-size);
+    font-weight: var(--mat-sys-title-small-weight);
+    line-height: var(--mat-sys-body-small-line-height);
+  }
+
+  h6 {
+    font-size: var(--mat-sys-label-small-size);
+    font-weight: var(--mat-sys-label-small-weight);
+    line-height: var(--mat-sys-label-small-line-height);
+  }
+
+  h3 strong {
+    font-weight: 700;
+  }
+
+  h6 strong {
+    font-weight: var(--mat-sys-title-medium-weight);
+  }
+
+  ul,
+  ol {
+    padding-inline-start: var(--app-space-xl);
+  }
+
+  li {
+    margin: var(--app-space-xs) 0;
+  }
+
+  :not(pre) > code {
+    font-size: var(--mat-sys-body-small-size);
+    line-height: var(--mat-sys-body-small-line-height);
+  }
+
+  pre {
+    padding: var(--app-space-xl) var(--app-space-xxl) var(--app-space-xxl);
+    font-size: var(--mat-sys-body-small-size);
+    line-height: var(--mat-sys-body-small-line-height);
+  }
+
+  table {
+    margin: var(--app-space-xs) 0;
+  }
+
+  th {
+    padding-block: 0 var(--app-space-s);
+    padding-inline: 0 var(--app-space-xl);
+  }
+
+  td {
+    padding-block: var(--app-space-m);
+    padding-inline: 0 var(--app-space-xl);
+  }
+
+  td:first-child {
+    font-weight: var(--mat-sys-title-small-weight);
+  }
+
+  hr {
+    margin: var(--app-space-m) 0;
+  }
+}
+
+// Inline markdown sits inside a sentence: only links and inline code differ
+// from the text around them.
+.aqua-prose-inline {
+  code {
+    font-size: var(--mat-sys-body-small-size);
+    line-height: var(--mat-sys-body-small-line-height);
+    padding: 2px 6px;
+    border-radius: var(--mat-sys-corner-full);
+    background-color: var(--mat-sys-surface-dim);
+    color: var(--mat-sys-on-surface-variant);
+  }
+}
+
+// Dark code block syntax tokens (every token >= 4.54:1 AA).
+.aqua-code {
+  .token.comment,
+  .token.prolog,
+  .token.doctype,
+  .token.cdata {
+    color: var(--app-code-grey);
+    font-style: italic;
+  }
+
+  .token.punctuation {
+    color: var(--app-code-fg);
+  }
+
+  .token.property,
+  .token.tag,
+  .token.boolean,
+  .token.number,
+  .token.constant,
+  .token.symbol {
+    color: var(--app-code-blue);
+  }
+
+  .token.selector,
+  .token.attr-name,
+  .token.string,
+  .token.char,
+  .token.builtin {
+    color: var(--app-code-green);
+  }
+
+  .token.operator,
+  .token.entity,
+  .token.url {
+    color: var(--app-code-turquoise);
+  }
+
+  .token.atrule,
+  .token.attr-value,
+  .token.keyword {
+    color: var(--app-code-pink);
+  }
+
+  .token.function,
+  .token.class-name {
+    color: var(--app-code-purple);
+  }
+
+  .token.deleted {
+    color: var(--app-code-red);
+  }
+
+  .token.inserted {
+    color: var(--app-code-green);
+  }
+
+  .token.regex,
+  .token.important,
+  .token.variable {
+    color: var(--app-code-yellow);
+  }
+}

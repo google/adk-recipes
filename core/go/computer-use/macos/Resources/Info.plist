@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleDisplayName</key>
+    <string>ADK Computer Use</string>
+    <key>CFBundleExecutable</key>
+    <string>AdkComputerUseMac</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.google.adk.computer-use.mac</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>ADK Computer Use</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.2</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>ADK Computer Use uses the microphone for voice commands with hardware echo cancellation. While a session is active, microphone audio is streamed to Google (Gemini API or Vertex AI).</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>ADK Computer Use uses on-device speech recognition for local wake-word and voice shortcuts. While a session is active, microphone audio is streamed to Google (Gemini API or Vertex AI).</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>ADK Computer Use captures your screen to understand what you are working on, annotate targets, and verify desktop actions. While a session is active, screen captures are sent to Google (Gemini API or Vertex AI).</string>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
+</dict>
+</plist>

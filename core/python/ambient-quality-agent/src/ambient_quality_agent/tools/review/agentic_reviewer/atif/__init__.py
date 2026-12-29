@@ -29,7 +29,7 @@ Wiring::
         ──► aqua_atif.build_reviewer_document()
         ──► aqua_atif.list_disabled_checks()
         ──► aqua_atif.list_placed_markers()
-    AtifDocument
+    AtifDocument.from_trajectory()
         ├─► resolve_instruction_slots() ──► prompts.resolve_atif_instruction_slots()
         ├─► render_extra_rules() ──► prompts.render_check_rule(), trajectory.has_*()
         ├─► render_elided() ──► elider.render_elided_atif()

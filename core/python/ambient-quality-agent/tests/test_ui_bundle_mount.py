@@ -46,7 +46,7 @@ _INDEX_HTML = "<!doctype html><title>v2 shell</title><div id=root></div>"
 
 
 def _build_bundle(root: Path) -> Path:
-    """Creates a directory structure matching `npm run build` output.
+    """Creates a directory structure matching `npm run build` Angular output.
 
     Args:
         root: Base directory where static_v2 will be created.
@@ -55,11 +55,15 @@ def _build_bundle(root: Path) -> Path:
         Path to the created static bundle directory.
     """
     bundle = root / "static_v2"
-    (bundle / "assets").mkdir(parents=True)
+    (bundle / "media").mkdir(parents=True)
     (bundle / "index.html").write_text(_INDEX_HTML, encoding="utf-8")
-    (bundle / "assets" / "index-abc123.js").write_text(
-        "console.log(1)", encoding="utf-8"
-    )
+    (bundle / "main-ABCD1234.js").write_text("console.log(1)", encoding="utf-8")
+    (bundle / "chunk-B-lbKxxJ.js").write_text("export {};", encoding="utf-8")
+    (bundle / "styles-EFGH5678.css").write_text("body{}", encoding="utf-8")
+    (bundle / "theme-settings.css").write_text("body{}", encoding="utf-8")
+    (bundle / "x-settings.js").write_text("export {};", encoding="utf-8")
+    (bundle / "media" / "font-1234ABCD.woff2").write_bytes(b"wOF2")
+    (bundle / "media" / "logo.woff2").write_bytes(b"wOF2")
     (bundle / "favicon.svg").write_text("<svg/>", encoding="utf-8")
     (bundle / "apple-touch-icon.png").write_bytes(b"\x00")
     return bundle
@@ -191,25 +195,57 @@ def test_root_serves_the_shell(served: Any) -> None:
 
 
 def test_hashed_assets_are_served(served: Any) -> None:
-    response = _get(served, "/assets/index-abc123.js")
-    assert response.status_code == 200
-    assert response.text == "console.log(1)"
-
-
-@pytest.mark.parametrize("path", ["/favicon.svg", "/apple-touch-icon.png"])
-def test_other_bundle_files_are_served(served: Any, path: str) -> None:
-    """Not just /assets: Vite copies public/, with the favicons, to the root."""
-    assert _get(served, path).status_code == 200
+    for path in (
+        "/main-ABCD1234.js",
+        "/chunk-B-lbKxxJ.js",
+        "/styles-EFGH5678.css",
+        "/media/font-1234ABCD.woff2",
+        "/media/logo.woff2",
+    ):
+        response = _get(served, path)
+        assert response.status_code == 200, path
+        assert (
+            response.headers["cache-control"]
+            == "public, max-age=31536000, immutable"
+        ), path
+    assert served._HASHED_ASSET_RE.search("media/") is None
 
 
 @pytest.mark.parametrize(
     "path",
-    ["/insights", "/insights/ins-1", "/investigations/run-1", "/c", "/config"],
+    [
+        "/favicon.svg",
+        "/apple-touch-icon.png",
+        "/theme-settings.css",
+        "/x-settings.js",
+    ],
+)
+def test_other_bundle_files_are_served(served: Any, path: str) -> None:
+    """Unhashed root-level static files (including 8-letter words) use `no-cache`."""
+    response = _get(served, path)
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-cache"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/insights",
+        "/insights/ins-1",
+        "/insights/report.json",
+        "/insights/v1.2",
+        "/investigations/run-1",
+        "/investigations/run-1/trajectories/trace.txt",
+        "/investigations/run-1/trajectories/nested/session.json",
+        "/c",
+        "/c/chat.png",
+        "/config",
+    ],
 )
 def test_client_routes_fall_through_to_the_shell(
     served: Any, path: str
 ) -> None:
-    """The router owns paths the server has never heard of."""
+    """Client routes (including IDs with dots/extensions) fall back to the shell."""
     response = _get(served, path)
     assert response.status_code == 200
     assert "v2 shell" in response.text
@@ -296,16 +332,23 @@ def test_healthz_still_answers(served: Any) -> None:
     assert response.json() == {"status": "ok"}
 
 
-def test_the_old_dashboard_is_gone(served: Any) -> None:
-    """The `/static/*` path is unmapped and falls through to the shell.
-
-    It is an unclaimed path, so the catch-all answers it with
-    the shell and the router renders its not-found page -- the
-    assertion verifies that no JavaScript comes back.
-    """
+def test_missing_static_asset_returns_404_not_shell(served: Any) -> None:
+    """Missing JS/CSS chunks return JSON 404 rather than 200 HTML shell."""
     response = _get(served, "/static/app.js")
+    assert response.status_code == 404
     assert "console.log" not in response.text
-    assert "v2 shell" in response.text
+    assert "v2 shell" not in response.text
+    assert response.headers["content-type"].startswith("application/json")
+
+
+def test_no_bundle_deep_link_returns_503_and_data_prefixes_keep_contract(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Deep links return 503 build guidance when no bundle exists."""
+    module = _reload(monkeypatch, AQA_STATIC_V2_DIR=str(tmp_path / "absent"))
+    assert _get(module, "/insights").status_code == 503
+    assert _get(module, "/api/no-such").status_code == 404
+    assert _get(module, "/.well-known/openid-configuration").status_code == 501
 
 
 # --------------------------------------------------------------------------- #
@@ -325,7 +368,7 @@ def test_the_old_dashboard_is_gone(served: Any) -> None:
 def test_v2_permanently_redirects_to_the_root(
     served: Any, requested: str, expected: str
 ) -> None:
-    """`insight-detail.tsx` builds `${origin}/v2/insights/<id>` permalinks."""
+    """Older bookmarks and links using `/v2/...` resolve at the app root."""
     response = _get(served, requested)
     assert response.status_code == 308
     assert response.headers["location"] == expected

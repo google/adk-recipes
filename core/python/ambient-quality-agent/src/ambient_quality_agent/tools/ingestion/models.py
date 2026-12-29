@@ -20,7 +20,10 @@ import dataclasses
 from typing import Any
 
 from agentplatform._genai.types import EvalCase, EvaluationDataset
-from ambient_quality_agent.tools.trajectories.models import SamplingSignals
+from ambient_quality_agent.tools.trajectories.models import (
+    SamplingSignals,
+    TrajectoryAttachment,
+)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -116,6 +119,10 @@ class IngestedTrajectory:
 
     partial: bool = False
     """Whether ingestion set the document's status to ``partial``."""
+
+    attachments: tuple[TrajectoryAttachment, ...] = ()
+    """Copied attachment entries from ingestion (`AtifProvenance.attachments`),
+    mapping content part JSON paths to their stored copies."""
 
 
 @dataclasses.dataclass(frozen=True)

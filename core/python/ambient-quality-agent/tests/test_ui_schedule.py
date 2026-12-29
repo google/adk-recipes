@@ -26,6 +26,7 @@ from typing import Any
 import httpx
 import pytest
 from ambient_quality_agent.tools.observed_agent_config import store
+from routers.config import SCHEDULE_FIELDS
 
 import app as ui_app
 
@@ -202,7 +203,9 @@ def test_get_reports_an_empty_reply_as_an_error(inject) -> None:
 
 def test_get_reports_an_unreachable_agent_as_an_error(inject) -> None:
     inject(BoomClient())
-    assert "backend exploded" in _get("/api/schedule").json()["error"]
+    assert (
+        _get("/api/schedule").json()["error"] == "The request to AQuA failed."
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -211,7 +214,7 @@ def test_get_reports_an_unreachable_agent_as_an_error(inject) -> None:
 
 
 def test_the_editable_fields_are_attachment_fields() -> None:
-    assert set(ui_app._SCHEDULE_FIELDS) <= store.RECORD_FIELDS
+    assert set(SCHEDULE_FIELDS) <= store.RECORD_FIELDS
 
 
 def test_put_stores_both_fields_on_the_named_attachment(inject) -> None:
@@ -279,6 +282,36 @@ def test_put_sends_only_the_fields_given(inject) -> None:
     assert client.calls[0][1]["fields"] == {"scheduled_trigger_enabled": True}
 
 
+def test_put_reads_a_null_field_as_a_field_not_given(inject) -> None:
+    # The agent refuses `None` for both fields, and the published schema lets
+    # a client send it for a field it leaves alone.
+    client = inject(FakeClient(attach={"written": True}))
+    response = _put(
+        "/api/schedule",
+        json={
+            "agent_key": "p/a",
+            "investigation_schedule": None,
+            "scheduled_trigger_enabled": True,
+        },
+    )
+    assert response.status_code == 200
+    assert client.calls[0][1]["fields"] == {"scheduled_trigger_enabled": True}
+
+
+def test_put_refuses_a_body_with_only_null_fields(inject) -> None:
+    client = inject(FakeClient(attach={"written": True}))
+    response = _put(
+        "/api/schedule",
+        json={
+            "agent_key": "p/a",
+            "investigation_schedule": None,
+            "scheduled_trigger_enabled": None,
+        },
+    )
+    assert response.status_code == 400
+    assert client.calls == []
+
+
 def test_put_drops_fields_other_than_the_schedule(inject) -> None:
     # Every other field is `aqua attach`'s, which checks it before storing.
     client = inject(FakeClient(attach={"written": True}))
@@ -308,7 +341,7 @@ def test_put_refuses_a_body_without_an_agent_key(inject, body) -> None:
     client = inject(FakeClient())
     resp = _put("/api/schedule", json=body)
     assert resp.status_code == 400
-    assert "agent_key" in resp.json()["error"]
+    assert resp.json()["error"] == "The key of the agent is required."
     assert client.calls == []
 
 
@@ -316,7 +349,10 @@ def test_put_refuses_a_body_with_nothing_to_change(inject) -> None:
     client = inject(FakeClient())
     resp = _put("/api/schedule", json={"agent_key": "p/a"})
     assert resp.status_code == 400
-    assert "investigation_schedule" in resp.json()["error"]
+    assert (
+        resp.json()["error"]
+        == "Nothing to change: send a schedule or the schedule switch."
+    )
     assert client.calls == []
 
 
@@ -366,4 +402,4 @@ def test_put_reports_an_unreachable_agent_as_a_502(inject) -> None:
         json={"agent_key": "p/a", "investigation_schedule": "0 6 * * *"},
     )
     assert resp.status_code == 502
-    assert "backend exploded" in resp.json()["error"]
+    assert resp.json()["error"] == "The request to AQuA failed."

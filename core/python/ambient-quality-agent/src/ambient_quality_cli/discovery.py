@@ -88,6 +88,8 @@ from ambient_quality_cli.trace_link import (  # noqa: F401 - DEFAULT_TRACE_LINK 
     TraceLink,
     TraceLinkError,
 )
+from ambient_quality_shared import engine_resource
+from ambient_quality_shared.telemetry import TelemetrySource
 
 # The event agents emit for each model call. A sink whose filter selects it
 # exports the inference rows the `cloud_logging` fetcher reads.
@@ -112,10 +114,10 @@ _EXPERIMENTAL_CONTENT_MODES = frozenset(
     {"EVENT_ONLY", "SPAN_ONLY", "SPAN_AND_EVENT"}
 )
 
-_CLOUD_LOGGING = "cloud_logging"
-_CLOUD_OPS = "cloud_ops"
-_BIG_QUERY = "big_query"
-_ATIF_FILES = "atif_files"
+_CLOUD_LOGGING = TelemetrySource.CLOUD_LOGGING.value
+_CLOUD_OPS = TelemetrySource.CLOUD_OPS.value
+_BIG_QUERY = TelemetrySource.BIG_QUERY.value
+_ATIF_FILES = TelemetrySource.ATIF_FILES.value
 
 # The fields that name a telemetry table, which an `atif_files` source, reading
 # files under `atif_uri`, has none of.
@@ -250,9 +252,17 @@ def parse_engine_resource(resource: str) -> EngineResource:
         Its parts.
 
     Raises:
-        DiscoveryError: If ``resource`` is not an engine resource name.
+        DiscoveryError: If ``resource`` is not a valid engine resource name.
     """
-    match = _ENGINE_RE.match(resource.strip().rstrip("/"))
+    cleaned = resource.strip().rstrip("/")
+    try:
+        normalized, _ = engine_resource.parse_engine_resource(cleaned)
+    except ValueError as exc:
+        raise DiscoveryError(
+            f"Not an engine resource name: {resource!r}. Expected "
+            "projects/P/locations/L/reasoningEngines/ID."
+        ) from exc
+    match = _ENGINE_RE.match(normalized)
     if not match:
         raise DiscoveryError(
             f"Not an engine resource name: {resource!r}. Expected "
@@ -307,10 +317,15 @@ def discover_observed_agent(
         DiscoveryError: If ``resource`` is malformed or cannot be read.
     """
     engine = parse_engine_resource(resource)
+    try:
+        endpoint = engine_resource.build_engine_origin(engine.location)
+    except ValueError as exc:
+        raise DiscoveryError(
+            f"Not a valid engine resource name: {resource!r}. {exc}"
+        ) from exc
     discovery = Discovery()
     found = discovery.values
 
-    endpoint = f"https://{engine.location}-aiplatform.googleapis.com"
     try:
         body = api.get_json(f"{endpoint}/v1/{engine.name}")
     except ApiError as exc:
@@ -332,7 +347,9 @@ def discover_observed_agent(
 
     agent_name = given.get("observed_agent_name") or ""
     if not agent_name:
-        agent_name = _fetch_root_agent_name(api, endpoint, engine, discovery)
+        agent_name = _fetch_root_agent_name(
+            api, endpoint, engine.name, discovery
+        )
         if agent_name:
             found["observed_agent_name"] = DiscoveredValue(
                 agent_name, "rootAgentName from list-apps"
@@ -505,7 +522,7 @@ def _drop_given(discovery: Discovery, given: Mapping[str, Any]) -> Discovery:
 
 
 def _fetch_root_agent_name(
-    api: JsonApi, endpoint: str, engine: EngineResource, discovery: Discovery
+    api: JsonApi, endpoint: str, engine_name: str, discovery: Discovery
 ) -> str:
     """Asks the engine's ADK server for its root agent's name.
 
@@ -515,13 +532,13 @@ def _fetch_root_agent_name(
     Args:
         api: Google REST client.
         endpoint: The engine's regional aiplatform endpoint.
-        engine: The engine.
+        engine_name: Validated, normalized engine resource name.
         discovery: Collects a note when the call fails.
 
     Returns:
         The root agent's name, or an empty string.
     """
-    url = f"{endpoint}/reasoningEngines/v1/{engine.name}/api/list-apps"
+    url = f"{engine_resource.build_container_base(endpoint, engine_name)}/api/list-apps"
     try:
         body = api.get_json(url, params={"detailed": "true"})
     except ApiError as exc:

@@ -141,6 +141,25 @@ def test_list_revisions_reads_every_page_of_v1beta1() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    "bad_engine",
+    [
+        "projects/p/locations/us-central1@evil.com/reasoningEngines/1",
+        "projects/p/locations/US-CENTRAL1/reasoningEngines/1",
+        "projects/../locations/us-central1/reasoningEngines/1",
+        "projects/p/locations/us-central1/reasoningEngines/1?x=2",
+        "projects/p/locations/us-central1/reasoningEngines/1/../../other",
+    ],
+)
+def test_list_revisions_rejects_invalid_engine_resource(
+    bad_engine: str,
+) -> None:
+    api = _Pages()
+    with pytest.raises(lib.SnapshotError, match="invalid engine resource name"):
+        lib.list_revisions(bad_engine, api)
+    assert api.calls == []
+
+
 def test_metadata_is_the_agents_own_not_aquas(tmp_path: Path) -> None:
     root = _create_project(tmp_path / "p", {})
     (root / ".aqua").mkdir()

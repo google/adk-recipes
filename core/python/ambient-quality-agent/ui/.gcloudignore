@@ -26,6 +26,13 @@ __pycache__/
 # roughly 200 MB of files the builder is about to fetch again, and its esbuild
 # binary is compiled for the developer's machine.
 web/node_modules/
+web/.angular/
+web/out-tsc/
+web/dist/
+web/test-results/
+web/playwright-report/
+web/e2e/
+web/*.tsbuildinfo
 static_v2/
 
 # The deploy script is executed locally and is not needed in the upload context.

@@ -24,6 +24,7 @@ mapping instead.
 from __future__ import annotations
 
 import datetime as dt
+import json
 from typing import Any
 from unittest import mock
 
@@ -460,3 +461,221 @@ def test_the_link_is_derived_and_never_stored() -> None:
     )
 
     assert "console_url" not in InvestigationTrajectory.model_fields
+
+
+# --- the findings of a conversation ---------------------------------------------
+
+
+def test_the_findings_query_filters_on_the_trajectory_ids_and_resolves_the_owner() -> (
+    None
+):
+    """One query: the occurrences that list the conversation, each beside the
+    insight it counts for, which for a merged duplicate is its target."""
+    older = _NOW - dt.timedelta(days=2)
+    client = _query_returning(
+        [
+            {
+                "occurrence_id": "occ-new",
+                "run_id": "run-9",
+                "created_at": _NOW,
+                "insight_id": "ins-kept",
+                "insight_label": "files a wrong category",
+                # As the store writes the column: JSON text, under the
+                # stored keys.
+                "rubrics": json.dumps(
+                    [
+                        {
+                            "rubric": {
+                                "expected_behavior": "use an accepted category",
+                                "actual_behavior": "filed under 'misc'",
+                                "session_id": "case-1",
+                                "agent_id": "expense_agent",
+                            },
+                            "eval_case_id": "case-1",
+                        },
+                        {
+                            "rubric": {
+                                "expected_behavior": "another conversation",
+                                "actual_behavior": "not this one",
+                                "session_id": "case-2",
+                            },
+                            "eval_case_id": "case-2",
+                        },
+                        {
+                            "rubric": {
+                                "expected_behavior": "named by the finding",
+                                "actual_behavior": "the example names none",
+                                "session_id": "case-1",
+                            }
+                        },
+                        {"not": "an example"},
+                    ]
+                ),
+            },
+            {
+                "occurrence_id": "occ-old",
+                "run_id": "run-3",
+                "created_at": older,
+                "insight_id": "ins-gone",
+                "insight_label": None,
+                "rubrics": None,
+            },
+        ]
+    )
+
+    findings = _reader(client).list_trajectory_findings("case-1", limit=50)
+
+    sql = _sql(client.query.call_args)
+    assert client.query.call_count == 1
+    assert "@trajectory_id IN UNNEST(occ.trajectory_ids)" in sql
+    assert "occ.agent_name = @agent_name" in sql
+    # A rejected or unjudged candidate names no insight.
+    assert "occ.insight_id IS NOT NULL" in sql
+    assert (
+        "COALESCE(m.merged_into_insight_id, occ.insight_id) AS insight_id"
+        in sql
+    )
+    assert (
+        "owner.insight_id = COALESCE(m.merged_into_insight_id, occ.insight_id)"
+        in sql
+    )
+    assert "owner.label AS insight_label" in sql
+    assert (
+        "ORDER BY occ.created_at DESC, occ.occurrence_id\nLIMIT @limit" in sql
+    )
+    assert _params(client.query.call_args) == {
+        "agent_name": _AGENT,
+        "trajectory_id": "case-1",
+        "limit": 50,
+    }
+    assert [f.model_dump() for f in findings] == [
+        {
+            "insight_id": "ins-kept",
+            "insight_label": "files a wrong category",
+            "occurrence_id": "occ-new",
+            "investigation_id": "run-9",
+            "created_at": _NOW,
+            "expected_behavior": "use an accepted category",
+            "actual_behavior": "filed under 'misc'",
+            "agent_id": "expense_agent",
+        },
+        {
+            "insight_id": "ins-kept",
+            "insight_label": "files a wrong category",
+            "occurrence_id": "occ-new",
+            "investigation_id": "run-9",
+            "created_at": _NOW,
+            "expected_behavior": "named by the finding",
+            "actual_behavior": "the example names none",
+            "agent_id": None,
+        },
+        # Listed, with no example kept and no insight record: the link and no
+        # words.
+        {
+            "insight_id": "ins-gone",
+            "insight_label": "",
+            "occurrence_id": "occ-old",
+            "investigation_id": "run-3",
+            "created_at": older,
+            "expected_behavior": None,
+            "actual_behavior": None,
+            "agent_id": None,
+        },
+    ]
+
+
+def test_an_unreadable_rubrics_column_still_names_the_insight() -> None:
+    client = _query_returning(
+        [
+            {
+                "occurrence_id": "occ-1",
+                "run_id": "run-9",
+                "created_at": _NOW,
+                "insight_id": "ins-1",
+                "insight_label": "an issue",
+                "rubrics": "{not json",
+            }
+        ]
+    )
+
+    (finding,) = _reader(client).list_trajectory_findings("case-1", limit=50)
+
+    assert finding.insight_id == "ins-1"
+    assert finding.expected_behavior is None
+
+
+def test_a_stored_finding_with_empty_text_is_returned_as_null() -> None:
+    client = _query_returning(
+        [
+            {
+                "occurrence_id": "occ-1",
+                "run_id": "run-9",
+                "created_at": _NOW,
+                "insight_id": "ins-1",
+                "insight_label": "an issue",
+                "rubrics": [
+                    {
+                        "rubric": {
+                            "expected_behavior": "",
+                            "actual_behavior": "",
+                            "session_id": "case-1",
+                        }
+                    }
+                ],
+            }
+        ]
+    )
+
+    (finding,) = _reader(client).list_trajectory_findings("case-1", limit=50)
+
+    assert finding.expected_behavior is None
+    assert finding.actual_behavior is None
+    assert finding.insight_id == "ins-1"
+
+
+@pytest.mark.parametrize(
+    "rubrics", ["123", 123, '{"rubric": {}}', {"rubric": {}}, '"text"', "true"]
+)
+def test_a_rubrics_column_that_is_not_a_list_costs_only_its_own_words(
+    rubrics: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Valid JSON of the wrong shape in one occurrence must not hide the
+    findings the other occurrences of the conversation hold."""
+    client = _query_returning(
+        [
+            {
+                "occurrence_id": "occ-bad",
+                "run_id": "run-9",
+                "created_at": _NOW,
+                "insight_id": "ins-1",
+                "insight_label": "an issue",
+                "rubrics": rubrics,
+            },
+            {
+                "occurrence_id": "occ-good",
+                "run_id": "run-8",
+                "created_at": _NOW - dt.timedelta(days=1),
+                "insight_id": "ins-2",
+                "insight_label": "another issue",
+                "rubrics": [
+                    {
+                        "rubric": {
+                            "expected_behavior": "say sorry",
+                            "actual_behavior": "said nothing",
+                            "session_id": "case-1",
+                        }
+                    }
+                ],
+            },
+        ]
+    )
+
+    with caplog.at_level("WARNING"):
+        bad, good = _reader(client).list_trajectory_findings("case-1", limit=50)
+
+    assert (bad.occurrence_id, bad.expected_behavior) == ("occ-bad", None)
+    assert (good.occurrence_id, good.expected_behavior) == (
+        "occ-good",
+        "say sorry",
+    )
+    assert any("not a list" in r.getMessage() for r in caplog.records)

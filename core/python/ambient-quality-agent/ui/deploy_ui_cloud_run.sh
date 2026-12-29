@@ -138,7 +138,7 @@ trap 'rm -rf "$STAGE"' EXIT
 
 cp -R "${UI_DIR}/." "$STAGE/"
 cp -R "$SHARED_SRC" "$STAGE/"
-rm -rf "${STAGE:?}/.venv" "${STAGE:?}/web/node_modules" "${STAGE:?}/static_v2"
+rm -rf "${STAGE:?}/.venv" "${STAGE:?}/web/node_modules" "${STAGE:?}/web/.angular" "${STAGE:?}/web/test-results" "${STAGE:?}/web/playwright-report" "${STAGE:?}/static_v2"
 find "$STAGE" -name '__pycache__' -type d -prune -exec rm -rf {} +
 
 # --- 4. deploy from the staged context (uses ui/Dockerfile) ---------------- #

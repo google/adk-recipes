@@ -596,7 +596,7 @@ def test_an_empty_window_explains_itself_in_the_run_event(
     nodes.eval_multi_turn_node._func(_ctx(state))
 
     event = "\n".join(state["progress_log"])
-    assert "no traces at all" in event
+    assert "the window held no trajectories at all" in event
     assert "agents-cli aqua attach" in event
     assert state["counters"]["trajectories_scanned"] == 0
 
@@ -617,7 +617,7 @@ def test_a_window_that_dropped_every_trace_is_not_blamed_on_the_agent_name(
     nodes.eval_multi_turn_node._func(_ctx(state))
 
     event = "\n".join(state["progress_log"])
-    assert "no traces at all" not in event
+    assert "no trajectories at all" not in event
     assert "agents-cli aqua attach" not in event
 
 
@@ -1323,7 +1323,12 @@ def test_review_mode_workflow_runs_the_review_branch_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify session_review workflow executes only the review branch before correlation."""
-    cfg = _patch_config(monkeypatch, quality_analysis_mode="session_review")
+    cfg = _patch_config(
+        monkeypatch,
+        quality_analysis_mode="session_review",
+        # `patched_factories` scripts the batch correlation calls.
+        insights_correlation_mode="batch",
+    )
     patched_factories["fetcher"] = FakeFetcher(
         pages=[
             Page(
@@ -1370,6 +1375,79 @@ def test_review_mode_workflow_runs_the_review_branch_only(
     assert "Insights" in progress_log[2]
     assert not any("evaluation:" in text for text in progress_log)
     assert len(final_state["finding_sets"]) == 1
+
+
+def test_the_whole_graph_correlates_with_the_loop_in_the_default_mode(
+    patched_factories: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The other graph runs here pin batch, because their fakes script the
+    batch calls; a deployment correlates with the loop, so one run covers the
+    chain from review to a saved insight in that mode."""
+    cfg = _patch_config(monkeypatch, quality_analysis_mode="session_review")
+    patched_factories["fetcher"] = FakeFetcher(
+        pages=[
+            Page(
+                dataset=EvaluationDataset(eval_cases=[_session("a")]),
+                next_page_token=None,
+            )
+        ]
+    )
+    patched_factories["reviewer"] = FakeReviewCall(
+        _finding_response("call a tool")
+    )
+    store = patched_factories["insight_store"]
+    answer = json.dumps(
+        {
+            "reason": "one finding",
+            "finding_ids": [0],
+            "new_label": "made no call",
+        }
+    )
+    monkeypatch.setattr(
+        _common, "correlation_call_factory", lambda ctx: lambda prompt: answer
+    )
+    monkeypatch.setattr(
+        _common,
+        "embedding_call_factory",
+        lambda ctx: lambda batch: [[1.0] for _ in batch],
+    )
+
+    runner = Runner(
+        app_name="aqa-test",
+        agent=investigation_workflow,
+        session_service=InMemorySessionService(),
+    )
+    seed = WorkflowState.from_config(cfg).model_dump(mode="json")
+    # An investigation the scheduler would have seeded: the sweep parses the
+    # window, and review skips itself on a zero budget. `FakeFetcher` serves
+    # its pages whatever the dates say.
+    seed["window_start"] = "2026-01-01T00:00:00+00:00"
+    seed["window_end"] = "2026-01-08T00:00:00+00:00"
+    seed["budget_per_metric"] = 50
+
+    async def _drive() -> dict[str, Any]:
+        session = await runner.session_service.create_session(
+            app_name="aqa-test", user_id="u", state=seed
+        )
+        async for _ in runner.run_async(
+            user_id="u",
+            session_id=session.id,
+            new_message=gt.Content(role="user", parts=[gt.Part(text="go")]),
+        ):
+            pass
+        final = await runner.session_service.get_session(
+            app_name="aqa-test", user_id="u", session_id=session.id
+        )
+        return dict(final.state) if final is not None else {}
+
+    final_state = asyncio.run(_drive())
+
+    assert patched_factories["model_call"].prompts == []
+    new_insights, _, occurrences = store.saved[0]
+    assert [insight.label for insight in new_insights] == ["made no call"]
+    assert [occurrence.finding_count for occurrence in occurrences] == [1]
+    assert final_state["counters"]["insights_created"] == 1
 
 
 # --------------------------------------------------------------------------- #
@@ -1471,16 +1549,13 @@ def test_investigation_end_to_end(
     assert fetched["status"] == InvestigationStatus.DONE
     assert fetched["summary"]["multi_turn_pages_evaluated"] >= 1
 
-    # 4. Each node that emitted a progress event wrote its own row against the
-    #    run, so the detail view reports who said what. The multi-turn sweep
-    #    also wrote how far it got, before its page and after it: rows the
-    #    view keeps out of the events, and that say nothing once it is done.
-    assert [e["source"] for e in fetched["events"]] == [
-        "init",
-        "eval_multi_turn",
-        "eval_single_turn",
-        "insight_correlation",
-    ]
+    # 4. Only warnings are persisted as events against the run (here, the
+    #    skipped single-turn evaluation); narrative progress stays in logs.
+    #    The multi-turn sweep also wrote how far it got, before its page and
+    #    after it: rows the view keeps out of the events, and that say nothing
+    #    once it is done.
+    assert [e["source"] for e in fetched["events"]] == ["eval_single_turn"]
+    assert fetched["warnings"] == fetched["events"]
     assert fetched["summary"]["events"] == [
         e["text"] for e in fetched["events"]
     ]
@@ -1493,6 +1568,7 @@ def test_investigation_end_to_end(
     listed = asyncio.run(orchestrator.list_investigations(tc))["investigations"]
     assert [r["investigation_id"] for r in listed] == [investigation_id]
     assert listed[0]["events"] == []
+    assert listed[0]["warnings"] == []
     assert "events" not in listed[0]["summary"]
 
 
@@ -1525,11 +1601,8 @@ def test_investigation_end_to_end_on_code_metrics(
 
     fetched = asyncio.run(orchestrator.get_investigation(investigation_id, tc))
     assert fetched["status"] == InvestigationStatus.DONE
-    assert [e["source"] for e in fetched["events"]] == [
-        "init",
-        "review",
-        "insight_correlation",
-    ]
+    assert fetched["events"] == []
+    assert fetched["warnings"] == []
     assert fetched["summary"]["metrics_by_name"] == {
         "always_passes": {"passed": 2, "failed": 0, "errored": 0}
     }

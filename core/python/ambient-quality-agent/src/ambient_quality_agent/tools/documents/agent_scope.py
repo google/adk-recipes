@@ -86,7 +86,7 @@ def resolve_default_agent_key() -> str:
         Exception: Whatever listing or reading the attachments raised.
     """
     try:
-        return agent_store.resolve_default(objects.jobs_store_factory()) or ""
+        return agent_store.agent_config_store_factory().resolve_default() or ""
     except objects.StorageNotConfiguredError:
         return ""
 

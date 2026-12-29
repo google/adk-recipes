@@ -863,8 +863,8 @@ def check_license_headers(fix: bool) -> bool:
     """
     ignore_patterns = [
         # File types that do not require a license header. YAML and generated
-        # source files still require one (ui/web/src/routeTree.gen.ts gets its
-        # header from ui/web/vite.config.ts).
+        # source files still require one (ui/web/src/app/api/schema.d.ts gets
+        # its header from ui/web/scripts/generate-openapi-types.mjs).
         "**/*.md",
         "**/*.txt",
         "**/*.toml",

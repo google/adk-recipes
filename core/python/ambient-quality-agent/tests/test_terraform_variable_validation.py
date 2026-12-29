@@ -267,3 +267,30 @@ def test_bootstrap_reads_the_project_after_enabling_resource_manager() -> None:
         data.group("body"),
         re.MULTILINE,
     ), "Read the project only after enabling Cloud Resource Manager."
+
+
+def test_aqa_module_grants_aiplatform_session_user_to_engine() -> None:
+    """See the grant's comment in `terraform/modules/aqa/iam.tf`."""
+    blocks = [
+        m.group("body")
+        for m in _list_resource_blocks(_TERRAFORM_DIR / "modules" / "aqa")
+        if m.group("type") == "google_project_iam_member"
+        and re.search(
+            r'^\s*role\s*=\s*"roles/aiplatform\.sessionUser"\s*$',
+            m.group("body"),
+            re.MULTILINE,
+        )
+        and re.search(
+            r"^\s*member\s*=\s*local\.engine_member\s*$",
+            m.group("body"),
+            re.MULTILINE,
+        )
+    ]
+    assert len(blocks) == 1, (
+        "Grant roles/aiplatform.sessionUser to local.engine_member once."
+    )
+    assert not re.search(
+        r"^\s*(count|for_each)\s*=|^\s*condition\s*\{",
+        blocks[0],
+        re.MULTILINE,
+    ), "The aiplatform.sessionUser grant must be unconditional."
