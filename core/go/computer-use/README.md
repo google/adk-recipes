@@ -51,53 +51,32 @@ Note: on Vertex AI, `gemini-transcribe-live-1` and `gemini-transcribe-1` run on 
 
 ### 2. Install & run
 
-**macOS** (downloads recipe, builds app + server + CLI; prompts for your key if unset; toggle with `Option+Space`):
+**macOS** (builds app + server + CLI; prompts for your key if unset; toggle with `Option+Space`):
 
 ```bash
 git clone --depth 1 --filter=blob:none --sparse https://github.com/google/adk-recipes.git && cd adk-recipes && git sparse-checkout set core/go/computer-use && ./core/go/computer-use/macos/build-app.sh
 ```
 
-<details>
-<summary>Linux, Chrome sandbox, or <code>doctor</code> checks</summary>
-
-Install with Go (`http://127.0.0.1:4848/`, pair at `:4848/#setup`):
+**Linux or Chrome sandbox** (UI at `http://127.0.0.1:4848/`, pair at `:4848/#setup`):
 
 ```bash
 go install github.com/google/adk-recipes/core/go/computer-use/cmd/adk-computer-use@main
 adk-computer-use serve
-# Second terminal: isolated Chrome sandbox OR Linux desktop
-adk-computer-use host sandbox --fixture /2048
-adk-computer-use host linux --overlay
+adk-computer-use host sandbox --fixture /2048   # second terminal (or: host linux --overlay)
 ```
 
-Verify install, credentials, live LLM auth, and OS permissions (dry-run by default; add `--apply` to apply fixes or open macOS Privacy panes):
+Verify credentials and OS permissions with `adk-computer-use doctor` (add `--apply`, or `doctor permissions --apply` to open OS panes).
 
-```bash
-adk-computer-use doctor                 # dry-run check
-adk-computer-use doctor --apply         # fix dirs/key perms & re-verify
-adk-computer-use doctor permissions     # dry-run OS permission check (--apply to open panes)
-```
+### 3. Headless runs & coding-agent skill
 
-</details>
-
-<details>
-<summary>Headless runs &amp; UX studies (CI / JSON output)</summary>
-
-Drive any URL headlessly (returns JSON; saves replays under `~/.local/share/adk-computer-use/recordings/`):
+Drive any URL headlessly for CI or UX studies (replays saved under `~/.local/share/adk-computer-use/recordings/`):
 
 ```bash
 adk-computer-use host sandbox --fixture https://your-app.local --headless
-adk-computer-use run --json "Sign up, create a project, and note any confusing UI steps"
-adk-computer-use run --point-only --json "Point to the Compose button"
-adk-computer-use run --dry-run --json "Draft a reply to Ana"
-adk-computer-use stop
+adk-computer-use run --json "Sign up, create a project, and note any confusing UI steps"   # also --point-only, --dry-run, or stop
 ```
 
-</details>
-
-### 3. Drive it from a coding agent
-
-Install the [bundled skill](skills/computer-use/SKILL.md):
+Or install the [bundled skill](skills/computer-use/SKILL.md) so a coding agent can drive it directly:
 
 ```bash
 npx skills add google/adk-recipes --skill computer-use
