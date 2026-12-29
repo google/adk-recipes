@@ -21,7 +21,6 @@ WORKDIR /code
 COPY ./pyproject.toml ./README.md ./uv.lock* ./
 
 COPY ./app ./app
-COPY ./.env.example ./.env
 
 RUN uv sync --frozen
 
@@ -32,6 +31,7 @@ USER appuser
 
 ARG AGENT_VERSION=0.0.0
 ENV AGENT_VERSION=${AGENT_VERSION}
+ENV APP_URL=http://0.0.0.0:8080
 
 EXPOSE 8080
 
