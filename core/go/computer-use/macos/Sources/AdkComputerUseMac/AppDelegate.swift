@@ -2433,19 +2433,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func emitUserActivityEvent(_ activity: UserActivitySnapshot) {
-        let key = "idle:\(activity.userActive ? 1 : 0):\(activity.composerFocused ? 1 : 0):\(activity.secureInput ? 1 : 0):\(activity.screenLocked ? 1 : 0)"
+        let key = "idle:\(activity.userActive ? 1 : 0):\(activity.pointerOnly ? 1 : 0):\(activity.composerFocused ? 1 : 0):\(activity.secureInput ? 1 : 0):\(activity.screenLocked ? 1 : 0)"
+        var payload: [String: Any] = [
+            "user_active": activity.userActive,
+            "idle_ms": activity.idleMs,
+            "composer_focused": activity.composerFocused,
+            "secure_input": activity.secureInput,
+            "screen_locked": activity.screenLocked,
+        ]
+        if activity.userActive && activity.pointerOnly {
+            payload["reason"] = "mouse_move"
+        }
         emitOSReactiveEvent(
             source: "os:user_idle",
             kind: "opportunity",
             priority: 40,
             dedupeKey: key,
-            payload: [
-                "user_active": activity.userActive,
-                "idle_ms": activity.idleMs,
-                "composer_focused": activity.composerFocused,
-                "secure_input": activity.secureInput,
-                "screen_locked": activity.screenLocked,
-            ],
+            payload: payload,
             allowWhenLocked: true
         )
     }

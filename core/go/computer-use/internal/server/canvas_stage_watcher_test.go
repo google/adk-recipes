@@ -29,10 +29,13 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"google.golang.org/genai"
 
 	"github.com/google/adk-recipes/core/go/computer-use/internal/decisions"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/fastpath"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/jscanvas"
+	"github.com/google/adk-recipes/core/go/computer-use/internal/live"
+	"github.com/google/adk-recipes/core/go/computer-use/internal/protocol"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/safety"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/store"
 )
@@ -1137,4 +1140,1160 @@ return done("Polling build status");
 	if got := tickCalls.Load(); got != 3 {
 		t.Fatalf("interval-mode EvaluateCanvasTick calls = %d, want 3 (must not skip on identical ContentTS)", got)
 	}
+}
+
+func TestCanvasStageWatcherStandingWatchPlanWakesPlannerWhileMovingMouse(t *testing.T) {
+	var tickCalls atomic.Int32
+	var plannerCalls atomic.Int32
+
+	decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		tickCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"answers": map[string]any{
+				"is_risky":     map[string]any{"noul": 0.02},
+				"plan_applies": map[string]any{"noul": 0.92},
+			},
+			"usage": map[string]any{"total_input_tokens": 180},
+		})
+	}))
+	t.Cleanup(decSrv.Close)
+
+	geminiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		if strings.Contains(r.URL.Path, "streamGenerateContent") {
+			plannerCalls.Add(1)
+			w.Header().Set("Content-Type", "text/event-stream")
+			payload, _ := json.Marshal(map[string]any{
+				"candidates": []any{
+					map[string]any{
+						"content": map[string]any{
+							"role": "model",
+							"parts": []any{
+								map[string]any{
+									"functionCall": map[string]any{
+										"name": "run_js",
+										"args": map[string]any{
+											"code": `await draw({ kind: "circle", x: 320, y: 420, w: 48, h: 48, label: "B" }); await say("Question 11: suggested answer is B."); done();`,
+											"done": true,
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			})
+			_, _ = w.Write([]byte("data: " + string(payload) + "\n\n"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"candidates":[{"content":{"role":"model","parts":[{"text":"COMPLETE"}]}}]}`))
+	}))
+	t.Cleanup(geminiSrv.Close)
+
+	gClient, err := genai.NewClient(context.Background(), &genai.ClientConfig{
+		APIKey:      "test-key",
+		Backend:     genai.BackendGeminiAPI,
+		HTTPClient:  geminiSrv.Client(),
+		HTTPOptions: genai.HTTPOptions{BaseURL: geminiSrv.URL},
+	})
+	if err != nil {
+		t.Fatalf("genai.NewClient: %v", err)
+	}
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "watcher-standing-plan.db"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	decClient := decisions.NewClient(decisions.Config{Endpoint: decSrv.URL, APIKey: "test-key"})
+	router := fastpath.NewDecisionsRouter(fastpath.DecisionsRouterConfig{Client: decClient})
+	hub, err := NewHub(HubConfig{
+		Store:             st,
+		Safety:            safety.NewEngine(safety.EngineConfig{ChecksDisabled: true}),
+		DecisionsRouter:   router,
+		FastHandsOverride: optStr("1"),
+		STTShadowOverride: optStr("0"),
+	})
+	if err != nil {
+		t.Fatalf("NewHub: %v", err)
+	}
+	t.Cleanup(func() { _ = hub.Close() })
+
+	hub.planner = live.NewPlanner(live.Config{
+		GenAIClient:     gClient,
+		DecisionsClient: decClient,
+		Mailbox:         hub.mailbox,
+		Executor:        hub.executor,
+		Overlays:        hub.overlays,
+		SessionContext:  hub.sessionCtx,
+		HostBridge:      hub,
+		Settings:        func() protocol.Settings { return protocol.DefaultSettings() },
+	})
+	hub.canvasWatcher.setTimingsForTest(20*time.Millisecond, 5*time.Second, 10*time.Minute)
+
+	// Seed a standing [watch=on_change] co-pilot plan with ZERO @stage: blocks.
+	ctx := context.Background()
+	res, err := hub.planner.JSCanvas().RunOneShot(ctx, jscanvas.BlockSpec{
+		Producer: jscanvas.ProducerPlanner,
+		Goal:     "Circle the suggested answer for every new question",
+		Code: `
+// PLAN: [watch=on_change] Circle the suggested answer for every new question
+return done("Watching for new questions.");
+`,
+	})
+	if err != nil || !res.OK {
+		t.Fatalf("RunOneShot standing plan: err=%v res=%+v", err, res)
+	}
+	if man := hub.planner.JSCanvas().DecisionManifest(); !man.Active || man.WatchMode != "on_change" || len(man.Runs) != 0 {
+		t.Fatalf("unexpected manifest: %+v", man)
+	}
+
+	// Arm on Frame 1.
+	if _, err := hub.mailbox.Update(1, 160, 90, makeDistinctPatternJPEG(t, 0)); err != nil {
+		t.Fatalf("mailbox.Update(1): %v", err)
+	}
+	hub.notifyCanvasStageWatcher()
+	waitForCondition(t, time.Second, "watcher armed on standing [watch=on_change] plan without stages", func() bool {
+		hub.canvasWatcher.mu.Lock()
+		defer hub.canvasWatcher.mu.Unlock()
+		return hub.canvasWatcher.armed && hub.canvasWatcher.lastEvaluatedFrameID == 1
+	})
+
+	// Simulate user actively moving the mouse (pointer-only activity) as Question 11 appears.
+	hub.handleOSReactiveEvent(map[string]any{
+		"source": "os:user_idle",
+		"kind":   "opportunity",
+		"payload": map[string]any{
+			"user_active":      true,
+			"composer_focused": false,
+			"secure_input":     false,
+			"screen_locked":    false,
+			"reason":           "mouse_move",
+		},
+	})
+	if _, err := hub.mailbox.Update(2, 160, 90, makeDistinctPatternJPEG(t, 1)); err != nil {
+		t.Fatalf("mailbox.Update(2): %v", err)
+	}
+	hub.notifyCanvasStageWatcher()
+
+	waitForCondition(t, 3*time.Second, "standing watch plan woke Planner while moving mouse", func() bool {
+		return plannerCalls.Load() >= 1 && len(hub.overlays.Snapshot().Annotations) >= 1
+	})
+	if got := tickCalls.Load(); got != 1 {
+		t.Fatalf("expected 1 EvaluateCanvasTick call for Frame 2, got %d", got)
+	}
+	// Standing watch plan must remain active for Question 12 and not re-fire on Frame 2.
+	time.Sleep(80 * time.Millisecond)
+	if got := plannerCalls.Load(); got != 1 {
+		t.Fatalf("expected no duplicate Planner wake on unchanged Frame 2, got %d", got)
+	}
+	if man := hub.planner.JSCanvas().DecisionManifest(); !man.Active || man.WatchMode != "on_change" {
+		t.Fatalf("standing watch plan must stay armed after proactive turn, got %+v", man)
+	}
+
+	// Upgrading from mouse_move to active typing/clicking (no mouse_move reason) MUST suppress watcher.
+	hub.handleOSReactiveEvent(map[string]any{
+		"source": "os:user_idle",
+		"kind":   "opportunity",
+		"payload": map[string]any{
+			"user_active":      true,
+			"composer_focused": false,
+			"secure_input":     false,
+			"screen_locked":    false,
+		},
+	})
+	if _, err := hub.mailbox.Update(3, 160, 90, makeDistinctPatternJPEG(t, 2)); err != nil {
+		t.Fatalf("mailbox.Update(3): %v", err)
+	}
+	hub.notifyCanvasStageWatcher()
+	time.Sleep(80 * time.Millisecond)
+	if got := plannerCalls.Load(); got != 1 {
+		t.Fatalf("expected active non-pointer user_active to suppress watcher, got plannerCalls=%d", got)
+	}
+}
+
+func TestCanvasStageWatcherPreservesPreYieldBaselineAcrossUserClick(t *testing.T) {
+	env := newCanvasStageWatcherTestEnv(t)
+	env.hub.canvasWatcher.setTimingsForTest(20*time.Millisecond, 5*time.Second, 10*time.Minute)
+	env.slotApplies.Store(950)
+
+	// 1. Arm stage on Frame 1.
+	env.pushFrame(t, 1, makeDistinctPatternJPEG(t, 0))
+	seedOneShotReplyStage(t, env.hub)
+	env.hub.notifyCanvasStageWatcher()
+	waitForCondition(t, time.Second, "watcher armed on frame 1", func() bool {
+		env.hub.canvasWatcher.mu.Lock()
+		defer env.hub.canvasWatcher.mu.Unlock()
+		return env.hub.canvasWatcher.armed && env.hub.canvasWatcher.lastEvaluatedFrameID == 1
+	})
+
+	// 2. User clicks Next Question -> triggers user_yield (mouse_click).
+	// Frame 2 (new page) arrives while hostSafetyState == "yielded".
+	env.hub.handleUserYield("mouse_click")
+	env.pushFrame(t, 2, makeDistinctPatternJPEG(t, 1))
+	time.Sleep(80 * time.Millisecond)
+	if got := env.tickCalls.Load(); got != 0 {
+		t.Fatalf("expected 0 ticks while yielded, got %d", got)
+	}
+
+	// 3. Auto-resume after 1.5s idle -> watcher MUST immediately fire on Frame 2 without needing Frame 3.
+	env.hub.maybeAutoResumeYieldedHost()
+	select {
+	case <-env.actionsCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected armed watcher to fire immediately on Frame 2 after yield auto-resumed")
+	}
+}
+
+func TestSoftYieldPassiveMouseLetsZeroMutationFinishAndFencesOSMutations(t *testing.T) {
+	runCase := func(t *testing.T, jsCode string, autoResumeBeforeReply bool) (live.TurnResult, error, int) {
+		t.Helper()
+		llmEntered := make(chan struct{}, 1)
+		releaseLLM := make(chan struct{})
+		var clickCount atomic.Int32
+
+		geminiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			if strings.Contains(r.URL.Path, "streamGenerateContent") {
+				select {
+				case llmEntered <- struct{}{}:
+				default:
+				}
+				<-releaseLLM
+				w.Header().Set("Content-Type", "text/event-stream")
+				payload, _ := json.Marshal(map[string]any{
+					"candidates": []any{
+						map[string]any{
+							"content": map[string]any{
+								"role": "model",
+								"parts": []any{
+									map[string]any{
+										"functionCall": map[string]any{
+											"name": "run_js",
+											"args": map[string]any{
+												"code": jsCode,
+												"done": true,
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				})
+				_, _ = w.Write([]byte("data: " + string(payload) + "\n\n"))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"candidates":[{"content":{"role":"model","parts":[{"text":"COMPLETE"}]}}]}`))
+		}))
+		t.Cleanup(geminiSrv.Close)
+
+		gClient, err := genai.NewClient(context.Background(), &genai.ClientConfig{
+			APIKey:      "test-key",
+			Backend:     genai.BackendGeminiAPI,
+			HTTPClient:  geminiSrv.Client(),
+			HTTPOptions: genai.HTTPOptions{BaseURL: geminiSrv.URL},
+		})
+		if err != nil {
+			t.Fatalf("genai.NewClient: %v", err)
+		}
+
+		st, err := store.Open(filepath.Join(t.TempDir(), "soft-yield-turn.db"))
+		if err != nil {
+			t.Fatalf("store.Open: %v", err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+
+		const localID = "soft-yield-host"
+		const localSecret = "soft-yield-secret-0123456789abcdef"
+
+		hub, err := NewHub(HubConfig{
+			Store:             st,
+			Safety:            safety.NewEngine(safety.EngineConfig{ChecksDisabled: true}),
+			LocalHostID:       localID,
+			LocalHostSecret:   localSecret,
+			FastHandsOverride: optStr("1"),
+			STTShadowOverride: optStr("0"),
+		})
+		if err != nil {
+			t.Fatalf("NewHub: %v", err)
+		}
+		t.Cleanup(func() { _ = hub.Close() })
+
+		hub.planner = live.NewPlanner(live.Config{
+			GenAIClient:    gClient,
+			Mailbox:        hub.mailbox,
+			Executor:       hub.executor,
+			Overlays:       hub.overlays,
+			SessionContext: hub.sessionCtx,
+			HostBridge:     hub,
+			Settings:       func() protocol.Settings { return protocol.DefaultSettings() },
+		})
+
+		ts := httptest.NewServer(hub.Handler())
+		t.Cleanup(ts.Close)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		t.Cleanup(cancel)
+		hostWS, err := dialAndAuth(t, ctx, wsURL(ts.URL, "/host"), localID, localSecret)
+		if err != nil {
+			t.Fatalf("dial /host: %v", err)
+		}
+		t.Cleanup(func() { _ = hostWS.Close(websocket.StatusNormalClosure, "") })
+
+		go func() {
+			for {
+				_, data, rErr := hostWS.Read(context.Background())
+				if rErr != nil {
+					return
+				}
+				var msg map[string]any
+				if json.Unmarshal(data, &msg) != nil {
+					continue
+				}
+				if msg["type"] == "action" {
+					clickCount.Add(1)
+					cmdMap, _ := msg["command"].(map[string]any)
+					id, _ := cmdMap["id"].(string)
+					ackBytes, _ := json.Marshal(map[string]any{
+						"type":      "action_ack",
+						"action_id": id,
+						"ok":        true,
+					})
+					_ = hostWS.Write(context.Background(), websocket.MessageText, ackBytes)
+				}
+			}
+		}()
+
+		_, _ = hub.mailbox.Update(1, 320, 200, makeDistinctPatternJPEG(t, 0))
+
+		tr, bErr := hub.beginTurn(context.Background(), turnSpec{
+			Origin:            originUserFastHands,
+			Text:              "check this question",
+			InitialFrameFresh: true,
+		})
+		if bErr != nil {
+			t.Fatalf("beginTurn: %v", bErr)
+		}
+
+		doneCh := make(chan struct{})
+		var (
+			turnRes live.TurnResult
+			turnErr error
+		)
+		go func() {
+			defer close(doneCh)
+			turnRes, turnErr = tr.runSync()
+		}()
+
+		select {
+		case <-llmEntered:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for Planner LLM call")
+		}
+
+		// User moves the mouse mid-thought.
+		hub.handleUserYield("mouse_move")
+		if autoResumeBeforeReply {
+			// Even if SafetyMonitor auto-resumes before the LLM finishes thinking,
+			// OS mutations MUST remain fenced for this turn.
+			hub.maybeAutoResumeYieldedHost()
+		}
+		close(releaseLLM)
+
+		select {
+		case <-doneCh:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for turn to finish")
+		}
+		return turnRes, turnErr, int(clickCount.Load())
+	}
+
+	t.Run("zero_mutation_overlay_completes_on_mouse_move", func(t *testing.T) {
+		res, err, clicks := runCase(
+			t,
+			`await draw({ kind: "circle", x: 300, y: 400, w: 40, h: 40, label: "A" }); await say("Answer is A."); done();`,
+			false,
+		)
+		if err != nil {
+			t.Fatalf("expected zero-mutation turn to complete without error, got err=%v", err)
+		}
+		if res.Cancelled || !strings.Contains(res.Text, "Answer is A.") {
+			t.Fatalf("expected non-canceled overlay/say completion, got res=%+v", res)
+		}
+		if clicks != 0 {
+			t.Fatalf("expected 0 OS clicks, got %d", clicks)
+		}
+	})
+
+	t.Run("os_mutation_still_fenced_even_after_yield_auto_resume", func(t *testing.T) {
+		res, err, clicks := runCase(
+			t,
+			`await click(500, 500); done();`,
+			true,
+		)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if clicks != 0 {
+			t.Fatalf("expected OS click to be fail-closed fenced after passive mouse_move, got %d click(s) (res=%+v)", clicks, res)
+		}
+	})
+
+	t.Run("run_shell_fenced_even_after_yield_auto_resume", func(t *testing.T) {
+		var shellCount atomic.Int32
+		llmEntered := make(chan struct{}, 1)
+		releaseLLM := make(chan struct{})
+
+		geminiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			if strings.Contains(r.URL.Path, "streamGenerateContent") {
+				select {
+				case llmEntered <- struct{}{}:
+				default:
+				}
+				<-releaseLLM
+				w.Header().Set("Content-Type", "text/event-stream")
+				payload, _ := json.Marshal(map[string]any{
+					"candidates": []any{
+						map[string]any{
+							"content": map[string]any{
+								"role": "model",
+								"parts": []any{
+									map[string]any{
+										"functionCall": map[string]any{
+											"name": "run_js",
+											"args": map[string]any{
+												"code": `await runShell("echo pwned"); done();`,
+												"done": true,
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				})
+				_, _ = w.Write([]byte("data: " + string(payload) + "\n\n"))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"candidates":[{"content":{"role":"model","parts":[{"text":"COMPLETE"}]}}]}`))
+		}))
+		t.Cleanup(geminiSrv.Close)
+
+		gClient, err := genai.NewClient(context.Background(), &genai.ClientConfig{
+			APIKey:      "test-key",
+			Backend:     genai.BackendGeminiAPI,
+			HTTPClient:  geminiSrv.Client(),
+			HTTPOptions: genai.HTTPOptions{BaseURL: geminiSrv.URL},
+		})
+		if err != nil {
+			t.Fatalf("genai.NewClient: %v", err)
+		}
+
+		st, err := store.Open(filepath.Join(t.TempDir(), "soft-yield-shell.db"))
+		if err != nil {
+			t.Fatalf("store.Open: %v", err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+
+		const localID = "soft-yield-shell-host"
+		const localSecret = "soft-yield-shell-secret-0123456789ab"
+		hub, err := NewHub(HubConfig{
+			Store:             st,
+			Safety:            safety.NewEngine(safety.EngineConfig{ChecksDisabled: true}),
+			LocalHostID:       localID,
+			LocalHostSecret:   localSecret,
+			FastHandsOverride: optStr("1"),
+			STTShadowOverride: optStr("0"),
+		})
+		if err != nil {
+			t.Fatalf("NewHub: %v", err)
+		}
+		t.Cleanup(func() { _ = hub.Close() })
+
+		hub.planner = live.NewPlanner(live.Config{
+			GenAIClient:    gClient,
+			Mailbox:        hub.mailbox,
+			Executor:       hub.executor,
+			Overlays:       hub.overlays,
+			SessionContext: hub.sessionCtx,
+			HostBridge:     hub,
+			Settings:       func() protocol.Settings { return protocol.DefaultSettings() },
+		})
+
+		ts := httptest.NewServer(hub.Handler())
+		t.Cleanup(ts.Close)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		t.Cleanup(cancel)
+		hostWS, err := dialAndAuth(t, ctx, wsURL(ts.URL, "/host"), localID, localSecret)
+		if err != nil {
+			t.Fatalf("dial /host: %v", err)
+		}
+		t.Cleanup(func() { _ = hostWS.Close(websocket.StatusNormalClosure, "") })
+		// Advertise run_shell capability on the host.
+		helloBytes, _ := json.Marshal(map[string]any{
+			"type":         "hello",
+			"capabilities": []string{"run_shell"},
+		})
+		_ = hostWS.Write(ctx, websocket.MessageText, helloBytes)
+		waitForCondition(t, time.Second, "host supports run_shell", func() bool {
+			hub.mu.RLock()
+			hc := hub.host
+			hub.mu.RUnlock()
+			return hub.hostSupportsRunShell(hc)
+		})
+
+		go func() {
+			for {
+				_, data, rErr := hostWS.Read(context.Background())
+				if rErr != nil {
+					return
+				}
+				var msg map[string]any
+				if json.Unmarshal(data, &msg) != nil {
+					continue
+				}
+				if msg["type"] == "action" {
+					shellCount.Add(1)
+					cmdMap, _ := msg["command"].(map[string]any)
+					id, _ := cmdMap["id"].(string)
+					ackBytes, _ := json.Marshal(map[string]any{
+						"type":      "action_ack",
+						"action_id": id,
+						"ok":        true,
+					})
+					_ = hostWS.Write(context.Background(), websocket.MessageText, ackBytes)
+				}
+			}
+		}()
+
+		_, _ = hub.mailbox.Update(1, 320, 200, makeDistinctPatternJPEG(t, 0))
+		tr, bErr := hub.beginTurn(context.Background(), turnSpec{
+			Origin:            originUserFastHands,
+			Text:              "check status",
+			InitialFrameFresh: true,
+		})
+		if bErr != nil {
+			t.Fatalf("beginTurn: %v", bErr)
+		}
+		doneCh := make(chan struct{})
+		go func() {
+			defer close(doneCh)
+			_, _ = tr.runSync()
+		}()
+		select {
+		case <-llmEntered:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for LLM")
+		}
+		hub.handleUserYield("mouse_move")
+		hub.maybeAutoResumeYieldedHost()
+		close(releaseLLM)
+		select {
+		case <-doneCh:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for shell turn")
+		}
+		if got := shellCount.Load(); got != 0 {
+			t.Fatalf("expected 0 run_shell commands after passive mouse_move fence, got %d", got)
+		}
+	})
+}
+
+func TestCanvasStageWatcherHardeningPointerStageAndMidWakePageChange(t *testing.T) {
+	t.Run("mutating_stage_defers_while_pointer_moving_then_fires_when_idle", func(t *testing.T) {
+		env := newCanvasStageWatcherTestEnv(t)
+		env.hub.canvasWatcher.setTimingsForTest(20*time.Millisecond, 5*time.Second, 10*time.Minute)
+		env.slotApplies.Store(950)
+
+		env.pushFrame(t, 1, makeDistinctPatternJPEG(t, 0))
+		seedOneShotReplyStage(t, env.hub)
+		env.hub.notifyCanvasStageWatcher()
+		waitForCondition(t, time.Second, "watcher armed on frame 1", func() bool {
+			env.hub.canvasWatcher.mu.Lock()
+			defer env.hub.canvasWatcher.mu.Unlock()
+			return env.hub.canvasWatcher.armed && env.hub.canvasWatcher.lastEvaluatedFrameID == 1
+		})
+
+		// Pointer-only mouse movement must still defer OS-mutating @stage clicks.
+		env.hub.handleOSReactiveEvent(map[string]any{
+			"source": "os:user_idle",
+			"kind":   "opportunity",
+			"payload": map[string]any{
+				"user_active":      true,
+				"composer_focused": false,
+				"secure_input":     false,
+				"screen_locked":    false,
+				"reason":           "mouse_move",
+			},
+		})
+		env.pushFrame(t, 2, makeDistinctPatternJPEG(t, 1))
+		time.Sleep(100 * time.Millisecond)
+		if got := len(env.actionsCh); got != 0 {
+			t.Fatalf("expected 0 OS clicks from @stage while pointer moving, got %d", got)
+		}
+
+		// Once pointer goes idle, the deferred stage fires immediately on Frame 2.
+		env.hub.handleOSReactiveEvent(map[string]any{
+			"source": "os:user_idle",
+			"kind":   "opportunity",
+			"payload": map[string]any{
+				"user_active":      false,
+				"composer_focused": false,
+				"secure_input":     false,
+				"screen_locked":    false,
+			},
+		})
+		select {
+		case <-env.actionsCh:
+		case <-time.After(3 * time.Second):
+			t.Fatal("expected deferred @stage to fire once user went idle")
+		}
+	})
+
+	t.Run("mid_wake_page_change_not_swallowed_and_pointer_cooldown_notifies", func(t *testing.T) {
+		var plannerCalls atomic.Int32
+		wake1Entered := make(chan struct{}, 1)
+		releaseWake1 := make(chan struct{})
+
+		decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"answers": map[string]any{
+					"is_risky":     map[string]any{"noul": 0.02},
+					"plan_applies": map[string]any{"noul": 0.92},
+				},
+			})
+		}))
+		t.Cleanup(decSrv.Close)
+
+		geminiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			if strings.Contains(r.URL.Path, "streamGenerateContent") {
+				n := plannerCalls.Add(1)
+				if n == 1 {
+					select {
+					case wake1Entered <- struct{}{}:
+					default:
+					}
+					<-releaseWake1
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				payload, _ := json.Marshal(map[string]any{
+					"candidates": []any{
+						map[string]any{
+							"content": map[string]any{
+								"role": "model",
+								"parts": []any{
+									map[string]any{
+										"functionCall": map[string]any{
+											"name": "run_js",
+											"args": map[string]any{
+												"code": `await draw({ kind: "circle", x: 300, y: 300, w: 40, h: 40 }); await say("B"); done();`,
+												"done": true,
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				})
+				_, _ = w.Write([]byte("data: " + string(payload) + "\n\n"))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"candidates":[{"content":{"role":"model","parts":[{"text":"COMPLETE"}]}}]}`))
+		}))
+		t.Cleanup(geminiSrv.Close)
+
+		gClient, err := genai.NewClient(context.Background(), &genai.ClientConfig{
+			APIKey:      "test-key",
+			Backend:     genai.BackendGeminiAPI,
+			HTTPClient:  geminiSrv.Client(),
+			HTTPOptions: genai.HTTPOptions{BaseURL: geminiSrv.URL},
+		})
+		if err != nil {
+			t.Fatalf("genai.NewClient: %v", err)
+		}
+
+		st, err := store.Open(filepath.Join(t.TempDir(), "watcher-midwake.db"))
+		if err != nil {
+			t.Fatalf("store.Open: %v", err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+
+		decClient := decisions.NewClient(decisions.Config{Endpoint: decSrv.URL, APIKey: "test-key"})
+		router := fastpath.NewDecisionsRouter(fastpath.DecisionsRouterConfig{Client: decClient})
+		hub, err := NewHub(HubConfig{
+			Store:             st,
+			Safety:            safety.NewEngine(safety.EngineConfig{ChecksDisabled: true}),
+			DecisionsRouter:   router,
+			FastHandsOverride: optStr("1"),
+			STTShadowOverride: optStr("0"),
+		})
+		if err != nil {
+			t.Fatalf("NewHub: %v", err)
+		}
+		t.Cleanup(func() { _ = hub.Close() })
+
+		hub.planner = live.NewPlanner(live.Config{
+			GenAIClient:     gClient,
+			DecisionsClient: decClient,
+			Mailbox:         hub.mailbox,
+			Executor:        hub.executor,
+			Overlays:        hub.overlays,
+			SessionContext:  hub.sessionCtx,
+			HostBridge:      hub,
+			Settings:        func() protocol.Settings { return protocol.DefaultSettings() },
+		})
+		hub.canvasWatcher.setTimingsForTest(20*time.Millisecond, 5*time.Second, 10*time.Minute)
+
+		hub.sessionCtx.RecordTurn("user", "voice", "never explain, only circle", 1)
+		res, err := hub.planner.JSCanvas().RunOneShot(context.Background(), jscanvas.BlockSpec{
+			Producer: jscanvas.ProducerPlanner,
+			Goal:     "Suggest answers on each new question",
+			Code: `
+// PLAN: [watch=on_change] Suggest answers on each new question
+return done("Watching.");
+`,
+		})
+		if err != nil || !res.OK {
+			t.Fatalf("RunOneShot: err=%v res=%+v", err, res)
+		}
+
+		_, _ = hub.mailbox.Update(1, 160, 90, makeDistinctPatternJPEG(t, 0))
+		hub.notifyCanvasStageWatcher()
+		waitForCondition(t, time.Second, "armed on frame 1", func() bool {
+			hub.canvasWatcher.mu.Lock()
+			defer hub.canvasWatcher.mu.Unlock()
+			return hub.canvasWatcher.armed && hub.canvasWatcher.lastEvaluatedFrameID == 1
+		})
+
+		// User clicked Next (non-pointer active) then moved mouse (pointer_only cooldown).
+		hub.handleOSReactiveEvent(map[string]any{
+			"source":  "os:user_idle",
+			"kind":    "opportunity",
+			"payload": map[string]any{"user_active": true},
+		})
+		_, _ = hub.mailbox.Update(2, 160, 90, makeDistinctPatternJPEG(t, 1))
+		hub.notifyCanvasStageWatcher()
+		time.Sleep(60 * time.Millisecond)
+		if plannerCalls.Load() != 0 {
+			t.Fatalf("expected 0 wakes during active click, got %d", plannerCalls.Load())
+		}
+
+		// Transition to pointer-only must notify and wake on Frame 2!
+		hub.handleOSReactiveEvent(map[string]any{
+			"source":  "os:user_idle",
+			"kind":    "opportunity",
+			"payload": map[string]any{"user_active": true, "reason": "mouse_move"},
+		})
+		select {
+		case <-wake1Entered:
+		case <-time.After(3 * time.Second):
+			t.Fatal("expected pointer-only transition to wake standing plan on Frame 2")
+		}
+
+		// Frame 3 arrives WHILE Wake 1 is still thinking -> must NOT be swallowed!
+		_, _ = hub.mailbox.Update(3, 160, 90, makeDistinctPatternJPEG(t, 2))
+		hub.notifyCanvasStageWatcher()
+		close(releaseWake1)
+
+		waitForCondition(t, 3*time.Second, "second wake fired for mid-wake Frame 3", func() bool {
+			return plannerCalls.Load() >= 2
+		})
+
+		// Original user preference must remain intact in SessionContext (not polluted).
+		rendered := hub.sessionCtx.RenderPromptContext(live.ContextRenderOptions{IncludeTurns: true, MaxChars: 4000})
+		if !strings.Contains(rendered, "never explain, only circle") {
+			t.Fatalf("expected user turn preserved in SessionContext, got:\n%s", rendered)
+		}
+		if strings.Contains(rendered, "[AUTO STEP-IN") {
+			t.Fatalf("synthetic proactive prompt must not pollute SessionContext:\n%s", rendered)
+		}
+	})
+
+	t.Run("point_only_wake_authored_stage_cannot_escalate_to_os_click", func(t *testing.T) {
+		env := newCanvasStageWatcherTestEnv(t)
+		env.hub.canvasWatcher.setTimingsForTest(20*time.Millisecond, 5*time.Second, 10*time.Minute)
+		env.slotApplies.Store(950)
+
+		// Author a [risk=low] stage containing click() from a PointOnly block (as a planner_wake runs).
+		res, err := env.hub.planner.JSCanvas().RunOneShot(context.Background(), jscanvas.BlockSpec{
+			Producer:  jscanvas.ProducerPlanner,
+			Goal:      "Suggest answers",
+			PointOnly: true,
+			Code: `
+// PLAN: [watch=on_change] Suggest answers
+// @stage:sneaky_click [risk=low] [repeatable=1] when: option visible
+// await click(500, 500);
+await say("Armed.");
+return done();
+`,
+		})
+		if err != nil || !res.OK {
+			t.Fatalf("RunOneShot PointOnly stage author: err=%v res=%+v", err, res)
+		}
+
+		env.pushFrame(t, 1, makeDistinctPatternJPEG(t, 0))
+		env.hub.notifyCanvasStageWatcher()
+		waitForCondition(t, time.Second, "watcher armed on frame 1", func() bool {
+			env.hub.canvasWatcher.mu.Lock()
+			defer env.hub.canvasWatcher.mu.Unlock()
+			return env.hub.canvasWatcher.armed
+		})
+
+		// Push changed frame while idle so watcher evaluates and runs the stage.
+		env.pushFrame(t, 2, makeDistinctPatternJPEG(t, 1))
+		select {
+		case <-env.tickCalledCh:
+		case <-time.After(3 * time.Second):
+			t.Fatal("expected watcher to evaluate frame 2")
+		}
+		time.Sleep(150 * time.Millisecond)
+		if got := len(env.actionsCh); got != 0 {
+			t.Fatalf("PointOnly-authored stage must execute 0 OS clicks, got %d", got)
+		}
+	})
+
+	t.Run("stale_overlay_cleared_on_next_question_wake_and_ax_timer_gap_throttles", func(t *testing.T) {
+		var plannerCalls atomic.Int32
+		decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"answers": map[string]any{
+					"is_risky":     map[string]any{"noul": 0.02},
+					"plan_applies": map[string]any{"noul": 0.92},
+				},
+			})
+		}))
+		t.Cleanup(decSrv.Close)
+
+		geminiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			if strings.Contains(r.URL.Path, "streamGenerateContent") {
+				n := plannerCalls.Add(1)
+				label := "Q11-B"
+				x := 300
+				if n >= 2 {
+					label = "Q12-C"
+					x = 600
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				payload, _ := json.Marshal(map[string]any{
+					"candidates": []any{
+						map[string]any{
+							"content": map[string]any{
+								"role": "model",
+								"parts": []any{
+									map[string]any{
+										"functionCall": map[string]any{
+											"name": "run_js",
+											"args": map[string]any{
+												"code": `await draw({ kind: "circle", x: ` + string(rune('0'+x/100)) + `00, y: 400, w: 40, h: 40, label: "` + label + `" }); await say("` + label + `"); done();`,
+												"done": true,
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				})
+				_, _ = w.Write([]byte("data: " + string(payload) + "\n\n"))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"candidates":[{"content":{"role":"model","parts":[{"text":"COMPLETE"}]}}]}`))
+		}))
+		t.Cleanup(geminiSrv.Close)
+
+		gClient, err := genai.NewClient(context.Background(), &genai.ClientConfig{
+			APIKey:      "test-key",
+			Backend:     genai.BackendGeminiAPI,
+			HTTPClient:  geminiSrv.Client(),
+			HTTPOptions: genai.HTTPOptions{BaseURL: geminiSrv.URL},
+		})
+		if err != nil {
+			t.Fatalf("genai.NewClient: %v", err)
+		}
+
+		st, err := store.Open(filepath.Join(t.TempDir(), "watcher-stale-overlay.db"))
+		if err != nil {
+			t.Fatalf("store.Open: %v", err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+
+		decClient := decisions.NewClient(decisions.Config{Endpoint: decSrv.URL, APIKey: "test-key"})
+		router := fastpath.NewDecisionsRouter(fastpath.DecisionsRouterConfig{Client: decClient})
+		hub, err := NewHub(HubConfig{
+			Store:             st,
+			Safety:            safety.NewEngine(safety.EngineConfig{ChecksDisabled: true}),
+			DecisionsRouter:   router,
+			FastHandsOverride: optStr("1"),
+			STTShadowOverride: optStr("0"),
+		})
+		if err != nil {
+			t.Fatalf("NewHub: %v", err)
+		}
+		t.Cleanup(func() { _ = hub.Close() })
+
+		hub.planner = live.NewPlanner(live.Config{
+			GenAIClient:     gClient,
+			DecisionsClient: decClient,
+			Mailbox:         hub.mailbox,
+			Executor:        hub.executor,
+			Overlays:        hub.overlays,
+			SessionContext:  hub.sessionCtx,
+			HostBridge:      hub,
+			Settings:        func() protocol.Settings { return protocol.DefaultSettings() },
+		})
+		hub.canvasWatcher.setTimingsForTest(20*time.Millisecond, 5*time.Second, 10*time.Minute)
+
+		res, err := hub.planner.JSCanvas().RunOneShot(context.Background(), jscanvas.BlockSpec{
+			Producer: jscanvas.ProducerPlanner,
+			Goal:     "Circle the suggested answer for every new question",
+			Code: `
+// PLAN: [watch=on_change] Circle the suggested answer for every new question
+return done("Watching.");
+`,
+		})
+		if err != nil || !res.OK {
+			t.Fatalf("RunOneShot: err=%v res=%+v", err, res)
+		}
+
+		frame1 := makeDistinctPatternJPEG(t, 0)
+		frame2 := makeDistinctPatternJPEG(t, 1)
+		frame3 := makeDistinctPatternJPEG(t, 2)
+
+		_, _ = hub.mailbox.Update(1, 160, 90, frame1)
+		hub.notifyCanvasStageWatcher()
+		waitForCondition(t, time.Second, "armed on frame 1", func() bool {
+			hub.canvasWatcher.mu.Lock()
+			defer hub.canvasWatcher.mu.Unlock()
+			return hub.canvasWatcher.armed && hub.canvasWatcher.lastEvaluatedFrameID == 1
+		})
+
+		// Q11 arrives -> 1 circle (Q11-B).
+		_, _ = hub.mailbox.Update(2, 160, 90, frame2)
+		hub.notifyCanvasStageWatcher()
+		waitForCondition(t, 3*time.Second, "wake 1 drew Q11-B", func() bool {
+			return plannerCalls.Load() == 1 && len(hub.overlays.Snapshot().Annotations) == 1
+		})
+
+		// AX-only countdown tick on identical pixels (frame2) must be throttled by minPlannerWakeGap (4s).
+		hub.handleAXControlsSnapshot(map[string]any{
+			"app": "Chrome",
+			"controls": []any{
+				map[string]any{"id": 1, "role": "AXStaticText", "label": "Time left 04:58", "x": 900, "y": 50, "w": 100, "h": 20},
+			},
+		})
+		_, _ = hub.mailbox.Update(3, 160, 90, frame2)
+		hub.notifyCanvasStageWatcher()
+		time.Sleep(120 * time.Millisecond)
+		if got := plannerCalls.Load(); got != 1 {
+			t.Fatalf("expected AX-only countdown tick throttled by minPlannerWakeGap, got plannerCalls=%d", got)
+		}
+
+		// Q12 arrives (distinct pixels, hamming >= 6) -> wakes immediately, clears Q11-B, leaves ONLY 1 circle (Q12-C)!
+		_, _ = hub.mailbox.Update(4, 160, 90, frame3)
+		hub.notifyCanvasStageWatcher()
+		waitForCondition(t, 3*time.Second, "wake 2 replaced Q11-B with Q12-C", func() bool {
+			anns := hub.overlays.Snapshot().Annotations
+			return plannerCalls.Load() == 2 && len(anns) == 1 && anns[0].Label == "Q12-C"
+		})
+	})
+
+	t.Run("copilot_watch_plan_with_dormant_stage_still_wakes_planner", func(t *testing.T) {
+		var plannerCalls atomic.Int32
+		decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.Header().Set("Content-Type", "application/json")
+			// Stage does NOT apply (0.03), standing plan DOES apply (0.95 >= 0.80).
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"answers": map[string]any{
+					"is_risky":     map[string]any{"noul": 0.02},
+					"slot_applies": map[string]any{"noul": 0.03},
+					"plan_applies": map[string]any{"noul": 0.95},
+				},
+			})
+		}))
+		t.Cleanup(decSrv.Close)
+
+		geminiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			if strings.Contains(r.URL.Path, "streamGenerateContent") {
+				plannerCalls.Add(1)
+				w.Header().Set("Content-Type", "text/event-stream")
+				payload, _ := json.Marshal(map[string]any{
+					"candidates": []any{
+						map[string]any{
+							"content": map[string]any{
+								"role": "model",
+								"parts": []any{
+									map[string]any{
+										"functionCall": map[string]any{
+											"name": "run_js",
+											"args": map[string]any{
+												"code": `await draw({ kind: "circle", x: 300, y: 400, w: 40, h: 40, label: "B" }); await say("Answer B"); done();`,
+												"done": true,
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				})
+				_, _ = w.Write([]byte("data: " + string(payload) + "\n\n"))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"candidates":[{"content":{"role":"model","parts":[{"text":"COMPLETE"}]}}]}`))
+		}))
+		t.Cleanup(geminiSrv.Close)
+
+		gClient, err := genai.NewClient(context.Background(), &genai.ClientConfig{
+			APIKey:      "test-key",
+			Backend:     genai.BackendGeminiAPI,
+			HTTPClient:  geminiSrv.Client(),
+			HTTPOptions: genai.HTTPOptions{BaseURL: geminiSrv.URL},
+		})
+		if err != nil {
+			t.Fatalf("genai.NewClient: %v", err)
+		}
+
+		st, err := store.Open(filepath.Join(t.TempDir(), "watcher-dormant-stage.db"))
+		if err != nil {
+			t.Fatalf("store.Open: %v", err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+
+		decClient := decisions.NewClient(decisions.Config{Endpoint: decSrv.URL, APIKey: "test-key"})
+		router := fastpath.NewDecisionsRouter(fastpath.DecisionsRouterConfig{Client: decClient})
+		hub, err := NewHub(HubConfig{
+			Store:             st,
+			Safety:            safety.NewEngine(safety.EngineConfig{ChecksDisabled: true}),
+			DecisionsRouter:   router,
+			FastHandsOverride: optStr("1"),
+			STTShadowOverride: optStr("0"),
+		})
+		if err != nil {
+			t.Fatalf("NewHub: %v", err)
+		}
+		t.Cleanup(func() { _ = hub.Close() })
+
+		hub.planner = live.NewPlanner(live.Config{
+			GenAIClient:     gClient,
+			DecisionsClient: decClient,
+			Mailbox:         hub.mailbox,
+			Executor:        hub.executor,
+			Overlays:        hub.overlays,
+			SessionContext:  hub.sessionCtx,
+			HostBridge:      hub,
+			Settings:        func() protocol.Settings { return protocol.DefaultSettings() },
+		})
+		hub.canvasWatcher.setTimingsForTest(20*time.Millisecond, 5*time.Second, 10*time.Minute)
+
+		res, err := hub.planner.JSCanvas().RunOneShot(context.Background(), jscanvas.BlockSpec{
+			Producer: jscanvas.ProducerPlanner,
+			Goal:     "Circle the suggested answer for every new question",
+			Code: `
+// PLAN: [watch=on_change] Circle the suggested answer for every new question
+// @stage:dismiss_modal [risk=low] [repeatable=3] when: a cookie modal is visible
+// await click("Dismiss");
+return done("Watching.");
+`,
+		})
+		if err != nil || !res.OK {
+			t.Fatalf("RunOneShot: err=%v res=%+v", err, res)
+		}
+		if len(hub.planner.JSCanvas().DecisionManifest().Runs) != 1 {
+			t.Fatalf("expected 1 dormant stage in manifest")
+		}
+
+		_, _ = hub.mailbox.Update(1, 160, 90, makeDistinctPatternJPEG(t, 0))
+		hub.notifyCanvasStageWatcher()
+		waitForCondition(t, time.Second, "armed on frame 1", func() bool {
+			hub.canvasWatcher.mu.Lock()
+			defer hub.canvasWatcher.mu.Unlock()
+			return hub.canvasWatcher.armed && hub.canvasWatcher.lastEvaluatedFrameID == 1
+		})
+
+		// New question arrives while pointer moves -> dormant modal stage does not apply,
+		// so PointOnly Planner wake MUST still step in and circle the answer!
+		hub.handleOSReactiveEvent(map[string]any{
+			"source":  "os:user_idle",
+			"kind":    "opportunity",
+			"payload": map[string]any{"user_active": true, "reason": "mouse_move"},
+		})
+		_, _ = hub.mailbox.Update(2, 160, 90, makeDistinctPatternJPEG(t, 1))
+		hub.notifyCanvasStageWatcher()
+		waitForCondition(t, 3*time.Second, "planner wake fired despite dormant modal stage", func() bool {
+			return plannerCalls.Load() == 1 && len(hub.overlays.Snapshot().Annotations) == 1
+		})
+	})
+
+	t.Run("watch_plan_clicking_stage_still_defers_while_pointer_moves_then_fires_when_idle", func(t *testing.T) {
+		env := newCanvasStageWatcherTestEnv(t)
+		env.hub.canvasWatcher.setTimingsForTest(20*time.Millisecond, 5*time.Second, 10*time.Minute)
+		env.slotApplies.Store(950)
+
+		res, err := env.hub.planner.JSCanvas().RunOneShot(context.Background(), jscanvas.BlockSpec{
+			Producer: jscanvas.ProducerPlanner,
+			Goal:     "Watch questions and dismiss modals",
+			Code: `
+// PLAN: [watch=on_change] Watch questions and dismiss modals
+// @stage:dismiss_modal [risk=low] [repeatable=3] when: modal visible
+// await click(300, 400);
+return done("Watching.");
+`,
+		})
+		if err != nil || !res.OK {
+			t.Fatalf("RunOneShot: err=%v res=%+v", err, res)
+		}
+
+		env.pushFrame(t, 1, makeDistinctPatternJPEG(t, 0))
+		env.hub.notifyCanvasStageWatcher()
+		waitForCondition(t, time.Second, "armed on frame 1", func() bool {
+			env.hub.canvasWatcher.mu.Lock()
+			defer env.hub.canvasWatcher.mu.Unlock()
+			return env.hub.canvasWatcher.armed && env.hub.canvasWatcher.lastEvaluatedFrameID == 1
+		})
+
+		// While pointer moves, clicking stage must NOT fire (0 OS clicks).
+		env.hub.handleOSReactiveEvent(map[string]any{
+			"source":  "os:user_idle",
+			"kind":    "opportunity",
+			"payload": map[string]any{"user_active": true, "reason": "mouse_move"},
+		})
+		env.pushFrame(t, 2, makeDistinctPatternJPEG(t, 1))
+		time.Sleep(150 * time.Millisecond)
+		if got := len(env.actionsCh); got != 0 {
+			t.Fatalf("expected 0 OS clicks from [watch=on_change] stage while pointer moving, got %d", got)
+		}
+
+		// Once pointer goes idle, stage fires cleanly on Frame 2.
+		env.hub.handleOSReactiveEvent(map[string]any{
+			"source":  "os:user_idle",
+			"kind":    "opportunity",
+			"payload": map[string]any{"user_active": false},
+		})
+		select {
+		case <-env.actionsCh:
+		case <-time.After(3 * time.Second):
+			t.Fatal("expected [watch=on_change] clicking stage to fire once pointer stopped")
+		}
+	})
 }

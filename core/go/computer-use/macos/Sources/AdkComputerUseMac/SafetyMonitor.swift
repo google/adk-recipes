@@ -60,12 +60,30 @@ struct UserActivitySnapshot: Equatable, Sendable {
     let composerFocused: Bool
     let secureInput: Bool
     let screenLocked: Bool
+    let pointerOnly: Bool
+
+    init(
+        userActive: Bool,
+        idleMs: Int,
+        composerFocused: Bool,
+        secureInput: Bool,
+        screenLocked: Bool,
+        pointerOnly: Bool = false
+    ) {
+        self.userActive = userActive
+        self.idleMs = idleMs
+        self.composerFocused = composerFocused
+        self.secureInput = secureInput
+        self.screenLocked = screenLocked
+        self.pointerOnly = pointerOnly
+    }
 
     func hasSameGateState(as other: UserActivitySnapshot) -> Bool {
         userActive == other.userActive
             && composerFocused == other.composerFocused
             && secureInput == other.secureInput
             && screenLocked == other.screenLocked
+            && pointerOnly == other.pointerOnly
     }
 }
 
@@ -74,6 +92,7 @@ final class SafetyMonitor: @unchecked Sendable {
     static let escapeDoublePressWindow: TimeInterval = 1.0
     static let physicalMoveJitterThresholdPx: CGFloat = 4.0
     static let userIdleResumeSeconds: TimeInterval = 1.5
+    static let nonPointerToPointerCooldownSeconds: TimeInterval = 0.5
     static let turnStartMouseGraceSeconds: TimeInterval = 0.60
     static let recentOSInputWindowSeconds: TimeInterval = 2.0
     private static let mouseMoveDispatchIntervalSeconds: TimeInterval = 0.016
@@ -117,7 +136,10 @@ final class SafetyMonitor: @unchecked Sendable {
     private var _lastPhysicalMouseTimestamp: TimeInterval = 0
     private var _actingMouseMoveGraceUntil: TimeInterval = 0
     private var _lastUserActivityTime: TimeInterval = 0
+    private var _lastNonPointerActivityTime: TimeInterval = 0
+    private var _lastYieldActivityTime: TimeInterval = 0
     private var _isUserPhysicallyActive: Bool = false
+    private var _isUserPointerOnlyActivity: Bool = false
     private var _lastEmittedActivity: UserActivitySnapshot?
     private var _lastMouseMoveDispatchTime: TimeInterval = 0
     private var _pendingMouseMoveLocation: CGPoint?
@@ -248,7 +270,8 @@ final class SafetyMonitor: @unchecked Sendable {
             idleMs: idleMs,
             composerFocused: _isComposerFocused,
             secureInput: _secureInputEnabled,
-            screenLocked: _screenLocked
+            screenLocked: _screenLocked,
+            pointerOnly: _isUserPhysicallyActive && _isUserPointerOnlyActivity && !_isComposerFocused
         )
     }
 
@@ -325,6 +348,7 @@ final class SafetyMonitor: @unchecked Sendable {
             guard _state != .active else { return nil }
             _state = .active
             _lastEscTime = 0
+            _lastYieldActivityTime = 0
             _lastSeenPointerPoint = nil
             _lastPhysicalMousePoint = nil
             _initialDriftAnchorPoint = nil
@@ -440,7 +464,8 @@ final class SafetyMonitor: @unchecked Sendable {
 
     /// Tracks whether the agent is actively executing or in acting mode so physical
     /// mouse/keyboard input only initiates auto-yield while the agent is actually acting.
-    /// Once yielded, the 1.5s idle-resume timer holds the pause until the user stops moving.
+    /// Once yielded and no longer acting, the 1.5s idle-resume timer counts from the last
+    /// non-pointer input so passive mouse movement on a new page does not hold the pause.
     @MainActor
     func setAgentActing(_ acting: Bool) {
         let now = ProcessInfo.processInfo.systemUptime
@@ -776,7 +801,7 @@ final class SafetyMonitor: @unchecked Sendable {
             stateLock.unlock()
 
             if movedBeyondTolerance || movedBeyondJitter {
-                notePhysicalActivity(timestamp: timestamp)
+                notePhysicalActivity(timestamp: timestamp, pointerOnly: !isDrag)
             }
 
             if let drainDelay {
@@ -1032,9 +1057,18 @@ final class SafetyMonitor: @unchecked Sendable {
             stateLock.lock()
             defer { stateLock.unlock() }
             _lastUserActivityTime = timestamp
+            if reason != "mouse_move" {
+                _lastNonPointerActivityTime = timestamp
+            }
             guard (_sessionActive || _isAgentActing), _state != .stopped, (_isAgentActing || _state == .yielded) else {
                 return (false, nil)
             }
+            // Once the agent has stopped acting, passive mouse movement must not keep
+            // extending a prior yield indefinitely while the user navigates to the next page.
+            if !_isAgentActing && _state == .yielded && reason == "mouse_move" {
+                return (false, nil)
+            }
+            _lastYieldActivityTime = timestamp
             let changed = (_state != .yielded)
             _state = .yielded
             if changed {
@@ -1094,11 +1128,13 @@ final class SafetyMonitor: @unchecked Sendable {
             stateLock.lock()
             defer { stateLock.unlock() }
             guard _state == .yielded, !_screenLocked else { return (nil, nil) }
-            let elapsed = now - _lastUserActivityTime
+            let refTime = max(_lastYieldActivityTime, _lastNonPointerActivityTime)
+            let elapsed = now - refTime
             guard elapsed >= Self.userIdleResumeSeconds - 0.05 else {
                 return (nil, max(0.05, Self.userIdleResumeSeconds - elapsed))
             }
             _state = .active
+            _lastYieldActivityTime = 0
             return (
                 SafetyStatus(
                     state: _state,
@@ -1144,23 +1180,42 @@ final class SafetyMonitor: @unchecked Sendable {
             idleMs: idleMs,
             composerFocused: _isComposerFocused,
             secureInput: _secureInputEnabled,
-            screenLocked: _screenLocked
+            screenLocked: _screenLocked,
+            pointerOnly: _isUserPhysicallyActive && _isUserPointerOnlyActivity && !_isComposerFocused
         )
     }
 
-    private func notePhysicalActivity(timestamp: TimeInterval) {
-        let flippedActive: UserActivitySnapshot? = {
+    private func notePhysicalActivity(timestamp: TimeInterval, pointerOnly: Bool = false) {
+        let transitioned: UserActivitySnapshot? = {
             stateLock.lock()
             defer { stateLock.unlock() }
             _lastUserActivityTime = timestamp
+            if !pointerOnly {
+                _lastNonPointerActivityTime = timestamp
+            }
             let wasActive = _isUserPhysicallyActive
+            let upgradedFromPointer = wasActive && _isUserPointerOnlyActivity && !pointerOnly
+            let cooledDownToPointer = wasActive
+                && !_isUserPointerOnlyActivity
+                && pointerOnly
+                && _lastNonPointerActivityTime > 0
+                && (timestamp - _lastNonPointerActivityTime) >= Self.nonPointerToPointerCooldownSeconds
             _isUserPhysicallyActive = true
-            return wasActive ? nil : buildActivitySnapshotLocked(now: timestamp)
+            if !wasActive {
+                _isUserPointerOnlyActivity = pointerOnly
+            } else if !pointerOnly {
+                _isUserPointerOnlyActivity = false
+            } else if cooledDownToPointer {
+                _isUserPointerOnlyActivity = true
+            }
+            return (!wasActive || upgradedFromPointer || cooledDownToPointer)
+                ? buildActivitySnapshotLocked(now: timestamp)
+                : nil
         }()
 
         Task { @MainActor [weak self] in
             guard let self else { return }
-            if let snap = flippedActive {
+            if let snap = transitioned {
                 self.emitUserActivityIfChanged(snap)
             }
             self.rescheduleUserIdleGateTimer()
@@ -1192,6 +1247,7 @@ final class SafetyMonitor: @unchecked Sendable {
                 return (nil, Self.userIdleResumeSeconds - elapsed)
             }
             _isUserPhysicallyActive = false
+            _isUserPointerOnlyActivity = false
             return (buildActivitySnapshotLocked(now: now), nil)
         }()
 

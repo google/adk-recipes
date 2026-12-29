@@ -1590,6 +1590,18 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 					retryable: false,
 				}
 			}
+			if c.cfg.PreAction != nil && (spec.CmdOverrides == nil || !spec.CmdOverrides.SkipPreAction) {
+				if err := c.cfg.PreAction(protocol.ActionCommand{
+					Kind: protocol.ActionRunShell,
+					Args: args,
+				}); err != nil {
+					return nil, &rpcError{
+						msg:       err.Error(),
+						status:    "aborted",
+						retryable: false,
+					}
+				}
+			}
 			tCall := time.Now()
 			target := summarizeActionTarget(op, args, protocol.ActionCommand{})
 			out, res, rich, err := c.execRunShellRPC(callCtx, args, spec.HostTools)

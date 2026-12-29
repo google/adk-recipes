@@ -141,7 +141,7 @@ for (const [item, cost] of [["Taxi", "42.10"], ["Hotel", "310.00"], ["Lunch", "1
 await click({ x: 850, y: 89, verify: true });
 ```
 
-**3. Standing rule (event-driven autonomy).** `gemini-helium` leaves a dormant stage; when pixels or controls change, the Stage Watcher wakes `gemini-decision-2` (~140 ms) to fire it without calling the planner:
+**3. Standing rule (event-driven autonomy).** `gemini-helium` leaves a dormant stage (or a `[watch=on_change]` co-pilot plan); when pixels or controls change, the Stage Watcher wakes `gemini-decision-2` (~140 ms) to fire matching stages directly or wake a `PointOnly` overlay pass when no stage applies:
 
 ```js
 // @stage:retry [risk=low] when: an error banner is visible

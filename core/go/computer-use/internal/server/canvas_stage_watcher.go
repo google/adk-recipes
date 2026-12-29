@@ -16,6 +16,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"math/bits"
@@ -40,6 +41,7 @@ const (
 	canvasWatcherTokenRefillInterval = 2 * time.Second
 	canvasWatcherMaxErrorBackoff     = 30 * time.Second
 	canvasWatcherDegradedErrorLimit  = 3
+	canvasWatcherMinPlannerWakeGap   = 4 * time.Second
 )
 
 // canvasStageWatcher is an event-driven, single-flight background watcher that
@@ -58,6 +60,7 @@ type canvasStageWatcher struct {
 	minInterval            time.Duration
 	staticHeartbeat        time.Duration
 	idleTTL                time.Duration
+	minPlannerWakeGap      time.Duration
 	tokenBurst             float64
 	tokenRefillInterval    time.Duration
 	tokens                 float64
@@ -75,9 +78,11 @@ type canvasStageWatcher struct {
 	lastEvaluatedAX        string
 	consecutiveNoops       int
 	staticNoops            int
+	samePixelPlannerWakes  int
 	consecutiveErrors      int
 	lastErrorAt            time.Time
 	lastEvalAt             time.Time
+	lastPlannerWakeAt      time.Time
 	lastStaticCheckAt      time.Time
 	lastRefreshReqAt       time.Time
 }
@@ -90,6 +95,7 @@ func newCanvasStageWatcher(h *Hub) *canvasStageWatcher {
 		minInterval:         canvasWatcherMinInterval,
 		staticHeartbeat:     canvasWatcherStaticHeartbeat,
 		idleTTL:             canvasWatcherIdleTTL,
+		minPlannerWakeGap:   canvasWatcherMinPlannerWakeGap,
 		tokenBurst:          canvasWatcherTokenBurst,
 		tokenRefillInterval: canvasWatcherTokenRefillInterval,
 		tokens:              canvasWatcherTokenBurst,
@@ -183,9 +189,11 @@ func (w *canvasStageWatcher) resetArmedLocked() {
 	w.lastEvaluatedAX = ""
 	w.consecutiveNoops = 0
 	w.staticNoops = 0
+	w.samePixelPlannerWakes = 0
 	w.consecutiveErrors = 0
 	w.consecutiveErrorsAtomic.Store(0)
 	w.lastErrorAt = time.Time{}
+	w.lastPlannerWakeAt = time.Time{}
 	w.lastStaticCheckAt = time.Time{}
 	w.lastRefreshReqAt = time.Time{}
 }
@@ -339,6 +347,10 @@ func canvasWatcherEffectiveInterval(
 	return effective
 }
 
+func isWatchableManifest(man jscanvas.Manifest) bool {
+	return man.Active && (len(man.Runs) > 0 || man.WatchMode != "")
+}
+
 func formatArmedPlanKey(man jscanvas.Manifest) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%d|%s|", man.Epoch, man.PlanHeader)
@@ -465,6 +477,10 @@ func (w *canvasStageWatcher) runLoop(ctx context.Context) {
 }
 
 func (h *Hub) isCanvasWatcherUserBusy() bool {
+	return h.isCanvasWatcherUserBusyFor(false)
+}
+
+func (h *Hub) isCanvasWatcherUserBusyFor(allowPointerOnly bool) bool {
 	if h == nil {
 		return false
 	}
@@ -473,7 +489,8 @@ func (h *Hub) isCanvasWatcherUserBusy() bool {
 	}
 	if h.sessionCtx != nil {
 		snap := h.sessionCtx.Snapshot()
-		if snap.UserActive || snap.ComposerFocused {
+		pointerOnlyAllowed := allowPointerOnly && snap.UserPointerOnly
+		if (snap.UserActive && !pointerOnlyAllowed) || snap.ComposerFocused {
 			return true
 		}
 	}
@@ -511,8 +528,17 @@ func (w *canvasStageWatcher) inspect(ctx context.Context, isHeartbeat bool) time
 		w.rebaselineIfUnarmed(frame)
 		return 0
 	}
-	if h.isHostSafetyPaused() || h.isPrivacyPaused() {
+	if h.isHostSafetyStopped() || h.isPrivacyPaused() {
 		w.resetOnPause(frame)
+		return 0
+	}
+	if h.isHostSafetyYielded() {
+		// Preserve pre-yield baseline while armed or holding a standing [watch=...] plan
+		// so page transitions occurring during a user click/scroll wake immediately on resume.
+		if canvas.DecisionManifest().WatchMode == "" {
+			w.rebaselineIfUnarmed(frame)
+		}
+		w.touchActivity(h.clock())
 		return 0
 	}
 	if h.FastHandsActive() {
@@ -528,14 +554,14 @@ func (w *canvasStageWatcher) inspect(ctx context.Context, isHeartbeat bool) time
 		w.mu.Unlock()
 		return 0
 	}
-	if h.hasPendingConfirm() || h.hasPendingSafetyGate() || h.isCanvasWatcherUserBusy() {
-		w.touchActivity(h.clock())
+	manifest := canvas.DecisionManifest()
+	if !isWatchableManifest(manifest) {
+		w.resetOnPause(frame)
 		return 0
 	}
-
-	manifest := canvas.DecisionManifest()
-	if !manifest.Active || len(manifest.Runs) == 0 {
-		w.resetOnPause(frame)
+	pointerOnlySafe := manifest.WatchMode != ""
+	if h.hasPendingConfirm() || h.hasPendingSafetyGate() || h.isCanvasWatcherUserBusyFor(pointerOnlySafe) {
+		w.touchActivity(h.clock())
 		return 0
 	}
 
@@ -550,22 +576,25 @@ func (w *canvasStageWatcher) inspect(ctx context.Context, isHeartbeat bool) time
 	planKey := formatArmedPlanKey(manifest)
 	curAX := h.LatestDecisionAXControlsSummary()
 	var (
-		lastFrameID       int64
-		lastHash          uint64
-		lastContentTS     time.Time
-		lastEpoch         int64
-		lastAX            string
-		consecutiveNoops  int
-		staticNoops       int
-		consecutiveErrors int
-		lastErrorAt       time.Time
-		lastEvalAt        time.Time
-		lastStaticCheckAt time.Time
-		minInterval       time.Duration
-		staticHeartbeat   time.Duration
-		idleTTL           time.Duration
-		expiredTTL        bool
-		rateWait          time.Duration
+		lastFrameID           int64
+		lastHash              uint64
+		lastContentTS         time.Time
+		lastEpoch             int64
+		lastAX                string
+		consecutiveNoops      int
+		staticNoops           int
+		samePixelPlannerWakes int
+		consecutiveErrors     int
+		lastErrorAt           time.Time
+		lastEvalAt            time.Time
+		lastPlannerWakeAt     time.Time
+		lastStaticCheckAt     time.Time
+		minInterval           time.Duration
+		minPlannerWakeGap     time.Duration
+		staticHeartbeat       time.Duration
+		idleTTL               time.Duration
+		expiredTTL            bool
+		rateWait              time.Duration
 	)
 
 	w.mu.Lock()
@@ -582,9 +611,11 @@ func (w *canvasStageWatcher) inspect(ctx context.Context, isHeartbeat bool) time
 		w.lastEvaluatedAX = curAX
 		w.consecutiveNoops = 0
 		w.staticNoops = 0
+		w.samePixelPlannerWakes = 0
 		w.consecutiveErrors = 0
 		w.consecutiveErrorsAtomic.Store(0)
 		w.lastErrorAt = time.Time{}
+		w.lastPlannerWakeAt = time.Time{}
 		if w.lastEvaluatedFrameID == 0 {
 			w.lastEvaluatedFrameID = frame.FrameID
 			w.lastEvaluatedHash = frame.Hash
@@ -607,9 +638,11 @@ func (w *canvasStageWatcher) inspect(ctx context.Context, isHeartbeat bool) time
 		w.lastEvaluatedContentTS = time.Time{}
 		w.consecutiveNoops = 0
 		w.staticNoops = 0
+		w.samePixelPlannerWakes = 0
 		w.consecutiveErrors = 0
 		w.consecutiveErrorsAtomic.Store(0)
 		w.lastErrorAt = time.Time{}
+		w.lastPlannerWakeAt = time.Time{}
 	}
 	idleTTL = w.idleTTL
 	if idleTTL > 0 && !w.lastActivityAt.IsZero() && now.Sub(w.lastActivityAt) >= idleTTL {
@@ -622,11 +655,14 @@ func (w *canvasStageWatcher) inspect(ctx context.Context, isHeartbeat bool) time
 		lastAX = w.lastEvaluatedAX
 		consecutiveNoops = w.consecutiveNoops
 		staticNoops = w.staticNoops
+		samePixelPlannerWakes = w.samePixelPlannerWakes
 		consecutiveErrors = w.consecutiveErrors
 		lastErrorAt = w.lastErrorAt
 		lastEvalAt = w.lastEvalAt
+		lastPlannerWakeAt = w.lastPlannerWakeAt
 		lastStaticCheckAt = w.lastStaticCheckAt
 		minInterval = w.minInterval
+		minPlannerWakeGap = w.minPlannerWakeGap
 		staticHeartbeat = w.staticHeartbeat
 		rateWait = w.tokenWaitLocked(now)
 	}
@@ -646,7 +682,7 @@ func (w *canvasStageWatcher) inspect(ctx context.Context, isHeartbeat bool) time
 		defer lease.Release()
 		if idleCtx.Err() != nil || h.isHostSafetyPaused() || h.isPrivacyPaused() || h.hasPendingConfirm() ||
 			h.hasPendingSafetyGate() ||
-			h.isCanvasWatcherUserBusy() {
+			h.isCanvasWatcherUserBusyFor(pointerOnlySafe) {
 			return 0
 		}
 		curMan := canvas.DecisionManifest()
@@ -704,6 +740,24 @@ func (w *canvasStageWatcher) inspect(ctx context.Context, isHeartbeat bool) time
 		if effectiveInterval > 0 && !lastEvalAt.IsZero() {
 			if elapsed := now.Sub(lastEvalAt); elapsed < effectiveInterval {
 				return effectiveInterval - elapsed
+			}
+		}
+		if pointerOnlySafe && hamming < canvasWatcherSnapBackHammingBits && !epochChanged && !lastPlannerWakeAt.IsZero() {
+			gap := minPlannerWakeGap
+			if hamming < canvasWatcherMinHammingBits && samePixelPlannerWakes > 0 {
+				shift := samePixelPlannerWakes
+				if shift > 2 {
+					shift = 2
+				}
+				gap = gap << shift
+			}
+			if manifest.WatchMode == "interval" && baseStaticHB > 0 && baseStaticHB < gap {
+				gap = baseStaticHB
+			}
+			if gap > 0 {
+				if elapsed := now.Sub(lastPlannerWakeAt); elapsed < gap {
+					return gap - elapsed
+				}
 			}
 		}
 	} else {
@@ -764,17 +818,17 @@ func (w *canvasStageWatcher) inspect(ctx context.Context, isHeartbeat bool) time
 		}
 	}
 	defer releaseLease()
-	if h.isHostSafetyPaused() || h.isPrivacyPaused() {
+	if h.isHostSafetyStopped() || h.isPrivacyPaused() {
 		w.resetOnPause(frame)
 		return 0
 	}
-	if h.hasPendingConfirm() || h.hasPendingSafetyGate() || h.isCanvasWatcherUserBusy() {
+	if h.isHostSafetyYielded() || h.hasPendingConfirm() || h.hasPendingSafetyGate() || h.isCanvasWatcherUserBusyFor(pointerOnlySafe) {
 		w.touchActivity(h.clock())
 		return 0
 	}
 
 	stillIdle := func() bool {
-		return !h.isCanvasWatcherUserBusy() &&
+		return !h.isCanvasWatcherUserBusyFor(pointerOnlySafe) &&
 			!h.isHostSafetyPaused() &&
 			!h.isPrivacyPaused() &&
 			!h.hasPendingConfirm() &&
@@ -788,15 +842,138 @@ func (w *canvasStageWatcher) inspect(ctx context.Context, isHeartbeat bool) time
 		return nil
 	}
 	pick, handled, tickErr := h.planner.TryProactiveCanvasTickWithHooks(runCtx, live.ProactiveCanvasTickOpts{
-		Goal:            tickGoal,
-		FrameJPEG:       frame.JPEG,
-		FrameID:         frame.FrameID,
-		StillIdle:       stillIdle,
+		Goal:      tickGoal,
+		FrameJPEG: frame.JPEG,
+		FrameID:   frame.FrameID,
+		StillIdle: func() bool {
+			// Stages may click, so they still wait for the pointer to stop.
+			return stillIdle() && !h.isCanvasWatcherUserBusyFor(len(manifest.Runs) == 0)
+		},
 		DisableHedge:    true,
 		OnBeforeExecute: onBeforeExecute,
 	})
 	evalDoneAt := h.clock()
 	canRecord := runCtx.Err() == nil && !h.isHostSafetyPaused() && !h.isPrivacyPaused()
+
+	// Standing watch plans ([watch=on_change] / [watch=Ns]) without pre-authored
+	// @stage blocks wake a strictly PointOnly (overlay/say) proactive Planner turn
+	// when gemini-decision-2 reports plan_applies.
+	if (!handled || pick.Stage == "") && tickErr == nil && pick.NeedPlanner && pointerOnlySafe && canRecord && stillIdle() {
+		curMan := canvas.DecisionManifest()
+		if curMan.Active && curMan.Epoch == manifest.Epoch && curMan.WatchMode != "" {
+			w.mu.Lock()
+			ttl := w.idleTTL
+			w.consumeTokenLocked(evalDoneAt)
+			w.mu.Unlock()
+
+			planGoal := strings.TrimSpace(curMan.CleanPlanHeader)
+			if planGoal == "" {
+				planGoal = tickGoal
+			}
+			proactiveText := fmt.Sprintf(
+				"[AUTO STEP-IN — standing watch plan: %s] Screen updated. Inspect the current screenshot and draw/say concise visual guidance for the standing plan. Do not repeat an already-handled item, and leave // PLAN: intact without @plan: done unless the entire workflow is permanently finished.",
+				planGoal,
+			)
+			if stillIdle() && runCtx.Err() == nil {
+				released = true
+				tr, beginErr := h.beginTurn(runCtx, turnSpec{
+					Origin:            originProactive,
+					Text:              proactiveText,
+					IntentText:        planGoal,
+					PointOnly:         true,
+					InitialFrameFresh: true,
+					SkipCancelPrior:   true,
+					ExistingLease:     &lease,
+					ExistingCtx:       runCtx,
+				})
+				if beginErr != nil {
+					log.Printf("[adk-computer-use] canvas_stage_watcher planner_wake skipped: %v", beginErr)
+					return 0
+				}
+				if hamming >= canvasWatcherMinHammingBits && h.overlays != nil {
+					if h.overlays.Clear(nil, false) > 0 {
+						h.broadcastOverlays()
+					}
+				}
+				res, turnErr := tr.runSync()
+				postNow := h.clock()
+				wakeCompleted := turnErr == nil && !res.Cancelled && !res.StoppedForYield && !res.HitStepLimit && res.CompletedNormally
+				wakeNoop := wakeCompleted && res.ToolCalls == 0 && strings.TrimSpace(res.Text) == ""
+				wakeExhausted := turnErr == nil && !res.Cancelled && !res.StoppedForYield && !wakeCompleted
+
+				var retryAfter time.Duration
+				w.mu.Lock()
+				if turnErr != nil && !errors.Is(turnErr, context.Canceled) {
+					if w.armed && w.armedPlanKey == planKey {
+						w.consecutiveErrors++
+						w.consecutiveErrorsAtomic.Store(int32(w.consecutiveErrors))
+						w.lastErrorAt = postNow
+						w.lastEvalAt = postNow
+						retryAfter = canvasWatcherErrorBackoff(w.minInterval, w.consecutiveErrors)
+					}
+				} else if (wakeCompleted || wakeExhausted) && !h.isHostSafetyStopped() && !h.isPrivacyPaused() &&
+					w.armed && w.armedPlanKey == planKey {
+					if wakeExhausted {
+						w.consecutiveErrors++
+						w.consecutiveErrorsAtomic.Store(int32(w.consecutiveErrors))
+						w.lastErrorAt = postNow
+						retryAfter = canvasWatcherErrorBackoff(w.minInterval, w.consecutiveErrors)
+					} else {
+						w.consecutiveErrors = 0
+						w.consecutiveErrorsAtomic.Store(0)
+						w.lastErrorAt = time.Time{}
+					}
+					// Preserve the pre-wake frame & AX baseline for non-mutating turns so
+					// any new page arriving while the Planner was thinking is evaluated next,
+					// while exhausted (step-limit/stall) turns do not spin on the same frame.
+					w.lastEvaluatedFrameID = frame.FrameID
+					w.lastEvaluatedHash = frame.Hash
+					w.lastEvaluatedContentTS = frame.ContentTS
+					w.lastEvaluatedEpoch = manifest.Epoch
+					w.lastEvaluatedAX = curAX
+					w.lastEvalAt = postNow
+					w.lastPlannerWakeAt = postNow
+					w.lastStaticCheckAt = postNow
+					w.lastActivityAt = postNow
+					if wakeNoop || wakeExhausted {
+						w.consecutiveNoops++
+					} else {
+						w.consecutiveNoops = 0
+					}
+					if hamming < canvasWatcherMinHammingBits {
+						w.samePixelPlannerWakes++
+					} else {
+						w.samePixelPlannerWakes = 0
+					}
+					w.staticNoops = 0
+				}
+				w.mu.Unlock()
+
+				log.Printf(
+					"[adk-computer-use] canvas_stage_watcher planner_wake (watch=%s plan_app=%.2f dec=%.0fms pointOnly=true steps=%d tools=%d ok=%v yielded=%v canceled=%v lat=%.0fms)",
+					curMan.WatchMode,
+					pick.PlanAppliesP,
+					pick.LatencyMs,
+					res.Steps,
+					res.ToolCalls,
+					wakeCompleted,
+					res.StoppedForYield,
+					res.Cancelled || errors.Is(turnErr, context.Canceled),
+					res.LatencyMs,
+				)
+
+				if wakeCompleted {
+					postMan := canvas.DecisionManifest()
+					if !postMan.Active && h.CurrentGen() == lease.Gen() {
+						h.retireActivePlan("canvas_watcher_plan_done")
+					} else if h.sessionCtx != nil {
+						h.sessionCtx.RefreshStandingTask(ttl)
+					}
+				}
+				return retryAfter
+			}
+		}
+	}
 
 	var (
 		retryAfter time.Duration
@@ -849,15 +1026,16 @@ func (w *canvasStageWatcher) inspect(ctx context.Context, isHeartbeat bool) time
 			pick.LatencyMs,
 			tickErr,
 		)
-	} else if tickErr == nil && canRecord && !handled && (noopsAfter == 1 || (noopsAfter > 0 && noopsAfter%5 == 0) || pick.SlotAppliesP >= 0.30) {
+	} else if tickErr == nil && canRecord && !handled && (noopsAfter == 1 || (noopsAfter > 0 && noopsAfter%5 == 0) || pick.SlotAppliesP >= 0.30 || pick.PlanAppliesP >= 0.30) {
 		slotLabel := pick.SlotID
 		if slotLabel == "" && len(manifest.Runs) > 0 {
 			slotLabel = manifest.Runs[0].ID
 		}
 		log.Printf(
-			"[adk-computer-use] canvas_stage_watcher noop (slot=%s applies=%.2f hamming=%d ax_chg=%v dec=%.0fms noops=%d)",
+			"[adk-computer-use] canvas_stage_watcher noop (slot=%s applies=%.2f plan_app=%.2f hamming=%d ax_chg=%v dec=%.0fms noops=%d)",
 			slotLabel,
 			pick.SlotAppliesP,
+			pick.PlanAppliesP,
 			hamming,
 			axChanged,
 			pick.LatencyMs,

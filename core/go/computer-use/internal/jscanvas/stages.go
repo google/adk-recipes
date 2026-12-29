@@ -68,6 +68,7 @@ type CommentedStage struct {
 	RunsExecuted      int      `json:"runs_executed,omitempty"`
 	FailureCount      int      `json:"failure_count,omitempty"`
 	Withheld          bool     `json:"withheld,omitempty"`
+	PointOnly         bool     `json:"point_only,omitempty"`
 	Goal              string   `json:"goal,omitempty"`
 	EpisodeID         string   `json:"episode_id,omitempty"`
 	SourceBlockID     string   `json:"source_block_id"`
@@ -866,6 +867,7 @@ func (c *Canvas) applyHeadGrammarLocked(spec BlockSpec, clearedCanvas bool) bool
 			st, ok, endIdx := parseStageAt(spec.ID, comments, i)
 			i = endIdx
 			if ok {
+				st.PointOnly = spec.PointOnly
 				st.Goal = firstNonEmpty(strings.TrimSpace(spec.Goal), c.head.goal)
 				st.EpisodeID = firstNonEmpty(strings.TrimSpace(spec.EpisodeID), c.episodeID)
 				st.SlotID = c.head.allocSlotID()
@@ -1135,7 +1137,7 @@ func (c *Canvas) UncommentStage(ref StageRef, opts UncommentOpts) (string, error
 		PersistBindings: true,
 		DryRun:          opts.DryRun,
 		CommitGate:      opts.CommitGate,
-		PointOnly:       opts.PointOnly,
+		PointOnly:       opts.PointOnly || found.PointOnly,
 		Goal:            firstNonEmpty(found.Goal, opts.Goal),
 		EpisodeID:       firstNonEmpty(found.EpisodeID, opts.EpisodeID),
 		HostTools:       stageHostTools,

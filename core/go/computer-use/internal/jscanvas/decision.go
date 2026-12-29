@@ -493,7 +493,7 @@ func (c *Canvas) ApplyDecision(ctx context.Context, op DecisionCanvasOp, opts Un
 			PersistBindings: true,
 			DryRun:          opts.DryRun,
 			CommitGate:      opts.CommitGate,
-			PointOnly:       opts.PointOnly,
+			PointOnly:       opts.PointOnly || runStage.PointOnly,
 			Goal:            firstNonEmpty(runStage.Goal, opts.Goal),
 			EpisodeID:       firstNonEmpty(runStage.EpisodeID, opts.EpisodeID),
 		}

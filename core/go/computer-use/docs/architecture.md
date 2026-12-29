@@ -103,15 +103,15 @@ The rules that keep this safe and predictable:
 
 ## Between requests: the stage watcher
 
-The planner can leave a standing plan, such as "tell me when the build finishes". It writes the plan into the Canvas as one or more stages, which are named blocks of script that do not run yet.
+The planner can leave a standing plan, such as "tell me when the build finishes" or "circle the suggested answer on each new question". It writes the plan into the Canvas as dormant `[risk=low]` stages, a standing watch header (`// PLAN: [watch=on_change] ...` or `// PLAN: [watch=Ns] ...`), or both.
 
-The stage watcher is the loop that notices when to look again. It has no model of its own. On each check it calls the same decision gate that handles your requests, with the same inputs: the screen, the visible controls and the Canvas summary. The gate picks a stage or nothing, so nothing calls the planner. Code: `internal/server/canvas_stage_watcher.go`.
+The stage watcher is the loop that notices when to look again. On each check it calls the same decision gate that handles your requests, with the same inputs: the screen, the visible controls and the Canvas summary. When a `[risk=low]` stage applies, the gate runs it directly without calling the planner; for `[watch=...]` co-pilot plans where no stage applies, a positive `plan_applies` decision wakes a read-only (`PointOnly`, overlay/`say`-only) planner pass. Code: `internal/server/canvas_stage_watcher.go`.
 
-- **Asleep by default.** With no runnable `[risk=low]` stage on the Canvas, it makes no model calls.
+- **Asleep by default.** With no runnable `[risk=low]` stage and no `[watch=...]` standing plan on the Canvas, it makes no model calls.
 - **How often it looks.** `// PLAN: [watch=on_change] ...` checks only when the screen, the controls or the Canvas change. `// PLAN: [watch=Ns] ...` checks every N seconds (2 to 30) and slows down while nothing changes. With no tag it checks every 2 seconds, slowing to 4 and then 8.
-- **Limits.** One check runs at a time, at least 200 ms apart. A budget of 8 checks refills at one every 2 seconds. API errors back off up to 30 seconds, and a plan with no activity for 10 minutes is retired.
-- **Only while you are idle.** It skips a check while a request is running, a confirmation is pending, privacy is paused, or you are using the mouse or keyboard.
-- **What one check does.** A single decision-gate call (about 140 ms) picks a stage or nothing. A chosen stage runs through the same `ApplyDecision` path as step 6 above.
+- **Limits.** One check runs at a time, at least 200 ms apart (with a 4 s minimum gap between low-diff co-pilot wakes to prevent timer-churn loops). A budget of 8 checks refills at one every 2 seconds. API errors back off up to 30 seconds, and a plan with no activity for 10 minutes is retired.
+- **Idle for clicks, live for pointer co-piloting.** It skips checks while a request is running, a confirmation is pending, privacy is paused, or you are typing, clicking, dragging or scrolling. OS-mutating stages also wait while you move the pointer; `[watch=...]` overlay co-pilot plans can still wake in `PointOnly` mode while you move the mouse.
+- **What one check does.** A single decision-gate call (about 140 ms) picks a stage, a read-only co-pilot wake, or nothing. Chosen stages run through `ApplyDecision`; co-pilot wakes run `PointOnly` with zero OS clicks or keystrokes.
 
 Native hosts also report three system events (`handleOSReactiveEvent` in `internal/server/ws_host.go`):
 
@@ -171,7 +171,7 @@ To add a host, an action or a model, see [extending](extending.md).
 - **A script instead of one tool call per click.** A loop, a wait or a visual check (`classify()`, about 140 ms) runs inside one `run_js` block, which saves planner round trips. Each action in the script still passes the executor.
 - **The decision gate picks, it does not write.** It chooses from stage IDs and on-screen controls. It cannot produce new code, so a fast model can act without being trusted with a script.
 - **A local deny list always, model checks on request.** A model safety check on every click adds 150 to 250 ms. The local list runs in under 100 microseconds and cannot be turned off. The model checks are one setting away ("Check actions before they run").
-- **A watcher that sleeps.** The stage watcher makes no model calls until a plan arms a low-risk stage. This caps cost and avoids two models giving conflicting advice.
+- **A watcher that sleeps.** The stage watcher makes no model calls until a plan arms a low-risk stage or a `[watch=...]` standing plan. This caps cost and avoids two models giving conflicting advice.
 
 ## Glossary
 
