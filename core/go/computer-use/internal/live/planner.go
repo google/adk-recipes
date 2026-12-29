@@ -304,6 +304,7 @@ type TurnResult struct {
 	ReactMs           float64  `json:"react_ms,omitempty"`
 	FrameAgeMs        float64  `json:"frame_age_ms,omitempty"`
 	StoppedForGate    bool     `json:"stopped_for_gate,omitempty"`
+	StoppedForYield   bool     `json:"stopped_for_yield,omitempty"`
 	HitStepLimit      bool     `json:"hit_step_limit,omitempty"`
 	CompletedNormally bool     `json:"completed_normally,omitempty"`
 	Infeasible        bool     `json:"infeasible,omitempty"`
@@ -337,16 +338,17 @@ type Planner struct {
 	prefixCache          explicitPrefixCache
 	seenBrowserInspector atomic.Bool
 
-	turnMu               sync.Mutex
-	turnCancel           context.CancelFunc
-	turnCommitGate       *TurnCommitGate
-	turnGen              uint64
-	activeTurnAutonomous bool
-	activeTurnMutated    bool
-	activeTurnIntent     string
-	activeEligibleAppend bool
-	activeInbox          *TurnInbox
-	activeMutatedSteps   atomic.Int32
+	turnMu                    sync.Mutex
+	turnCancel                context.CancelFunc
+	turnCommitGate            *TurnCommitGate
+	turnGen                   uint64
+	activeTurnAutonomous      bool
+	activeTurnMutated         bool
+	activeTurnMutationsFenced atomic.Bool
+	activeTurnIntent          string
+	activeEligibleAppend      bool
+	activeInbox               *TurnInbox
+	activeMutatedSteps        atomic.Int32
 
 	jsCanvasMu       sync.Mutex
 	jsCanvas         *jscanvas.Canvas

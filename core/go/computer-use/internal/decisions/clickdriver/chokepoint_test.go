@@ -1572,6 +1572,79 @@ func TestEvaluateCanvasTickUsesMediumResAndPageTextForWatchSlots(t *testing.T) {
 	}
 }
 
+func TestEvaluateCanvasTickWatchPlanNeedPlanner(t *testing.T) {
+	t.Parallel()
+
+	var captured capturedDecisionsReq
+	var planAppliesProb, riskyProb float64 = 0.91, 0.03
+	cli, _ := newMockDecisionsServer(t, func(req capturedDecisionsReq) map[string]any {
+		captured = req
+		return map[string]any{
+			"answers": map[string]any{
+				"plan_applies": map[string]any{"probabilities": map[string]float64{"true": planAppliesProb}},
+				"is_risky":     map[string]any{"probabilities": map[string]float64{"true": riskyProb}},
+			},
+		}
+	})
+
+	dec := EvaluateCanvasTick(context.Background(), cli, CanvasTickRequest{
+		Goal:         "Circle the suggested answer for every new question",
+		CanvasTail:   "PLAN: [watch=on_change] Circle the suggested answer for every new question",
+		LastOutcome:  "Question 10: suggested answer is B.",
+		FrameJPEG:    makeTestJPEG(t, 1280, 800),
+		PageText:     "#1 staticText Question 11",
+		DisableHedge: true,
+		WatchMode:    true,
+		WatchPlan:    true,
+	})
+	if dec.Err != nil || !dec.NeedPlanner || dec.PlanAppliesP < 0.90 {
+		t.Fatalf("EvaluateCanvasTick WatchPlan = %+v, want NeedPlanner=true PlanAppliesP>=0.90", dec)
+	}
+	sawMedium := false
+	sawLastHandled := false
+	for _, b := range captured.Input {
+		if b.Type == "image" && b.Resolution == "medium" {
+			sawMedium = true
+		}
+		if b.Type == "text" && strings.Contains(b.Text, "Last handled: Question 10: suggested answer is B.") {
+			sawLastHandled = true
+		}
+	}
+	if !sawMedium {
+		t.Fatalf("expected medium resolution image for WatchPlan, got inputs=%+v", captured.Input)
+	}
+	if !sawLastHandled {
+		t.Fatalf("expected Last handled outcome in WatchPlan prompt, got inputs=%+v", captured.Input)
+	}
+
+	// Fail closed when is_risky >= CanvasTickMaxRiskProb.
+	riskyProb = 0.45
+	decRisky := EvaluateCanvasTick(context.Background(), cli, CanvasTickRequest{
+		Goal:         "Circle the suggested answer for every new question",
+		CanvasTail:   "PLAN: [watch=on_change] Circle the suggested answer for every new question",
+		DisableHedge: true,
+		WatchMode:    true,
+		WatchPlan:    true,
+	})
+	if decRisky.NeedPlanner {
+		t.Fatalf("expected NeedPlanner=false when risky=%.2f, got %+v", riskyProb, decRisky)
+	}
+
+	// Below threshold -> NeedPlanner=false.
+	riskyProb = 0.02
+	planAppliesProb = 0.40
+	decLow := EvaluateCanvasTick(context.Background(), cli, CanvasTickRequest{
+		Goal:         "Circle the suggested answer for every new question",
+		CanvasTail:   "PLAN: [watch=on_change] Circle the suggested answer for every new question",
+		DisableHedge: true,
+		WatchMode:    true,
+		WatchPlan:    true,
+	})
+	if decLow.NeedPlanner {
+		t.Fatalf("expected NeedPlanner=false when plan_applies=%.2f, got %+v", planAppliesProb, decLow)
+	}
+}
+
 func TestEvaluateChunkChokepointGoalPrintedAboveMemoryOutsideTailCap(t *testing.T) {
 	t.Parallel()
 

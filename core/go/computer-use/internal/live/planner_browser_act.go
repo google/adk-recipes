@@ -202,11 +202,14 @@ func (r *Planner) handleBrowserActTool(
 	}
 	allowSudo := safetyEng != nil && safetyEng.AllowSudo() && safetyEng.SafetyMode() == protocol.SafetyModeMinimal
 	hasMutatingOp := false
+	hasPageAction := false
 	for _, op := range ops {
 		kind := strings.ToLower(strings.TrimSpace(op.Op))
+		if kind != "wait_for" {
+			hasPageAction = true
+		}
 		if kind != "wait_for" && kind != "scroll" {
 			hasMutatingOp = true
-			break
 		}
 	}
 	focusedWindow := ""
@@ -295,9 +298,10 @@ func (r *Planner) handleBrowserActTool(
 			}
 		}
 	}
-	if hasMutatingOp {
+	if hasPageAction {
 		// Fail-closed safety fence: browser_act bypasses actions.Executor/Hub.SendAction,
-		// so block DOM mutations immediately whenever host safety state is yielded/stopped.
+		// so block DOM mutations/scrolls immediately whenever host safety state is paused,
+		// soft-fenced by passive mouse movement, or user is active during an autonomous turn.
 		if r.cfg.IsHostSafetyPaused != nil && r.cfg.IsHostSafetyPaused() {
 			return map[string]any{
 				"ok":     false,
@@ -306,7 +310,24 @@ func (r *Planner) handleBrowserActTool(
 			}, false
 		}
 		r.turnMu.Lock()
-		if r.turnCancel != nil {
+		if r.activeTurnMutationsFenced.Load() {
+			r.turnMu.Unlock()
+			return map[string]any{
+				"ok":     false,
+				"status": "aborted",
+				"error":  "yielded to user input (passive mouse move fenced OS mutations)",
+			}, false
+		}
+		if (r.turnCancel == nil || r.activeTurnAutonomous) &&
+			r.cfg.SessionContext != nil && r.cfg.SessionContext.Snapshot().UserActive {
+			r.turnMu.Unlock()
+			return map[string]any{
+				"ok":     false,
+				"status": "aborted",
+				"error":  "yielded to user input (user active during autonomous OS mutation)",
+			}, false
+		}
+		if hasMutatingOp && r.turnCancel != nil {
 			r.activeTurnMutated = true
 		}
 		r.turnMu.Unlock()

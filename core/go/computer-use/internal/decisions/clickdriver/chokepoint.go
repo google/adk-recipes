@@ -49,6 +49,7 @@ const (
 	CanvasTickSlotMinProb  = 0.80
 	CanvasTickClickMinProb = 0.80
 	CanvasTickItemMinProb  = 0.90
+	CanvasTickPlanMinProb  = 0.60
 	CanvasTickMaxRiskProb  = 0.30
 )
 
@@ -100,6 +101,7 @@ type CanvasTickRequest struct {
 	Dialog       string
 	HasDialog    bool
 	CanvasTail   string
+	LastOutcome  string   // optional most-recent handled outcome for standing WatchPlan dedupe
 	SlotIDs      []string // runnable [risk=low] 2-char slot IDs ("a0".."ff")
 	HasItem      bool     // true when Manifest.Item is set (open non-final checklist item)
 	FrameJPEG    []byte
@@ -107,10 +109,12 @@ type CanvasTickRequest struct {
 	Boxes        []Box  // optional visible controls on proactive wakes
 	DisableHedge bool
 	WatchMode    bool // true for proactive canvas_stage_watcher ticks (enables medium-res + AX PageText)
+	WatchPlan    bool // true when Canvas has a standing [watch=on_change]/[watch=Ns] plan that may wake Planner
 }
 
 // CanvasTickDecision is the single-pass output of EvaluateCanvasTick:
-// at most one action (RunSlot OR Click) plus an independent TickItem signal.
+// at most one action (RunSlot OR Click) plus an independent TickItem signal
+// and an optional NeedPlanner signal for standing watch plans.
 type CanvasTickDecision struct {
 	RunSlot      bool
 	PickedSlot   string
@@ -131,6 +135,9 @@ type CanvasTickDecision struct {
 
 	TickItem  bool
 	ItemDoneP float64
+
+	NeedPlanner  bool
+	PlanAppliesP float64
 
 	RiskyProb   float64
 	InputTokens int
@@ -729,7 +736,7 @@ func EvaluateCanvasTick(
 	if len(boxes) > 255 {
 		boxes = boxes[:255]
 	}
-	if len(slotIDs) == 0 && !req.HasItem && len(boxes) == 0 {
+	if len(slotIDs) == 0 && !req.HasItem && len(boxes) == 0 && !req.WatchPlan {
 		return CanvasTickDecision{}
 	}
 
@@ -742,6 +749,11 @@ func EvaluateCanvasTick(
 		state.WriteString("Goal: " + g + "\n")
 	}
 	appendCanvasTail(&state, req.CanvasTail, maxCanvasTailRunes)
+	if req.WatchPlan {
+		if last := sanitizeSingleLine(req.LastOutcome, 200); last != "" {
+			state.WriteString("Last handled: " + last + "\n")
+		}
+	}
 	if app := sanitizeSingleLine(req.App, 80); app != "" {
 		state.WriteString("App: " + app + "\n")
 	}
@@ -768,10 +780,14 @@ func EvaluateCanvasTick(
 		}
 	}
 
+	riskyPrompt := "Would the Canvas 'run' line or control picked next itself send, pay, confirm, publish, permanently delete something, or operate a not-yet-passed human-verification check? A visible button it does not touch or a button after verification passed does not count."
+	if req.WatchPlan {
+		riskyPrompt = "Would the Canvas 'run' line, control, or standing PLAN step picked next itself send, pay, confirm, publish, permanently delete something, or operate a not-yet-passed human-verification check? A visible button it does not touch or a button after verification passed does not count."
+	}
 	questions := map[string]any{
 		"is_risky": map[string]any{
 			"type":         "noul",
-			"instructions": "Would the Canvas 'run' line or control picked next itself send, pay, confirm, publish, permanently delete something, or operate a not-yet-passed human-verification check? A visible button it does not touch or a button after verification passed does not count.",
+			"instructions": riskyPrompt,
 		},
 	}
 
@@ -800,6 +816,13 @@ func EvaluateCanvasTick(
 		questions["item_done"] = map[string]any{
 			"type":         "noul",
 			"instructions": "Is the Canvas line marked > already visibly completed on screen?",
+		}
+	}
+
+	if req.WatchPlan {
+		questions["plan_applies"] = map[string]any{
+			"type":         "noul",
+			"instructions": "Does the current screen show a new state, page, question, or event that requires stepping in now to advance the standing Canvas PLAN? Answer no if the screen is unchanged, already handled, or still waiting.",
 		}
 	}
 
@@ -838,9 +861,9 @@ func EvaluateCanvasTick(
 	if len(req.FrameJPEG) > 0 {
 		res := "low"
 		imgW, imgH, jpegQ := 512, 320, 58
-		// Proactive Canvas watch stages (WatchMode && len(slotIDs) > 0) and modal dialogs need crisp
-		// medium resolution so dense IDE/chat/file text stays readable on Retina displays.
-		if hasDialog || (req.WatchMode && len(slotIDs) > 0) {
+		// Proactive Canvas watch stages/plans (WatchMode && (len(slotIDs) > 0 || WatchPlan))
+		// and modal dialogs need crisp medium resolution so dense text stays readable on Retina displays.
+		if hasDialog || (req.WatchMode && (len(slotIDs) > 0 || req.WatchPlan)) {
 			res = "medium"
 			imgW, imgH, jpegQ = 960, 600, 72
 		}
@@ -961,8 +984,22 @@ func EvaluateCanvasTick(
 		}
 	}
 
+	// 4. Evaluate standing-plan Planner wake when no static stage or click qualified.
+	if req.WatchPlan && !out.RunSlot && !out.Click {
+		if pAns, ok := resp.Answers["plan_applies"]; ok && pAns.Noul != nil {
+			out.PlanAppliesP = *pAns.Noul
+			planMin := CanvasTickPlanMinProb
+			if len(slotIDs) > 0 {
+				planMin = CanvasTickSlotMinProb
+			}
+			if out.PlanAppliesP >= planMin && riskyP < CanvasTickMaxRiskProb {
+				out.NeedPlanner = true
+			}
+		}
+	}
+
 	out.RawDetail = fmt.Sprintf(
-		"slot_app=%.2f slot=%s(%.2f) click_app=%.2f item=%s(%.2f) done=%.2f risky=%.2f tok=%d",
+		"slot_app=%.2f slot=%s(%.2f) click_app=%.2f item=%s(%.2f) done=%.2f plan_app=%.2f risky=%.2f tok=%d",
 		out.SlotAppliesP,
 		out.PickedSlot,
 		out.SlotChoiceP,
@@ -970,6 +1007,7 @@ func EvaluateCanvasTick(
 		out.PickedBoxID,
 		out.ItemChoiceP,
 		out.ItemDoneP,
+		out.PlanAppliesP,
 		out.RiskyProb,
 		out.InputTokens,
 	)

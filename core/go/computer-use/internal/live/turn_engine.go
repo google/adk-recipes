@@ -326,6 +326,7 @@ func (e *TurnEngine) cleanupLease() {
 				e.r.activeTurnIntent = ""
 				e.r.activeTurnAutonomous = false
 				e.r.activeTurnMutated = false
+				e.r.activeTurnMutationsFenced.Store(false)
 				e.r.activeEligibleAppend = false
 				e.r.activeInbox = nil
 				e.r.activeMutatedSteps.Store(0)
@@ -358,7 +359,7 @@ func (e *TurnEngine) applyCommittedSessionSetup() {
 		if !e.opts.Autonomous && e.r.cfg.Safety != nil && e.r.cfg.Safety.Runaway != nil {
 			e.r.cfg.Safety.Runaway.NoteUserInput()
 		}
-		if e.r.cfg.SessionContext != nil && !e.hasAudio {
+		if !e.opts.Autonomous && e.r.cfg.SessionContext != nil && !e.hasAudio {
 			e.r.cfg.SessionContext.SetGoal(e.turnSeq, e.clean, e.pointOnly, nil)
 			e.r.cfg.SessionContext.RecordTurn("user", "fast_hands", e.clean, e.turnSeq)
 		}
@@ -561,6 +562,7 @@ func (e *TurnEngine) registerTurnLease() bool {
 	e.r.turnCommitGate = e.opts.CommitGate
 	e.r.activeTurnAutonomous = e.opts.Autonomous
 	e.r.activeTurnMutated = false
+	e.r.activeTurnMutationsFenced.Store(false)
 	if e.opts.CommitGate == nil || e.opts.CommitGate.Approved() {
 		e.r.activeTurnIntent = e.clean
 	} else {
@@ -1043,7 +1045,7 @@ func (e *TurnEngine) emitTurnStart() {
 		return
 	}
 	e.turnStartEmitted = true
-	if e.hasAudio && e.r.cfg.SessionContext != nil && (e.opts.CommitGate == nil || e.opts.CommitGate.Approved()) {
+	if !e.opts.Autonomous && e.hasAudio && e.r.cfg.SessionContext != nil && (e.opts.CommitGate == nil || e.opts.CommitGate.Approved()) {
 		e.r.cfg.SessionContext.SetGoal(e.turnSeq, e.goalLabel, e.pointOnly, nil)
 		e.r.cfg.SessionContext.RecordTurn("user", "fast_hands", e.goalLabel, e.turnSeq)
 	}
@@ -1379,10 +1381,23 @@ func (e *TurnEngine) finalizeTurn() (TurnResult, error) {
 		e.tl.FinalText = strings.TrimSpace(e.tl.FinalText) + " " + deadlinePauseNotice
 	}
 
+	var (
+		standingWatchMode string
+		standingWatchPlan string
+	)
+	if cur := e.r.PeekJSCanvas(); cur != nil {
+		if activePlan := cur.ActivePlanHeader(); activePlan != "" {
+			wm, _, cleanPlan := jscanvas.ParsePlanWatchSpec(activePlan)
+			if wm != "" {
+				standingWatchMode = wm
+				standingWatchPlan = cleanPlan
+			}
+		}
+	}
 	stillWatching := e.tl.CompletedNormally && !e.tl.StoppedForGate && !hitStepLimit && !hitDeadline &&
 		!e.tl.AskedUser &&
 		!e.tl.ReportedInfeasible &&
-		(e.awaitingUserInput || e.tl.WatchedUnresolved)
+		(e.awaitingUserInput || e.tl.WatchedUnresolved || standingWatchMode != "")
 	if e.tl.CompletedNormally && !e.tl.StoppedAbnormally && !e.tl.StoppedForYieldTurn && !e.stuckCircuitBreaker &&
 		!e.tl.ReportedInfeasible &&
 		!e.opts.QuestionOnly &&
@@ -1412,11 +1427,19 @@ func (e *TurnEngine) finalizeTurn() (TurnResult, error) {
 		e.r.JSCanvas().AppendNote(jscanvas.ProducerPlanner, "turn_finding", note)
 	}
 	if e.r.cfg.SessionContext != nil {
-		if e.tl.FinalText != "" {
+		if !e.opts.Autonomous && e.tl.FinalText != "" {
 			e.r.cfg.SessionContext.RecordTurn("computer_use", "fast_hands", e.tl.FinalText, e.turnSeq)
 		}
 		if !e.tl.StoppedForGate && !hitStepLimit && !hitDeadline && !e.tl.AskedUser && pendingPlan == 0 {
-			if e.awaitingUserInput && e.clean != "" {
+			if standingWatchMode != "" {
+				standingGoal := strings.TrimSpace(standingWatchPlan)
+				if standingGoal == "" {
+					standingGoal = e.clean
+				}
+				if standingGoal != "" {
+					e.r.cfg.SessionContext.SetStandingTask(standingGoal, 10*time.Minute)
+				}
+			} else if e.awaitingUserInput && e.clean != "" {
 				e.r.cfg.SessionContext.SetStandingTask(e.clean, 10*time.Minute)
 			}
 			if !stillWatching {
@@ -1478,8 +1501,9 @@ func (e *TurnEngine) finalizeTurn() (TurnResult, error) {
 		ReactMs:           e.tl.TotalReactMs,
 		FrameAgeMs:        e.latestFrameAgeMs,
 		StoppedForGate:    e.tl.StoppedForGate,
+		StoppedForYield:   e.tl.StoppedForYieldTurn,
 		HitStepLimit:      hitStepLimit,
-		CompletedNormally: e.tl.CompletedNormally && !e.tl.StoppedForGate && !hitStepLimit && !hitDeadline,
+		CompletedNormally: e.tl.CompletedNormally && !e.tl.StoppedForGate && !e.tl.StoppedForYieldTurn && !e.stuckCircuitBreaker && !hitStepLimit && !hitDeadline,
 		Infeasible:        e.tl.ReportedInfeasible,
 		AskUser:           e.tl.AskedUser,
 		StillWatching:     stillWatching,

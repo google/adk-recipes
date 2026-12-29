@@ -2213,12 +2213,17 @@ func (h *Hub) handleOSReactiveEvent(env map[string]any) {
 			h.clearRouterFrameCache()
 		}
 		if h.sessionCtx != nil {
-			h.sessionCtx.UpdateUserActivity(userActive, composerFocused, secureInput, screenLocked)
+			reason, _ := ev.Payload["reason"].(string)
+			h.sessionCtx.UpdateUserActivityWithReason(userActive, composerFocused, secureInput, screenLocked, reason)
 		}
-		if userActive || composerFocused || secureInput || screenLocked {
+		reason, _ := ev.Payload["reason"].(string)
+		pointerOnlyMove := userActive &&
+			strings.EqualFold(strings.TrimSpace(reason), "mouse_move") &&
+			!composerFocused && !secureInput && !screenLocked
+		if (userActive && !pointerOnlyMove) || composerFocused || secureInput || screenLocked {
 			h.CancelBackgroundWatcher("user_busy")
 		}
-		if !userActive && !composerFocused && !secureInput && !screenLocked {
+		if (!userActive || pointerOnlyMove) && !composerFocused && !secureInput && !screenLocked {
 			h.touchCanvasStageWatcherActivity()
 			h.notifyCanvasStageWatcher()
 		}
@@ -2454,6 +2459,13 @@ func (h *Hub) isHostSafetyPaused() bool {
 	return st == "yielded" || st == "stopped"
 }
 
+func (h *Hub) isHostSafetyYielded() bool {
+	h.mu.RLock()
+	st := h.hostSafetyState
+	h.mu.RUnlock()
+	return st == "yielded"
+}
+
 func (h *Hub) emitAssistantTranscript(text string) {
 	clean := strings.TrimSpace(text)
 	if h == nil || clean == "" {
@@ -2493,7 +2505,7 @@ func (h *Hub) handleUserYield(reason string) {
 	softYieldPassiveMouse := reason == "mouse_move" &&
 		!h.hasPendingConfirm() &&
 		h.planner != nil &&
-		h.planner.IsCommittedZeroMutationTurnActive()
+		h.planner.TrySoftFenceZeroMutationTurn()
 	if h.hasPendingConfirm() {
 		if h.controller != nil {
 			h.controller.CancelAll("user_yielded")
@@ -2515,7 +2527,7 @@ func (h *Hub) handleUserYield(reason string) {
 	} else {
 		h.interrupt("user_yielded", scopePreserveConfirms)
 	}
-	h.resetCanvasStageWatcher()
+	h.touchCanvasStageWatcherActivity()
 	h.broadcastState()
 	h.broadcastAll(map[string]any{
 		"type":   "safety_state",

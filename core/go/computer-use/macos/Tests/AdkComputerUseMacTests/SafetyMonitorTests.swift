@@ -692,6 +692,83 @@ struct SafetyMonitorTests {
         )
         monitor.drainPendingMouseMove()
         #expect(monitor.currentUserActivitySnapshot().userActive == true)
+        #expect(monitor.currentUserActivitySnapshot().pointerOnly == true)
+        #expect(monitor.currentStatus.state == .active)
+
+        // A click or key press immediately upgrades pointerOnly -> false.
+        monitor.handlePhysicalEvent(
+            type: .keyDown,
+            location: CGPoint(x: 105, y: 100),
+            keyCode: 0,
+            flags: [],
+            isAutorepeat: false,
+            timestamp: t0 + 0.08
+        )
+        #expect(monitor.currentUserActivitySnapshot().userActive == true)
+        #expect(monitor.currentUserActivitySnapshot().pointerOnly == false)
+
+        // Moving the mouse >= 0.5s after the last click/key transitions pointerOnly back to true.
+        monitor.handlePhysicalEvent(
+            type: .mouseMoved,
+            location: CGPoint(x: 112, y: 100),
+            keyCode: 0,
+            flags: [],
+            isAutorepeat: false,
+            timestamp: t0 + 0.65
+        )
+        monitor.drainPendingMouseMove()
+        #expect(monitor.currentUserActivitySnapshot().userActive == true)
+        #expect(monitor.currentUserActivitySnapshot().pointerOnly == true)
+    }
+
+    @Test("Passive mouse movement after acting stops does not indefinitely hold post-click yield")
+    @MainActor
+    func passiveMouseMoveAfterActingStopsDoesNotExtendPostClickYield() async {
+        let monitor = SafetyMonitor()
+        defer {
+            monitor.setAgentActing(false)
+            monitor.setSessionActive(false)
+            monitor.stop()
+        }
+
+        monitor.setSessionActive(true)
+        monitor.setAgentActing(true)
+
+        let t0 = ProcessInfo.processInfo.systemUptime
+        // User clicks Next Question during acting -> yields.
+        monitor.handlePhysicalEvent(
+            type: .leftMouseDown,
+            location: CGPoint(x: 300, y: 300),
+            keyCode: 0,
+            flags: [],
+            isAutorepeat: false,
+            timestamp: t0
+        )
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(monitor.currentStatus.state == .yielded)
+
+        // Agent stops acting; user keeps moving the mouse > 28px while reading the new page.
+        monitor.setAgentActing(false)
+        monitor.handlePhysicalEvent(
+            type: .mouseMoved,
+            location: CGPoint(x: 300, y: 300),
+            keyCode: 0,
+            flags: [],
+            isAutorepeat: false,
+            timestamp: t0 + 0.60
+        )
+        monitor.handlePhysicalEvent(
+            type: .mouseMoved,
+            location: CGPoint(x: 420, y: 300),
+            keyCode: 0,
+            flags: [],
+            isAutorepeat: false,
+            timestamp: t0 + 0.70
+        )
+        monitor.drainPendingMouseMove()
+
+        // After userIdleResumeSeconds (1.5s) from the click, state resumes to .active despite passive moves.
+        try? await Task.sleep(for: .milliseconds(1650))
         #expect(monitor.currentStatus.state == .active)
     }
 
