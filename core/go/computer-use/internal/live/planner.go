@@ -73,8 +73,9 @@ const (
 	plannerShellLongTurnTimeout       = 20 * time.Minute
 	plannerStepTimeout                = 15 * time.Second
 	plannerFlashLiteStepTimeout       = 8 * time.Second
-	plannerLongStepTimeout            = 20 * time.Second
-	plannerDeepThinkingStepTimeout    = 35 * time.Second
+	plannerLongStepTimeout            = 30 * time.Second
+	plannerShellLongStepTimeout       = 45 * time.Second
+	plannerDeepThinkingStepTimeout    = 45 * time.Second
 	plannerNeonLowStepTimeout         = 120 * time.Second
 	plannerNeonDeepStepTimeout        = 150 * time.Second
 	plannerPrecisionLocateTimeout     = 900 * time.Millisecond
