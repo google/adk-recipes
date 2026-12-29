@@ -17,7 +17,9 @@ name: 📊 Telemetry Sync
 # - Never touches `wif-service-account` (which remains locked to Artifact
 #   Registry image pushes).
 # - Reads BigQuery audit logs via an aggregated `COUNT(DISTINCT ...)` query
-#   so raw user emails never leave BigQuery.
+#   so raw user emails never leave BigQuery, and reads repo-level Artifact
+#   Registry manifest pull counts from Cloud Monitoring (`monitoring.read`)
+#   because GCP suppresses DATA_READ audit logs on public `allUsers` repos.
 # - Uses GitHub's built-in auto-rotating `GITHUB_TOKEN` (no personal PATs).
 
 on:
@@ -65,7 +67,7 @@ jobs:
           workload_identity_provider: ${{ vars.TELEMETRY_WIF_PROVIDER }}
           service_account: ${{ vars.TELEMETRY_SERVICE_ACCOUNT }}
           token_format: access_token
-          access_token_scopes: https://www.googleapis.com/auth/spreadsheets,https://www.googleapis.com/auth/bigquery.readonly
+          access_token_scopes: https://www.googleapis.com/auth/spreadsheets,https://www.googleapis.com/auth/bigquery.readonly,https://www.googleapis.com/auth/monitoring.read
 
       - name: Sync telemetry to tracker sheet
         env:
@@ -76,6 +78,7 @@ jobs:
           GOOGLE_CLOUD_PROJECT: ${{ vars.GOOGLE_CLOUD_PROJECT }}
           BIGQUERY_DATASET: adk_recipe_telemetry
           BIGQUERY_TABLE: cloudaudit_googleapis_com_data_access
+          AR_REPOSITORY_ID: adk-recipes-registry
         run: |
           set -euo pipefail
           python3 .github/scripts/sync_telemetry_sheet.py

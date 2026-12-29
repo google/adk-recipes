@@ -64,9 +64,6 @@ class FakeSheetsClient:
             self.appended.append((range_a1, values))
             self.append_options.append(insert_data_option)
 
-    def clear_values(self, range_a1: str) -> None:
-        self.cleared.append(range_a1)
-
 
 def test_pacific_today_uses_los_angeles_date() -> None:
     utc_time = datetime(2026, 12, 23, 3, 0, tzinfo=UTC)
@@ -202,28 +199,158 @@ def test_upsert_skills_log_splits_updates_and_appends() -> None:
     ]
 
 
-def test_sync_ar_pulls_tab_replaces_rows_cleanly() -> None:
-    sheets = FakeSheetsClient()
-    count = mod.sync_ar_pulls_tab(
-        sheets, [["2026-12-22", "deep-search", 12, 4]]
+def test_sync_ar_pulls_tab_preserves_existing_rows_when_empty() -> None:
+    sheets = FakeSheetsClient(
+        {
+            "'Artifact Registry Pulls'!A:B": [
+                ["pull_date", "recipe_name"],
+                ["2026-12-22", "deep-search"],
+            ]
+        }
     )
-    assert count == 1
-    assert sheets.cleared == ["'Artifact Registry Pulls'!A1:D"]
-    assert sheets.append_options == ["OVERWRITE"]
-    assert sheets.appended == [
+    updated, appended = mod.sync_ar_pulls_tab(sheets, [])
+    assert (updated, appended) == (0, 0)
+    assert sheets.updated == []
+    assert sheets.batched == []
+    assert sheets.appended == []
+
+
+def test_sync_ar_pulls_tab_writes_header_when_sheet_blank_and_empty() -> None:
+    sheets = FakeSheetsClient()
+    updated, appended = mod.sync_ar_pulls_tab(sheets, [])
+    assert (updated, appended) == (0, 0)
+    assert sheets.updated == [
         (
-            "'Artifact Registry Pulls'!A:D",
+            "'Artifact Registry Pulls'!A1:D1",
             [
                 [
                     "pull_date",
                     "recipe_name",
                     "container_pulls",
                     "unique_deployers",
-                ],
-                ["2026-12-22", "deep-search", 12, 4],
+                ]
             ],
         )
     ]
+    assert sheets.batched == []
+    assert sheets.appended == []
+
+
+def test_sync_ar_pulls_tab_upserts_without_clearing() -> None:
+    sheets = FakeSheetsClient(
+        {
+            "'Artifact Registry Pulls'!A:B": [
+                ["pull_date", "recipe_name"],
+                ["2026-12-28", "adk-recipes-registry (repo total)"],
+                ["2026-12-22", "deep-search"],
+            ]
+        }
+    )
+    updated, appended = mod.sync_ar_pulls_tab(
+        sheets,
+        [
+            ["2026-12-29", "adk-recipes-registry (repo total)", 178, ""],
+            ["2026-12-28", "adk-recipes-registry (repo total)", 355, ""],
+        ],
+    )
+    assert (updated, appended) == (1, 1)
+    assert sheets.batched == [
+        (
+            "'Artifact Registry Pulls'!A2:D2",
+            [["2026-12-28", "adk-recipes-registry (repo total)", 355, ""]],
+        )
+    ]
+    assert sheets.appended == [
+        (
+            "'Artifact Registry Pulls'!A:D",
+            [["2026-12-29", "adk-recipes-registry (repo total)", 178, ""]],
+        )
+    ]
+
+
+def test_fetch_monitoring_ar_pulls_aggregates_daily_buckets_and_paginates() -> (
+    None
+):
+    page1 = {
+        "timeSeries": [
+            {
+                "points": [
+                    {
+                        "interval": {
+                            "startTime": "2026-12-28T00:00:00Z",
+                            "endTime": "2026-12-29T00:00:00Z",
+                        },
+                        "value": {"int64Value": "355"},
+                    },
+                    {
+                        "interval": {
+                            "startTime": "2026-12-27T00:00:00Z",
+                            "endTime": "2026-12-28T00:00:00Z",
+                        },
+                        "value": {"int64Value": "0"},
+                    },
+                ]
+            }
+        ],
+        "nextPageToken": "tok-2",
+    }
+    page2 = {
+        "timeSeries": [
+            {
+                "points": [
+                    {
+                        "interval": {
+                            "startTime": "2026-12-29T00:00:00Z",
+                            "endTime": "2026-12-30T00:00:00Z",
+                        },
+                        "value": {"int64Value": "178"},
+                    },
+                    {
+                        "interval": {
+                            "startTime": "2026-12-28T00:00:00Z",
+                            "endTime": "2026-12-29T00:00:00Z",
+                        },
+                        "value": {"int64Value": "5"},
+                    },
+                ]
+            }
+        ]
+    }
+    fixed_now = datetime(2026, 12, 29, 18, 0, tzinfo=UTC)
+    with mock.patch.object(
+        mod, "_http_json", side_effect=[(200, page1), (200, page2)]
+    ) as mocked:
+        rows = mod.fetch_monitoring_ar_pulls(
+            "adk-samples-repo-gcp-support",
+            "test-access-token",
+            days=30,
+            now=fixed_now,
+        )
+
+    assert rows == [
+        ["2026-12-29", "adk-recipes-registry (repo total)", 178, ""],
+        ["2026-12-28", "adk-recipes-registry (repo total)", 360, ""],
+    ]
+    first_url = mocked.call_args_list[0].args[0]
+    second_url = mocked.call_args_list[1].args[0]
+    assert "Docker-GetManifest" in first_url
+    assert "adk-recipes-registry" in first_url
+    assert "pageToken=tok-2" in second_url
+
+
+def test_fetch_monitoring_ar_pulls_validates_inputs() -> None:
+    with pytest.raises(ValueError):
+        mod.fetch_monitoring_ar_pulls(
+            "adk-samples-repo-gcp-support",
+            "tok",
+            repository_id='bad"repo',
+        )
+    with pytest.raises(ValueError):
+        mod.fetch_monitoring_ar_pulls(
+            "adk-samples-repo-gcp-support",
+            "tok",
+            days=0,
+        )
 
 
 def test_fetch_github_metrics_tolerates_403_traffic_with_default_token() -> (
@@ -358,6 +485,13 @@ def test_main_isolates_per_step_failures(
             "fetch_aggregated_ar_pulls",
             return_value=[["2026-12-23", "deep-search", 3, 2]],
         ),
+        mock.patch.object(
+            mod,
+            "fetch_monitoring_ar_pulls",
+            return_value=[
+                ["2026-12-29", "adk-recipes-registry (repo total)", 178, ""]
+            ],
+        ),
     ):
         rc = mod.main()
 
@@ -369,4 +503,58 @@ def test_main_isolates_per_step_failures(
     assert any(
         rng.startswith("'Artifact Registry Pulls'")
         for rng, _ in fake_sheets.appended
+    )
+
+
+def test_main_succeeds_with_zero_bq_rows_and_monitoring_totals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TELEMETRY_SHEET_ID", "sheet-123")
+    monkeypatch.setenv("GOOGLE_ACCESS_TOKEN", "test-access-token")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "google/adk-recipes")
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "adk-samples-repo-gcp-support")
+    monkeypatch.setenv("BIGQUERY_DATASET", "adk_recipe_telemetry")
+    monkeypatch.setenv(
+        "BIGQUERY_TABLE", "cloudaudit_googleapis_com_data_access"
+    )
+
+    fake_sheets = FakeSheetsClient(
+        {
+            "'Artifact Registry Pulls'!A:B": [
+                ["pull_date", "recipe_name"],
+                ["2026-12-22", "deep-search"],
+            ]
+        }
+    )
+    gh_metrics = {
+        "stars": 10,
+        "forks": 2,
+        "watchers": 1,
+        "open_prs": 1,
+        "merged_prs": 2,
+        "open_issues": 3,
+        "closed_issues": 4,
+        "clones_14d": 0,
+        "unique_cloners_14d": 0,
+        "views_14d": 0,
+    }
+    with (
+        mock.patch.object(mod, "SheetsClient", return_value=fake_sheets),
+        mock.patch.object(mod, "fetch_github_metrics", return_value=gh_metrics),
+        mock.patch.object(mod, "fetch_skills_sh_metrics", return_value=[]),
+        mock.patch.object(mod, "fetch_aggregated_ar_pulls", return_value=[]),
+        mock.patch.object(
+            mod,
+            "fetch_monitoring_ar_pulls",
+            return_value=[
+                ["2026-12-29", "adk-recipes-registry (repo total)", 178, ""]
+            ],
+        ),
+    ):
+        rc = mod.main()
+
+    assert rc == 0
+    assert fake_sheets.appended[-1] == (
+        "'Artifact Registry Pulls'!A:D",
+        [["2026-12-29", "adk-recipes-registry (repo total)", 178, ""]],
     )

@@ -24,9 +24,13 @@ least-privilege GCP service account authenticated via GitHub Actions WIF
    while preserving manual notes in Column L.
 2. Skills.sh Live Log: skill install counts across google/adk-recipes,
    google/agents-cli, and google/skills. Idempotently upserts (date, repo, slug).
-3. Artifact Registry Pulls: aggregated daily pull counts and distinct deployer
-   counts from BigQuery (COUNT(DISTINCT principalEmail) aggregated inside
-   BigQuery so raw user emails never leave BigQuery).
+3. Artifact Registry Pulls: idempotently upserts daily container pull counts
+   by (pull_date, recipe_name) without clearing existing rows. Combines
+   aggregated BigQuery DATA_READ rows (when present, with COUNT(DISTINCT
+   principalEmail) computed inside BigQuery so raw emails never leave BigQuery)
+   and repo-level daily Docker-GetManifest (HTTP 200) pull counts from Cloud
+   Monitoring (since GCP suppresses DATA_READ audit logs on public allUsers
+   Artifact Registry repositories).
 
 Uses Python standard library only to keep the workflow dependency-free.
 """
@@ -37,7 +41,7 @@ import json
 import os
 import re
 import sys
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib import error, parse, request
 from zoneinfo import ZoneInfo
@@ -49,6 +53,9 @@ GITHUB_API_BASE = "https://api.github.com"
 SKILLS_SH_API_BASE = "https://skills.sh/api/search"
 SHEETS_API_BASE = "https://sheets.googleapis.com/v4/spreadsheets"
 BIGQUERY_API_BASE = "https://bigquery.googleapis.com/bigquery/v2/projects"
+MONITORING_API_BASE = "https://monitoring.googleapis.com/v3/projects"
+DEFAULT_AR_REPOSITORY = "adk-recipes-registry"
+DEFAULT_MONITORING_DAYS = 30
 
 DEFAULT_SKILLS_REPOS = (
     "google/adk-recipes",
@@ -279,6 +286,84 @@ def fetch_aggregated_ar_pulls(
     return rows
 
 
+def fetch_monitoring_ar_pulls(
+    project_id: str,
+    google_access_token: str,
+    *,
+    repository_id: str = DEFAULT_AR_REPOSITORY,
+    days: int = DEFAULT_MONITORING_DAYS,
+    now: datetime | None = None,
+) -> list[list[Any]]:
+    """Fetch daily repo-level Docker-GetManifest (200) pulls from Cloud Monitoring.
+
+    GCP suppresses Cloud Audit Logs (DATA_READ) on public allUsers Artifact
+    Registry repositories, leaving BigQuery audit tables empty. Cloud Monitoring
+    `artifactregistry.googleapis.com/repository/request_count` stays active and
+    contains zero PII, providing repo-level daily pull totals.
+    """
+    proj = _validate_identifier(project_id, "project_id")
+    repo = _validate_identifier(repository_id, "repository_id")
+    if days < 1:
+        raise ValueError(f"days must be >= 1, got {days}")
+
+    current = now.astimezone(UTC) if now is not None else datetime.now(tz=UTC)
+    end_dt = current.replace(
+        hour=0, minute=0, second=0, microsecond=0
+    ) + timedelta(days=1)
+    start_dt = end_dt - timedelta(days=days)
+
+    metric_filter = (
+        'metric.type = "artifactregistry.googleapis.com/repository/request_count" '
+        f'AND resource.labels.repository_id = "{repo}" '
+        'AND metric.labels.method = "Docker-GetManifest" '
+        'AND metric.labels.response_code = "200"'
+    )
+    base_params: dict[str, str] = {
+        "filter": metric_filter,
+        "interval.startTime": start_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "interval.endTime": end_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "aggregation.alignmentPeriod": "86400s",
+        "aggregation.perSeriesAligner": "ALIGN_SUM",
+    }
+
+    daily_totals: dict[str, int] = {}
+    page_token = ""
+    while True:
+        params = dict(base_params)
+        if page_token:
+            params["pageToken"] = page_token
+        query_str = parse.urlencode(params)
+        _, resp = _http_json(
+            f"{MONITORING_API_BASE}/{parse.quote(proj, safe='')}/timeSeries?{query_str}",
+            headers={"Authorization": f"Bearer {google_access_token}"},
+        )
+        for series in resp.get("timeSeries", []) or []:
+            for point in series.get("points", []) or []:
+                interval = point.get("interval", {})
+                start_ts = str(interval.get("startTime", ""))
+                pull_date = _normalize_sheet_date(start_ts)
+                if not pull_date:
+                    continue
+                value = point.get("value", {})
+                raw_count = value.get("int64Value")
+                if raw_count is None:
+                    raw_count = value.get("doubleValue", 0)
+                count = int(float(raw_count))
+                if count > 0:
+                    daily_totals[pull_date] = (
+                        daily_totals.get(pull_date, 0) + count
+                    )
+        page_token = str(resp.get("nextPageToken", "")).strip()
+        if not page_token:
+            break
+
+    label = f"{repo} (repo total)"
+    return [
+        [pull_date, label, total, ""]
+        for pull_date, total in sorted(daily_totals.items(), reverse=True)
+    ]
+
+
 class SheetsClient:
     """Minimal Google Sheets v4 REST client using an OAuth2 access token."""
 
@@ -340,15 +425,6 @@ class SheetsClient:
             method="POST",
             headers=self._headers,
             payload={"values": values},
-        )
-
-    def clear_values(self, range_a1: str) -> None:
-        encoded = parse.quote(range_a1, safe="")
-        _http_json(
-            f"{SHEETS_API_BASE}/{self._sheet_id}/values/{encoded}:clear",
-            method="POST",
-            headers=self._headers,
-            payload={},
         )
 
 
@@ -422,14 +498,47 @@ def upsert_skills_log(
     return len(updates), len(appends)
 
 
-def sync_ar_pulls_tab(sheets: SheetsClient, rows: list[list[Any]]) -> int:
-    """Replace Artifact Registry Pulls tab with aggregated BigQuery output."""
-    sheets.clear_values(f"'{AR_PULLS_TAB}'!A1:D")
-    all_rows = [AR_PULLS_HEADER, *rows]
-    sheets.append_values(
-        f"'{AR_PULLS_TAB}'!A:D", all_rows, insert_data_option="OVERWRITE"
-    )
-    return len(rows)
+def sync_ar_pulls_tab(
+    sheets: SheetsClient, rows: list[list[Any]]
+) -> tuple[int, int]:
+    """Idempotently upsert Artifact Registry pulls by (pull_date, recipe_name).
+
+    Never clears the tab so manual backfills, historical daily rows, and
+    downstream SUMIF formulas stay intact even when BigQuery returns 0 rows.
+    """
+    existing = sheets.get_values(f"'{AR_PULLS_TAB}'!A:B")
+    if not existing:
+        sheets.update_values(f"'{AR_PULLS_TAB}'!A1:D1", [AR_PULLS_HEADER])
+        existing = [AR_PULLS_HEADER[:2]]
+
+    if not rows:
+        return 0, 0
+
+    row_index: dict[tuple[str, str], int] = {}
+    for idx in range(1, len(existing)):
+        r = existing[idx]
+        if len(r) < 2:
+            continue
+        key = (_normalize_sheet_date(r[0]), str(r[1]).strip())
+        row_index[key] = idx + 1
+
+    updates: list[tuple[str, list[list[Any]]]] = []
+    appends: list[list[Any]] = []
+    for row in rows:
+        if len(row) != 4:
+            continue
+        key = (_normalize_sheet_date(row[0]), str(row[1]).strip())
+        existing_num = row_index.get(key)
+        if existing_num is not None:
+            updates.append(
+                (f"'{AR_PULLS_TAB}'!A{existing_num}:D{existing_num}", [row])
+            )
+        else:
+            appends.append(row)
+
+    sheets.batch_update_values(updates)
+    sheets.append_values(f"'{AR_PULLS_TAB}'!A:D", appends)
+    return len(updates), len(appends)
 
 
 def main() -> int:
@@ -488,14 +597,44 @@ def main() -> int:
         print(f"Error: {msg}", file=sys.stderr)
         errors.append(msg)
 
+    ar_rows: list[list[Any]] = []
     try:
-        ar_rows = fetch_aggregated_ar_pulls(
+        bq_rows = fetch_aggregated_ar_pulls(
             project_id, dataset_id, table_id, access_token
         )
-        written_ar = sync_ar_pulls_tab(sheets, ar_rows)
-        print(f"Artifact Registry Pulls: synced {written_ar} aggregated rows")
+        if not bq_rows:
+            print(
+                "Warning: Artifact Registry BigQuery audit query returned 0 rows "
+                "(DATA_READ audit logs are suppressed on public allUsers repos)"
+            )
+        ar_rows.extend(bq_rows)
     except Exception as exc:
         msg = f"Artifact Registry BigQuery sync failed: {exc}"
+        print(f"Error: {msg}", file=sys.stderr)
+        errors.append(msg)
+
+    ar_repo = (
+        os.environ.get("AR_REPOSITORY_ID", DEFAULT_AR_REPOSITORY).strip()
+        or DEFAULT_AR_REPOSITORY
+    )
+    try:
+        monitoring_rows = fetch_monitoring_ar_pulls(
+            project_id, access_token, repository_id=ar_repo
+        )
+        ar_rows.extend(monitoring_rows)
+    except Exception as exc:
+        msg = f"Artifact Registry Cloud Monitoring sync failed: {exc}"
+        print(f"Error: {msg}", file=sys.stderr)
+        errors.append(msg)
+
+    try:
+        updated_ar, appended_ar = sync_ar_pulls_tab(sheets, ar_rows)
+        print(
+            f"Artifact Registry Pulls: updated={updated_ar}, "
+            f"appended={appended_ar}, total_input={len(ar_rows)}"
+        )
+    except Exception as exc:
+        msg = f"Artifact Registry sheet upsert failed: {exc}"
         print(f"Error: {msg}", file=sys.stderr)
         errors.append(msg)
 
