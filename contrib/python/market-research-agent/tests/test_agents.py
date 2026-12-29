@@ -17,6 +17,7 @@
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 from google.adk.agents import LlmAgent
 
@@ -25,7 +26,12 @@ from app.sub_agents.competitor.agent import competitor_agent
 from app.sub_agents.gap.agent import gap_agent
 from app.sub_agents.location.agent import location_agent
 from app.sub_agents.traffic.agent import traffic_agent
-from app.tools.places import geocode_address, nearby_search, place_details
+from app.tools.places import (
+    geocode_address,
+    nearby_search,
+    place_details,
+    text_search,
+)
 
 _TEST_LAT = 51.523
 _TEST_LNG = -0.073
@@ -221,3 +227,47 @@ class TestPlacesTools:
 
         assert "error" in result
         mock_client.get.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_place_details_returns_place_id(self, mock_httpx):
+        mock_client = mock_httpx({"name": "places/ChIJabc"})
+
+        data = json.loads(await place_details("places/ChIJabc"))
+
+        assert data["place_id"] == "places/ChIJabc"
+        # The API only returns fields named in the mask.
+        headers = mock_client.get.call_args.kwargs["headers"]
+        assert "name" in headers["X-Goog-FieldMask"].split(",")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("tool", "args"),
+        [
+            (geocode_address, ("1 Test St",)),
+            (nearby_search, (_TEST_LAT, _TEST_LNG, "cafe")),
+            (place_details, ("places/ChIJabc",)),
+            (text_search, ("vegan cafe", _TEST_LAT, _TEST_LNG)),
+        ],
+    )
+    @pytest.mark.parametrize("failure", ["status", "timeout"])
+    async def test_tools_return_http_errors(
+        self, mock_httpx, monkeypatch, tool, args, failure
+    ):
+        """HTTP failures become JSON errors and never expose the API key."""
+        monkeypatch.setenv("GOOGLE_PLACES_API_KEY", "secret-key")
+        request = httpx.Request("GET", "https://example.com/?key=secret-key")
+        if failure == "status":
+            error = httpx.HTTPStatusError(
+                f"403 for url {request.url}",
+                request=request,
+                response=httpx.Response(403, text="denied", request=request),
+            )
+        else:
+            error = httpx.ReadTimeout(f"timeout {request.url}", request=request)
+        mock_client = mock_httpx({})
+        mock_client.get.return_value.raise_for_status.side_effect = error
+
+        result = await tool(*args)
+
+        assert "error" in json.loads(result)
+        assert "secret-key" not in result

@@ -30,7 +30,7 @@ Score the location 0-100 on three dimensions:
 - 0-3 competitors in radius: 85-100
 - 4-6 competitors: 55-80
 - 7-10 competitors: 30-50
-- 10+ competitors: 0-25
+- 11+ competitors: 0-25
 
 **accessibility_proxy** (0 = isolated, 100 = excellent transit/foot traffic):
 - Based on number and proximity of transit stops, demand anchors, and foot traffic generators

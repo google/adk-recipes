@@ -58,6 +58,24 @@ def _api_key() -> str:
     return key
 
 
+def _http_error(api: str, e: httpx.HTTPError) -> str:
+    """Convert an HTTP failure into a JSON error the agent can act on.
+
+    Never include ``str(e)``: httpx puts the request URL in the message, and
+    the Geocoding URL carries the API key as a query parameter.
+    """
+    if isinstance(e, httpx.HTTPStatusError):
+        return json.dumps(
+            {
+                "error": f"{api} error {e.response.status_code}",
+                "details": e.response.text,
+            }
+        )
+    return json.dumps(
+        {"error": f"{api} request failed", "details": type(e).__name__}
+    )
+
+
 def _normalize_place(p: dict) -> dict:
     """Flatten nested Places API v1 response into a flat dict."""
     loc = p.get("location", {})
@@ -94,13 +112,17 @@ async def geocode_address(address: str) -> str:
     Returns:
         JSON string with lat, lng, and formatted_address fields.
     """
-    async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
-        resp = await client.get(
-            _GEOCODING_URL,
-            params={"address": address, "key": _api_key()},
-        )
-        resp.raise_for_status()
-        data = resp.json()
+    try:
+        async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
+            resp = await client.get(
+                _GEOCODING_URL,
+                params={"address": address, "key": _api_key()},
+            )
+            resp.raise_for_status()
+    except httpx.HTTPError as e:
+        return _http_error("Geocoding API", e)
+
+    data = resp.json()
 
     if data["status"] != "OK":
         return json.dumps(
@@ -168,13 +190,8 @@ async def nearby_search(
                 },
             )
             resp.raise_for_status()
-    except httpx.HTTPStatusError as e:
-        return json.dumps(
-            {
-                "error": f"Places API error {e.response.status_code}",
-                "details": e.response.text,
-            }
-        )
+    except httpx.HTTPError as e:
+        return _http_error("Places API", e)
 
     places = resp.json().get("places", [])
     return json.dumps([_normalize_place(p) for p in places])
@@ -193,6 +210,7 @@ async def place_details(place_id: str) -> str:
         and other place details.
     """
     fields = [
+        "name",
         "rating",
         "reviews",
         "currentOpeningHours",
@@ -209,15 +227,18 @@ async def place_details(place_id: str) -> str:
     if not _PLACE_ID_RE.fullmatch(bare_id):
         return json.dumps({"error": f"Invalid place_id: {place_id!r}"})
     resource = f"places/{bare_id}"
-    async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
-        resp = await client.get(
-            f"{_PLACES_BASE_URL}/{resource}",
-            headers={
-                "X-Goog-Api-Key": _api_key(),
-                "X-Goog-FieldMask": ",".join(fields),
-            },
-        )
-        resp.raise_for_status()
+    try:
+        async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
+            resp = await client.get(
+                f"{_PLACES_BASE_URL}/{resource}",
+                headers={
+                    "X-Goog-Api-Key": _api_key(),
+                    "X-Goog-FieldMask": ",".join(fields),
+                },
+            )
+            resp.raise_for_status()
+    except httpx.HTTPError as e:
+        return _http_error("Places API", e)
 
     return json.dumps(_normalize_place(resp.json()))
 
@@ -240,25 +261,28 @@ async def text_search(
     Returns:
         JSON string containing a list of matching places.
     """
-    async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
-        resp = await client.post(
-            f"{_PLACES_BASE_URL}/places:searchText",
-            json={
-                "textQuery": query,
-                "locationBias": {
-                    "circle": {
-                        "center": {"latitude": lat, "longitude": lng},
-                        "radius": float(radius_meters),
-                    }
+    try:
+        async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
+            resp = await client.post(
+                f"{_PLACES_BASE_URL}/places:searchText",
+                json={
+                    "textQuery": query,
+                    "locationBias": {
+                        "circle": {
+                            "center": {"latitude": lat, "longitude": lng},
+                            "radius": float(radius_meters),
+                        }
+                    },
+                    "maxResultCount": 20,
                 },
-                "maxResultCount": 20,
-            },
-            headers={
-                "X-Goog-Api-Key": _api_key(),
-                "X-Goog-FieldMask": _SEARCH_FIELD_MASK,
-            },
-        )
-        resp.raise_for_status()
+                headers={
+                    "X-Goog-Api-Key": _api_key(),
+                    "X-Goog-FieldMask": _SEARCH_FIELD_MASK,
+                },
+            )
+            resp.raise_for_status()
+    except httpx.HTTPError as e:
+        return _http_error("Places API", e)
 
     places = resp.json().get("places", [])
     return json.dumps([_normalize_place(p) for p in places])
