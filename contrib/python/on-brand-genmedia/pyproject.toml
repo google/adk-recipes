@@ -10,7 +10,7 @@ license = "Apache-2.0"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "google-adk>=1.31.0",
+    "google-adk[gcp,otel-gcp]>=1.31.0",
     "google-genai>=1.67.0",
     "google-cloud-logging>=3.12.0",
     "google-cloud-aiplatform[adk,agent-engines]>=1.93.0",
@@ -21,6 +21,10 @@ dependencies = [
     "pydantic>=2.10.6",
     "python-dotenv>=1.0.1",
     "opentelemetry-instrumentation-google-genai",
+    "a2a-sdk[http-server]>=1.0,<2",
+    "aiohttp>=3.13.4",
+    "gcsfs>=2024.11.0",
+    "opentelemetry-resourcedetector-gcp<=1.12.0a0",
 ]
 
 [dependency-groups]
