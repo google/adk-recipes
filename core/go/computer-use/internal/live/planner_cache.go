@@ -29,6 +29,7 @@ import (
 )
 
 const (
+	plannerDefaultMaxOutputTokens     = int32(8192)
 	plannerExplicitCacheTTL           = 30 * time.Minute
 	plannerExplicitCacheRefreshMargin = 4 * time.Minute
 	plannerExplicitCacheCreateTimeout = 5 * time.Second
@@ -286,7 +287,7 @@ func buildPlannerStep1StaticConfig(
 		ThinkingConfig:  &genai.ThinkingConfig{ThinkingLevel: thinkingLevelForPlannerTurn(modelName, deepThinking)},
 		ServiceTier:     serviceTierForModel(modelName),
 		Temperature:     genai.Ptr[float32](0.1),
-		MaxOutputTokens: 4096,
+		MaxOutputTokens: plannerDefaultMaxOutputTokens,
 	}
 }
 
@@ -337,8 +338,9 @@ func buildImplicitWarmConfig(modelName string, spec implicitWarmSpec) *genai.Gen
 	if spec.thinking != "" {
 		cfg.ThinkingConfig = &genai.ThinkingConfig{ThinkingLevel: spec.thinking}
 	}
-	// Keep MaxOutputTokens identical to Step 1 (4096) so thinking-enabled warmups
-	// never miss cache on max_tokens mismatch; rely on "Reply with OK." for tiny output.
+	// Keep MaxOutputTokens identical to Step 1 (plannerDefaultMaxOutputTokens) so
+	// thinking-enabled warmups never miss cache on max_tokens mismatch; rely on
+	// "Reply with OK." for tiny output.
 	return cfg
 }
 

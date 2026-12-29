@@ -711,11 +711,15 @@ func (tr *turnRun) finish(res live.TurnResult, err error) live.TurnResult {
 					h.emitFriendlyHiccupNotice(err, 4.0)
 				}
 			}
-			h.sendHostJSON(map[string]any{
+			turnEnd := map[string]any{
 				"type":   "turn_end",
 				"reason": "error",
 				"error":  errMsg,
-			})
+			}
+			if res.ExitPath != "" {
+				turnEnd["exit_path"] = res.ExitPath
+			}
+			h.sendHostJSON(turnEnd)
 		}
 		return res
 	}

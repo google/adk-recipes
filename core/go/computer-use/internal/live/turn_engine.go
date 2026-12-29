@@ -165,6 +165,7 @@ type TurnEngine struct {
 	repeatPivotInjected           bool
 	bulkPivotInjected             bool
 	emptyPartsRetries             int
+	preDispatchTimeoutNudges      int
 	lastLocalStep                 localStepDoneState
 	complexCleanStreak            int
 	oscEscalated                  bool
@@ -237,6 +238,7 @@ func (e *TurnEngine) enableLongHorizon(reason string) {
 	e.stepTimeout = plannerLongStepTimeout
 	budget := plannerLongTurnTimeout
 	if e.opts.EnableRunShell {
+		e.stepTimeout = plannerShellLongStepTimeout
 		budget = plannerShellLongTurnTimeout
 	}
 	e.turnDeadline = clampTurnDeadline(e.parentCtx, e.t0.Add(budget))
@@ -1141,6 +1143,9 @@ func (e *TurnEngine) emitTurnEndOnReturn(retRes *TurnResult, retErr *error) {
 		"pending_plan_steps": res.PendingPlanSteps,
 		"canceled":           errors.Is(err, context.Canceled),
 	}
+	if res.ExitPath != "" {
+		detail["exit_path"] = res.ExitPath
+	}
 	if err != nil {
 		detail["error"] = err.Error()
 	}
@@ -1562,7 +1567,7 @@ func (e *TurnEngine) finalizeTurn() (TurnResult, error) {
 		PendingDirectives: pendingDirectives,
 	}
 	e.turnEndEmitted = true
-	e.r.emitDebugEvent("planner_end", map[string]any{
+	endDetail := map[string]any{
 		"source":             turnRes.Source,
 		"model":              turnRes.Model,
 		"steps":              turnRes.Steps,
@@ -1588,7 +1593,11 @@ func (e *TurnEngine) finalizeTurn() (TurnResult, error) {
 		"pending_plan_steps": turnRes.PendingPlanSteps,
 		"supervisor_vetoes":  int(e.totalSupervisorVetoes.Load()),
 		"step_recoveries":    e.totalStepRecoveries,
-	}, e.lastPostActionFrame, e.r.latestFrameID())
+	}
+	if turnRes.ExitPath != "" {
+		endDetail["exit_path"] = turnRes.ExitPath
+	}
+	e.r.emitDebugEvent("planner_end", endDetail, e.lastPostActionFrame, e.r.latestFrameID())
 	return turnRes, nil
 }
 

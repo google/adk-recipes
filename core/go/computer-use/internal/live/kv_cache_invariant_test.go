@@ -154,8 +154,8 @@ func TestKVCache_WarmAndExplicitConfigParityWithRealStep1(t *testing.T) {
 					stepBytes,
 				)
 			}
-			if warmCfg.MaxOutputTokens != 4096 {
-				t.Fatalf("[%s] warm MaxOutputTokens = %d, want 4096", label, warmCfg.MaxOutputTokens)
+			if warmCfg.MaxOutputTokens != plannerDefaultMaxOutputTokens {
+				t.Fatalf("[%s] warm MaxOutputTokens = %d, want %d", label, warmCfg.MaxOutputTokens, plannerDefaultMaxOutputTokens)
 			}
 		}
 	})
