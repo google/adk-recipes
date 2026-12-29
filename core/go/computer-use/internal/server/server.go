@@ -158,6 +158,7 @@ type Hub struct {
 	stopEpoch                 atomic.Uint64
 	sessionStartSeq           atomic.Uint64
 	desiredMuted              atomic.Bool
+	desiredMutedGen           atomic.Uint64
 	directAudioActive         atomic.Bool
 
 	idleReconnectMu     sync.Mutex
@@ -204,6 +205,8 @@ type Hub struct {
 	vadBuf          []byte
 	vadSilenceBytes int
 	vadListening    bool
+	vadSTTCtx       context.Context
+	vadSTTCancel    context.CancelFunc
 
 	directVADMu           sync.Mutex
 	directVADActive       bool
@@ -236,6 +239,8 @@ type Hub struct {
 	mu                sync.RWMutex
 	observers         map[*observerClient]struct{}
 	host              *hostConn
+	hostEpoch         uint64
+	lastHostID        string
 	framesHostID      string
 	framesConn        *websocket.Conn
 	session           *live.Session
@@ -420,6 +425,7 @@ func NewHub(cfg HubConfig) (*Hub, error) {
 		wakeWindowDuration:        defaultWakeWindowDuration,
 	}
 	h.stopEpoch.Store(1)
+	h.desiredMuted.Store(true)
 	h.desktop = desktop.NewState(desktop.WithClock(func() time.Time { return h.clock() }))
 	h.utteranceGate = routing.NewUtteranceGate(h.fastpath, func() time.Time { return h.clock() })
 	ingressAdapter := hubIngressAdapter{h: h}
@@ -1132,6 +1138,8 @@ func (h *Hub) stopAllIfSessionUnchanged(wantStopEpoch, wantStartSeq uint64, reas
 	h.sessionCancel = nil
 	h.directAudioActive.Store(false)
 	h.mode = "idle"
+	h.desiredMuted.Store(true)
+	h.desiredMutedGen.Add(1)
 	h.mu.Unlock()
 
 	if cancel != nil {
@@ -1159,16 +1167,8 @@ func (h *Hub) stopAllIfSessionUnchanged(wantStopEpoch, wantStartSeq uint64, reas
 	h.desktop.Reset()
 	h.setAXControlsUpdatedAt(time.Time{})
 	h.utteranceGate.Reset()
-	h.desiredMuted.Store(true)
 	h.clearPreConnectAudio()
-	h.vadMu.Lock()
-	h.vadListening = false
-	h.vadActive = false
-	h.vadBuf = h.vadBuf[:0]
-	h.vadPreRoll = h.vadPreRoll[:0]
-	h.vadPreRollBytes = 0
-	h.vadSilenceBytes = 0
-	h.vadMu.Unlock()
+	h.resetDirectVoiceVAD()
 	h.resetDirectAudioVAD()
 	h.closeRecorder()
 	h.specMu.Lock()

@@ -32,24 +32,29 @@ import {
   applyOverlaySnapshot,
   clampViewportMargin,
   computeAnnotationLabelLayout,
+  CONFIRM_LOCAL_DISMISS_MS,
   createInitialState,
   deriveOrbState,
   deriveStatusLabel,
   dismissClipToast,
   dismissHostNotice,
   dismissOverlayLocally,
+  dismissPendingSafetyLocally,
   normalizeBackendInfo,
   dismissSessionNotice,
   expireOptimisticPending,
   formatActionTickerLabel,
   isActiveMicListening,
+  isPendingSafetyLocallyExpired,
   LIVE_ACTION_TTL_MS,
   OPTIMISTIC_PLANNING_MS,
   OPTIMISTIC_TIMEOUT_MS,
   OVERLAY_EDGE_MARGIN,
   reduceComputerUseFrame,
   resolveMemoryProposal,
+  REVIEW_PAUSE_EXPIRY_GRACE_MS,
   safetyTargetPreview,
+  shouldForceMicOffAfterFrame,
   shouldStopBrowserMicForFrame,
   splitStreamWords,
 } from "./state.ts";
@@ -2589,4 +2594,300 @@ test("isActiveMicListening is true only when orb is listening and mic is activel
   const acting = { ...alwaysOn, mode: "acting" as const };
   assert.equal(deriveOrbState(acting), "acting");
   assert.equal(isActiveMicListening(acting, deriveOrbState(acting)), false);
+});
+
+test("pendingSafety survives idle state frames when no Live session is active and resolves on safety_resolved", () => {
+  let s = createInitialState();
+  const confirmVerdict: SafetyVerdict = {
+    ...reviewVerdict,
+    tier: "confirm_required",
+    action_id: "act-typed-confirm-1",
+    countdown_s: 0,
+    summary: "Delete draft",
+  };
+  s = reduceComputerUseFrame(
+    s,
+    { type: "safety", verdict: confirmVerdict, action: null },
+    80_000,
+  );
+  assert.equal(s.sessionActive, false);
+  assert.equal(s.pendingSafety?.verdict.action_id, "act-typed-confirm-1");
+  assert.equal(deriveOrbState(s), "confirm");
+
+  // Typed-only / POST /api/run turn teardown broadcasts state { session_active: false, mode: "idle" }.
+  s = reduceComputerUseFrame(
+    s,
+    {
+      type: "state",
+      session_active: false,
+      host_connected: true,
+      host_name: "Host",
+      mode: "idle",
+    },
+    80_100,
+  );
+  assert.equal(s.pendingSafety?.verdict.action_id, "act-typed-confirm-1");
+  assert.equal(deriveOrbState(s), "confirm");
+
+  // Authoritative server safety_resolved clears pendingSafety and records resolution.
+  s = reduceComputerUseFrame(
+    s,
+    {
+      type: "safety_resolved",
+      action_id: "act-typed-confirm-1",
+      decision: "confirmed",
+    },
+    82_000,
+  );
+  assert.equal(s.pendingSafety, null);
+  assert.equal(s.safetyHistory[0].resolution, "confirmed");
+  assert.equal(deriveOrbState(s), "idle");
+});
+
+test("safety_resolved preserves first authoritative server resolution against late duplicates", () => {
+  let s = createInitialState();
+  s = reduceComputerUseFrame(
+    s,
+    { type: "safety", verdict: reviewVerdict, action: null },
+    90_000,
+  );
+  s = reduceComputerUseFrame(
+    s,
+    { type: "safety_resolved", action_id: "act-9", decision: "timeout" },
+    90_500,
+  );
+  assert.equal(s.safetyHistory[0].resolution, "timeout");
+
+  // A late duplicate safety_resolved (e.g. late TTY deny) must not overwrite the authoritative timeout.
+  s = reduceComputerUseFrame(
+    s,
+    { type: "safety_resolved", action_id: "act-9", decision: "cancelled" },
+    91_000,
+  );
+  assert.equal(s.safetyHistory[0].resolution, "timeout");
+});
+
+test("review_pause clears on host disconnect and expires locally at countdown_s + 2s if safety_resolved is lost", () => {
+  let s = createInitialState();
+  const t0 = 100_000;
+  s = reduceComputerUseFrame(
+    s,
+    { type: "safety", verdict: reviewVerdict, action: null },
+    t0,
+  );
+  assert.equal(s.pendingSafety?.verdict.action_id, "act-9");
+
+  // Not expired before countdown_s (3s) + 2s grace.
+  assert.equal(
+    isPendingSafetyLocallyExpired(
+      s.pendingSafety,
+      s.settings.review_pause_s,
+      t0 + 4_999,
+    ),
+    false,
+  );
+  // Expired at countdown_s + REVIEW_PAUSE_EXPIRY_GRACE_MS (5s) -> clears pendingSafety cleanly without mutating history.
+  assert.equal(
+    isPendingSafetyLocallyExpired(
+      s.pendingSafety,
+      s.settings.review_pause_s,
+      t0 + 3_000 + REVIEW_PAUSE_EXPIRY_GRACE_MS,
+    ),
+    true,
+  );
+  const expired = dismissPendingSafetyLocally(s, "act-9");
+  assert.equal(expired.pendingSafety, null);
+  assert.equal(expired.safetyHistory[0].resolution, undefined);
+
+  // Confirm expires at CONFIRM_LOCAL_DISMISS_MS (27s).
+  const confirmState = reduceComputerUseFrame(
+    createInitialState(),
+    {
+      type: "safety",
+      verdict: {
+        ...reviewVerdict,
+        tier: "confirm_required",
+        action_id: "act-c1",
+      },
+      action: null,
+    },
+    t0,
+  );
+  assert.equal(
+    isPendingSafetyLocallyExpired(
+      confirmState.pendingSafety,
+      confirmState.settings.review_pause_s,
+      t0 + CONFIRM_LOCAL_DISMISS_MS - 1,
+    ),
+    false,
+  );
+  assert.equal(
+    isPendingSafetyLocallyExpired(
+      confirmState.pendingSafety,
+      confirmState.settings.review_pause_s,
+      t0 + CONFIRM_LOCAL_DISMISS_MS,
+    ),
+    true,
+  );
+
+  // Native host connection_state reconnecting or disconnected clears stale pendingSafety.
+  const reconnecting = reduceComputerUseFrame(
+    s,
+    {
+      type: "connection_state",
+      state: "reconnecting",
+      status: "Reconnecting…",
+      reconnecting: true,
+    },
+    t0 + 1_000,
+  );
+  assert.equal(reconnecting.pendingSafety, null);
+
+  const disconnected = reduceComputerUseFrame(
+    s,
+    {
+      type: "connection_state",
+      state: "disconnected",
+      reconnecting: false,
+    },
+    t0 + 1_500,
+  );
+  assert.equal(disconnected.pendingSafety, null);
+  assert.equal(disconnected.hostConnected, false);
+});
+
+test("error frame during active session preserves live host mic unless this client owned browserMic", () => {
+  const errFrame: WsServerFrame = {
+    type: "error",
+    message: "transient tool error",
+  };
+  const audioErrFrame: WsServerFrame = {
+    type: "audio_error",
+    message: "Microphone permission denied",
+  };
+
+  assert.equal(shouldStopBrowserMicForFrame(errFrame), true);
+  assert.equal(shouldStopBrowserMicForFrame(audioErrFrame), true);
+
+  // Observer without an owned browser mic: do NOT force host mic off on error/audio_error.
+  assert.equal(shouldForceMicOffAfterFrame(errFrame, false), false);
+  assert.equal(shouldForceMicOffAfterFrame(audioErrFrame, false), false);
+  // Client that owned a browser mic capture: DO force mic off on error/audio_error.
+  assert.equal(shouldForceMicOffAfterFrame(errFrame, true), true);
+  assert.equal(shouldForceMicOffAfterFrame(audioErrFrame, true), true);
+  // Authoritative stop/mute frames still force mic off regardless of browser mic ownership.
+  assert.equal(
+    shouldForceMicOffAfterFrame({ type: "emergency_stop" }, false),
+    true,
+  );
+
+  let s = createInitialState();
+  s = reduceComputerUseFrame(
+    s,
+    {
+      type: "state",
+      session_active: true,
+      host_connected: true,
+      host_name: "MacBook Pro",
+      mode: "observing",
+    },
+    110_000,
+  );
+  s = reduceComputerUseFrame(
+    s,
+    { type: "mic_state", muted: false },
+    110_100,
+  );
+  s = { ...s, audioLevel: 0.45 };
+  assert.equal(s.micActive, true);
+
+  // Mid-session non-fatal error keeps host micActive=true on observers.
+  s = reduceComputerUseFrame(s, errFrame, 110_200);
+  assert.equal(s.error, "transient tool error");
+  assert.equal(s.micActive, true);
+  assert.equal(s.audioLevel, 0.45);
+});
+
+test("non-native HUD is read-only for safety gates and mic capture, and client awaits authoritative safety_resolved", () => {
+  const clientSrc = readFileSync(
+    fileURLToPath(new URL("./client.svelte.ts", import.meta.url)),
+    "utf8",
+  );
+  const decideMatch = clientSrc.match(
+    /decideSafety\([\s\S]*?\n  \}\n\n  expirePendingConfirm/,
+  );
+  assert.ok(decideMatch, "expected decideSafety method in client.svelte.ts");
+  const decideBody = decideMatch[0];
+  assert.match(
+    decideBody,
+    /if\s*\(!isNativeBridge\(["']hud["']\)\)\s*return;/,
+    "decideSafety must only allow host-capable native HUD bridge",
+  );
+  assert.equal(
+    decideBody.includes("sendFrame"),
+    false,
+    "decideSafety must never send frames over observer /ws",
+  );
+  assert.equal(
+    /type:\s*["']safety_decision["']/.test(clientSrc),
+    false,
+    "client.svelte.ts must never send forbidden safety_decision frames over observer /ws",
+  );
+  assert.equal(
+    decideBody.includes("reduceComputerUseFrame"),
+    false,
+    "decideSafety must not optimistically reduce local safety_resolved",
+  );
+  assert.match(
+    clientSrc,
+    /expirePendingReviewPause\(actionId:\s*string\)\s*\{\s*this\.state = dismissPendingSafetyLocally\(this\.state, actionId\);\s*\}/,
+    "expirePendingReviewPause must clear pendingSafety without posting confirmReject",
+  );
+  assert.match(
+    clientSrc,
+    /shouldForceMicOffAfterFrame\(frame,\s*stoppedOwnedMic\)/,
+    "sock.onmessage must gate error mic-off on owned browserMic capture",
+  );
+
+  // toggleMic must sync against browserMic.isActive() so a second click can always stop capture.
+  assert.match(
+    clientSrc,
+    /toggleMic\(\)\s*\{[\s\S]*?this\.browserMic\.isActive\(\)/,
+    "toggleMic must consult browserMic.isActive()",
+  );
+
+  const hudSrc = readFileSync(
+    fileURLToPath(new URL("./ComputerUseHud.svelte", import.meta.url)),
+    "utf8",
+  );
+  assert.match(
+    hudSrc,
+    /\{#if native\}[\s\S]*?data-testid="adkcu-confirm-deny"[\s\S]*?data-testid="adkcu-confirm-allow"[\s\S]*?\{:else\}[\s\S]*?data-testid="adkcu-confirm-readonly"[\s\S]*?\{\/if\}/,
+    "non-native Confirm card must render host-neutral read-only indicator without clickable Deny/Allow buttons",
+  );
+  assert.match(
+    hudSrc,
+    /\{#if native\}[\s\S]*?data-testid="adkcu-rp-cancel"[\s\S]*?data-testid="adkcu-rp-proceed"[\s\S]*?\{:else\}[\s\S]*?data-testid="adkcu-rp-readonly"[\s\S]*?\{\/if\}/,
+    "non-native Review Pause card must render host-neutral read-only indicator without clickable Cancel/Proceed buttons",
+  );
+  assert.match(
+    hudSrc,
+    /\{#if native\}\s*<button[\s\S]*?data-testid="adkcu-mic-toggle"/,
+    "non-native HUD must hide the interactive pill mic button",
+  );
+  assert.match(
+    hudSrc,
+    /\{#if native\}\s*<button[\s\S]*?class="composer-icon"[\s\S]*?toggleMic\(\)/,
+    "non-native HUD must hide the interactive composer mic button",
+  );
+  assert.match(
+    hudSrc,
+    /\{#if native\}\s*<button[\s\S]*?data-testid="adkcu-session-resume-mic"/,
+    "non-native HUD must hide the Resume mic button",
+  );
+  assert.match(
+    hudSrc,
+    /expirePendingReviewPause\(actionId\)/,
+    "HUD must auto-dismiss review_pause locally after countdown_s + 2s if safety_resolved is lost",
+  );
 });

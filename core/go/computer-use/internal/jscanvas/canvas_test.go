@@ -5192,3 +5192,640 @@ func TestStandingWatchPlanGoalIsolatedAndCadencePreservesChecklist(t *testing.T)
 		t.Fatalf("expected 2 open items preserved for Quiz copilot, got %d", got)
 	}
 }
+
+func TestPostEvalCancelDuringFrameRefreshConsumesAndWithholdsStages(t *testing.T) {
+	t.Run("one_shot_stage_consumes_run_when_cancelled_during_frame_wait", func(t *testing.T) {
+		bridge := &fakeBridge{}
+		desk := desktop.NewState(nil)
+		bridge.desktop = desk
+		exec := actions.NewExecutor(actions.Config{
+			Bridge:       bridge,
+			Desktop:      desk,
+			Safety:       safety.NewEngine(safety.EngineConfig{ChecksDisabled: true}),
+			DedupeWindow: time.Nanosecond,
+		})
+
+		var holdFrame atomic.Bool
+		inFrameWait := make(chan struct{}, 1)
+		releaseFrameWait := make(chan struct{})
+		c := New(Config{
+			Executor:       exec,
+			Desktop:        desk,
+			DefaultTimeout: 5 * time.Second,
+			RequestFrame: func(_ context.Context) error {
+				if !holdFrame.Load() {
+					return nil
+				}
+				select {
+				case inFrameWait <- struct{}{}:
+				default:
+				}
+				<-releaseFrameWait
+				return nil
+			},
+		})
+		t.Cleanup(func() { _ = c.Close() })
+
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		seed, err := c.RunOneShot(ctx, BlockSpec{
+			Producer: ProducerPlanner,
+			Goal:     "Submit invoice once",
+			Code: `
+// PLAN: Submit invoice once
+// @stage:submit_once [risk=low] [repeatable=1] when: Submit button visible
+// await click(120, 140);
+return true;
+`,
+		})
+		if err != nil || !seed.OK {
+			t.Fatalf("seed stage failed: err=%v res=%+v", err, seed)
+		}
+		manBefore := c.DecisionManifest()
+		if len(manBefore.Runs) != 1 {
+			t.Fatalf("expected 1 runnable stage before uncomment, got %+v", manBefore.Runs)
+		}
+
+		holdFrame.Store(true)
+		execID, err := c.UncommentStage(
+			StageRef{Name: "submit_once"},
+			UncommentOpts{Producer: ProducerDecisions},
+		)
+		if err != nil {
+			t.Fatalf("UncommentStage: %v", err)
+		}
+
+		select {
+		case <-inFrameWait:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for post-eval RequestFrame")
+		}
+
+		// Cancel arrives during post-eval requestFreshFrame (after Eval already returned OK).
+		c.CancelAll("barge_in")
+		close(releaseFrameWait)
+
+		res, err := c.WaitBlock(ctx, execID)
+		if err != nil {
+			t.Fatalf("WaitBlock: %v", err)
+		}
+		if !res.OK || res.Status != StatusDone {
+			t.Fatalf("expected stage Eval to finish StatusDone/OK, got %+v", res)
+		}
+
+		stages := c.CommentedStages()
+		if len(stages) != 1 || stages[0].RunsExecuted != 1 || !stages[0].Uncommented {
+			t.Fatalf("expected one-shot stage consumed and retired after post-eval cancel, got %+v", stages)
+		}
+		if manAfter := c.DecisionManifest(); len(manAfter.Runs) != 0 {
+			t.Fatalf("expected 0 runnable stages after one-shot consumed, got %+v", manAfter.Runs)
+		}
+		if _, err := c.UncommentStage(
+			StageRef{Name: "submit_once"},
+			UncommentOpts{Producer: ProducerDecisions},
+		); err == nil {
+			t.Fatal("expected duplicate UncommentStage on consumed one-shot stage to fail")
+		}
+	})
+
+	t.Run("failed_stage_withheld_when_cancelled_during_frame_wait", func(t *testing.T) {
+		bridge := &fakeBridge{}
+		desk := desktop.NewState(nil)
+		bridge.desktop = desk
+		exec := actions.NewExecutor(actions.Config{
+			Bridge:       bridge,
+			Desktop:      desk,
+			Safety:       safety.NewEngine(safety.EngineConfig{ChecksDisabled: true}),
+			DedupeWindow: time.Nanosecond,
+		})
+
+		var holdFrame atomic.Bool
+		inFrameWait := make(chan struct{}, 1)
+		releaseFrameWait := make(chan struct{})
+		c := New(Config{
+			Executor:       exec,
+			Desktop:        desk,
+			DefaultTimeout: 5 * time.Second,
+			RequestFrame: func(_ context.Context) error {
+				if !holdFrame.Load() {
+					return nil
+				}
+				select {
+				case inFrameWait <- struct{}{}:
+				default:
+				}
+				<-releaseFrameWait
+				return nil
+			},
+		})
+		t.Cleanup(func() { _ = c.Close() })
+
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		seed, err := c.RunOneShot(ctx, BlockSpec{
+			Producer: ProducerPlanner,
+			Goal:     "Retry banner",
+			Code: `
+// PLAN: Retry banner
+// @stage:flaky_retry [risk=low] [repeatable=5] when: error banner visible
+// await click(120, 140);
+// throw new Error("boom");
+return true;
+`,
+		})
+		if err != nil || !seed.OK {
+			t.Fatalf("seed stage failed: err=%v res=%+v", err, seed)
+		}
+
+		holdFrame.Store(true)
+		execID, err := c.UncommentStage(
+			StageRef{Name: "flaky_retry"},
+			UncommentOpts{Producer: ProducerDecisions},
+		)
+		if err != nil {
+			t.Fatalf("UncommentStage: %v", err)
+		}
+
+		select {
+		case <-inFrameWait:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for post-eval RequestFrame")
+		}
+
+		c.CancelAll("barge_in")
+		close(releaseFrameWait)
+
+		res, err := c.WaitBlock(ctx, execID)
+		if err != nil {
+			t.Fatalf("WaitBlock: %v", err)
+		}
+		if res.Status != StatusFailed {
+			t.Fatalf("expected StatusFailed, got %+v", res)
+		}
+
+		stages := c.CommentedStages()
+		if len(stages) != 1 || stages[0].FailureCount != 1 || !stages[0].Withheld {
+			t.Fatalf("expected failed stage withheld despite post-eval cancel, got %+v", stages)
+		}
+		if manAfter := c.DecisionManifest(); len(manAfter.Runs) != 0 {
+			t.Fatalf("expected withheld stage excluded from manifest Runs, got %+v", manAfter.Runs)
+		}
+	})
+}
+
+func TestMidTurnGoalExtensionPreservesPlanChecklistIgnoresNotesAndStages(t *testing.T) {
+	bridge := &fakeBridge{}
+	c, _, frameSeq := newTestCanvas(t, safety.EngineConfig{ChecksDisabled: true}, bridge)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	const baseGoal = "Fill the five rows"
+	const extGoal1 = "Fill the five rows also make the header bold"
+	const extGoal2 = "Fill the five rows also make the header bold and export PDF"
+
+	// Step 1 seeds plan, checklist items, @ignore, NOTE, user note, and @stage.
+	res1, err := c.RunOneShot(ctx, BlockSpec{
+		Producer: ProducerPlanner,
+		Goal:     baseGoal,
+		Code: `
+// PLAN: Fill the five rows
+// [ ] Fill row 1
+// [ ] Fill row 2
+// @ignore: "Promo banner"
+// NOTE: Column B is currency
+// @stage:fill_next [risk=low] [repeatable=5] when: next row empty
+// await click(120, 140);
+return true;
+`,
+	})
+	if err != nil || !res1.OK {
+		t.Fatalf("step 1 failed: err=%v res=%+v", err, res1)
+	}
+	c.AppendNote(ProducerUserAppend, "steering", "also make the header bold")
+	man1 := c.DecisionManifest()
+	if man1.Item.ID == "" || len(man1.Runs) != 1 {
+		t.Fatalf("expected open item and 1 runnable stage after step 1, got %+v", man1)
+	}
+
+	// Step 2 runs with the mid-turn extended Goal without repeating // PLAN:.
+	res2, err := c.RunOneShot(ctx, BlockSpec{
+		Producer: ProducerPlanner,
+		Goal:     extGoal1,
+		Code: fmt.Sprintf(`
+// [x] #%s
+// [ ] Bold header
+await click(100, 100);
+return true;
+`, man1.Item.ID),
+	})
+	if err != nil || !res2.OK {
+		t.Fatalf("step 2 failed: err=%v res=%+v", err, res2)
+	}
+
+	if got := c.ActivePlanHeader(); got != "Fill the five rows" {
+		t.Fatalf("ActivePlanHeader wiped on mid-turn goal extension: got %q", got)
+	}
+	if got := c.OpenItemCountForGoal(extGoal1); got != 2 {
+		t.Fatalf("OpenItemCountForGoal(%q) = %d, want 2", extGoal1, got)
+	}
+	if ign := c.IgnoredObstacles(); len(ign) != 1 || ign[0] != "Promo banner" {
+		t.Fatalf("expected @ignore preserved, got %v", ign)
+	}
+	doc := c.RenderDocument(400)
+	if !strings.Contains(doc, "Column B is currency") || !strings.Contains(doc, "// [user]: also make the header bold") {
+		t.Fatalf("expected NOTE and user note preserved in RenderDocument:\n%s", doc)
+	}
+	man2 := c.DecisionManifest()
+	if len(man2.Runs) != 1 {
+		t.Fatalf("expected stage fill_next still runnable after mid-turn goal extension, got %+v", man2)
+	}
+
+	// Executing the pre-existing stage via ApplyDecision must succeed under the extended goal.
+	frameSeq.Add(1)
+	runRes, err := c.ApplyDecision(ctx, DecisionCanvasOp{
+		Epoch:   man2.Epoch,
+		FrameID: frameSeq.Load(),
+		Do:      OpRun,
+		Slot:    man2.Runs[0],
+	}, UncommentOpts{Producer: ProducerDecisions, Goal: extGoal1})
+	if err != nil || !runRes.OK {
+		t.Fatalf("ApplyDecision(OpRun) after mid-turn goal extension failed: err=%v res=%+v", err, runRes)
+	}
+
+	// A second mid-turn revision must also preserve the plan, items, and stages.
+	res3, err := c.RunOneShot(ctx, BlockSpec{
+		Producer: ProducerPlanner,
+		Goal:     extGoal2,
+		Code:     `// [ ] Export PDF` + "\n" + `return true;`,
+	})
+	if err != nil || !res3.OK {
+		t.Fatalf("step 3 failed: err=%v res=%+v", err, res3)
+	}
+	if got := c.OpenItemCountForGoal(extGoal2); got != 3 {
+		t.Fatalf("OpenItemCountForGoal(%q) = %d, want 3", extGoal2, got)
+	}
+	if len(c.DecisionManifest().Runs) != 1 {
+		t.Fatalf("expected fill_next still runnable after second revision, got %+v", c.DecisionManifest().Runs)
+	}
+
+	// An unrelated new goal without // PLAN: must still retire the old plan and expire its stage.
+	res4, err := c.RunOneShot(ctx, BlockSpec{
+		Producer: ProducerPlanner,
+		Goal:     "Open Slack",
+		Code:     `await click(50, 50); return done("Opened Slack");`,
+	})
+	if err != nil || !res4.OK {
+		t.Fatalf("unrelated goal failed: err=%v res=%+v", err, res4)
+	}
+	if after := c.DecisionManifest(); after.Active || after.PlanHeader != "" || len(after.Runs) != 0 {
+		t.Fatalf("expected unrelated goal to retire prior plan and stages, got %+v", after)
+	}
+}
+
+func TestStandingWatchStagesSurviveAutoStepInAndUnrelatedTurn(t *testing.T) {
+	bridge := &fakeBridge{}
+	c, _, frameSeq := newTestCanvas(t, safety.EngineConfig{ChecksDisabled: true}, bridge)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// Arm standing [watch=on_change] plan with a low-risk stage and a commit-risk stage.
+	seed, err := c.RunOneShot(ctx, BlockSpec{
+		Producer: ProducerPlanner,
+		Goal:     "Watch for popups",
+		Code: `
+// PLAN: [watch=on_change] Dismiss popups
+// @stage:popup [risk=low] [repeatable=20] when: popup visible
+// await click(200, 200);
+// @stage:delete_modal [risk=commit] [repeatable=5] when: delete modal visible
+// await click(300, 300);
+return done("Watching for popups");
+`,
+	})
+	if err != nil || !seed.OK {
+		t.Fatalf("seed standing watch failed: err=%v res=%+v", err, seed)
+	}
+	man0 := c.DecisionManifest()
+	if man0.WatchMode != "on_change" || len(man0.Runs) != 1 {
+		t.Fatalf("expected 1 runnable low-risk stage on standing watch, got %+v", man0)
+	}
+
+	// 1. Auto step-in turn updates c.head.goal to a synthetic goal without repeating // PLAN:.
+	stepIn, err := c.RunOneShot(ctx, BlockSpec{
+		Producer: ProducerPlanner,
+		Goal:     "[AUTO STEP-IN — standing watch plan: Dismiss popups] Screen updated.",
+		Code:     `await say("Popup spotted"); return done("Guided");`,
+	})
+	if err != nil || !stepIn.OK {
+		t.Fatalf("auto step-in failed: err=%v res=%+v", err, stepIn)
+	}
+	if !c.HasRunnableStages() {
+		t.Fatal("expected standing watch stage still runnable after auto step-in")
+	}
+	man1 := c.DecisionManifest()
+	if len(man1.Runs) != 1 {
+		t.Fatalf("expected popup stage in manifest Runs after auto step-in, got %+v", man1)
+	}
+
+	// ApplyDecision(OpRun) and UncommentStage must both still work for popup.
+	frameSeq.Add(1)
+	if runRes, err := c.ApplyDecision(ctx, DecisionCanvasOp{
+		Epoch:   man1.Epoch,
+		FrameID: frameSeq.Load(),
+		Do:      OpRun,
+		Slot:    man1.Runs[0],
+	}, UncommentOpts{Producer: ProducerDecisions}); err != nil || !runRes.OK {
+		t.Fatalf("ApplyDecision(OpRun) after auto step-in failed: err=%v res=%+v", err, runRes)
+	}
+
+	// 2. Unrelated user turn runs with a completely different goal (and even writes a temp stage).
+	unrelated, err := c.RunOneShot(ctx, BlockSpec{
+		Producer: ProducerPlanner,
+		Goal:     "Open Calendar",
+		Code: `
+// @stage:cal_tmp [risk=low] [repeatable=2] when: calendar icon visible
+// await click(40, 40);
+await click(50, 50);
+return done("Opened Calendar");
+`,
+	})
+	if err != nil || !unrelated.OK {
+		t.Fatalf("unrelated turn failed: err=%v res=%+v", err, unrelated)
+	}
+	man2 := c.DecisionManifest()
+	if len(man2.Runs) != 2 {
+		t.Fatalf("expected both popup and cal_tmp runnable right after Calendar turn, got %+v", man2.Runs)
+	}
+	uncommentID, err := c.UncommentStage(
+		StageRef{Name: "popup"},
+		UncommentOpts{Producer: ProducerDecisions},
+	)
+	if err != nil {
+		t.Fatalf("UncommentStage(popup) after unrelated turn failed: %v", err)
+	}
+	if uRes, err := c.WaitBlock(ctx, uncommentID); err != nil || !uRes.OK {
+		t.Fatalf("WaitBlock(popup) failed: err=%v res=%+v", err, uRes)
+	}
+	// [risk=commit] stage must still fail closed for ProducerDecisions.
+	if _, err := c.UncommentStage(
+		StageRef{Name: "delete_modal"},
+		UncommentOpts{Producer: ProducerDecisions},
+	); err == nil {
+		t.Fatal("expected [risk=commit] standing-watch stage to remain blocked for ProducerDecisions")
+	}
+
+	// 3. A subsequent unrelated turn expires cal_tmp, while popup stays armed.
+	unrelated2, err := c.RunOneShot(ctx, BlockSpec{
+		Producer: ProducerPlanner,
+		Goal:     "Check weather",
+		Code:     `return done("Checked weather");`,
+	})
+	if err != nil || !unrelated2.OK {
+		t.Fatalf("second unrelated turn failed: err=%v res=%+v", err, unrelated2)
+	}
+	man3 := c.DecisionManifest()
+	if len(man3.Runs) != 1 {
+		t.Fatalf("expected only popup runnable after cal_tmp expired, got %+v", man3.Runs)
+	}
+	if pending := c.PendingStages(); len(pending) != 2 {
+		// popup (2/20) + delete_modal (0/5); cal_tmp must be excluded.
+		t.Fatalf("expected popup and delete_modal pending (cal_tmp expired), got %+v", pending)
+	}
+
+	// 4. Replacing the standing watch with a new // PLAN: (even with empty Goal) retires popup cleanly.
+	replaceRes, err := c.RunOneShot(ctx, BlockSpec{
+		Producer: ProducerPlanner,
+		Code: `
+// PLAN: [watch=5s] Monitor deploy
+return done("Switched watch");
+`,
+	})
+	if err != nil || !replaceRes.OK {
+		t.Fatalf("replace standing watch failed: err=%v res=%+v", err, replaceRes)
+	}
+	if man4 := c.DecisionManifest(); len(man4.Runs) != 0 {
+		t.Fatalf("expected old standing-watch stage retired after new // PLAN:, got %+v", man4.Runs)
+	}
+	if _, err := c.UncommentStage(
+		StageRef{Name: "popup"},
+		UncommentOpts{Producer: ProducerDecisions},
+	); err == nil {
+		t.Fatal("expected UncommentStage(popup) to fail after plan replacement")
+	}
+
+	// 5. Explicit clearCanvas() also clears standing-watch stages cleanly.
+	seed2, err := c.RunOneShot(ctx, BlockSpec{
+		Producer: ProducerPlanner,
+		Goal:     "Watch alerts",
+		Code: `
+// PLAN: [watch=on_change] Watch alerts
+// @stage:dismiss_alert [risk=low] [repeatable=1] when: alert visible
+// await click(150, 150);
+return done("Watching alerts");
+`,
+	})
+	if err != nil || !seed2.OK {
+		t.Fatalf("seed2 failed: err=%v res=%+v", err, seed2)
+	}
+	// Run once -> [repeatable=1] must still exhaust on standing watch.
+	if id, err := c.UncommentStage(
+		StageRef{Name: "dismiss_alert"},
+		UncommentOpts{Producer: ProducerDecisions},
+	); err != nil {
+		t.Fatalf("UncommentStage(dismiss_alert): %v", err)
+	} else if r, err := c.WaitBlock(ctx, id); err != nil || !r.OK {
+		t.Fatalf("WaitBlock(dismiss_alert): err=%v res=%+v", err, r)
+	}
+	if len(c.DecisionManifest().Runs) != 0 {
+		t.Fatalf("expected exhausted standing-watch stage removed from Runs, got %+v", c.DecisionManifest().Runs)
+	}
+	// Re-arm and clear via clearCanvas().
+	if r, err := c.RunOneShot(ctx, BlockSpec{
+		Producer: ProducerPlanner,
+		Goal:     "Watch alerts",
+		Code: `
+// PLAN: [watch=on_change] Watch alerts
+// @stage:dismiss_alert2 [risk=low] [repeatable=5] when: alert visible
+// await click(150, 150);
+return done("Armed");
+`,
+	}); err != nil || !r.OK {
+		t.Fatalf("re-arm failed: err=%v res=%+v", err, r)
+	}
+	if r, err := c.RunOneShot(ctx, BlockSpec{
+		Producer: ProducerPlanner,
+		Goal:     "Reset",
+		Code:     `await clearCanvas(); return done("Cleared");`,
+	}); err != nil || !r.OK {
+		t.Fatalf("clearCanvas failed: err=%v res=%+v", err, r)
+	}
+	if man5 := c.DecisionManifest(); man5.Active || len(man5.Runs) != 0 {
+		t.Fatalf("expected clearCanvas() to wipe standing-watch plan and stages, got %+v", man5)
+	}
+}
+
+func TestStandingWatchPlanRewordAndRestateKeepStages(t *testing.T) {
+	t.Run("reword_under_same_goal_preserves_stages", func(t *testing.T) {
+		bridge := &fakeBridge{}
+		c, _, frameSeq := newTestCanvas(t, safety.EngineConfig{ChecksDisabled: true}, bridge)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		if r, err := c.RunOneShot(ctx, BlockSpec{
+			Producer: ProducerPlanner,
+			Goal:     "Watch for popups",
+			Code: `
+// PLAN: [watch=on_change] Dismiss popups
+// @stage:popup [risk=low] [repeatable=20] when: popup visible
+// await click(200, 200);
+return done("Armed");
+`,
+		}); err != nil || !r.OK {
+			t.Fatalf("seed failed: err=%v res=%+v", err, r)
+		}
+
+		// Rewording the standing watch plan under the same goal must NOT prune its armed stages.
+		if r, err := c.RunOneShot(ctx, BlockSpec{
+			Producer: ProducerPlanner,
+			Goal:     "Watch for popups",
+			Code: `
+// PLAN: [watch=on_change] Dismiss popups and banners
+return done("Refined plan");
+`,
+		}); err != nil || !r.OK {
+			t.Fatalf("reword failed: err=%v res=%+v", err, r)
+		}
+
+		man := c.DecisionManifest()
+		if len(man.Runs) != 1 {
+			t.Fatalf("expected 1 runnable stage after rewording standing watch plan, got %+v", man)
+		}
+		frameSeq.Add(1)
+		if r, err := c.ApplyDecision(ctx, DecisionCanvasOp{
+			Epoch:   man.Epoch,
+			FrameID: frameSeq.Load(),
+			Do:      OpRun,
+			Slot:    man.Runs[0],
+		}, UncommentOpts{Producer: ProducerDecisions}); err != nil || !r.OK {
+			t.Fatalf("ApplyDecision after reword failed: err=%v res=%+v", err, r)
+		}
+	})
+
+	t.Run("auto_step_in_restating_plan_keeps_stages_runnable", func(t *testing.T) {
+		bridge := &fakeBridge{}
+		c, _, frameSeq := newTestCanvas(t, safety.EngineConfig{ChecksDisabled: true}, bridge)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		if r, err := c.RunOneShot(ctx, BlockSpec{
+			Producer: ProducerPlanner,
+			Goal:     "Watch for popups",
+			Code: `
+// PLAN: [watch=on_change] Dismiss popups
+// @stage:popup [risk=low] [repeatable=20] when: popup visible
+// await click(200, 200);
+return done("Armed");
+`,
+		}); err != nil || !r.OK {
+			t.Fatalf("seed failed: err=%v res=%+v", err, r)
+		}
+
+		// Auto step-in restates the same standing watch // PLAN: under its synthetic goal.
+		if r, err := c.RunOneShot(ctx, BlockSpec{
+			Producer: ProducerPlanner,
+			Goal:     "[AUTO STEP-IN — standing watch plan: Dismiss popups] Screen updated.",
+			Code: `
+// PLAN: [watch=on_change] Dismiss popups
+await say("Popup spotted");
+return done("Guided");
+`,
+		}); err != nil || !r.OK {
+			t.Fatalf("auto step-in restate failed: err=%v res=%+v", err, r)
+		}
+
+		man := c.DecisionManifest()
+		if len(man.Runs) != 1 {
+			t.Fatalf("expected 1 runnable stage after auto step-in restated plan, got %+v", man)
+		}
+		frameSeq.Add(1)
+		if r, err := c.ApplyDecision(ctx, DecisionCanvasOp{
+			Epoch:   man.Epoch,
+			FrameID: frameSeq.Load(),
+			Do:      OpRun,
+			Slot:    man.Runs[0],
+		}, UncommentOpts{Producer: ProducerDecisions}); err != nil || !r.OK {
+			t.Fatalf("ApplyDecision after auto step-in restate failed: err=%v res=%+v", err, r)
+		}
+
+		// Must still survive a subsequent unrelated turn.
+		if r, err := c.RunOneShot(ctx, BlockSpec{
+			Producer: ProducerPlanner,
+			Goal:     "Open Calendar",
+			Code:     `return done("Opened Calendar");`,
+		}); err != nil || !r.OK {
+			t.Fatalf("unrelated turn failed: err=%v res=%+v", err, r)
+		}
+		if after := c.DecisionManifest(); len(after.Runs) != 1 {
+			t.Fatalf("expected stage still runnable after unrelated turn, got %+v", after)
+		}
+	})
+
+	t.Run("cadence_change_with_new_goal_keeps_stages_runnable", func(t *testing.T) {
+		bridge := &fakeBridge{}
+		c, _, frameSeq := newTestCanvas(t, safety.EngineConfig{ChecksDisabled: true}, bridge)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		if r, err := c.RunOneShot(ctx, BlockSpec{
+			Producer: ProducerPlanner,
+			Goal:     "Watch for popups",
+			Code: `
+// PLAN: [watch=on_change] Dismiss popups
+// @stage:popup [risk=low] [repeatable=20] when: popup visible
+// await click(200, 200);
+return done("Armed");
+`,
+		}); err != nil || !r.OK {
+			t.Fatalf("seed failed: err=%v res=%+v", err, r)
+		}
+
+		// Follow-up cadence change under a new user goal restates the same clean plan text.
+		if r, err := c.RunOneShot(ctx, BlockSpec{
+			Producer: ProducerPlanner,
+			Goal:     "check every five seconds instead",
+			Code: `
+// PLAN: [watch=5s] Dismiss popups
+return done("Updated watch cadence");
+`,
+		}); err != nil || !r.OK {
+			t.Fatalf("cadence change failed: err=%v res=%+v", err, r)
+		}
+
+		man := c.DecisionManifest()
+		if man.WatchMode != "interval" || man.WatchInterval != 5*time.Second || len(man.Runs) != 1 {
+			t.Fatalf("expected 5s interval watch with 1 runnable stage, got %+v", man)
+		}
+		frameSeq.Add(1)
+		if r, err := c.ApplyDecision(ctx, DecisionCanvasOp{
+			Epoch:   man.Epoch,
+			FrameID: frameSeq.Load(),
+			Do:      OpRun,
+			Slot:    man.Runs[0],
+		}, UncommentOpts{Producer: ProducerDecisions}); err != nil || !r.OK {
+			t.Fatalf("ApplyDecision after cadence change failed: err=%v res=%+v", err, r)
+		}
+
+		// Must still survive a subsequent unrelated turn.
+		if r, err := c.RunOneShot(ctx, BlockSpec{
+			Producer: ProducerPlanner,
+			Goal:     "Open Slack",
+			Code:     `return done("Opened Slack");`,
+		}); err != nil || !r.OK {
+			t.Fatalf("unrelated turn failed: err=%v res=%+v", err, r)
+		}
+		if after := c.DecisionManifest(); len(after.Runs) != 1 {
+			t.Fatalf("expected stage still runnable after unrelated turn, got %+v", after)
+		}
+	})
+}

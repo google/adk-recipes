@@ -297,6 +297,7 @@ func NewClient(cfg Config) *Client {
 	apiKey := firstNonEmpty(explicitAPIKey, os.Getenv("GEMINI_API_KEY"), os.Getenv("GOOGLE_API_KEY"))
 	model := firstNonEmpty(cfg.Model, os.Getenv("ADK_COMPUTER_USE_DECISIONS_MODEL"), DefaultModel)
 	rawEndpoint := strings.TrimSpace(cfg.Endpoint)
+	hasCustom := rawEndpoint != ""
 
 	if rawEndpoint == "" && vertexProject == "" && explicitAPIKey == "" {
 		backend := strings.ToLower(strings.TrimSpace(os.Getenv("ADK_COMPUTER_USE_BACKEND")))
@@ -329,7 +330,7 @@ func NewClient(cfg Config) *Client {
 		}
 		rawEndpoint = VertexEndpoint(vertexProject, decLoc)
 	}
-	endpoint, hasCustom, urlErr := parseEndpoint(rawEndpoint)
+	endpoint, urlErr := parseEndpoint(rawEndpoint)
 
 	timeout := cfg.Timeout
 	if timeout <= 0 {
@@ -444,7 +445,7 @@ func (c *Client) Reconfigure(cfg Config) {
 		}
 		rawEndpoint = VertexEndpoint(vertexProject, decLoc)
 	}
-	endpoint, _, urlErr := parseEndpoint(rawEndpoint)
+	endpoint, urlErr := parseEndpoint(rawEndpoint)
 	changed := c.endpoint != endpoint || c.vertexProject != vertexProject || c.apiKey != apiKey
 	c.model = resolvedModel
 	c.vertexProject = vertexProject
@@ -1172,17 +1173,16 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
-func parseEndpoint(raw string) (string, bool, error) {
+func parseEndpoint(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
-	hasCustom := trimmed != ""
-	if !hasCustom {
+	if trimmed == "" {
 		trimmed = DefaultEndpoint
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil {
 		return SanitizeText(
 				trimmed,
-			), hasCustom, fmt.Errorf(
+			), fmt.Errorf(
 				"invalid Decisions API endpoint: %s",
 				SanitizeText(err.Error()),
 			)
@@ -1190,7 +1190,7 @@ func parseEndpoint(raw string) (string, bool, error) {
 	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return SanitizeText(
 				trimmed,
-			), hasCustom, fmt.Errorf(
+			), fmt.Errorf(
 				"invalid Decisions API endpoint %q: must use http(s) with host",
 				SanitizeText(trimmed),
 			)
@@ -1198,14 +1198,14 @@ func parseEndpoint(raw string) (string, bool, error) {
 	if u.User != nil {
 		return SanitizeText(
 				trimmed,
-			), hasCustom, fmt.Errorf(
+			), fmt.Errorf(
 				"invalid Decisions API endpoint %q: userinfo credentials are not permitted",
 				SanitizeText(trimmed),
 			)
 	}
 	u.RawQuery = ""
 	u.Fragment = ""
-	return u.String(), hasCustom, nil
+	return u.String(), nil
 }
 
 // --- Shared Decisions API response parser ---

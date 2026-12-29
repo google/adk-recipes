@@ -1090,6 +1090,81 @@ func TestClientReconfigureSwitchesBackendAndPreservesCustomEndpoint(t *testing.T
 	}
 }
 
+func TestClientStartedOnVertexReconfiguresAcrossBackends(t *testing.T) {
+	t.Setenv("ADK_COMPUTER_USE_DECISIONS_LOCATION", "")
+	t.Setenv("ADK_COMPUTER_USE_BACKEND", "")
+	t.Setenv("ADK_COMPUTER_USE_PROJECT", "")
+	t.Setenv("GOOGLE_GENAI_USE_VERTEXAI", "")
+	t.Setenv("GOOGLE_CLOUD_PROJECT", "")
+	t.Setenv("GEMINI_API_KEY", "")
+	t.Setenv("GOOGLE_API_KEY", "")
+
+	ts := oauth2.StaticTokenSource(&oauth2.Token{
+		AccessToken: "vertex-tok",
+		Expiry:      time.Now().Add(time.Hour),
+	})
+
+	// Starting on Vertex with no custom Endpoint must not pin hasCustomEndpoint.
+	c := NewClient(Config{
+		VertexProject:  "initial-vertex-proj",
+		VertexLocation: "us",
+		TokenSource:    ts,
+	})
+	wantInitial := VertexEndpoint("initial-vertex-proj", "global")
+	if !c.Enabled() || c.Endpoint() != wantInitial {
+		t.Fatalf("initial Vertex client = (enabled=%v endpoint=%q), want %q", c.Enabled(), c.Endpoint(), wantInitial)
+	}
+
+	// (a) Reconfigure to a different Vertex project.
+	c.Reconfigure(Config{VertexProject: "second-vertex-proj", VertexLocation: "eu", Model: "gemini-decision-2"})
+	wantSecond := VertexEndpoint("second-vertex-proj", "global")
+	if !c.Enabled() || c.Endpoint() != wantSecond {
+		t.Fatalf("after second Vertex Reconfigure = (enabled=%v endpoint=%q), want %q", c.Enabled(), c.Endpoint(), wantSecond)
+	}
+	reqV, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, c.Endpoint(), nil)
+	if !c.ApplyAuth(reqV) || reqV.Header.Get("Authorization") != "Bearer vertex-tok" || reqV.Header.Get("x-goog-api-key") != "" {
+		t.Fatalf("expected Vertex Bearer auth after project switch, got auth=%q key=%q",
+			reqV.Header.Get("Authorization"), reqV.Header.Get("x-goog-api-key"))
+	}
+
+	// (b) Reconfigure to AI Studio with an API key.
+	c.Reconfigure(Config{APIKey: "AIzaSwitchedFromVertex"})
+	if !c.Enabled() || c.Endpoint() != DefaultEndpoint {
+		t.Fatalf("after AI Studio Reconfigure = (enabled=%v endpoint=%q), want %q", c.Enabled(), c.Endpoint(), DefaultEndpoint)
+	}
+	reqAI, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, c.Endpoint(), nil)
+	if !c.ApplyAuth(reqAI) || reqAI.Header.Get("x-goog-api-key") != "AIzaSwitchedFromVertex" || reqAI.Header.Get("Authorization") != "" {
+		t.Fatalf("expected AI Studio API key auth after switch, got auth=%q key=%q",
+			reqAI.Header.Get("Authorization"), reqAI.Header.Get("x-goog-api-key"))
+	}
+
+	// (c) Reconfigure to empty Config{} disables the client.
+	c.Reconfigure(Config{})
+	if c.Enabled() {
+		t.Fatal("expected Reconfigure(Config{}) to disable client started on Vertex")
+	}
+	reqEmpty, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, c.Endpoint(), nil)
+	if c.ApplyAuth(reqEmpty) {
+		t.Fatal("expected ApplyAuth == false after Reconfigure(Config{})")
+	}
+
+	// Same invariant when Vertex was selected via environment variables.
+	t.Setenv("GOOGLE_GENAI_USE_VERTEXAI", "true")
+	t.Setenv("GOOGLE_CLOUD_PROJECT", "env-vertex-proj")
+	envClient := NewClient(Config{})
+	if !envClient.Enabled() || envClient.Endpoint() != VertexEndpoint("env-vertex-proj", "global") {
+		t.Fatalf("env Vertex client = (enabled=%v endpoint=%q)", envClient.Enabled(), envClient.Endpoint())
+	}
+	envClient.Reconfigure(Config{APIKey: "AIzaEnvSwitch"})
+	if !envClient.Enabled() || envClient.Endpoint() != DefaultEndpoint {
+		t.Fatalf("env Vertex -> AI Studio Reconfigure = (enabled=%v endpoint=%q)", envClient.Enabled(), envClient.Endpoint())
+	}
+	envClient.Reconfigure(Config{})
+	if envClient.Enabled() {
+		t.Fatal("expected Reconfigure(Config{}) to disable env-initialized Vertex client")
+	}
+}
+
 func TestVertexDecisionsLocationIsolation(t *testing.T) {
 	t.Setenv("ADK_COMPUTER_USE_DECISIONS_LOCATION", "")
 	wantGlobal := VertexEndpoint("test-vertex-project", "global")

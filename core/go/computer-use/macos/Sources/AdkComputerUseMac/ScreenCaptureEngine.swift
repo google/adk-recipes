@@ -61,9 +61,10 @@ struct CapturedFrame: Sendable {
     }
 }
 
-enum ScreenCaptureError: Error, LocalizedError {
+enum ScreenCaptureError: Error, LocalizedError, Equatable {
     case noDisplayAvailable
     case privateTargetNotRunning(String)
+    case stoppedByUser
     case imageConversionFailed
     case jpegEncodingFailed
     case clipWriteFailed(String)
@@ -74,6 +75,8 @@ enum ScreenCaptureError: Error, LocalizedError {
             return "No active display is available for screen capture."
         case .privateTargetNotRunning(let bundleID):
             return "Private capture target '\(bundleID)' is not currently running."
+        case .stoppedByUser:
+            return "Screen sharing was stopped by the user."
         case .imageConversionFailed:
             return "Failed to convert captured buffer to CGImage."
         case .jpegEncodingFailed:
@@ -277,6 +280,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     private var forceNextFrame: Bool = true
     private var forceRequestedAt: TimeInterval = 0
     private var isRunning: Bool = false
+    private var stoppedByUser: Bool = false
     private var didPrewarmOCR: Bool = false
     private var immediateFallbackWorkItem: DispatchWorkItem?
     private var immediateRequestGeneration: UInt64 = 0
@@ -420,7 +424,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         return locked
     }
 
-    private var isEmissionSuppressed: Bool {
+    var isEmissionSuppressed: Bool {
         suppressionLock.lock()
         let suppressed = _emissionSuppressed || _launchExclusionInFlightCount > 0 || _privateTargetMissingSuppressed
         suppressionLock.unlock()
@@ -810,7 +814,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             guard let active else { return }
             guard let content = try? await SCShareableContent.excludingDesktopWindows(
                 false,
-                onScreenWindowsOnly: true
+                onScreenWindowsOnly: false
             ),
                   let scDisplay = content.displays.first(where: { $0.displayID == active.displayID })
                     ?? content.displays.first
@@ -936,16 +940,78 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 self?.lastEmittedLumaGrid.removeAll(keepingCapacity: true)
             }
 
-            let frontmostBundleID: String? = await MainActor.run {
-                NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+            let runningDenylistedBundleIDs = await Self.runningDenylistedBundleIDsToExclude()
+            excludedOK = Self.allRunningDenylistedAppsExcluded(
+                runningDenylistedBundleIDs: runningDenylistedBundleIDs,
+                excludedBundleIDs: built.excludedBundleIDs,
+                isSingleAppPrivate: built.isSingleAppPrivate,
+                privateTargetMissing: built.privateTargetMissing
+            )
+        }
+    }
+
+    /// Returns `true` when every running denylisted app that has a window (on any Space)
+    /// or is currently frontmost is covered by `excludedBundleIDs` (or capture is restricted
+    /// to a single non-denylisted private app / suppressed).
+    static func allRunningDenylistedAppsExcluded(
+        runningDenylistedBundleIDs: Set<String>,
+        excludedBundleIDs: Set<String>,
+        isSingleAppPrivate: Bool,
+        privateTargetMissing: Bool
+    ) -> Bool {
+        if runningDenylistedBundleIDs.isEmpty {
+            return true
+        }
+        if isSingleAppPrivate || privateTargetMissing {
+            return true
+        }
+        return runningDenylistedBundleIDs.isSubset(of: excludedBundleIDs)
+    }
+
+    /// Collects bundle IDs of all running denylisted apps that are either frontmost OR own
+    /// at least one window across ANY Space (including off-Space windows), so password
+    /// vaults unlocked on Space 2 are audited and excluded before frames emit.
+    static func runningDenylistedBundleIDsToExclude() async -> Set<String> {
+        let pidsWithAnyWindow: Set<pid_t> = {
+            guard let infoList = CGWindowListCopyWindowInfo(
+                [.excludeDesktopElements],
+                kCGNullWindowID
+            ) as? [[String: Any]] else {
+                return []
             }
-            if let frontBid = frontmostBundleID,
+            var pids = Set<pid_t>()
+            for info in infoList {
+                guard let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue,
+                      layer >= 0,
+                      let ownerPid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                      ownerPid > 0
+                else {
+                    continue
+                }
+                pids.insert(ownerPid)
+            }
+            return pids
+        }()
+
+        return await MainActor.run {
+            var result = Set<String>()
+            if let frontBid = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
                InputInjector.denylistedBundleIds.contains(frontBid)
             {
-                excludedOK = built.isSingleAppPrivate || built.privateTargetMissing || built.excludedBundleIDs.contains(frontBid)
-            } else {
-                excludedOK = true
+                result.insert(frontBid)
             }
+            for app in NSWorkspace.shared.runningApplications {
+                guard !app.isTerminated,
+                      let bid = app.bundleIdentifier,
+                      InputInjector.denylistedBundleIds.contains(bid)
+                else {
+                    continue
+                }
+                if pidsWithAnyWindow.contains(app.processIdentifier) {
+                    result.insert(bid)
+                }
+            }
+            return result
         }
     }
 
@@ -996,7 +1062,12 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             )
         }
         let excludedApps = excludedCaptureApplications(from: applications)
-        let excludedBundleIDs = Set(excludedApps.map(\.bundleIdentifier))
+        let excludedBundleIDs = Set(excludedApps.compactMap { app -> String? in
+            if !app.bundleIdentifier.isEmpty {
+                return app.bundleIdentifier
+            }
+            return NSRunningApplication(processIdentifier: app.processID)?.bundleIdentifier
+        })
         return (
             SCContentFilter(
                 display: display,
@@ -1226,7 +1297,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             guard let self else { return }
             guard let content = try? await SCShareableContent.excludingDesktopWindows(
                 false,
-                onScreenWindowsOnly: true
+                onScreenWindowsOnly: false
             ),
                   let scDisplay = content.displays.first(where: { $0.displayID == displayID })
                     ?? content.displays.first
@@ -1313,12 +1384,58 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         from applications: [SCRunningApplication]
     ) -> [SCRunningApplication] {
         var excludedBundleIds = InputInjector.denylistedBundleIds
+        let selfPid = ProcessInfo.processInfo.processIdentifier
         if let ownBundleID = Bundle.main.bundleIdentifier, !ownBundleID.isEmpty {
             excludedBundleIds.insert(ownBundleID)
         }
         return applications.filter { app in
-            excludedBundleIds.contains(app.bundleIdentifier)
+            if app.processID == selfPid {
+                return true
+            }
+            if !app.bundleIdentifier.isEmpty && excludedBundleIds.contains(app.bundleIdentifier) {
+                return true
+            }
+            if let resolvedBid = NSRunningApplication(processIdentifier: app.processID)?.bundleIdentifier,
+               excludedBundleIds.contains(resolvedBid)
+            {
+                return true
+            }
+            return false
         }
+    }
+
+    static func isUserStoppedError(_ error: Error) -> Bool {
+        if let scError = error as? SCStreamError {
+            return scError.code == .userStopped
+        }
+        let nsError = error as NSError
+        if nsError.domain == SCStreamError.errorDomain {
+            return nsError.code == SCStreamError.Code.userStopped.rawValue || nsError.code == -3817
+        }
+        return false
+    }
+
+    var isStoppedByUser: Bool {
+        stateQueue.sync { self.stoppedByUser }
+    }
+
+    /// Clears the user-stopped latch when the user explicitly requests resuming capture.
+    func clearUserStopped() {
+        stateQueue.sync {
+            self.stoppedByUser = false
+        }
+    }
+
+    /// Latches `stoppedByUser` when `error` is `SCStreamError.userStopped` (exposed for tests).
+    @discardableResult
+    func latchUserStoppedIfNeeded(for error: Error) -> Bool {
+        guard Self.isUserStoppedError(error) else { return false }
+        stateQueue.sync {
+            self.stoppedByUser = true
+            self.immediateFallbackWorkItem?.cancel()
+            self.immediateFallbackWorkItem = nil
+        }
+        return true
     }
 
     /// Immediately exits burst mode and drops `SCStream` back to `idleCaptureFps`
@@ -1340,8 +1457,14 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         return stateQueue.sync { self.isActingBurstActiveLocked(now: now) }
     }
 
-    func start(displayID: CGDirectDisplayID? = nil) async throws {
-        let (myGen, prevStream): (UInt64, SCStream?) = stateQueue.sync {
+    func start(displayID: CGDirectDisplayID? = nil, userInitiated: Bool = false) async throws {
+        let startResult: Result<(UInt64, SCStream?), ScreenCaptureError> = stateQueue.sync {
+            if self.stoppedByUser {
+                guard userInitiated else {
+                    return .failure(.stoppedByUser)
+                }
+                self.stoppedByUser = false
+            }
             self.lifecycleGeneration &+= 1
             self.immediateFallbackWorkItem?.cancel()
             self.immediateFallbackWorkItem = nil
@@ -1364,8 +1487,9 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             self.clearLatestCGImageLocked()
             self.stopPrivateRegionTimerLocked()
             self.isRunning = false
-            return (gen, prev)
+            return .success((gen, prev))
         }
+        let (myGen, prevStream) = try startResult.get()
         if let prevStream {
             // Detach stopCapture() so a wedged ScreenCaptureKit stream can never
             // hang start() indefinitely and leave isRunning stuck false.
@@ -1376,7 +1500,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
 
         let content = try await SCShareableContent.excludingDesktopWindows(
             false,
-            onScreenWindowsOnly: true
+            onScreenWindowsOnly: false
         )
         let isStillCurrentBeforeStart: Bool = stateQueue.sync { self.lifecycleGeneration == myGen }
         guard isStillCurrentBeforeStart else { return }
@@ -1526,7 +1650,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     func requestImmediateFrame() {
         lockQualityTemporarily(duration: Self.actionQualityLockDurationSeconds)
         stateQueue.async { [weak self] in
-            guard let self else { return }
+            guard let self, !self.stoppedByUser else { return }
             let now = ProcessInfo.processInfo.systemUptime
             let fallbackDelay = self.isInBurstLocked(now: now)
                 ? Self.burstImmediateFallbackSeconds
@@ -1541,13 +1665,13 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                     self.lastStallNotifyAt = now
                 }
                 Task { [weak self] in
-                    guard let self, !self.isEmissionSuppressed else { return }
+                    guard let self, !self.isEmissionSuppressed, !self.isStoppedByUser else { return }
                     if shouldNotifyStall {
                         self.onStreamStalled?()
                     }
                     do {
                         let frame = try await self.captureScreenshot(displayId: targetDisplay)
-                        if !self.isEmissionSuppressed {
+                        if !self.isEmissionSuppressed && !self.isStoppedByUser {
                             self.onFrameCaptured?(frame)
                         }
                     } catch {
@@ -1562,7 +1686,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
 
             self.immediateFallbackWorkItem?.cancel()
             let work = DispatchWorkItem { [weak self] in
-                guard let self, !self.isEmissionSuppressed else { return }
+                guard let self, !self.isEmissionSuppressed, !self.isStoppedByUser else { return }
                 let fallbackNow = ProcessInfo.processInfo.systemUptime
                 let retained = self.latestRetainedSampleSnapshot()
                 let snapshot: (
@@ -1710,20 +1834,24 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     }
 
     private func captureTarget(displayId: CGDirectDisplayID?) async throws -> CachedCaptureTarget {
-        let (requestedID, cached): (CGDirectDisplayID, CachedCaptureTarget?) = stateQueue.sync {
+        let targetState: Result<(CGDirectDisplayID, CachedCaptureTarget?), ScreenCaptureError> = stateQueue.sync {
+            if self.stoppedByUser {
+                return .failure(.stoppedByUser)
+            }
             let targetID = displayId ?? self.activeDisplayID
             if let existing = self.cachedCaptureTarget, existing.displayID == targetID {
-                return (targetID, existing)
+                return .success((targetID, existing))
             }
-            return (targetID, nil)
+            return .success((targetID, nil))
         }
+        let (requestedID, cached) = try targetState.get()
         if let cached {
             return cached
         }
 
         let content = try await SCShareableContent.excludingDesktopWindows(
             false,
-            onScreenWindowsOnly: true
+            onScreenWindowsOnly: false
         )
         guard let scDisplay = content.displays.first(where: { $0.displayID == requestedID })
             ?? content.displays.first
@@ -2127,6 +2255,9 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     /// Captures a single JPEG screenshot (<= 1280px wide, <= 80KB) excluding ADK Computer Use windows
     /// (and cropped to the active single-app private capture region when bound).
     func captureScreenshot(displayId: CGDirectDisplayID? = nil) async throws -> CapturedFrame {
+        if isStoppedByUser {
+            throw ScreenCaptureError.stoppedByUser
+        }
         let target = try await captureTarget(displayId: displayId)
         let privateRegion: PrivateAppRegion? = stateQueue.sync { self.activePrivateRegion }
         let config = SCStreamConfiguration()
@@ -3196,8 +3327,14 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     // MARK: - SCStreamDelegate
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
+        let userStopped = Self.isUserStoppedError(error)
         let wasActive: Bool = stateQueue.sync {
             guard self.stream === stream else { return false }
+            if userStopped {
+                self.stoppedByUser = true
+            }
+            self.immediateFallbackWorkItem?.cancel()
+            self.immediateFallbackWorkItem = nil
             self.stream = nil
             self.cachedCaptureTarget = nil
             self.activePrivateRegion = nil

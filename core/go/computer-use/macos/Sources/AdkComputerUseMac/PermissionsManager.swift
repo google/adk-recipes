@@ -397,6 +397,10 @@ final class PermissionsManager: NSObject, ObservableObject, NSWindowDelegate {
             || desc.contains("tcc")
     }
 
+    nonisolated static func isUserStoppedError(_ error: Error) -> Bool {
+        ScreenCaptureEngine.isUserStoppedError(error)
+    }
+
     func requestOrOpenScreenRecording() {
         // Register adk-computer-use.app in TCC before opening System Settings so
         // macOS 15+ includes the bundle ID in Screen & System Audio Recording

@@ -66,7 +66,68 @@ enum BackgroundAXExecutor {
         }
     }
 
+    private final class BackgroundTargetBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var targetPid: pid_t?
+
+        func get() -> pid_t? {
+            lock.lock()
+            defer { lock.unlock() }
+            return targetPid
+        }
+
+        func set(_ pid: pid_t?) {
+            lock.lock()
+            targetPid = pid
+            lock.unlock()
+        }
+    }
+
     private static let enabledState = EnabledStateBox()
+    private static let backgroundTargetState = BackgroundTargetBox()
+
+    /// Records the PID of the most recent successful background pointer target so
+    /// subsequent `type_text` / `press_key` actions route to that app instead of
+    /// typing into the user's unrelated frontmost application.
+    static func recordBackgroundTargetPid(_ pid: pid_t) {
+        guard pid > 0, pid != ProcessInfo.processInfo.processIdentifier else {
+            backgroundTargetState.set(nil)
+            return
+        }
+        backgroundTargetState.set(pid)
+    }
+
+    static func clearBackgroundTargetPid() {
+        backgroundTargetState.set(nil)
+    }
+
+    /// Returns the last background-clicked PID if background AX is enabled and the
+    /// process is still running and allowed; clears stale/exited/denylisted targets.
+    static func currentBackgroundTargetPid() -> pid_t? {
+        guard isEnabled, let pid = backgroundTargetState.get() else {
+            return nil
+        }
+        guard isAllowedTargetPid(pid) else {
+            backgroundTargetState.set(nil)
+            return nil
+        }
+        return pid
+    }
+
+    /// Pure target selector for background keyboard routing (exposed for unit tests).
+    static func resolveKeyboardTargetPid(
+        backgroundPid: pid_t?,
+        frontmostPid: pid_t?,
+        isAllowed: (pid_t) -> Bool
+    ) -> (pid: pid_t, isBackgroundTarget: Bool)? {
+        if let bg = backgroundPid, isAllowed(bg) {
+            return (bg, true)
+        }
+        if let front = frontmostPid, isAllowed(front) {
+            return (front, false)
+        }
+        return nil
+    }
 
     /// Returns `true` when `ADK_COMPUTER_USE_BG_AX` is explicitly set in the process environment.
     static var hasEnvironmentOverride: Bool {
@@ -100,6 +161,9 @@ enum BackgroundAXExecutor {
 
     static func setEnabled(_ enabled: Bool, persist: Bool = true) {
         enabledState.setOverride(enabled)
+        if !enabled {
+            clearBackgroundTargetPid()
+        }
         if persist {
             UserDefaults.standard.set(enabled, forKey: userDefaultsEnabledKey)
         }
@@ -131,18 +195,50 @@ enum BackgroundAXExecutor {
         return element
     }
 
+    enum AXTextInsertOutcome: String, Equatable, Sendable {
+        case inserted
+        case notSupported
+        case uncertain
+    }
+
+    /// Maps an `AXUIElementSetAttributeValue` status and read-back verification result
+    /// into a 3-state outcome mirroring `AXPressOutcome` / `AXSelectedTextInsertOutcome`.
+    /// Callers fall back to `CGEvent` ONLY on `.notSupported` (unsupported attribute or
+    /// read-back explicitly confirmed the control ignored the write) and NEVER double-type
+    /// on `.uncertain` (e.g. `.cannotComplete` timeout or unreadable post-write state).
+    static func classifyAXWriteResult(
+        setStatus: AXError,
+        verifiedChanged: Bool,
+        confirmedUnchanged: Bool
+    ) -> AXTextInsertOutcome {
+        switch setStatus {
+        case .success:
+            if verifiedChanged {
+                return .inserted
+            }
+            return confirmedUnchanged ? .notSupported : .uncertain
+        case .attributeUnsupported, .actionUnsupported, .notImplemented, .noValue,
+             .illegalArgument, .invalidUIElement, .apiDisabled:
+            return .notSupported
+        case .cannotComplete, .failure:
+            return .uncertain
+        default:
+            return .uncertain
+        }
+    }
+
     /// Types `text` directly into `element` via Accessibility (`kAXSelectedTextAttribute`,
     /// falling back to `kAXValueAttribute`) without moving the cursor or stealing focus.
     ///
     /// - Enforces a scoped `0.15 s` timeout on `element` (never `systemWide`).
     /// - Refuses `AXSecureTextField`, Secure Event Input, self PID, and denylisted apps.
-    /// - Verifies the write via a bounded `<= 200 ms` read-back check; returns `true` ONLY
-    ///   when the updated text/character count is confirmed, so callers safely fall back to
-    ///   `CGEvent` for apps (like Chromium/Electron) that silently ignore AX writes.
-    static func typeTextViaAX(_ text: String, pid: pid_t, element: AXUIElement) -> Bool {
-        guard !text.isEmpty else { return false }
-        guard isAllowedTargetPid(pid) else { return false }
-        guard !IsSecureEventInputEnabled() else { return false }
+    /// - Returns a 3-state `AXTextInsertOutcome` so callers fall back to `CGEvent` ONLY on
+    ///   `.notSupported` (e.g. Chromium/Electron confirming unchanged value) and never
+    ///   double-type on `.uncertain` (e.g. `.cannotComplete` timeout or unreadable read-back).
+    static func typeTextViaAX(_ text: String, pid: pid_t, element: AXUIElement) -> AXTextInsertOutcome {
+        guard !text.isEmpty else { return .notSupported }
+        guard isAllowedTargetPid(pid) else { return .notSupported }
+        guard !IsSecureEventInputEnabled() else { return .notSupported }
 
         // Scope AX IPC timeout strictly to this element (NEVER systemWide).
         AXUIElementSetMessagingTimeout(element, axMessagingTimeoutSeconds)
@@ -151,7 +247,7 @@ enum BackgroundAXExecutor {
         var elementPid: pid_t = 0
         if AXUIElementGetPid(element, &elementPid) == .success, elementPid > 0 {
             guard elementPid == pid, isAllowedTargetPid(elementPid) else {
-                return false
+                return .notSupported
             }
         }
 
@@ -159,7 +255,7 @@ enum BackgroundAXExecutor {
         let role = copyStringAttribute(element, kAXRoleAttribute as CFString)
         let subrole = copyStringAttribute(element, kAXSubroleAttribute as CFString)
         if role == "AXSecureTextField" || subrole == "AXSecureTextField" {
-            return false
+            return .notSupported
         }
 
         let utf16Count = text.utf16.count
@@ -195,7 +291,30 @@ enum BackgroundAXExecutor {
                     canReadFullValue: canReadFullValue,
                     deadline: selectedTextDeadline
                 ) {
-                    return true
+                    return .inserted
+                }
+                let confirmedUnchanged = isElementConfirmedUnchanged(
+                    element: element,
+                    beforeCount: beforeCount,
+                    beforeValue: beforeValue,
+                    canReadFullValue: canReadFullValue
+                )
+                let outcome = classifyAXWriteResult(
+                    setStatus: setStatus,
+                    verifiedChanged: false,
+                    confirmedUnchanged: confirmedUnchanged
+                )
+                if outcome == .uncertain {
+                    return .uncertain
+                }
+            } else {
+                let outcome = classifyAXWriteResult(
+                    setStatus: setStatus,
+                    verifiedChanged: false,
+                    confirmedUnchanged: false
+                )
+                if outcome == .uncertain {
+                    return .uncertain
                 }
             }
         }
@@ -211,7 +330,7 @@ enum BackgroundAXExecutor {
                   beforeRange: beforeRange
               )
         else {
-            return false
+            return .notSupported
         }
 
         let valueStatus = AXUIElementSetAttributeValue(
@@ -219,7 +338,13 @@ enum BackgroundAXExecutor {
             kAXValueAttribute as CFString,
             desiredValue as CFString
         )
-        guard valueStatus == .success else { return false }
+        guard valueStatus == .success else {
+            return classifyAXWriteResult(
+                setStatus: valueStatus,
+                verifiedChanged: false,
+                confirmedUnchanged: false
+            )
+        }
 
         if verifyValueWrite(
             element: element,
@@ -235,9 +360,41 @@ enum BackgroundAXExecutor {
                 insertedUTF16Count: utf16Count,
                 desiredValueUTF16Count: desiredValue.utf16.count
             )
-            return true
+            return .inserted
         }
 
+        let confirmedUnchanged = isElementConfirmedUnchanged(
+            element: element,
+            beforeCount: beforeCount,
+            beforeValue: beforeValue,
+            canReadFullValue: canReadFullValue
+        )
+        return classifyAXWriteResult(
+            setStatus: valueStatus,
+            verifiedChanged: false,
+            confirmedUnchanged: confirmedUnchanged
+        )
+    }
+
+    /// Returns `true` only when post-write AX read-back succeeded and explicitly matched
+    /// the pre-write text/character count (e.g. Chromium/Electron silently ignoring AX writes).
+    private static func isElementConfirmedUnchanged(
+        element: AXUIElement,
+        beforeCount: Int?,
+        beforeValue: String?,
+        canReadFullValue: Bool
+    ) -> Bool {
+        if canReadFullValue,
+           let beforeValue,
+           let afterValue = copyStringAttribute(element, kAXValueAttribute as CFString)
+        {
+            return afterValue == beforeValue
+        }
+        if let beforeCount,
+           let afterCount = copyIntAttribute(element, kAXNumberOfCharactersAttribute as CFString)
+        {
+            return afterCount == beforeCount
+        }
         return false
     }
 
@@ -290,6 +447,46 @@ enum BackgroundAXExecutor {
         return true
     }
 
+    /// Posts a UTF-16 Unicode chunk directly to `pid` via `CGEvent.postToPid(_:)` so
+    /// background typing into apps that ignore AX text writes still targets the clicked
+    /// background process instead of leaking keystrokes into the user's frontmost app.
+    static func postUnicodeChunkToPid(
+        _ chunk: [UniChar],
+        pid: pid_t
+    ) -> Bool {
+        guard isEnabled else { return false }
+        guard !chunk.isEmpty else { return false }
+        guard isAllowedTargetPid(pid) else { return false }
+        guard !IsSecureEventInputEnabled() else { return false }
+
+        guard let source = CGEventSource(stateID: .privateState) else {
+            return false
+        }
+        source.localEventsSuppressionInterval = 0.0
+
+        guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
+        else {
+            return false
+        }
+
+        down.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
+        up.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
+        down.setIntegerValueField(.eventSourceUserData, value: InputInjector.computerUseEventTag)
+        up.setIntegerValueField(.eventSourceUserData, value: InputInjector.computerUseEventTag)
+
+        var postedUp = false
+        down.postToPid(pid)
+        defer {
+            if !postedUp {
+                up.postToPid(pid)
+            }
+        }
+        up.postToPid(pid)
+        postedUp = true
+        return true
+    }
+
     /// Private CoreGraphics window-routing fields stamped on `CGEvent.postToPid(_:)`
     /// pointer events so Cocoa/AppKit routes background clicks/drags/scrolls to the exact
     /// target window without moving the physical cursor or stealing focus.
@@ -297,9 +494,14 @@ enum BackgroundAXExecutor {
     private static let cgEventWindowUnderMouseHandlerField = CGEventField(rawValue: 92)
     /// Maximum ancestor hops when searching for an enclosing `AXScrollArea` / scrollbar.
     private static let maxScrollAncestorDepth = 12
+    /// Normal app windows (0), floating palettes (3), modal panels (8), and sheets (< 20).
+    static let maxBackgroundPanelLayer = 19
 
-    /// Resolves the topmost on-screen layer-0 `CGWindowID` at `point` (optionally scoped
-    /// to `pid`) via `CGWindowListCopyWindowInfo` (0 extra permissions, ~0.2 ms).
+    /// Resolves the topmost on-screen app/panel `CGWindowID` at `point` (verifying against
+    /// `pid` when supplied) via `CGWindowListCopyWindowInfo` (0 extra permissions, ~0.2 ms).
+    /// Skips system chrome and non-denylisted display-spanning overlays at `layer >= 20`,
+    /// and fails closed (returns `nil`) if the topmost real window belongs to a
+    /// different/denylisted app or sits at a menu/popover layer (`>= 20`).
     static func resolveWindowAt(
         point: CGPoint,
         pid: pid_t? = nil
@@ -312,13 +514,35 @@ enum BackgroundAXExecutor {
             return nil
         }
 
+        return parseTopmostWindowAt(
+            point: point,
+            in: infoList,
+            excludingPid: selfPid,
+            expectedPid: pid,
+            isAllowedPid: isAllowedTargetPid
+        )
+    }
+
+    /// Pure topmost window resolver over a `CGWindowListCopyWindowInfo` snapshot (exposed for tests).
+    static func parseTopmostWindowAt(
+        point: CGPoint,
+        in infoList: [[String: Any]],
+        excludingPid selfPid: pid_t,
+        expectedPid: pid_t? = nil,
+        displayBoundsList: [CGRect]? = nil,
+        bundleIdForPid: (pid_t) -> String? = { pid in
+            NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
+        },
+        isAllowedPid: (pid_t) -> Bool
+    ) -> (pid: pid_t, windowID: CGWindowID, bounds: CGRect)? {
+        let displays = displayBoundsList ?? AXControlScanner.activeDisplayBoundsList()
+        var pidBundleCache: [pid_t: String?] = [:]
         for info in infoList {
             guard let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue,
-                  layer == 0,
+                  layer >= 0,
                   let ownerPid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  ownerPid > 0,
                   ownerPid != selfPid,
-                  let windowNum = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
-                  windowNum > 0,
                   let boundsDict = info[kCGWindowBounds as String] as? [String: Any],
                   let bounds = CGRect(dictionaryRepresentation: boundsDict as CFDictionary),
                   bounds.width >= 1,
@@ -327,12 +551,44 @@ enum BackgroundAXExecutor {
             else {
                 continue
             }
-            if let pid, ownerPid != pid {
+            let ownerName = info[kCGWindowOwnerName as String] as? String
+            let bundleId: String?
+            if let cached = pidBundleCache[ownerPid] {
+                bundleId = cached
+            } else {
+                let resolved = bundleIdForPid(ownerPid)
+                pidBundleCache[ownerPid] = resolved
+                bundleId = resolved
+            }
+            if AXControlScanner.isSystemChromeWindow(ownerName: ownerName, bundleId: bundleId) {
                 continue
             }
             let alpha = (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
             guard alpha > 0.01 else { continue }
-            guard isAllowedTargetPid(ownerPid) else { continue }
+
+            // Skip non-denylisted display-spanning click-through overlays at layer >= 20
+            // (matching AXControlScanner.parseOnScreenWindows).
+            if layer >= 20 {
+                let isOwnerDenylisted = bundleId.map { InputInjector.denylistedBundleIds.contains($0) } ?? false
+                if !isOwnerDenylisted && AXControlScanner.isDisplaySpanningOverlay(bounds: bounds, displayBoundsList: displays) {
+                    continue
+                }
+            }
+
+            // We found the topmost visible non-chrome window covering `point`.
+            // Never fall through to a window underneath if this window fails layer, PID, or denylist checks.
+            guard layer <= maxBackgroundPanelLayer,
+                  let windowNum = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+                  windowNum > 0
+            else {
+                return nil
+            }
+            if let expectedPid, ownerPid != expectedPid {
+                return nil
+            }
+            guard isAllowedPid(ownerPid) else {
+                return nil
+            }
             return (pid: ownerPid, windowID: CGWindowID(windowNum), bounds: bounds)
         }
         return nil
@@ -413,6 +669,7 @@ enum BackgroundAXExecutor {
                 usleep(15_000)
             }
         }
+        recordBackgroundTargetPid(pid)
         return true
     }
 
@@ -493,6 +750,7 @@ enum BackgroundAXExecutor {
 
         up.postToPid(pid)
         postedUp = true
+        recordBackgroundTargetPid(pid)
         return true
     }
 

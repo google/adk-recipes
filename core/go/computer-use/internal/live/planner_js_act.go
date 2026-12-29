@@ -1072,6 +1072,7 @@ func (r *Planner) handleUncommentStageToolWithOptions(
 		Goal:       strings.TrimSpace(opts.Goal),
 		EpisodeID:  strings.TrimSpace(opts.EpisodeID),
 		HostTools:  opts.HostTools,
+		Context:    ctx,
 	})
 	if err != nil {
 		return map[string]any{"ok": false, "error": err.Error()}, jscanvas.BlockResult{}, false, false

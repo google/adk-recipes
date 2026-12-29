@@ -528,6 +528,11 @@ func (c *Canvas) ApplyDecision(ctx context.Context, op DecisionCanvasOp, opts Un
 		}
 	}
 
+	if ctx != nil {
+		spec.Context = ctx
+	} else if opts.Context != nil {
+		spec.Context = opts.Context
+	}
 	blockID := c.enqueueLocked(spec, false)
 	c.mu.Unlock()
 

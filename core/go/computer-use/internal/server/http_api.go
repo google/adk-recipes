@@ -716,9 +716,12 @@ func (h *Hub) handleDeleteHost(w http.ResponseWriter, r *http.Request) {
 	// Disconnect active host/frames connections if they belonged to the revoked host.
 	h.mu.Lock()
 	var toClose []*websocket.Conn
+	var revokedActive bool
 	if h.host != nil && h.host.hostID == hostID {
+		revokedActive = true
 		toClose = append(toClose, h.host.conn)
 		h.host = nil
+		h.hostEpoch++
 		h.syncHostSafetyLocked()
 		h.desktop.Reset()
 		h.failPendingHostWaitersLocked("host revoked")
@@ -731,6 +734,20 @@ func (h *Hub) handleDeleteHost(w http.ResponseWriter, r *http.Request) {
 		h.framesHostID = ""
 	}
 	h.mu.Unlock()
+
+	if revokedActive {
+		h.sttShadowGen.Add(1)
+		h.resetDirectVoiceVAD()
+		h.resetDirectAudioVAD()
+		h.clearPreConnectAudio()
+		h.interrupt("host_revoked", scopeDropConfirms)
+		h.resetCanvasStageWatcher()
+		h.frameMetaSyncMu.Lock()
+		if h.mailbox != nil {
+			h.mailbox.Clear()
+		}
+		h.frameMetaSyncMu.Unlock()
+	}
 
 	for _, c := range toClose {
 		_ = c.Close(StatusAuthFailed, "host revoked")

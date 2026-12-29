@@ -429,6 +429,40 @@ func (e *TurnEngine) prepare() *PreparedTurn {
 	if e.opts.CommitGate != nil && e.opts.CommitGate.Rejected() {
 		return &PreparedTurn{Immediate: true, EarlyResult: TurnResult{Cancelled: true}, Cleanup: func() {}}
 	}
+	if isSessionPrivacyPaused(e.r.cfg.SessionContext) {
+		if e.opts.CommitGate != nil && !e.opts.CommitGate.Approved() && !e.opts.CommitGate.Rejected() {
+			e.opts.CommitGate.Reject("privacy_paused")
+			return &PreparedTurn{
+				Immediate:   true,
+				EarlyResult: TurnResult{Cancelled: true, ExitPath: "privacy_paused"},
+				Cleanup:     func() {},
+			}
+		}
+		const pausedText = "Paused — private app or secure input is active."
+		if !e.opts.Autonomous {
+			if e.r.cfg.Overlays != nil {
+				e.r.cfg.Overlays.ShowText(pausedText, "#fef3c7", "rgba(30, 41, 59, 0.92)", e.r.bannerOverlayTTL())
+				if e.r.cfg.OnOverlayChanged != nil {
+					e.r.cfg.OnOverlayChanged()
+				}
+			}
+			if e.r.cfg.OnTranscript != nil {
+				e.r.lastVisibleActivityNanos.Store(time.Now().UnixNano())
+				e.r.cfg.OnTranscript("computer_use", pausedText, true)
+			}
+		}
+		return &PreparedTurn{
+			Immediate: true,
+			EarlyResult: TurnResult{
+				Source:         "planner",
+				Text:           pausedText,
+				ExitPath:       "privacy_paused",
+				StoppedForGate: true,
+				LatencyMs:      float64(time.Since(e.t0).Microseconds()) / 1000.0,
+			},
+			Cleanup: func() {},
+		}
+	}
 	if e.hasAudio && e.clean != "" && e.opts.OnAudioTranscript != nil &&
 		(e.opts.CommitGate == nil || e.opts.CommitGate.Approved()) {
 		e.opts.OnAudioTranscript(e.clean)
@@ -487,6 +521,9 @@ func (e *TurnEngine) prepare() *PreparedTurn {
 		DeepReasoning:   e.deepReasoning,
 		PointOnly:       e.pointOnly,
 		RefreshFrame: func() ([]byte, float64) {
+			if isSessionPrivacyPaused(e.r.cfg.SessionContext) {
+				return nil, 0
+			}
 			if e.r.cfg.Mailbox != nil && e.r.cfg.HostBridge != nil && e.r.cfg.HostBridge.IsConnected() &&
 				e.turnCtx.Err() == nil {
 				minID := e.r.latestFrameID()
@@ -635,6 +672,7 @@ func (e *TurnEngine) tryClickFastpaths() (TurnResult, bool) {
 	hasBoundDecision := e.opts.SkipDecisionGate ||
 		(e.opts.PrecomputedDecision != nil && (e.opts.PrecomputedDOMHash != "" || e.opts.PrecomputedDecision.Action == "need_planner" || e.opts.PrecomputedDecision.Strategy == clickdriver.BitmapStrategy32x20))
 	if e.clean == "" || hasBoundDecision || e.pointOnly || e.opts.QuestionOnly || e.deepReasoning ||
+		isSessionPrivacyPaused(e.r.cfg.SessionContext) ||
 		(e.deictic && (e.r.cfg.CursorContextProvider != nil || e.hasCursorCtx)) ||
 		(e.opts.CommitGate != nil && !e.opts.CommitGate.Approved()) {
 		return TurnResult{}, false
@@ -684,7 +722,8 @@ func (e *TurnEngine) tryClickFastpaths() (TurnResult, bool) {
 }
 
 func (e *TurnEngine) refreshInitialFrameIfStale() {
-	if e.opts.SkipInitialFrameRefresh || e.r.cfg.Mailbox == nil || e.r.cfg.HostBridge == nil ||
+	if e.opts.SkipInitialFrameRefresh || isSessionPrivacyPaused(e.r.cfg.SessionContext) ||
+		e.r.cfg.Mailbox == nil || e.r.cfg.HostBridge == nil ||
 		!e.r.cfg.HostBridge.IsConnected() {
 		return
 	}
@@ -826,7 +865,7 @@ func (e *TurnEngine) prepareContext(stepReq StepRunRequest) {
 
 	e.buildTurn0ContentsAndConfig(liveActorHandoff)
 
-	if len(e.initialFrameBytes) > 0 {
+	if len(e.initialFrameBytes) > 0 && !isSessionPrivacyPaused(e.r.cfg.SessionContext) {
 		if ds, err := vision.DownscaleJPEG(e.initialFrameBytes, 480, 300, 50); err == nil && len(ds) > 0 {
 			e.lastMonitorBaseline = ds
 		}
@@ -942,7 +981,7 @@ func (e *TurnEngine) buildTurn0ContentsAndConfig(liveActorHandoff *liveActorHand
 			)
 		}
 	}
-	if len(e.initialFrameBytes) > 0 {
+	if len(e.initialFrameBytes) > 0 && !isSessionPrivacyPaused(e.r.cfg.SessionContext) {
 		if e.isDynamicScreen && e.r.cfg.Mailbox != nil {
 			if prevAuto := e.r.cfg.Mailbox.PrevAutoFrame(); len(prevAuto) > 0 &&
 				!bytes.Equal(prevAuto, e.initialFrameBytes) {
@@ -1297,6 +1336,15 @@ func (e *TurnEngine) appendFreshFrameAndDirectives(dirs []TurnDirective) {
 
 // runHTTPPlanner executes the full Helium/Canvas step loop for the prepared turn.
 func (e *TurnEngine) runHTTPPlanner(stepReq StepRunRequest) (retRes TurnResult, retErr error) {
+	if stepReq.Ctx != nil {
+		e.turnCtx = stepReq.Ctx
+	}
+	if isSessionPrivacyPaused(e.r.cfg.SessionContext) {
+		e.tl.StoppedForGate = true
+		e.tl.ExitPath = "privacy_paused"
+		e.tl.FinalText = "Paused — private app or secure input is active."
+		return e.finalizeTurn()
+	}
 	e.prepareContext(stepReq)
 	defer e.emitTurnEndOnReturn(&retRes, &retErr)
 

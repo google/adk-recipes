@@ -253,26 +253,36 @@ func BrowserWSBaseHTTP(wsURL string) (string, error) {
 	return scheme + "://" + u.Host, nil
 }
 
+// JSDialogEvent records a JavaScript dialog auto-handled by the CDP host.
+type JSDialogEvent struct {
+	Type     string
+	Message  string
+	URL      string
+	Accepted bool
+	At       time.Time
+}
+
 // Host is an isolated ephemeral Chrome CDP browser and paired ADK Computer Use host.
 type Host struct {
 	cfg    Config
 	client *http.Client
 
-	cmd             *exec.Cmd
-	stderrDone      chan struct{}
-	userDataDir     string
-	cdpBrowserWS    string
-	cdpPageWS       string
-	cdpPingInterval time.Duration
-	cdpConnMu       sync.RWMutex
-	cdpReconnectMu  sync.Mutex
-	cdpConn         *websocket.Conn
-	cdpWriteMu      sync.Mutex
-	cdpScreenshotMu sync.Mutex
-	cdpNextID       atomic.Int64
-	cdpPending      sync.Map // int64 -> chan cdpResponse
-	cdpDone         chan struct{}
-	cdpStopCh       chan struct{}
+	cmd                   *exec.Cmd
+	stderrDone            chan struct{}
+	userDataDir           string
+	cdpBrowserWS          string
+	cdpPageWS             string
+	cdpPingInterval       time.Duration
+	cdpConnMu             sync.RWMutex
+	cdpReconnectMu        sync.Mutex
+	cdpConn               *websocket.Conn
+	cdpWriteMu            sync.Mutex
+	cdpScreenshotMu       sync.Mutex
+	cdpNextID             atomic.Int64
+	cdpDiscoveringTargets atomic.Int32
+	cdpPending            sync.Map // int64 -> chan cdpResponse
+	cdpDone               chan struct{}
+	cdpStopCh             chan struct{}
 
 	mu              sync.Mutex
 	rt              *hostcore.HostRuntime
@@ -285,6 +295,7 @@ type Host struct {
 	lastAX          AXInspection
 	lastDialogText  string
 	lastLayer       string
+	lastJSDialog    JSDialogEvent
 	cursorX         float64
 	cursorY         float64
 	closed          bool
@@ -306,11 +317,21 @@ type cdpFrameMeta struct {
 
 type cdpResponse struct {
 	ID     int64           `json:"id"`
+	Method string          `json:"method,omitempty"`
+	Params json.RawMessage `json:"params,omitempty"`
 	Result json.RawMessage `json:"result"`
 	Error  *struct {
 		Code    int    `json:"code"`
 		Message string `json:"message"`
 	} `json:"error,omitempty"`
+}
+
+// LastJSDialog returns the most recent JavaScript dialog auto-handled by the CDP host.
+func (h *Host) LastJSDialog() JSDialogEvent {
+	h.mu.Lock()
+	ev := h.lastJSDialog
+	h.mu.Unlock()
+	return ev
 }
 
 // Launch starts an isolated Chrome process with a fresh temporary
@@ -423,15 +444,9 @@ func Launch(ctx context.Context, cfg Config) (*Host, error) {
 	go h.cdpReadLoopFor(conn, doneCh)
 	go h.cdpKeepaliveLoop()
 
-	// Enable Page and Runtime domains and set exact viewport dimensions.
-	_, _ = h.callCDP(ctx, "Page.enable", nil)
-	_, _ = h.callCDP(ctx, "Runtime.enable", nil)
-	_, _ = h.callCDP(ctx, "Emulation.setDeviceMetricsOverride", map[string]any{
-		"width":             cfg.Width,
-		"height":            cfg.Height,
-		"deviceScaleFactor": 1,
-		"mobile":            false,
-	})
+	// Enable Page + target discovery (never Runtime.enable, which replays buffered >16 MiB console entries)
+	// and set exact viewport dimensions.
+	h.initCDPPageConn(ctx, conn, doneCh, true)
 
 	return h, nil
 }
@@ -558,35 +573,318 @@ func waitForDevToolsURL(ctx context.Context, stderr io.Reader, userDataDir strin
 	}
 }
 
-func (h *Host) resolvePageTarget(ctx context.Context, browserWS string) (string, error) {
+type cdpPageTarget struct {
+	ID                   string `json:"id"`
+	Type                 string `json:"type"`
+	Title                string `json:"title"`
+	URL                  string `json:"url"`
+	WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
+}
+
+func pageTargetIDFromWS(wsURL string) string {
+	const marker = "/devtools/page/"
+	idx := strings.LastIndex(wsURL, marker)
+	if idx < 0 {
+		return ""
+	}
+	id := wsURL[idx+len(marker):]
+	if q := strings.IndexAny(id, "?#/"); q >= 0 {
+		id = id[:q]
+	}
+	return id
+}
+
+func (h *Host) listPageTargets(ctx context.Context, browserWS string) ([]cdpPageTarget, error) {
 	baseHTTP, err := BrowserWSBaseHTTP(browserWS)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseHTTP+"/json/list", nil)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	resp, err := h.client.Do(req)
+	client := h.client
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	var targets []struct {
-		Type                 string `json:"type"`
-		WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
-	}
+	var targets []cdpPageTarget
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 256*1024)).Decode(&targets); err != nil {
-		return "", err
+		return nil, err
 	}
+	pages := make([]cdpPageTarget, 0, len(targets))
 	for _, t := range targets {
 		if t.Type == "page" && t.WebSocketDebuggerURL != "" {
-			return t.WebSocketDebuggerURL, nil
+			pages = append(pages, t)
 		}
 	}
-	return "", errors.New("no page target found in Chrome /json/list")
+	return pages, nil
+}
+
+func (h *Host) resolvePageTarget(ctx context.Context, browserWS string) (string, error) {
+	pages, err := h.listPageTargets(ctx, browserWS)
+	if err != nil {
+		return "", err
+	}
+	if len(pages) == 0 {
+		return "", errors.New("no page target found in Chrome /json/list")
+	}
+	return pages[0].WebSocketDebuggerURL, nil
+}
+
+func (h *Host) initCDPPageConn(ctx context.Context, conn *websocket.Conn, done chan struct{}, applyViewport bool) {
+	_, _, _ = h.callCDPOnce(ctx, conn, done, "Page.enable", nil)
+	h.cdpConnMu.RLock()
+	hasBrowser := h.cdpBrowserWS != ""
+	h.cdpConnMu.RUnlock()
+	if hasBrowser {
+		h.cdpDiscoveringTargets.Add(1)
+		_, _, _ = h.callCDPOnce(ctx, conn, done, "Target.setDiscoverTargets", map[string]any{
+			"discover": true,
+		})
+		h.cdpDiscoveringTargets.Add(-1)
+	}
+	if applyViewport && h.cfg.Width > 0 && h.cfg.Height > 0 {
+		_, _, _ = h.callCDPOnce(ctx, conn, done, "Emulation.setDeviceMetricsOverride", map[string]any{
+			"width":             h.cfg.Width,
+			"height":            h.cfg.Height,
+			"deviceScaleFactor": 1,
+			"mobile":            false,
+		})
+	}
+}
+
+func (h *Host) evalVisibilityStateOn(
+	ctx context.Context,
+	conn *websocket.Conn,
+	done chan struct{},
+	sessionID string,
+) (string, error) {
+	res, _, err := h.callCDPSessionOnce(ctx, conn, done, sessionID, "Runtime.evaluate", map[string]any{
+		"expression":    "document.visibilityState",
+		"returnByValue": true,
+	})
+	if err != nil {
+		return "", err
+	}
+	var out struct {
+		Result struct {
+			Value string `json:"value"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(res, &out); err != nil {
+		return "", err
+	}
+	return out.Result.Value, nil
+}
+
+func (h *Host) probeTargetVisibility(
+	ctx context.Context,
+	conn *websocket.Conn,
+	done chan struct{},
+	targetID string,
+) (string, bool) {
+	if conn == nil || targetID == "" {
+		return "", false
+	}
+	attRes, _, err := h.callCDPOnce(ctx, conn, done, "Target.attachToTarget", map[string]any{
+		"targetId": targetID,
+		"flatten":  true,
+	})
+	if err != nil {
+		return "", false
+	}
+	var att struct {
+		SessionID string `json:"sessionId"`
+	}
+	if json.Unmarshal(attRes, &att) != nil || att.SessionID == "" {
+		return "", false
+	}
+	vis, evalErr := h.evalVisibilityStateOn(ctx, conn, done, att.SessionID)
+	detachCtx, detachCancel := context.WithTimeout(h.lifecycleContext(), 250*time.Millisecond)
+	_, _, _ = h.callCDPOnce(detachCtx, conn, done, "Target.detachFromTarget", map[string]any{
+		"sessionId": att.SessionID,
+	})
+	detachCancel()
+	if evalErr != nil {
+		return "", false
+	}
+	return vis, true
+}
+
+func (h *Host) switchPageTargetLocked(ctx context.Context, newPageWS string, oldConn *websocket.Conn) error {
+	dialCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	newConn, _, err := websocket.Dial(dialCtx, newPageWS, nil)
+	if err != nil {
+		return fmt.Errorf("cdp switch page target dial: %w", err)
+	}
+	newConn.SetReadLimit(cdpReadLimit)
+
+	newDone := make(chan struct{})
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		_ = newConn.CloseNow()
+		return errors.New("cdp host closed")
+	}
+	h.cdpConnMu.Lock()
+	h.cdpPageWS = newPageWS
+	h.cdpConn = newConn
+	h.cdpDone = newDone
+	h.cdpConnMu.Unlock()
+	h.lastAXDigest = ""
+	h.lastTitle = ""
+	h.lastDialogText = ""
+	h.lastLayer = ""
+	h.mu.Unlock()
+
+	if oldConn != nil {
+		_ = oldConn.CloseNow()
+	}
+	go h.cdpReadLoopFor(newConn, newDone)
+
+	h.initCDPPageConn(dialCtx, newConn, newDone, true)
+	return nil
+}
+
+// syncActivePageTarget checks whether the bound page target became hidden (or was
+// destroyed when forceSwitch is true) and switches the CDP host to the active
+// foreground page target (e.g. after clicking a target=_blank link).
+func (h *Host) syncActivePageTarget(ctx context.Context, preferTargetID string, forceSwitch bool) error {
+	h.cdpReconnectMu.Lock()
+	defer h.cdpReconnectMu.Unlock()
+
+	h.mu.Lock()
+	closed := h.closed
+	h.mu.Unlock()
+	if closed {
+		return errors.New("cdp host closed")
+	}
+
+	h.cdpConnMu.RLock()
+	curConn := h.cdpConn
+	curDone := h.cdpDone
+	curPageWS := h.cdpPageWS
+	browserWS := h.cdpBrowserWS
+	h.cdpConnMu.RUnlock()
+	if browserWS == "" {
+		return nil
+	}
+
+	switchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	if !forceSwitch && curConn != nil {
+		if vis, err := h.evalVisibilityStateOn(switchCtx, curConn, curDone, ""); err == nil && vis == "visible" {
+			return nil
+		}
+	}
+
+	pages, err := h.listPageTargets(switchCtx, browserWS)
+	if err != nil || len(pages) == 0 {
+		return err
+	}
+
+	curID := pageTargetIDFromWS(curPageWS)
+	isCurrent := func(p cdpPageTarget) bool {
+		if curPageWS != "" && p.WebSocketDebuggerURL == curPageWS {
+			return true
+		}
+		return curID != "" && p.ID == curID
+	}
+
+	ordered := make([]cdpPageTarget, 0, len(pages))
+	if preferTargetID != "" {
+		for _, p := range pages {
+			if p.ID == preferTargetID && !isCurrent(p) {
+				ordered = append(ordered, p)
+			}
+		}
+	}
+	for _, p := range pages {
+		if isCurrent(p) || (preferTargetID != "" && p.ID == preferTargetID) {
+			continue
+		}
+		ordered = append(ordered, p)
+	}
+	if len(ordered) == 0 {
+		return nil
+	}
+
+	var chosen cdpPageTarget
+	if !forceSwitch && curConn != nil {
+		for _, p := range ordered {
+			probeCtx, probeCancel := context.WithTimeout(switchCtx, 500*time.Millisecond)
+			vis, ok := h.probeTargetVisibility(probeCtx, curConn, curDone, p.ID)
+			probeCancel()
+			if ok && vis == "visible" {
+				chosen = p
+				break
+			}
+		}
+	}
+	if chosen.WebSocketDebuggerURL == "" {
+		// Never bounce between tabs when all tabs are hidden (e.g. minimized window).
+		if !forceSwitch && curConn != nil {
+			return nil
+		}
+		chosen = ordered[0]
+	}
+	if chosen.WebSocketDebuggerURL == "" || chosen.WebSocketDebuggerURL == curPageWS {
+		return nil
+	}
+	return h.switchPageTargetLocked(switchCtx, chosen.WebSocketDebuggerURL, curConn)
+}
+
+func (h *Host) maybeFollowOpenedTab(conn *websocket.Conn, done chan struct{}, targetID string) {
+	ctx, cancel := context.WithTimeout(h.lifecycleContext(), 15*time.Second)
+	defer cancel()
+
+	initialDelays := []time.Duration{0, 40 * time.Millisecond, 100 * time.Millisecond}
+	for attempt := 0; ; attempt++ {
+		d := 250 * time.Millisecond
+		if attempt < len(initialDelays) {
+			d = initialDelays[attempt]
+		}
+		if d > 0 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-done:
+				return
+			case <-time.After(d):
+			}
+		}
+		curConn, _ := h.getCDPConn()
+		if curConn != conn {
+			return
+		}
+		vis, err := h.evalVisibilityStateOn(ctx, conn, done, "")
+		if err != nil {
+			return
+		}
+		if vis == "hidden" {
+			_ = h.syncActivePageTarget(ctx, targetID, false)
+			curConn, _ = h.getCDPConn()
+			if curConn != conn {
+				return
+			}
+			// Retry while the old tab stays hidden so slow-loading target=_blank tabs
+			// whose initial 500ms visibility probes time out still get followed.
+			continue
+		}
+		if attempt+1 >= len(initialDelays) {
+			return
+		}
+	}
 }
 
 func (h *Host) getCDPConn() (*websocket.Conn, chan struct{}) {
@@ -723,10 +1021,94 @@ func (h *Host) reconnectCDP(ctx context.Context, failedConn *websocket.Conn) err
 	}
 	go h.cdpReadLoopFor(newConn, newDone)
 
-	// Re-enable Page and Runtime domains best-effort on the fresh socket.
-	_, _, _ = h.callCDPOnce(dialCtx, newConn, newDone, "Page.enable", nil)
-	_, _, _ = h.callCDPOnce(dialCtx, newConn, newDone, "Runtime.enable", nil)
+	// Re-enable Page (+ target discovery when browserWS is set) best-effort on the fresh socket.
+	// Never enable Runtime: buffered >16 MiB console entries would replay and kill the socket.
+	h.initCDPPageConn(dialCtx, newConn, newDone, browserWS != "")
 	return nil
+}
+
+func (h *Host) handleCDPEvent(conn *websocket.Conn, done chan struct{}, method string, params json.RawMessage) {
+	switch method {
+	case "Page.javascriptDialogOpening":
+		var ev struct {
+			URL     string `json:"url"`
+			Message string `json:"message"`
+			Type    string `json:"type"`
+		}
+		_ = json.Unmarshal(params, &ev)
+		// Dismiss alert/confirm/prompt safely; allow beforeunload so navigation never wedges.
+		accept := strings.EqualFold(ev.Type, "beforeunload")
+		h.mu.Lock()
+		h.lastJSDialog = JSDialogEvent{
+			Type:     ev.Type,
+			Message:  ev.Message,
+			URL:      ev.URL,
+			Accepted: accept,
+			At:       time.Now(),
+		}
+		closed := h.closed
+		h.mu.Unlock()
+		if closed {
+			return
+		}
+		msg := ev.Message
+		if len(msg) > 120 {
+			msg = msg[:120]
+		}
+		log.Printf("cdp host: auto-handling JS %s dialog (accept=%v): %q", ev.Type, accept, msg)
+		go func() {
+			ctx, cancel := context.WithTimeout(h.lifecycleContext(), 5*time.Second)
+			defer cancel()
+			if _, _, err := h.callCDPOnce(ctx, conn, done, "Page.handleJavaScriptDialog", map[string]any{
+				"accept": accept,
+			}); err != nil && ctx.Err() == nil && !isCDPBrokenConnErr(err) {
+				log.Printf("cdp host: Page.handleJavaScriptDialog (%s) failed: %v", ev.Type, err)
+			}
+		}()
+
+	case "Target.targetCreated":
+		if h.cdpDiscoveringTargets.Load() > 0 {
+			return
+		}
+		var ev struct {
+			TargetInfo struct {
+				TargetID string `json:"targetId"`
+				Type     string `json:"type"`
+				OpenerID string `json:"openerId"`
+			} `json:"targetInfo"`
+		}
+		if json.Unmarshal(params, &ev) != nil || ev.TargetInfo.Type != "page" || ev.TargetInfo.TargetID == "" {
+			return
+		}
+		h.cdpConnMu.RLock()
+		curPageWS := h.cdpPageWS
+		hasBrowser := h.cdpBrowserWS != ""
+		h.cdpConnMu.RUnlock()
+		if !hasBrowser || ev.TargetInfo.TargetID == pageTargetIDFromWS(curPageWS) {
+			return
+		}
+		go h.maybeFollowOpenedTab(conn, done, ev.TargetInfo.TargetID)
+
+	case "Target.targetDestroyed":
+		var ev struct {
+			TargetID string `json:"targetId"`
+		}
+		if json.Unmarshal(params, &ev) != nil || ev.TargetID == "" {
+			return
+		}
+		h.cdpConnMu.RLock()
+		curPageWS := h.cdpPageWS
+		hasBrowser := h.cdpBrowserWS != ""
+		h.cdpConnMu.RUnlock()
+		if !hasBrowser || ev.TargetID != pageTargetIDFromWS(curPageWS) {
+			return
+		}
+		go func() {
+			ctx, cancel := context.WithTimeout(h.lifecycleContext(), 5*time.Second)
+			defer cancel()
+			_ = h.syncActivePageTarget(ctx, "", true)
+		}()
+	}
 }
 
 func (h *Host) cdpReadLoop() {
@@ -762,7 +1144,13 @@ func (h *Host) cdpReadLoopFor(conn *websocket.Conn, done chan struct{}) {
 			return
 		}
 		var resp cdpResponse
-		if err := json.Unmarshal(data, &resp); err != nil || resp.ID == 0 {
+		if err := json.Unmarshal(data, &resp); err != nil {
+			continue
+		}
+		if resp.ID == 0 {
+			if resp.Method != "" {
+				h.handleCDPEvent(conn, done, resp.Method, resp.Params)
+			}
 			continue
 		}
 		if v, ok := h.cdpPending.LoadAndDelete(resp.ID); ok {
@@ -1217,11 +1605,29 @@ func (h *Host) CaptureCropDHash(ctx context.Context, normX, normY int) (string, 
 func (h *Host) waitForAnimationFrame(ctx context.Context) {
 	rafCtx, cancel := context.WithTimeout(ctx, 60*time.Millisecond)
 	defer cancel()
-	_, _ = h.callCDP(rafCtx, "Runtime.evaluate", map[string]any{
-		"expression":    "new Promise(r => requestAnimationFrame(() => r(true)))",
-		"returnByValue": true,
-		"awaitPromise":  true,
-	})
+	val, err := h.evalRaw(
+		rafCtx,
+		"",
+		0,
+		"document.visibilityState === 'hidden' ? 'hidden' : new Promise(r => requestAnimationFrame(() => r('visible')))",
+	)
+	if err == nil {
+		if s, ok := val.(string); ok && s == "hidden" {
+			h.cdpConnMu.RLock()
+			hasBrowser := h.cdpBrowserWS != ""
+			h.cdpConnMu.RUnlock()
+			if hasBrowser {
+				_ = h.syncActivePageTarget(ctx, "", false)
+				raf2Ctx, cancel2 := context.WithTimeout(ctx, 60*time.Millisecond)
+				_, _ = h.callCDP(raf2Ctx, "Runtime.evaluate", map[string]any{
+					"expression":    "new Promise(r => requestAnimationFrame(() => r(true)))",
+					"returnByValue": true,
+					"awaitPromise":  true,
+				})
+				cancel2()
+			}
+		}
+	}
 }
 
 // CapturePNG captures a lossless PNG screenshot of the current viewport and
@@ -1559,10 +1965,16 @@ func (h *Host) pierceCrossOriginFrame(ctx context.Context, topRes domElementResu
 							continue
 						}
 						if atPoint {
+							if rank == 4 {
+								continue
+							}
 							return ClassifyDOMElement(childRes.DOMElementInfo), true
 						}
 						if childRes.HasFocus && isFocusedLeafResult(childRes) {
 							return ClassifyDOMElement(childRes.DOMElementInfo), true
+						}
+						if rank > 2 && !childRes.HasFocus {
+							continue
 						}
 						sc := focusedResultScore(childRes, rank)
 						if sc > bestScore {
@@ -1645,10 +2057,16 @@ func (h *Host) pierceOOPIFTarget(
 				continue
 			}
 			if atPoint {
+				if rank == 4 {
+					continue
+				}
 				return ClassifyDOMElement(childRes.DOMElementInfo), true
 			}
 			if childRes.HasFocus && isFocusedLeafResult(childRes) {
 				return ClassifyDOMElement(childRes.DOMElementInfo), true
+			}
+			if rank > 2 && !childRes.HasFocus {
+				continue
 			}
 			sc := focusedResultScore(childRes, rank)
 			if sc > bestScore {

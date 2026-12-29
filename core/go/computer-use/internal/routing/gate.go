@@ -19,6 +19,7 @@
 package routing
 
 import (
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -320,6 +321,42 @@ func (g *UtteranceGate) RecordSpeculativeExecuted(text string) {
 	g.mu.Unlock()
 }
 
+// HasSpeculativeDuplicate reports whether text matches a recent on-device
+// speculative STT execution within SpeculativeDedupeWindow without consuming
+// the entry. Used by unpunctuated rolling partial probes so an extending
+// utterance is not truncated while an exact-match final is still deduplicated
+// 1:1 by Evaluate.
+func (g *UtteranceGate) HasSpeculativeDuplicate(text string) bool {
+	norm := normalizeSpeculativeText(text)
+	if norm == "" {
+		return false
+	}
+	now := g.now()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if len(g.specMatches) == 0 {
+		return false
+	}
+	ts := pruneDedupeTimestamps(g.specMatches[norm], now)
+	if len(ts) == 0 {
+		delete(g.specMatches, norm)
+		return false
+	}
+	g.specMatches[norm] = ts
+	return true
+}
+
+// ConsumeSpeculativeDuplicate reports whether text matches a recent on-device
+// speculative STT execution within SpeculativeDedupeWindow, consuming one
+// matching entry 1:1 when true.
+func (g *UtteranceGate) ConsumeSpeculativeDuplicate(text string) bool {
+	norm := normalizeSpeculativeText(text)
+	if norm == "" {
+		return false
+	}
+	return g.consumeDirectionalDuplicate(SourceVoiceLive, norm)
+}
+
 // RecordServerVoiceExecuted records a phrase executed by server voice STT/Live
 // so a late speculative STT transcript within 2.5s is deduplicated 1:1 without
 // blocking consecutive spoken repeats.
@@ -564,6 +601,68 @@ func normalizeSpeculativeText(s string) string {
 	return strings.TrimSpace(b.String())
 }
 
+// latinOnlyLanguageSubtags lists ISO 639 primary language subtags whose
+// standard written form uses the Latin script. Any language outside this set
+// (or carrying a non-Latin ISO 15924 script subtag) disables the stray
+// non-Latin hallucination filter so short non-Latin commands proceed.
+var latinOnlyLanguageSubtags = map[string]struct{}{
+	"af": {}, "br": {}, "ca": {}, "co": {}, "cs": {}, "cy": {}, "da": {},
+	"de": {}, "en": {}, "eo": {}, "es": {}, "et": {}, "eu": {}, "fi": {},
+	"fil": {}, "fo": {}, "fr": {}, "fy": {}, "ga": {}, "gd": {}, "gl": {},
+	"gn": {}, "haw": {}, "hr": {}, "ht": {}, "hu": {}, "id": {}, "ig": {},
+	"is": {}, "it": {}, "la": {}, "lb": {}, "lt": {}, "lv": {}, "mg": {},
+	"mi": {}, "ms": {}, "mt": {}, "nb": {}, "nl": {}, "nn": {}, "no": {},
+	"ny": {}, "oc": {}, "om": {}, "pl": {}, "pt": {}, "qu": {}, "rm": {},
+	"ro": {}, "rw": {}, "sk": {}, "sl": {}, "sm": {}, "sn": {}, "so": {},
+	"sq": {}, "st": {}, "sv": {}, "sw": {}, "tl": {}, "tr": {}, "vi": {},
+	"xh": {}, "yo": {}, "zu": {},
+}
+
+func isASCIIAlpha(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 'a' || s[i] > 'z' {
+			return false
+		}
+	}
+	return len(s) > 0
+}
+
+func isLatinOnlyLanguageTag(raw string) bool {
+	tag := strings.ToLower(strings.TrimSpace(raw))
+	if tag == "" || tag == "auto" {
+		return false
+	}
+	parts := strings.FieldsFunc(tag, func(r rune) bool { return r == '-' || r == '_' })
+	if len(parts) == 0 {
+		return false
+	}
+	if len(parts) >= 2 && len(parts[1]) == 4 && isASCIIAlpha(parts[1]) {
+		return parts[1] == "latn"
+	}
+	_, ok := latinOnlyLanguageSubtags[parts[0]]
+	return ok
+}
+
+func allowsNonLatinFromEnv() bool {
+	raw := strings.TrimSpace(os.Getenv("ADK_COMPUTER_USE_STT_LANGUAGES"))
+	if raw == "" {
+		return false
+	}
+	if strings.EqualFold(raw, "auto") {
+		return true
+	}
+	for _, p := range strings.Split(raw, ",") {
+		code := strings.TrimSpace(p)
+		if code == "" {
+			continue
+		}
+		if !isLatinOnlyLanguageTag(code) {
+			return true
+		}
+	}
+	return false
+}
+
 func isVoiceNoiseHallucination(raw string) bool {
 	clean := strings.TrimSpace(raw)
 	if clean == "" || fastpath.IsShortAssistantReply(clean) {
@@ -573,6 +672,9 @@ func isVoiceNoiseHallucination(raw string) bool {
 	switch norm {
 	case "uh", "uhh", "uhhh", "um", "umm", "ummm", "hmm", "hmmm", "hm", "mm", "mmm", "mhm", "ah", "ahh", "eh", "er":
 		return true
+	}
+	if allowsNonLatinFromEnv() {
+		return false
 	}
 	runeCount := 0
 	hasASCIILetter := false

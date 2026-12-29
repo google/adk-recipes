@@ -1042,3 +1042,150 @@ func TestHostRuntimeNegotiatesFrameHashCapability(t *testing.T) {
 		})
 	}
 }
+
+func TestHostRuntimeRunSessionExitsWhenFramesSocketDropsWhileHostHealthy(t *testing.T) {
+	t.Parallel()
+
+	creds := Creds{HostID: "frames-drop-host", Secret: "frames-drop-secret"}
+	nonce := "nonce-frames-drop"
+	frameJPEG := makeSolidTestJPEG(t, 64, 48, color.RGBA{R: 30, G: 90, B: 180, A: 255})
+
+	authConn := func(ctx context.Context, c *websocket.Conn) bool {
+		if _, _, err := c.Read(ctx); err != nil {
+			return false
+		}
+		if err := writeWSJSON(ctx, c, map[string]any{"type": "challenge", "challenge": nonce}); err != nil {
+			return false
+		}
+		_, authRaw, err := c.Read(ctx)
+		if err != nil {
+			return false
+		}
+		var auth struct {
+			HostID    string `json:"host_id"`
+			Signature string `json:"signature"`
+		}
+		if json.Unmarshal(authRaw, &auth) != nil ||
+			!protocol.VerifyChallenge(auth.HostID, creds.Secret, nonce, auth.Signature) {
+			return false
+		}
+		return writeWSJSON(ctx, c, map[string]any{"type": "auth_ok"}) == nil
+	}
+
+	var (
+		heartbeats atomic.Int32
+		dropFrames = make(chan struct{})
+		gotFrame   = make(chan struct{}, 1)
+	)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/host", func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.CloseNow() }()
+		ctx := r.Context()
+		if !authConn(ctx, c) {
+			return
+		}
+		for {
+			_, data, err := c.Read(ctx)
+			if err != nil {
+				return
+			}
+			var msg map[string]any
+			if json.Unmarshal(data, &msg) == nil && msg["type"] == "heartbeat" {
+				heartbeats.Add(1)
+			}
+		}
+	})
+	mux.HandleFunc("/frames", func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.CloseNow() }()
+		ctx := r.Context()
+		if !authConn(ctx, c) {
+			return
+		}
+		// Read the initial frame, then wait for dropFrames and close ONLY /frames.
+		if _, _, err := c.Read(ctx); err != nil {
+			return
+		}
+		select {
+		case gotFrame <- struct{}{}:
+		default:
+		}
+		select {
+		case <-dropFrames:
+			_ = c.Close(websocket.StatusGoingAway, "frames dropped")
+		case <-ctx.Done():
+		}
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	var rt *HostRuntime
+	var transientFail atomic.Bool
+	transientFail.Store(true)
+	driver := &fakeHostDriver{
+		captureFn: func(ctx context.Context, force bool) error {
+			// Also prove a transient non-transport capture error does NOT terminate RunSession.
+			if !force && transientFail.Swap(false) {
+				return errors.New("transient capture error")
+			}
+			return rt.PushFrame(ctx, FrameInput{
+				JPEG:   frameJPEG,
+				Width:  64,
+				Height: 48,
+				Force:  force,
+			})
+		},
+	}
+	rt = NewHostRuntime(driver, RuntimeConfig{
+		ServerURL:     srv.URL,
+		FrameInterval: 20 * time.Millisecond,
+		Heartbeat:     20 * time.Millisecond,
+		Creds:         func() (Creds, error) { return creds, nil },
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- rt.RunSession(ctx) }()
+
+	select {
+	case <-gotFrame:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for initial frame")
+	}
+
+	// Let at least one heartbeat + transient capture error pass while session stays healthy.
+	deadline := time.Now().Add(time.Second)
+	for heartbeats.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("RunSession exited prematurely before /frames drop: %v", err)
+	default:
+	}
+
+	// Now drop ONLY /frames while /host remains alive and healthy.
+	close(dropFrames)
+
+	select {
+	case err := <-done:
+		if err == nil || errors.Is(err, context.Canceled) {
+			t.Fatalf("expected non-cancel error when /frames dropped, got %v", err)
+		}
+		if !strings.Contains(err.Error(), "frames") {
+			t.Fatalf("expected frames error, got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("RunSession stayed blind forever after /frames dropped while /host stayed alive")
+	}
+}

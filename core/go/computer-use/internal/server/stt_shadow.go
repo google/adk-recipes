@@ -963,6 +963,7 @@ type sttShadowEarlyRun struct {
 	cancel       context.CancelFunc
 	done         chan struct{}
 	gen          uint64
+	stopEpoch    uint64
 	liveText     string
 	customVocab  []string
 	pcmBytes     int
@@ -997,6 +998,7 @@ func (r *sttShadowEarlyRun) CommitWithGen(
 	if r == nil || r.hub == nil {
 		return
 	}
+	capturedIngressSeq := r.hub.CommittedIngressSeq()
 	r.once.Do(func() {
 		go func() {
 			defer func() {
@@ -1020,6 +1022,8 @@ func (r *sttShadowEarlyRun) CommitWithGen(
 				turnSeq,
 				r.gen,
 				capturedTurnGen,
+				r.stopEpoch,
+				capturedIngressSeq,
 				r.capturedSess,
 				r.modelName,
 				r.liveText,
@@ -1065,7 +1069,7 @@ func (h *Hub) startSTTShadowEarly(
 	}
 	runCtx, cancel := context.WithTimeout(ctx, sttShadowTimeout)
 	run := &sttShadowEarlyRun{
-		hub: h, cancel: cancel, done: make(chan struct{}), gen: gen, liveText: liveText,
+		hub: h, cancel: cancel, done: make(chan struct{}), gen: gen, stopEpoch: h.stopEpoch.Load(), liveText: liveText,
 		customVocab: customVocab, pcmBytes: pcmBytes, modelName: sttShadowModelName(), capturedSess: capturedSess,
 	}
 	go func() {
@@ -1092,8 +1096,12 @@ func (h *Hub) launchConcurrentSTTShadow(turnSeq uint64, liveText string, pointOn
 	}
 }
 
-func (h *Hub) sttShadowSessionState(gen, turnGen uint64, capturedSess *live.Session) (*live.Session, string, bool) {
-	if h.sttShadowGen.Load() != gen || h.CurrentGen() != turnGen {
+func (h *Hub) sttShadowSessionState(
+	gen, turnGen, startStopEpoch uint64,
+	capturedSess *live.Session,
+) (*live.Session, string, bool) {
+	if h.sttShadowGen.Load() != gen || h.CurrentGen() != turnGen ||
+		(startStopEpoch > 0 && h.stopEpoch.Load() != startStopEpoch) {
 		return nil, "", false
 	}
 	h.mu.RLock()
@@ -1142,7 +1150,7 @@ func (h *Hub) broadcastSTTShadowCorrected(
 
 func (h *Hub) applySTTShadowVerdict(
 	ctx context.Context,
-	turnSeq, gen, capturedTurnGen uint64,
+	turnSeq, gen, capturedTurnGen, startStopEpoch, capturedIngressSeq uint64,
 	capturedSess *live.Session,
 	modelName, liveText string,
 	customVocab []string,
@@ -1151,8 +1159,20 @@ func (h *Hub) applySTTShadowVerdict(
 	verdict sttShadowVerdict,
 	pointOnly, deepReasoning, questionOnly bool,
 ) {
-	curSess, safetyState, ok := h.sttShadowSessionState(gen, capturedTurnGen, capturedSess)
+	if startStopEpoch == 0 {
+		startStopEpoch = h.stopEpoch.Load()
+	}
+	curSess, safetyState, ok := h.sttShadowSessionState(gen, capturedTurnGen, startStopEpoch, capturedSess)
 	if !ok {
+		return
+	}
+	stillShadowCurrent := func() bool {
+		return h.sttShadowGen.Load() == gen &&
+			h.CurrentGen() == capturedTurnGen &&
+			h.stopEpoch.Load() == startStopEpoch &&
+			(capturedIngressSeq == 0 || h.CommittedIngressSeq() <= capturedIngressSeq)
+	}
+	if !stillShadowCurrent() {
 		return
 	}
 	h.recordEvent("stt_shadow_verdict", map[string]any{
@@ -1169,7 +1189,7 @@ func (h *Hub) applySTTShadowVerdict(
 	})
 	switch verdict.Verdict {
 	case "NOISE":
-		if h.sttShadowGen.Load() != gen || h.CurrentGen() != capturedTurnGen {
+		if !stillShadowCurrent() {
 			return
 		}
 		canceled := h.CancelActiveForGen(capturedTurnGen, "stt_shadow_noise")
@@ -1193,12 +1213,12 @@ func (h *Hub) applySTTShadowVerdict(
 
 	case "CORRECT":
 		if !sttTextsMateriallyDiffer(liveText, verdict.Text) || safetyState == "yielded" || safetyState == "stopped" ||
-			h.sttShadowGen.Load() != gen || h.CurrentGen() != capturedTurnGen {
+			!stillShadowCurrent() {
 			return
 		}
 		turnRunning := h.Active()
 		action := h.decideSTTShadowCorrectionAction(ctx, liveText, verdict.Text, "", customVocab, turnRunning, false)
-		if h.sttShadowGen.Load() != gen || h.CurrentGen() != capturedTurnGen {
+		if !stillShadowCurrent() {
 			return
 		}
 		if action == sttShadowActionKeepLive ||
@@ -1255,6 +1275,9 @@ func (h *Hub) applySTTShadowVerdict(
 			h.broadcastSTTShadowCorrected("", modelName, liveText, verdict.Text, latMs, true)
 			return
 		}
+		if !stillShadowCurrent() {
+			return
+		}
 		log.Printf(
 			"[adk-computer-use] stt_shadow (%s) -> CORRECT (restart, action=%s, lat=%.0fms): %q -> %q",
 			modelName,
@@ -1268,6 +1291,7 @@ func (h *Hub) applySTTShadowVerdict(
 			h.startTurn(context.Background(), turnSpec{
 				Origin: originShadowRelaunch, TurnSeq: turnSeq, Text: verdict.Text,
 				PointOnly: pointOnly, DeepReasoning: deepReasoning, QuestionOnly: questionOnly,
+				StartStopEpoch: startStopEpoch, IngressSeq: capturedIngressSeq,
 			})
 		}
 	}
@@ -1290,6 +1314,7 @@ func (h *Hub) launchAsyncAppendSTTShadow(
 		return
 	}
 	capturedShadowGen := h.sttShadowGen.Load()
+	capturedStopEpoch := h.stopEpoch.Load()
 	h.mu.RLock()
 	capturedSess := h.session
 	h.mu.RUnlock()
@@ -1307,7 +1332,12 @@ func (h *Hub) launchAsyncAppendSTTShadow(
 			log.Printf("[adk-computer-use] stt_shadow_append (%s) async err (lat=%.0fms): %v", modelName, latMs, err)
 			return
 		}
-		_, safetyState, ok := h.sttShadowSessionState(capturedShadowGen, capturedTurnGen, capturedSess)
+		_, safetyState, ok := h.sttShadowSessionState(
+			capturedShadowGen,
+			capturedTurnGen,
+			capturedStopEpoch,
+			capturedSess,
+		)
 		if !ok {
 			return
 		}
@@ -1351,7 +1381,8 @@ func (h *Hub) launchAsyncAppendSTTShadow(
 		case "CORRECT":
 			if strings.TrimSpace(verdict.Text) == "" || !sttTextsMateriallyDiffer(liveText, verdict.Text) ||
 				safetyState == "yielded" || safetyState == "stopped" ||
-				h.sttShadowGen.Load() != capturedShadowGen || !samePinnedTurn() {
+				h.sttShadowGen.Load() != capturedShadowGen ||
+				h.stopEpoch.Load() != capturedStopEpoch || !samePinnedTurn() {
 				return
 			}
 			if sttLiveGroundedInGoalOrScreen(liveText, verdict.Text, priorIntent, groundTerms) {
@@ -1387,7 +1418,8 @@ func (h *Hub) launchAsyncAppendSTTShadow(
 					)
 					return
 				}
-				if h.sttShadowGen.Load() != capturedShadowGen || !samePinnedTurn() {
+				if h.sttShadowGen.Load() != capturedShadowGen ||
+					h.stopEpoch.Load() != capturedStopEpoch || !samePinnedTurn() {
 					return
 				}
 			}

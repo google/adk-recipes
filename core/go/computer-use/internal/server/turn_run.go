@@ -41,6 +41,7 @@ type interruptScope int
 
 const (
 	scopePreserveConfirms interruptScope = iota
+	scopeCancelStop
 	scopeDropConfirms
 	scopeStopAll
 )
@@ -53,6 +54,19 @@ func (h *Hub) interrupt(reason string, scope interruptScope) {
 	}
 	switch scope {
 	case scopePreserveConfirms:
+		if h.controller != nil {
+			h.controller.CancelAll(reason)
+		}
+		if h.executor != nil {
+			h.executor.Cancel(reason, actions.PreservePendingConfirms)
+		}
+		h.CancelActive(reason)
+		if h.planner != nil {
+			h.planner.Cancel()
+		}
+		h.cancelShortcutCanvas(reason)
+	case scopeCancelStop:
+		h.sttShadowGen.Add(1)
 		if h.controller != nil {
 			h.controller.CancelAll(reason)
 		}
@@ -79,6 +93,8 @@ func (h *Hub) interrupt(reason string, scope interruptScope) {
 	case scopeStopAll:
 		h.stopEpoch.Add(1)
 		h.sttShadowGen.Add(1)
+		h.resetDirectVoiceVAD()
+		h.resetDirectAudioVAD()
 		h.resetWakeWindow()
 		h.resetCanvasStageWatcher()
 		if h.controller != nil {
@@ -97,14 +113,6 @@ func (h *Hub) interrupt(reason string, scope interruptScope) {
 		h.utteranceGate.Reset()
 		h.desiredMuted.Store(true)
 		h.clearPreConnectAudio()
-		h.vadMu.Lock()
-		h.vadListening = false
-		h.vadActive = false
-		h.vadBuf = h.vadBuf[:0]
-		h.vadPreRoll = h.vadPreRoll[:0]
-		h.vadPreRollBytes = 0
-		h.vadSilenceBytes = 0
-		h.vadMu.Unlock()
 		if h.executor != nil {
 			h.executor.Cancel(reason, actions.DropPendingConfirms)
 		}
@@ -392,6 +400,9 @@ func (h *Hub) beginTurn(ctx context.Context, spec turnSpec) (*turnRun, error) {
 		h.mu.RLock()
 		hc = h.host
 		h.mu.RUnlock()
+	} else if h.isStaleHost(hc) {
+		releaseExistingOnErr()
+		return nil, errTurnAborted
 	}
 	if spec.Origin.requiresHostAndText() && hc == nil {
 		releaseExistingOnErr()
@@ -494,6 +505,10 @@ func (h *Hub) beginTurn(ctx context.Context, spec turnSpec) (*turnRun, error) {
 		if !ok {
 			return nil, errTurnSuperseded
 		}
+	}
+
+	if hc != nil {
+		turnCtx = withHostBinding(turnCtx, hc)
 	}
 
 	lease.Inbox().SetAcceptsAppend(!pointOnly && !spec.QuestionOnly && spec.Origin.isUserInitiated())

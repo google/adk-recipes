@@ -67,6 +67,7 @@ type ingressRuntimeState struct {
 	FastHandsMode    bool
 	DirectVoiceMode  bool
 	ActiveTurn       bool
+	ActiveTurnID     uint64
 	FastHandsActive  bool
 	PrivacyPaused    bool
 	Denylisted       bool
@@ -129,13 +130,14 @@ type PartialInput struct {
 // FinalInput describes a finalized voice transcript or typed HUD utterance
 // entering TurnIngress.
 type FinalInput struct {
-	Host          *hostConn
-	Session       *live.Session
-	TurnSeq       uint64
-	Text          string
-	Source        string
-	FilterAmbient bool
-	Started       time.Time
+	Host           *hostConn
+	Session        *live.Session
+	TurnSeq        uint64
+	StartStopEpoch uint64
+	Text           string
+	Source         string
+	FilterAmbient  bool
+	Started        time.Time
 	// SkipGate bypasses UtteranceGate and Tier-0 fastpath when the caller
 	// (e.g. /host user_text) has already evaluated them.
 	SkipGate bool
@@ -369,6 +371,28 @@ func (ti *TurnIngress) ResetPartial(cancelInflight bool) {
 	}
 }
 
+// ResetPartialPreserveConsumed cancels pending partial stop timers and
+// unexecuted speculative partial/probe state while retaining already-consumed
+// chunk tracking for FastHands Live sessions whose transcript buffer survives
+// Interrupted events.
+func (ti *TurnIngress) ResetPartialPreserveConsumed() {
+	ti.partialMu.Lock()
+	ti.stopPendingPartialStopLocked()
+	decCancelFn := ti.clearDecStreamInFlightLocked()
+	if ti.partialSpec.decStreamTimer != nil {
+		ti.partialSpec.decStreamTimer.Stop()
+		ti.partialSpec.decStreamTimer = nil
+	}
+	ti.partialSpec.decStreamGen++
+	ti.partialSpec.decStreamPending = ""
+	ti.partialSpec.decStreamLastWaitMoreRaw = ""
+	ti.partialSpec.decStreamProbedNorm = ""
+	ti.partialMu.Unlock()
+	if decCancelFn != nil {
+		decCancelFn()
+	}
+}
+
 // CancelPendingPartialStop cancels any armed partial-stop debounce timer.
 func (ti *TurnIngress) CancelPendingPartialStop() {
 	ti.partialMu.Lock()
@@ -493,7 +517,13 @@ func (ti *TurnIngress) handleGateSuppressed(
 	}
 }
 
-func (ti *TurnIngress) handleCancelStop(reason string, resetPartial bool) {
+func (ti *TurnIngress) handleCancelStop(reason string, resetPartial bool, ingressSeq uint64) {
+	if ti.hub != nil {
+		if ingressSeq == 0 {
+			ingressSeq = ti.hub.NextIngressSeq()
+		}
+		ti.hub.RecordCommittedIngress(ingressSeq)
+	}
 	if resetPartial {
 		ti.ResetPartial(true)
 	}
@@ -501,7 +531,7 @@ func (ti *TurnIngress) handleCancelStop(reason string, resetPartial bool) {
 		ti.canvas.RetireActivePlan(reason)
 	}
 	if ti.runner != nil {
-		ti.runner.Interrupt(reason, scopePreserveConfirms)
+		ti.runner.Interrupt(reason, scopeCancelStop)
 	}
 }
 
@@ -577,7 +607,7 @@ func (ti *TurnIngress) firePartialVoiceStop(sess *live.Session, stopGen, turnSeq
 	if ti.hub != nil {
 		ti.hub.recordEvent("partial_voice_stop", map[string]any{"turn_seq": turnSeq})
 	}
-	ti.handleCancelStop("voice_stop", false)
+	ti.handleCancelStop("voice_stop", false, 0)
 }
 
 type chokepointSnapshot struct {
@@ -765,7 +795,7 @@ func (ti *TurnIngress) RunSync(ctx context.Context, text string, opts RunCommand
 		} else {
 			logChokepointDecision(snap.percSrc, len(snap.boxes), cpDec, false)
 			if cpDec.Status == clickdriver.ChunkCancelStop {
-				ti.handleCancelStop("voice_stop", false)
+				ti.handleCancelStop("voice_stop", false, u.IngressSeq)
 				return live.TurnResult{Text: "Stopped.", CompletedNormally: true}, nil
 			}
 			deepReasoning, questionOnly, predPtr, canvasOp := ti.resolveChokepointTurnFields(
@@ -985,6 +1015,9 @@ func (ti *TurnIngress) gateWakeWordText(text, source string, filterAmbient bool)
 func (ti *TurnIngress) onTextFinal(ctx context.Context, in FinalInput, started time.Time) routeOutcome {
 	text := in.Text
 	rt := ti.runtimeState(in.Host)
+	if in.StartStopEpoch > 0 && rt.StopEpoch != in.StartStopEpoch {
+		return routeOutcome{Status: routeStale}
+	}
 	hc := in.Host
 	if hc == nil {
 		hc = rt.Host
@@ -1034,13 +1067,17 @@ func (ti *TurnIngress) onTextFinal(ctx context.Context, in FinalInput, started t
 			if in.FilterAmbient {
 				ti.runner.Interrupt("voice_stop", scopePreserveConfirms)
 			}
-			gen := ti.runner.DispatchTurn(ctx, turnSpec{Host: hc, Text: text, Source: in.Source})
+			gen := ti.runner.DispatchTurn(ctx, turnSpec{
+				Host: hc, Text: text, Source: in.Source, StartStopEpoch: in.StartStopEpoch,
+			})
 			return routeOutcome{Status: routeHandled, CommittedGen: gen}
 		}
 	}
 
 	if rt.IsOSWorldHost {
-		gen := ti.runner.DispatchTurn(ctx, turnSpec{Host: hc, Text: text, Source: in.Source, DeepReasoning: true})
+		gen := ti.runner.DispatchTurn(ctx, turnSpec{
+			Host: hc, Text: text, Source: in.Source, DeepReasoning: true, StartStopEpoch: in.StartStopEpoch,
+		})
 		return routeOutcome{Status: routeHandled, CommittedGen: gen}
 	}
 	if in.SkipGate {
@@ -1050,9 +1087,13 @@ func (ti *TurnIngress) onTextFinal(ctx context.Context, in FinalInput, started t
 		}
 	}
 
+	startStopEpoch := in.StartStopEpoch
+	if startStopEpoch == 0 {
+		startStopEpoch = ti.runtimeState(hc).StopEpoch
+	}
 	u := utterance{
 		Host:           hc,
-		StartStopEpoch: ti.runtimeState(hc).StopEpoch,
+		StartStopEpoch: startStopEpoch,
 		Text:           text,
 		Source:         in.Source,
 		Started:        started,
@@ -1204,6 +1245,7 @@ func (ti *TurnIngress) routeUtterance(ctx context.Context, u utterance) routeOut
 	}
 	activeRunning := rt.ActiveTurn
 	entryActiveRunning := activeRunning
+	entryTurnID := rt.ActiveTurnID
 
 	var (
 		spec              *speculativeTurnHandle
@@ -1293,11 +1335,14 @@ func (ti *TurnIngress) routeUtterance(ctx context.Context, u utterance) routeOut
 	}
 	logChokepointDecision(snap.percSrc, len(snap.boxes), cpDec, u.Phase == phaseProbe)
 
-	if !entryActiveRunning && ti.runtimeState(u.Host).ActiveTurn {
-		activeRunning = true
-		cancelBitmap()
-		if ti.hub != nil {
-			spec.reject(ti.hub, "older_user_turn_active")
+	if !entryActiveRunning {
+		if postRT := ti.runtimeState(u.Host); postRT.ActiveTurn {
+			activeRunning = true
+			entryTurnID = postRT.ActiveTurnID
+			cancelBitmap()
+			if ti.hub != nil {
+				spec.reject(ti.hub, "older_user_turn_active")
+			}
 		}
 	}
 
@@ -1313,9 +1358,36 @@ func (ti *TurnIngress) routeUtterance(ctx context.Context, u utterance) routeOut
 		!(activeRunning && cpDec.Status == clickdriver.ChunkAppendActive && cpDec.Prediction.RiskyProb < 0.60) {
 		return routeOutcome{Status: routeUnhandled}
 	}
-	tryAppendOrDrop := func(maxDropWords int, excludeMem bool) (routeOutcome, bool) {
+	tryAppendOrDrop := func(maxDropWords int, excludeMem, dropIfTargetCanceled bool) (routeOutcome, bool) {
+		if fromPartial {
+			if g := ti.gate(); g != nil {
+				if u.Phase == phaseProbe {
+					if g.HasSpeculativeDuplicate(u.Text) {
+						log.Printf("[adk-computer-use] voice_live_partial probe skipped speculative duplicate: %q", truncateLog(u.Text, 100))
+						return routeOutcome{Status: routeUnhandled}, true
+					}
+				} else if g.ConsumeSpeculativeDuplicate(u.Text) {
+					log.Printf("[adk-computer-use] voice_live_partial skipped speculative duplicate: %q", truncateLog(u.Text, 100))
+					if u.Session != nil {
+						u.Session.SuppressTurn(effectiveTurnSeq, "speculative_local_stt")
+					}
+					return routeOutcome{Status: routeHandled}, true
+				}
+			}
+		}
 		if ti.runner.AppendActive(u, effectiveTurnSeq, deepReasoning) {
+			if fromPartial {
+				if g := ti.gate(); g != nil {
+					g.RecordServerVoiceExecuted(u.Text)
+				}
+			}
 			return routeOutcome{Status: routeHandled}, true
+		}
+		if !ti.stillCurrent(ctx, &u, spec.commitGate()) {
+			return abortStale("append_aborted_stale"), true
+		}
+		if dropIfTargetCanceled && entryTurnID > 0 && ti.hub != nil && ti.hub.WasTurnCanceled(entryTurnID) {
+			return abortStale("append_target_canceled"), true
 		}
 		if ti.runtimeState(u.Host).ActiveTurn &&
 			(isNonActionableMidTurnFragment(u.Text) || (maxDropWords > 0 && len(strings.Fields(strings.TrimSpace(u.Text))) <= maxDropWords)) {
@@ -1367,7 +1439,7 @@ func (ti *TurnIngress) routeUtterance(ctx context.Context, u utterance) routeOut
 				ti.emitAmbient(u.Source, "ambient_noise", u.Text, u.Started, !u.FromPartial, privacyPaused, nil)
 				return routeOutcome{Status: routeHandled, IgnoredAmbient: true}
 			}
-			if out, done := tryAppendOrDrop(2, true); done {
+			if out, done := tryAppendOrDrop(2, true, false); done {
 				return out
 			}
 		}
@@ -1378,7 +1450,7 @@ func (ti *TurnIngress) routeUtterance(ctx context.Context, u utterance) routeOut
 		if fromPartial && (activeRunning || ti.runtimeState(u.Host).ActiveTurn) {
 			return routeOutcome{Status: routeUnhandled}
 		}
-		ti.handleCancelStop("voice_stop", !isPartialPhase)
+		ti.handleCancelStop("voice_stop", !isPartialPhase, u.IngressSeq)
 		if isPartialPhase {
 			return routeOutcome{Status: routeHandled}
 		}
@@ -1403,6 +1475,9 @@ func (ti *TurnIngress) routeUtterance(ctx context.Context, u utterance) routeOut
 		if activeRunning {
 			ti.runner.Interrupt("voice_stop", scopePreserveConfirms)
 		}
+		if ti.hub != nil && u.IngressSeq > 0 {
+			ti.hub.RecordCommittedIngress(u.IngressSeq)
+		}
 		if ti.hub != nil && u.Session != nil && effectiveTurnSeq > 0 {
 			ti.hub.RecordReplaceTurnSeq(effectiveTurnSeq)
 		}
@@ -1412,12 +1487,15 @@ func (ti *TurnIngress) routeUtterance(ctx context.Context, u utterance) routeOut
 				return routeOutcome{Status: routeUnhandled}
 			} else if isRisky || isQuestionDone {
 				ti.runner.Interrupt("voice_stop", scopePreserveConfirms)
+				if ti.hub != nil && u.IngressSeq > 0 {
+					ti.hub.RecordCommittedIngress(u.IngressSeq)
+				}
 			} else {
 				maxDrop := 0
 				if cpDec.Status == clickdriver.ChunkAppendActive {
 					maxDrop = 2
 				}
-				if out, done := tryAppendOrDrop(maxDrop, false); done {
+				if out, done := tryAppendOrDrop(maxDrop, false, cpDec.Status == clickdriver.ChunkAppendActive); done {
 					return out
 				}
 			}
@@ -1501,7 +1579,7 @@ func (ti *TurnIngress) routeUtterance(ctx context.Context, u utterance) routeOut
 			cancelBitmap()
 			spec.reject(h, "older_user_turn_active")
 			if u.FilterAmbient {
-				if out, done := tryAppendOrDrop(0, false); done {
+				if out, done := tryAppendOrDrop(0, false, false); done {
 					return out
 				}
 			}
@@ -1597,6 +1675,22 @@ func (ti *TurnIngress) routeUtterance(ctx context.Context, u utterance) routeOut
 	if u.Session != nil && !rt.FastHandsMode {
 		return routeOutcome{Status: routeHandled}
 	}
+	if fromPartial {
+		if g := ti.gate(); g != nil {
+			if u.Phase == phaseProbe {
+				if g.HasSpeculativeDuplicate(u.Text) {
+					log.Printf("[adk-computer-use] voice_live_partial probe skipped speculative duplicate: %q", truncateLog(u.Text, 100))
+					return routeOutcome{Status: routeUnhandled}
+				}
+			} else if g.ConsumeSpeculativeDuplicate(u.Text) {
+				log.Printf("[adk-computer-use] voice_live_partial skipped speculative duplicate: %q", truncateLog(u.Text, 100))
+				if u.Session != nil {
+					u.Session.SuppressTurn(effectiveTurnSeq, "speculative_local_stt")
+				}
+				return routeOutcome{Status: routeHandled}
+			}
+		}
+	}
 	committedGen := ti.runner.DispatchTurn(ctx, turnSpec{
 		Host: u.Host, Text: u.Text, TurnSeq: effectiveTurnSeq, Source: u.Source,
 		PointOnly: pointOnly, DeepReasoning: deepReasoning, DeepScore: cpDec.NeedsDeepReasoning,
@@ -1605,6 +1699,11 @@ func (ti *TurnIngress) routeUtterance(ctx context.Context, u utterance) routeOut
 	})
 	if committedGen == 0 && !ti.stillCurrent(ctx, &u, nil) {
 		return routeOutcome{Status: routeStale}
+	}
+	if fromPartial && committedGen > 0 {
+		if g := ti.gate(); g != nil {
+			g.RecordServerVoiceExecuted(u.Text)
+		}
 	}
 	return routeOutcome{Status: routeHandled, CommittedGen: committedGen}
 }
@@ -1764,6 +1863,7 @@ func (a hubIngressAdapter) RuntimeState(hc *hostConn) ingressRuntimeState {
 		FastHandsMode:    h.UseFastHandsMode(),
 		DirectVoiceMode:  h.UseDirectVoiceMode("voice_live"),
 		ActiveTurn:       h.isUserPlannerTurnActive(),
+		ActiveTurnID:     h.CurrentTurnID(),
 		FastHandsActive:  h.FastHandsActive(),
 		PrivacyPaused:    h.isPrivacyPaused(),
 		Denylisted:       h.isDenylistedWorkspace(),

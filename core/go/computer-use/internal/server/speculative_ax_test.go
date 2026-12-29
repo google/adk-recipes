@@ -36,6 +36,7 @@ import (
 	"github.com/coder/websocket"
 	"google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/session"
+	"google.golang.org/genai"
 
 	"github.com/google/adk-recipes/core/go/computer-use/internal/fastpath"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/live"
@@ -1698,11 +1699,11 @@ func TestCentralizedSessionContextWiringAndStatus(t *testing.T) {
 		t.Fatalf("expected denylisted workspace to wipe AX & cursor in SessionContext, got %+v", snapDeny)
 	}
 
-	// 6. StopAll resets SessionContext cleanly.
+	// 6. StopAll resets session state cleanly while preserving host-level Denylisted privacy state.
 	hub.StopAll("test_reset")
 	snapAfter := hub.SessionContext().Snapshot()
-	if len(snapAfter.Actions) != 0 || snapAfter.ActiveApp != "" || snapAfter.Denylisted {
-		t.Fatalf("expected StopAll to reset SessionContext, got %+v", snapAfter)
+	if len(snapAfter.Actions) != 0 || snapAfter.ActiveApp != "" || !snapAfter.Denylisted {
+		t.Fatalf("expected StopAll to reset SessionContext while preserving Denylisted, got %+v", snapAfter)
 	}
 }
 
@@ -2608,5 +2609,130 @@ func TestFollowUpPreservedAfterSilentFastHandsAndProactiveCooldown(t *testing.T)
 	}
 	if cooling, _ := hub.withinProactiveCooldown(); cooling {
 		t.Fatal("expected recordUserTurnReplyOnly NOT to arm 3s proactive cooldown")
+	}
+}
+
+func TestHostSwitchClearsStalePrivacyFlagsWhileSameHostReconnectPreservesThem(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(filepath.Join(t.TempDir(), "host-switch-privacy.db"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	var geminiCalls atomic.Int32
+	geminiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		geminiCalls.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Chrome CDP ready.\"}]},\"finishReason\":\"STOP\"}]}\n\n"))
+	}))
+	defer geminiSrv.Close()
+
+	h, err := NewHub(HubConfig{
+		Store:             st,
+		Safety:            safety.NewEngine(safety.EngineConfig{ChecksDisabled: true}),
+		FastHandsOverride: optStr("1"),
+		STTShadowOverride: optStr("0"),
+	})
+	if err != nil {
+		t.Fatalf("NewHub: %v", err)
+	}
+	defer func() { _ = h.Close() }()
+
+	gClient, err := genai.NewClient(context.Background(), &genai.ClientConfig{
+		APIKey:      "test-key",
+		Backend:     genai.BackendGeminiAPI,
+		HTTPClient:  geminiSrv.Client(),
+		HTTPOptions: genai.HTTPOptions{BaseURL: geminiSrv.URL},
+	})
+	if err != nil {
+		t.Fatalf("genai.NewClient: %v", err)
+	}
+	h.planner = live.NewPlanner(live.Config{
+		GenAIClient:    gClient,
+		Mailbox:        h.mailbox,
+		Executor:       h.executor,
+		Overlays:       h.overlays,
+		SessionContext: h.sessionCtx,
+	})
+	_, _ = h.mailbox.Update(1, 1280, 720, makeValidJPEG(t))
+
+	ts := httptest.NewServer(h.Handler())
+	defer ts.Close()
+	wsBase := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	if _, err := st.SavePairedHost("mac-host-1", "Mac", "darwin", "secret-mac"); err != nil {
+		t.Fatalf("SavePairedHost mac: %v", err)
+	}
+	if _, err := st.SavePairedHost("chrome-cdp-1", "Chrome CDP", "linux", "secret-cdp"); err != nil {
+		t.Fatalf("SavePairedHost cdp: %v", err)
+	}
+
+	// 1. Connect macOS host and lock screen (sets both SessionContext and recorder privacy flags).
+	macConn1, err := dialAndAuth(t, ctx, wsBase+"/host", "mac-host-1", "secret-mac")
+	if err != nil {
+		t.Fatalf("dialAndAuth mac1: %v", err)
+	}
+	h.handleOSReactiveEvent(map[string]any{
+		"type":   "os_reactive_event",
+		"source": "os:user_idle",
+		"payload": map[string]any{
+			"screen_locked": true,
+			"secure_input":  true,
+		},
+	})
+	h.handleOSReactiveEvent(map[string]any{
+		"type":   "os_reactive_event",
+		"source": "os:workspace",
+		"payload": map[string]any{
+			"app_name":   "1Password",
+			"denylisted": true,
+		},
+	})
+	if !h.isPrivacyPaused() || !h.SessionContext().PrivacyPaused() {
+		t.Fatal("expected privacy paused after macOS screen_locked + denylisted events")
+	}
+
+	// 2. Disconnect and reconnect the SAME macOS host -> privacy flags MUST be preserved.
+	_ = macConn1.CloseNow()
+	macConn2, err := dialAndAuth(t, ctx, wsBase+"/host", "mac-host-1", "secret-mac")
+	if err != nil {
+		t.Fatalf("dialAndAuth mac2: %v", err)
+	}
+	if !h.isPrivacyPaused() || !h.SessionContext().PrivacyPaused() {
+		t.Fatal("expected same-host reconnect to preserve privacy flags")
+	}
+
+	// 3. Disconnect macOS host and switch to a DIFFERENT host (chrome-cdp-1) -> privacy flags MUST clear.
+	_ = macConn2.CloseNow()
+	cdpConn, err := dialAndAuth(t, ctx, wsBase+"/host", "chrome-cdp-1", "secret-cdp")
+	if err != nil {
+		t.Fatalf("dialAndAuth cdp: %v", err)
+	}
+	defer func() { _ = cdpConn.CloseNow() }()
+
+	if h.isPrivacyPaused() || h.SessionContext().PrivacyPaused() {
+		t.Fatalf("expected different host switch to clear privacy flags, got snap=%+v", h.SessionContext().Snapshot())
+	}
+	h.recMu.RLock()
+	recPaused := h.recDenylisted || h.recScreenLock || h.recSecureIn
+	h.recMu.RUnlock()
+	if recPaused {
+		t.Fatal("expected recorder privacy flags cleared on host switch")
+	}
+
+	// 4. RunTextCommand on the new chrome-cdp host must NOT be wedged in privacy_paused.
+	res, err := h.RunTextCommand(ctx, "Summarize the tab", RunCommandOptions{})
+	if err != nil {
+		t.Fatalf("RunTextCommand after host switch: %v", err)
+	}
+	if res.ExitPath == "privacy_paused" || res.StoppedForGate {
+		t.Fatalf("expected RunTextCommand to succeed after host switch, got %+v", res)
+	}
+	if geminiCalls.Load() == 0 {
+		t.Fatalf("expected Gemini model call after host switch cleared privacy flags, got res=%+v", res)
 	}
 }

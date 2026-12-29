@@ -183,10 +183,26 @@ func (e *TurnEngine) emitTerminalStep(sc *stepRunCtx, exitReason string) {
 // recovery, text-only exits, guards, chokepoint/exit evaluation, escalation,
 // post-action frame capture, and background supervision.
 func (e *TurnEngine) runStep(step int) stepOutcome {
+	if e.isTurnCancelled() {
+		return stepOutcome{
+			action: stepActionReturn,
+			res:    e.buildCancelledResult(firstNonEmpty(e.lastStepModel, e.modelName)),
+			err:    e.turnCtx.Err(),
+		}
+	}
 	if e.turnCtx.Err() != nil {
 		if errors.Is(e.turnCtx.Err(), context.DeadlineExceeded) ||
 			errors.Is(e.parentCtx.Err(), context.DeadlineExceeded) {
 			e.turnDeadlineReached = true
+		}
+		return stepOutcome{action: stepActionBreak}
+	}
+	if isSessionPrivacyPaused(e.r.cfg.SessionContext) {
+		log.Printf("[adk-computer-use] fast_hands privacy_paused at step=%d — halting without model call", step)
+		e.tl.StoppedForGate = true
+		e.tl.ExitPath = "privacy_paused"
+		if e.tl.FinalText == "" {
+			e.tl.FinalText = "Paused — private app or secure input is active."
 		}
 		return stepOutcome{action: stepActionBreak}
 	}
@@ -293,6 +309,24 @@ func (e *TurnEngine) runStep(step int) stepOutcome {
 		e.handleModelFailoverEvent(sc.stepNum, fromModel, toModel, cause)
 	}
 	dualFireOpts := e.buildDualFireOpts(sc)
+
+	if isSessionPrivacyPaused(e.r.cfg.SessionContext) {
+		e.inbox.SetPreTTFTCancel(nil)
+		e.sup.mu.Lock()
+		e.sup.stepAbort = nil
+		e.sup.mu.Unlock()
+		stepChecksCancel()
+		doneCheckCancel()
+		stepCancel()
+		sc.stepDoneWg.Wait()
+		log.Printf("[adk-computer-use] fast_hands privacy_paused before step=%d model call — halting", sc.stepNum)
+		e.tl.StoppedForGate = true
+		e.tl.ExitPath = "privacy_paused"
+		if e.tl.FinalText == "" {
+			e.tl.FinalText = "Paused — private app or secure input is active."
+		}
+		return stepOutcome{action: stepActionBreak}
+	}
 
 	if !sc.cancelledByLiveDirective.Load() {
 		e.sentTurns = len(e.contents)
@@ -663,6 +697,9 @@ func (e *TurnEngine) launchParallelStepChecks(
 	stepChecksCtx, doneCheckCtx context.Context,
 	stepCancel context.CancelFunc,
 ) {
+	if isSessionPrivacyPaused(e.r.cfg.SessionContext) {
+		return
+	}
 	// 1. Parallel cloud step_done + obstacle check.
 	if sc.step >= 1 && e.tl.PrevStepMutated && !e.deepReasoning && !e.longHorizon && !e.tl.PrevStepVerifyMissed &&
 		!e.tl.PrevStepPostJSEvaluated &&
@@ -685,6 +722,9 @@ func (e *TurnEngine) launchParallelStepChecks(
 			sc.stepDoneWg.Add(1)
 			go func() {
 				defer sc.stepDoneWg.Done()
+				if isSessionPrivacyPaused(e.r.cfg.SessionContext) {
+					return
+				}
 				chk, ok := e.r.checkStepDone(doneCheckCtx, checkFrame, structuredGoal, historySnapshot)
 				if !ok {
 					return
@@ -738,6 +778,9 @@ func (e *TurnEngine) launchParallelStepChecks(
 		e.supWg.Add(1)
 		go func() {
 			defer e.supWg.Done()
+			if isSessionPrivacyPaused(e.r.cfg.SessionContext) {
+				return
+			}
 			supFrame := qFrame
 			if f := e.r.captureSupervisorFrameBytes(); len(f) > 0 {
 				supFrame = f
@@ -793,6 +836,9 @@ func (e *TurnEngine) launchParallelStepChecks(
 					e.sup.mu.Unlock()
 					close(monDone)
 				}()
+				if isSessionPrivacyPaused(e.r.cfg.SessionContext) {
+					return
+				}
 				reply, _, err := e.r.callSupervisorDetailed(
 					aCtx,
 					mode,
@@ -872,6 +918,9 @@ func (e *TurnEngine) launchParallelStepChecks(
 			sc.stepDoneWg.Add(1)
 			go func() {
 				defer sc.stepDoneWg.Done()
+				if isSessionPrivacyPaused(e.r.cfg.SessionContext) {
+					return
+				}
 				driftCtx, driftCancel := context.WithTimeout(stepChecksCtx, plannerMidTurnDriftTimeout)
 				defer driftCancel()
 				dRes, dOK := e.r.checkMidTurnDriftWithDecisions(driftCtx, driftFrame, driftGoal, driftHistory)
@@ -1622,6 +1671,14 @@ func (e *TurnEngine) buildJSHostTools(sc *stepRunCtx) (*jscanvas.HostTools, func
 
 func (e *TurnEngine) handleCancelledByStepDone(sc *stepRunCtx, doneProb, doneProgress float64) stepOutcome {
 	tRes := e.runPostSettleAudit(sc, "monitor_complete", e.r.cfg.Settings().VoiceOutput && !sc.sl.StepSpokeReply)
+	if tRes.Cancelled || e.isTurnCancelled() {
+		log.Printf("[adk-computer-use] fast_hands turn canceled during step_done post-settle audit (step=%d)", sc.stepNum)
+		return stepOutcome{
+			action: stepActionReturn,
+			res:    e.buildCancelledResult(firstNonEmpty(sc.stepModel, e.modelName)),
+			err:    e.turnCtx.Err(),
+		}
+	}
 	if tRes.TerminalReason != "" {
 		if !e.tl.StoppedForGate {
 			e.tl.CompletedNormally = true
@@ -1874,6 +1931,14 @@ func (e *TurnEngine) recoverFromStepError(sc *stepRunCtx, err error, dispatchedB
 			res.PendingPlanSteps = e.r.canvasOpenItemCount(e.clean, e.opts.QuestionOnly)
 			return stepOutcome{action: stepActionReturn, res: res, err: e.turnCtx.Err()}
 		}
+	}
+	if isSessionPrivacyPaused(e.r.cfg.SessionContext) {
+		e.tl.StoppedForGate = true
+		e.tl.ExitPath = "privacy_paused"
+		if e.tl.FinalText == "" {
+			e.tl.FinalText = "Paused — private app or secure input is active."
+		}
+		return stepOutcome{action: stepActionBreak}
 	}
 
 	var handoffFrame []byte
@@ -2236,6 +2301,13 @@ func (e *TurnEngine) handleTextOnlyStep(sc *stepRunCtx) stepOutcome {
 
 	if handledExit, continueLoop, earlyOut := e.runPreExitCompletionAudit(sc); earlyOut != nil {
 		return *earlyOut
+	} else if e.isTurnCancelled() {
+		log.Printf("[adk-computer-use] fast_hands turn canceled after pre-exit audit (step=%d)", e.steps)
+		return stepOutcome{
+			action: stepActionReturn,
+			res:    e.buildCancelledResult(firstNonEmpty(sc.stepModel, e.modelName)),
+			err:    e.turnCtx.Err(),
+		}
 	} else if handledExit {
 		return stepOutcome{action: stepActionBreak}
 	} else if continueLoop {
@@ -2252,6 +2324,14 @@ func (e *TurnEngine) handleTextOnlyStep(sc *stepRunCtx) stepOutcome {
 		}
 	}
 
+	if e.isTurnCancelled() {
+		log.Printf("[adk-computer-use] fast_hands turn canceled before text_exit completion (step=%d)", e.steps)
+		return stepOutcome{
+			action: stepActionReturn,
+			res:    e.buildCancelledResult(firstNonEmpty(sc.stepModel, e.modelName)),
+			err:    e.turnCtx.Err(),
+		}
+	}
 	if liveDirs := e.r.finishTurnAcceptingAppend(e.myGen); len(liveDirs) > 0 && sc.step+1 < e.maxSteps {
 		e.appendFreshFrameAndDirectives(liveDirs)
 		e.tl.FinalText = ""
@@ -2265,6 +2345,9 @@ func (e *TurnEngine) handleTextOnlyStep(sc *stepRunCtx) stepOutcome {
 }
 
 func (e *TurnEngine) checkFlashLiteTextExitHonestyGate() bool {
+	if isSessionPrivacyPaused(e.r.cfg.SessionContext) {
+		return false
+	}
 	needHeliumEscalate := e.tl.PrevStepHubRejectedDone
 	var verifyFrame []byte
 	if !needHeliumEscalate {
@@ -2357,11 +2440,14 @@ func (e *TurnEngine) finishToolExecutingStep(sc *stepRunCtx) stepOutcome {
 		return stepOutcome{action: stepActionBreak}
 	}
 
-	exitDec, blockModelDoneOnAsyncSubmit, liveStepDirs, exitedEarly := e.evaluatePostStepChokepointAndExit(
+	exitDec, blockModelDoneOnAsyncSubmit, liveStepDirs, exitedEarly, earlyOut := e.evaluatePostStepChokepointAndExit(
 		sc,
 		gRes.repeatWarning,
 		gRes.coordLoopWarning,
 	)
+	if earlyOut != nil {
+		return *earlyOut
+	}
 	if exitedEarly {
 		return stepOutcome{action: stepActionBreak}
 	}
@@ -2968,7 +3054,7 @@ func (e *TurnEngine) capturePostStepFrameOnce(sc *stepRunCtx) []byte {
 func (e *TurnEngine) evaluatePostStepChokepointAndExit(
 	sc *stepRunCtx,
 	repeatWarning, coordLoopWarning string,
-) (exitDec stepExitDecision, blockModelDoneOnAsyncSubmit bool, liveStepDirs []TurnDirective, exitedEarly bool) {
+) (exitDec stepExitDecision, blockModelDoneOnAsyncSubmit bool, liveStepDirs []TurnDirective, exitedEarly bool, earlyOut *stepOutcome) {
 	e.sup.mu.Lock()
 	unresolvedMonitorGuidance := e.sup.sawUnresolvedGuidance || e.sup.pendingGuidance != ""
 	e.sup.mu.Unlock()
@@ -3078,7 +3164,7 @@ func (e *TurnEngine) evaluatePostStepChokepointAndExit(
 			},
 		); termReason != "" {
 			e.emitTerminalStep(sc, termReason)
-			return exitDec, blockModelDoneOnAsyncSubmit, nil, true
+			return exitDec, blockModelDoneOnAsyncSubmit, nil, true, nil
 		}
 		postJSChokepointDeferredForAudit = cpOut.Evaluated && !cpOut.ConfirmedDone &&
 			cpOut.LastVerdictDone && !cpOut.OnlyNeedsVerbalReply && !cpOut.EscalateToComplex &&
@@ -3097,7 +3183,7 @@ func (e *TurnEngine) evaluatePostStepChokepointAndExit(
 
 	var verifyOut stepVerifyOutcome
 	midExit := decideStepExit(buildExitInput(verifyOut, false))
-	if midExit.CanEarlyExitBeforeVerify && !sc.sl.PostJSEvaluated {
+	if midExit.CanEarlyExitBeforeVerify && !sc.sl.PostJSEvaluated && !isSessionPrivacyPaused(e.r.cfg.SessionContext) {
 		if e.r.cfg.DecisionsClient == nil || !e.r.cfg.DecisionsClient.Enabled() {
 			verifyOut = stepVerifyOutcome{Status: stepVerifyNoClient}
 		} else if midExit.ShouldRunStepVerify {
@@ -3183,9 +3269,18 @@ func (e *TurnEngine) evaluatePostStepChokepointAndExit(
 	}
 	if exitDec.CanEarlyExit {
 		tRes := e.runPostSettleAudit(sc, firstNonEmpty(exitDec.ExitPath, "early_exit"), preExit.VoiceReplyNeeded)
+		if tRes.Cancelled || e.isTurnCancelled() {
+			log.Printf("[adk-computer-use] fast_hands turn canceled during post-settle audit (step=%d)", e.steps)
+			out := stepOutcome{
+				action: stepActionReturn,
+				res:    e.buildCancelledResult(firstNonEmpty(sc.stepModel, e.modelName)),
+				err:    e.turnCtx.Err(),
+			}
+			return exitDec, blockModelDoneOnAsyncSubmit, nil, false, &out
+		}
 		if tRes.TerminalReason != "" {
 			e.emitTerminalStep(sc, tRes.TerminalReason)
-			return exitDec, blockModelDoneOnAsyncSubmit, nil, true
+			return exitDec, blockModelDoneOnAsyncSubmit, nil, true, nil
 		}
 		if tRes.Continue {
 			// Fall through so sc.sl.RespParts pairs cleanly with the model's functionCall.
@@ -3218,6 +3313,15 @@ func (e *TurnEngine) evaluatePostStepChokepointAndExit(
 	}
 	sc.sl.applyExitDecision(exitDec, &e.tl)
 	if exitDec.CanEarlyExit {
+		if e.isTurnCancelled() {
+			log.Printf("[adk-computer-use] fast_hands turn canceled before early exit (step=%d)", e.steps)
+			out := stepOutcome{
+				action: stepActionReturn,
+				res:    e.buildCancelledResult(firstNonEmpty(sc.stepModel, e.modelName)),
+				err:    e.turnCtx.Err(),
+			}
+			return exitDec, blockModelDoneOnAsyncSubmit, nil, false, &out
+		}
 		log.Printf(
 			"[adk-computer-use] fast_hands step=%d model=%s tools=%v ok=%v ttft=%.0fms llm=%.0fms exec=%.0fms react=0ms frame_age=%.0fms%s%s",
 			e.steps,
@@ -3236,13 +3340,14 @@ func (e *TurnEngine) evaluatePostStepChokepointAndExit(
 		}
 		e.emitTerminalStep(sc, firstNonEmpty(e.tl.ExitPath, "early_exit"))
 		e.tl.CompletedNormally = true
-		return exitDec, blockModelDoneOnAsyncSubmit, liveStepDirs, true
+		return exitDec, blockModelDoneOnAsyncSubmit, liveStepDirs, true, nil
 	}
-	return exitDec, blockModelDoneOnAsyncSubmit, liveStepDirs, false
+	return exitDec, blockModelDoneOnAsyncSubmit, liveStepDirs, false, nil
 }
 
 func (e *TurnEngine) detectVisualStateLoop(sc *stepRunCtx) bool {
-	if sc.sl.MutateCalls <= 0 || sc.sl.HadTypeOrPaste || sc.sl.LastTool == "scroll" || sc.sl.HasVisualNoChange ||
+	if isSessionPrivacyPaused(e.r.cfg.SessionContext) ||
+		sc.sl.MutateCalls <= 0 || sc.sl.HadTypeOrPaste || sc.sl.LastTool == "scroll" || sc.sl.HasVisualNoChange ||
 		e.r.cfg.HostBridge == nil ||
 		!e.r.cfg.HostBridge.IsConnected() ||
 		e.r.cfg.Mailbox == nil {
@@ -3492,7 +3597,7 @@ func (e *TurnEngine) captureAndAttachPostActionFrame(
 			genai.NewPartFromText(fmt.Sprintf("[view_file inline image: %s (page %d)]", img.Path, img.Page)),
 		)
 	}
-	if !sc.sl.NeedFreshFrame {
+	if !sc.sl.NeedFreshFrame || isSessionPrivacyPaused(e.r.cfg.SessionContext) {
 		return stepReactMs, stepInlineImages
 	}
 
@@ -3577,6 +3682,9 @@ func (e *TurnEngine) captureAndAttachPostActionFrame(
 		)
 	}
 	e.tl.TotalReactMs += stepReactMs
+	if isSessionPrivacyPaused(e.r.cfg.SessionContext) {
+		imgBytes = nil
+	}
 	if len(imgBytes) > 0 {
 		e.lastPostActionFrame = imgBytes
 		sc.sl.RespParts = append(sc.sl.RespParts, genai.NewPartFromBytes(imgBytes, "image/jpeg"))
@@ -3608,7 +3716,7 @@ func (e *TurnEngine) captureAndAttachPostActionFrame(
 		}
 		e.prevPostFrameAt = nowFrameAt
 		if (sc.sl.HasVisualNoChange || repeatWarning != "" || sc.sl.TruncatedForDropdown) && sc.sl.HasPointer &&
-			e.r.cfg.Mailbox != nil {
+			e.r.cfg.Mailbox != nil && !isSessionPrivacyPaused(e.r.cfg.SessionContext) {
 			if latest := e.r.cfg.Mailbox.Latest(); latest != nil && latest.Decoded != nil {
 				drawReticle := sc.sl.HasVisualNoChange || repeatWarning != ""
 				if cropBytes, cropBounds, errC := latest.Decoded.ExtractROICrop(
@@ -3738,7 +3846,7 @@ func (e *TurnEngine) runChainedDecisionUncomments(sc *stepRunCtx) bool {
 		} else if pick.Result.ActionsExecuted > 0 {
 			e.tl.WatchedUnresolved = false
 		}
-		if pick.Result.ActionsExecuted > 0 && e.r.cfg.Mailbox != nil {
+		if pick.Result.ActionsExecuted > 0 && e.r.cfg.Mailbox != nil && !isSessionPrivacyPaused(e.r.cfg.SessionContext) {
 			preID := e.r.latestFrameID()
 			if e.r.cfg.HostBridge != nil && e.r.cfg.HostBridge.IsConnected() {
 				reqCtx, reqCancel := context.WithTimeout(e.turnCtx, 250*time.Millisecond)
@@ -3749,7 +3857,9 @@ func (e *TurnEngine) runChainedDecisionUncomments(sc *stepRunCtx) bool {
 				e.turnCtx,
 				preID,
 				250*time.Millisecond,
-			); nf != nil &&
+			); isSessionPrivacyPaused(e.r.cfg.SessionContext) {
+				break
+			} else if nf != nil &&
 				len(nf.JPEG) > 0 {
 				e.lastPostActionFrame = nf.JPEG
 				chainedMutatedFrame = nf.JPEG
@@ -3770,7 +3880,7 @@ func (e *TurnEngine) runChainedDecisionUncomments(sc *stepRunCtx) bool {
 		return true
 	}
 	if len(chainedDeltas) > 0 {
-		if len(chainedMutatedFrame) > 0 {
+		if len(chainedMutatedFrame) > 0 && !isSessionPrivacyPaused(e.r.cfg.SessionContext) {
 			sc.sl.RespParts = replaceFramePart(sc.sl.RespParts, chainedMutatedFrame)
 		}
 		sc.sl.RespParts = append(

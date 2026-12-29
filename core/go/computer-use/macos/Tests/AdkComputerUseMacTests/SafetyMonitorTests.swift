@@ -883,4 +883,215 @@ struct SafetyMonitorTests {
         #expect(monitor.currentStatus.state == .stopped)
         #expect(emergencyStops == 1)
     }
+
+    @Test("Synthetic clicks from other local processes are never treated as physical approval")
+    @MainActor
+    func syntheticClicksFromOtherLocalProcessesNeverAuthorizePhysicalApproval() async {
+        // Pure event-source classifier checks.
+        #expect(
+            SafetyMonitor.isHardwareHIDEventSource(
+                sourceUnixProcessID: 0,
+                sourceStateID: Int64(CGEventSourceStateID.hidSystemState.rawValue)
+            ) == true
+        )
+        #expect(
+            SafetyMonitor.isHardwareHIDEventSource(
+                sourceUnixProcessID: 0,
+                sourceStateID: Int64(CGEventSourceStateID.combinedSessionState.rawValue)
+            ) == true
+        )
+        #expect(
+            SafetyMonitor.isHardwareHIDEventSource(
+                sourceUnixProcessID: 4321,
+                sourceStateID: Int64(CGEventSourceStateID.combinedSessionState.rawValue)
+            ) == false
+        )
+        #expect(
+            SafetyMonitor.isHardwareHIDEventSource(
+                sourceUnixProcessID: 0,
+                sourceStateID: Int64(CGEventSourceStateID.privateState.rawValue)
+            ) == false
+        )
+
+        let monitor = SafetyMonitor()
+        defer { monitor.stop() }
+        monitor.setSafetyGateActive(true)
+
+        var downCount = 0
+        var upCount = 0
+        monitor.onPhysicalMouseDown = { _, _ in downCount += 1 }
+        monitor.onPhysicalMouseUp = { _, _ in upCount += 1 }
+
+        let t0 = ProcessInfo.processInfo.systemUptime
+        // Synthetic click from another local process (isHardwareHID: false) must NOT trigger approval callbacks.
+        monitor.handlePhysicalEvent(
+            type: .leftMouseDown,
+            location: CGPoint(x: 200, y: 200),
+            keyCode: 0,
+            flags: [],
+            isAutorepeat: false,
+            timestamp: t0,
+            isHardwareHID: false
+        )
+        monitor.handlePhysicalEvent(
+            type: .leftMouseUp,
+            location: CGPoint(x: 200, y: 200),
+            keyCode: 0,
+            flags: [],
+            isAutorepeat: false,
+            timestamp: t0 + 0.02,
+            isHardwareHID: false
+        )
+        for _ in 0..<10 {
+            await Task.yield()
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(downCount == 0)
+        #expect(upCount == 0)
+
+        // Genuine hardware HID click (isHardwareHID: true) MUST trigger approval callbacks.
+        monitor.handlePhysicalEvent(
+            type: .leftMouseDown,
+            location: CGPoint(x: 200, y: 200),
+            keyCode: 0,
+            flags: [],
+            isAutorepeat: false,
+            timestamp: t0 + 0.05,
+            isHardwareHID: true
+        )
+        monitor.handlePhysicalEvent(
+            type: .leftMouseUp,
+            location: CGPoint(x: 200, y: 200),
+            keyCode: 0,
+            flags: [],
+            isAutorepeat: false,
+            timestamp: t0 + 0.07,
+            isHardwareHID: true
+        )
+        for _ in 0..<20 {
+            if downCount == 1 && upCount == 1 { break }
+            await Task.yield()
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(downCount == 1)
+        #expect(upCount == 1)
+    }
+
+    @Test("Secure Event Input Carbon Esc fallback registers only when acting and triggers Esc x2 emergency stop")
+    @MainActor
+    func secureInputEscapeHotKeyPredicateAndDoublePressEmergencyStop() async {
+        // Never swallow normal Esc when Secure Input is off or while idle (not acting).
+        #expect(
+            SafetyMonitor.shouldRegisterSecureInputEscapeHotKey(
+                secureInputEnabled: false,
+                isAgentActing: true,
+                hasPendingEscapeWindow: false,
+                isComposerFocused: false,
+                state: .active
+            ) == false
+        )
+        #expect(
+            SafetyMonitor.shouldRegisterSecureInputEscapeHotKey(
+                secureInputEnabled: true,
+                isAgentActing: false,
+                hasPendingEscapeWindow: false,
+                isComposerFocused: false,
+                state: .active
+            ) == false
+        )
+        // Registers while Secure Input is active AND agent is acting (or completing Esc x2 window).
+        #expect(
+            SafetyMonitor.shouldRegisterSecureInputEscapeHotKey(
+                secureInputEnabled: true,
+                isAgentActing: true,
+                hasPendingEscapeWindow: false,
+                isComposerFocused: false,
+                state: .active
+            ) == true
+        )
+        #expect(
+            SafetyMonitor.shouldRegisterSecureInputEscapeHotKey(
+                secureInputEnabled: true,
+                isAgentActing: false,
+                hasPendingEscapeWindow: true,
+                isComposerFocused: false,
+                state: .yielded
+            ) == true
+        )
+        // Unregisters when composer is focused or once already .stopped.
+        #expect(
+            SafetyMonitor.shouldRegisterSecureInputEscapeHotKey(
+                secureInputEnabled: true,
+                isAgentActing: true,
+                hasPendingEscapeWindow: false,
+                isComposerFocused: true,
+                state: .active
+            ) == false
+        )
+        #expect(
+            SafetyMonitor.shouldRegisterSecureInputEscapeHotKey(
+                secureInputEnabled: true,
+                isAgentActing: true,
+                hasPendingEscapeWindow: false,
+                isComposerFocused: false,
+                state: .stopped
+            ) == false
+        )
+
+        let monitor = SafetyMonitor()
+        defer {
+            monitor.setAgentActing(false)
+            monitor.setSessionActive(false)
+            monitor.stop()
+        }
+
+        var emergencyStops = 0
+        monitor.onEmergencyStop = { emergencyStops += 1 }
+        monitor.setSessionActive(true)
+        monitor.setAgentActing(true)
+
+        let t0 = ProcessInfo.processInfo.systemUptime
+        // If Secure Input already turned off, Carbon duplicate must be ignored.
+        monitor.handleCarbonEscapeHotKey(timestamp: t0, secureInputEnabled: false)
+        #expect(monitor.currentStatus.state == .active)
+
+        // Two Esc presses via Carbon fallback while Secure Input is active -> .stopped + emergency stop.
+        monitor.handleCarbonEscapeHotKey(timestamp: t0 + 0.10, secureInputEnabled: true)
+        #expect(monitor.currentStatus.state == .yielded)
+        monitor.handleCarbonEscapeHotKey(timestamp: t0 + 0.25, secureInputEnabled: true)
+        await waitForSafetyState(monitor, expected: .stopped)
+        for _ in 0..<20 {
+            if emergencyStops > 0 { break }
+            await Task.yield()
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(monitor.currentStatus.state == .stopped)
+        #expect(emergencyStops == 1)
+    }
+
+    @Test("Secure Input transitions emit both onSafetyStatusChanged and onUserActivityChanged (os:user_idle)")
+    @MainActor
+    func secureInputChangesEmitBothSafetyStatusAndUserActivity() {
+        let monitor = SafetyMonitor()
+        defer { monitor.stop() }
+
+        var emittedSafety: [Bool] = []
+        var emittedActivity: [Bool] = []
+        monitor.onSafetyStatusChanged = { status in
+            emittedSafety.append(status.secureInputEnabled)
+        }
+        monitor.onUserActivityChanged = { snapshot in
+            emittedActivity.append(snapshot.secureInput)
+        }
+
+        let t0 = ProcessInfo.processInfo.systemUptime
+        monitor.applySystemSecurityState(secureInputEnabled: true, now: t0)
+        #expect(emittedSafety == [true])
+        #expect(emittedActivity == [true])
+
+        // Carbon hotkey seeing Secure Input ended must emit BOTH callbacks so Go server sees secure_input=false.
+        monitor.handleCarbonEscapeHotKey(timestamp: t0 + 0.10, secureInputEnabled: false)
+        #expect(emittedSafety == [true, false])
+        #expect(emittedActivity == [true, false])
+    }
 }

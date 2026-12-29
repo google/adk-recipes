@@ -161,6 +161,7 @@ type HostRuntime struct {
 	closed              bool
 	sessionGen          uint64
 	sessionCtx          context.Context
+	sessionErrCh        chan error
 	hostConn            *websocket.Conn
 	framesConn          *websocket.Conn
 	framesSupportsHash  bool
@@ -226,6 +227,7 @@ func (r *HostRuntime) RunSession(ctx context.Context) error {
 	defer cancel()
 
 	frameReqCh := make(chan struct{}, 1)
+	errCh := make(chan error, 4)
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
@@ -237,6 +239,7 @@ func (r *HostRuntime) RunSession(ctx context.Context) error {
 	r.framesConn = framesConn
 	r.framesSupportsHash = supportsFrameHash
 	r.sessionCtx = sessionCtx
+	r.sessionErrCh = errCh
 	r.frameReqCh = frameReqCh
 	r.mu.Unlock()
 
@@ -256,6 +259,9 @@ func (r *HostRuntime) RunSession(ctx context.Context) error {
 			if r.sessionCtx == sessionCtx {
 				r.sessionCtx = nil
 			}
+			if r.sessionErrCh == errCh {
+				r.sessionErrCh = nil
+			}
 			if r.frameReqCh == frameReqCh {
 				r.frameReqCh = nil
 			}
@@ -274,8 +280,6 @@ func (r *HostRuntime) RunSession(ctx context.Context) error {
 		}
 	}
 
-	errCh := make(chan error, 3)
-
 	go func() {
 		ticker := time.NewTicker(r.cfg.Heartbeat)
 		defer ticker.Stop()
@@ -288,9 +292,29 @@ func (r *HostRuntime) RunSession(ctx context.Context) error {
 					"type":  "heartbeat",
 					"ts_ms": time.Now().UnixMilli(),
 				}); err != nil {
-					errCh <- err
+					if sessionCtx.Err() == nil {
+						select {
+						case errCh <- err:
+						default:
+						}
+					}
 					return
 				}
+			}
+		}
+	}()
+
+	// Monitor /frames for server-side close/EOF even while the screen is static.
+	go func() {
+		for {
+			if _, _, err := framesConn.Read(sessionCtx); err != nil {
+				if sessionCtx.Err() == nil {
+					select {
+					case errCh <- fmt.Errorf("frames socket closed: %w", err):
+					default:
+					}
+				}
+				return
 			}
 		}
 	}()
@@ -327,7 +351,12 @@ func (r *HostRuntime) RunSession(ctx context.Context) error {
 		for {
 			mt, data, err := hostConn.Read(sessionCtx)
 			if err != nil {
-				errCh <- err
+				if sessionCtx.Err() == nil {
+					select {
+					case errCh <- err:
+					default:
+					}
+				}
 				return
 			}
 			if mt == websocket.MessageText {
@@ -341,6 +370,9 @@ func (r *HostRuntime) RunSession(ctx context.Context) error {
 		return ctx.Err()
 	case err := <-errCh:
 		cancel()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return err
 	}
 }
@@ -358,6 +390,7 @@ func (r *HostRuntime) AttachSession(sessionCtx context.Context, hostConn, frames
 	r.mu.Lock()
 	r.sessionGen++
 	r.sessionCtx = sessionCtx
+	r.sessionErrCh = nil
 	r.hostConn = hostConn
 	r.framesConn = framesConn
 	r.framesSupportsHash = false
@@ -370,7 +403,7 @@ func (r *HostRuntime) Close() error {
 	r.mu.Lock()
 	r.closed = true
 	hostConn, framesConn := r.hostConn, r.framesConn
-	r.hostConn, r.framesConn, r.sessionCtx, r.frameReqCh = nil, nil, nil, nil
+	r.hostConn, r.framesConn, r.sessionCtx, r.sessionErrCh, r.frameReqCh = nil, nil, nil, nil, nil
 	r.cancelAllLocked()
 	r.mu.Unlock()
 
@@ -492,6 +525,23 @@ func (r *HostRuntime) writeConnJSON(ctx context.Context, conn *websocket.Conn, v
 	r.hostWriteMu.Lock()
 	defer r.hostWriteMu.Unlock()
 	return conn.Write(ctx, websocket.MessageText, b)
+}
+
+func (r *HostRuntime) notifySessionError(conn *websocket.Conn, err error) {
+	if err == nil || conn == nil {
+		return
+	}
+	r.mu.Lock()
+	errCh := r.sessionErrCh
+	match := errCh != nil && (r.framesConn == conn || r.hostConn == conn)
+	r.mu.Unlock()
+	if !match {
+		return
+	}
+	select {
+	case errCh <- err:
+	default:
+	}
 }
 
 func (r *HostRuntime) writeConnBinary(ctx context.Context, conn *websocket.Conn, pkt []byte) error {
@@ -658,12 +708,18 @@ func (r *HostRuntime) PushFrame(ctx context.Context, in FrameInput) error {
 	writeCtx, writeCancel := context.WithTimeout(writeBase, r.cfg.WriteTimeout)
 	defer writeCancel()
 	if err := r.writeConnJSON(writeCtx, hostConn, fm.Message); err != nil {
+		if writeBase.Err() == nil {
+			r.notifySessionError(hostConn, fmt.Errorf("host frame_meta write failed: %w", err))
+		}
 		return err
 	}
 	if fm.EmitExtra != nil {
 		fm.EmitExtra(writeCtx)
 	}
 	if err := r.writeConnBinary(writeCtx, framesConn, pkt); err != nil {
+		if writeBase.Err() == nil {
+			r.notifySessionError(framesConn, fmt.Errorf("frames write failed: %w", err))
+		}
 		return err
 	}
 

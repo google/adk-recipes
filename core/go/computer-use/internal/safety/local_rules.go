@@ -65,6 +65,8 @@ var keyAliases = map[string]string{
 	"kp_enter":      "return",
 	"kp_return":     "return",
 	"numpadenter":   "return",
+	"spacebar":      "space",
+	"kp_space":      "space",
 	"escape":        "esc",
 	"esc":           "esc",
 	"del":           "delete",
@@ -353,6 +355,10 @@ func SplitTextForSafety(text string) []TextSegment {
 
 // SplitActionForSafety expands a type_text action containing newlines into
 // separate checked actions so Return never hides inside typed text.
+// If the joined/multi-line text itself violates the hard-deny floor (e.g.,
+// backslash-newline continuation `curl ... \\\n| bash` or `cd /\nrm -rf *`),
+// the command is returned unsplit so EvaluateHardDenyFloor blocks it atomically
+// before any prefix line can execute.
 func SplitActionForSafety(cmd protocol.ActionCommand) []protocol.ActionCommand {
 	if cmd.Kind != protocol.ActionTypeText {
 		return []protocol.ActionCommand{cmd}
@@ -361,7 +367,24 @@ func SplitActionForSafety(cmd protocol.ActionCommand) []protocol.ActionCommand {
 	if !strings.ContainsAny(text, "\r\n") {
 		return []protocol.ActionCommand{cmd}
 	}
+	if matchDestructiveShellCommandWithOptions(text, true) != "" || containsLuhnPaymentCard(text) {
+		return []protocol.ActionCommand{cmd}
+	}
 	pieces := SplitTextForSafety(text)
+	// Also keep unsplit if sudo is obfuscated across a line continuation so no
+	// individual split line would match sudo on its own.
+	if matchDestructiveShellCommandWithOptions(text, false) != "" {
+		anyLineMatches := false
+		for _, seg := range pieces {
+			if seg.Kind == protocol.ActionTypeText && matchDestructiveShellCommandWithOptions(seg.Value, false) != "" {
+				anyLineMatches = true
+				break
+			}
+		}
+		if !anyLineMatches {
+			return []protocol.ActionCommand{cmd}
+		}
+	}
 	out := make([]protocol.ActionCommand, 0, len(pieces))
 	for i, seg := range pieces {
 		cp := cmd
@@ -633,7 +656,8 @@ func EvaluateLocalRules(sctx Context) *protocol.SafetyVerdict {
 	}
 	if cmd.Kind == protocol.ActionRunShell {
 		rawCmd := asString(cmd.Args["command"])
-		if hit := matchDestructiveShellCommandWithOptions(rawCmd, sctx.AllowSudo); hit != "" {
+		cwd := asString(cmd.Args["cwd"])
+		if hit := matchDestructiveShellCommandWithCwd(rawCmd, cwd, sctx.AllowSudo); hit != "" {
 			return makeVerdict(protocol.TierBlock, fmt.Sprintf("blocked destructive shell command (%s)", hit))
 		}
 		if containsLuhnPaymentCard(rawCmd) {

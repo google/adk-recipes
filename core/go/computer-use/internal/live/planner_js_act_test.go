@@ -3942,9 +3942,6 @@ func TestPostSettleDecisionTickSkippedWhenPrivacyPaused(t *testing.T) {
 		r, _ := newFlashLiteMiddleTestPlanner(t, true)
 		r.skipFastCleanAuditInTest = false
 		r.cfg.DecisionsClient = decisions.NewClient(decisions.Config{Endpoint: decSrv.URL, APIKey: "test-key"})
-		if pauseBeforeExit {
-			r.cfg.SessionContext.UpdateWorkspace("1Password", "com.1password.1password", "", true)
-		}
 
 		var (
 			step          atomic.Int32
@@ -3981,6 +3978,9 @@ func TestPostSettleDecisionTickSkippedWhenPrivacyPaused(t *testing.T) {
 					}}},
 				}, nil
 			default:
+				if pauseBeforeExit {
+					r.cfg.SessionContext.UpdateWorkspace("1Password", "com.1password.1password", "", true)
+				}
 				return &genai.GenerateContentResponse{
 					Candidates: []*genai.Candidate{{Content: &genai.Content{
 						Role: genai.RoleModel,

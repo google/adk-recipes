@@ -47,6 +47,7 @@ type TurnController struct {
 	turnID                      atomic.Uint64
 	nextIngressSeq              atomic.Uint64
 	committedIngressSeq         atomic.Uint64
+	lastCanceledTurnID          atomic.Uint64
 
 	mu                 sync.Mutex
 	activeTurnID       uint64
@@ -174,6 +175,30 @@ func (tc *TurnController) recordCommittedIngressLocked(seq uint64) {
 	}
 }
 
+func (tc *TurnController) recordCanceledTurnIDLocked(id uint64) {
+	if id == 0 {
+		return
+	}
+	for {
+		cur := tc.lastCanceledTurnID.Load()
+		if id <= cur {
+			return
+		}
+		if tc.lastCanceledTurnID.CompareAndSwap(cur, id) {
+			return
+		}
+	}
+}
+
+// WasTurnCanceled reports whether turnID was explicitly canceled or preempted
+// rather than completing normally.
+func (tc *TurnController) WasTurnCanceled(turnID uint64) bool {
+	if tc == nil || turnID == 0 {
+		return false
+	}
+	return tc.lastCanceledTurnID.Load() >= turnID
+}
+
 func makeTurnContext(parentCtx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
 	if parentCtx == nil {
 		parentCtx = context.Background()
@@ -233,6 +258,9 @@ func (tc *TurnController) TryBeginTurnForIngress(
 	}
 	tc.recordCommittedIngressLocked(effectiveIngressSeq)
 	if cancelPrior {
+		if tc.activeCancel != nil || tc.activeGate != nil {
+			tc.recordCanceledTurnIDLocked(tc.activeTurnID)
+		}
 		prevCancel = tc.activeCancel
 		prevGate = tc.activeGate
 		prevInbox = tc.activeInbox
@@ -567,6 +595,9 @@ func (tc *TurnController) CancelActive(reason string) {
 	cancel := tc.activeCancel
 	gate := tc.activeGate
 	inbox := tc.activeInbox
+	if cancel != nil || gate != nil {
+		tc.recordCanceledTurnIDLocked(tc.activeTurnID)
+	}
 	tc.activeCancel = nil
 	tc.activeGate = nil
 	tc.activeInbox = nil
@@ -622,6 +653,9 @@ func (tc *TurnController) CancelActiveForGen(expectedGen uint64, reason string) 
 	cancel := tc.activeCancel
 	gate := tc.activeGate
 	inbox := tc.activeInbox
+	if cancel != nil || gate != nil {
+		tc.recordCanceledTurnIDLocked(tc.activeTurnID)
+	}
 	tc.activeCancel = nil
 	tc.activeGate = nil
 	tc.activeInbox = nil
@@ -681,6 +715,9 @@ func (tc *TurnController) ResetSession() {
 	cancel := tc.activeCancel
 	gate := tc.activeGate
 	inbox := tc.activeInbox
+	if cancel != nil || gate != nil {
+		tc.recordCanceledTurnIDLocked(tc.activeTurnID)
+	}
 	tc.activeTurnID = 0
 	tc.activeTurnSeq = 0
 	tc.activeCancel = nil
