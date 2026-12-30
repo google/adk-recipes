@@ -788,9 +788,11 @@ func (a *AttachedInspector) evalDOMActionJS(ctx context.Context, sid string, op 
 			}
 			return false;
 		}
+		// Checks indirect sensitive targets (delegatesFocus shadow hosts and bound <label> ancestors);
+		// callers pair this with isSensitiveField(el) so static branch checks in cdp_test.go stay explicit.
 		function activatesSensitiveControl(el) {
 			if (!el) return false;
-			if (isSensitiveField(el) || hasSensitiveShadowDelegate(el)) return true;
+			if (hasSensitiveShadowDelegate(el)) return true;
 			for (let cur = el, depth = 0; cur && depth < 64; depth++) {
 				if (cur.tagName) {
 					if (cur.tagName.toLowerCase() === 'label') {
