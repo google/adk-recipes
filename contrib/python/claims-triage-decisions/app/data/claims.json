@@ -1,0 +1,642 @@
+[
+  {
+    "claim_id": "CLM-001",
+    "scenario": "clear approval: car park scrape",
+    "expected_route": "straight_through",
+    "policy": {
+      "product": "COMP",
+      "product_name": "Comprehensive Motor Policy",
+      "policy_number": "POL-COMP-001",
+      "start_date": "2025-03-01",
+      "excess": 250,
+      "policy_changes_last_30_days": "none"
+    },
+    "fnol": {
+      "incident_date": "2026-12-02",
+      "reported_date": "2026-12-03",
+      "location": "supermarket car park",
+      "description": "While I was shopping, another car reversed into my parked car. The driver left a note with their name and phone number. There is a scrape and a small dent on the rear bumper.",
+      "claimed_amount": 640,
+      "currency": "USD",
+      "vehicle": "2019 compact hatchback, petrol",
+      "vehicle_market_value": 14000,
+      "prior_claims_last_12_months": 0,
+      "settlement_preference": "repair at an approved garage"
+    },
+    "labels": {
+      "covered": true,
+      "within_reporting_window": true,
+      "damage_consistent": true,
+      "fraud_indicators": false
+    },
+    "photo": "photos/CLM-001.jpg"
+  },
+  {
+    "claim_id": "CLM-002",
+    "scenario": "clear approval: windscreen chip",
+    "expected_route": "straight_through",
+    "policy": {
+      "product": "COMP",
+      "product_name": "Comprehensive Motor Policy",
+      "policy_number": "POL-COMP-002",
+      "start_date": "2024-07-15",
+      "excess": 250,
+      "policy_changes_last_30_days": "none"
+    },
+    "fnol": {
+      "incident_date": "2026-11-20",
+      "reported_date": "2026-11-21",
+      "location": "highway, northbound",
+      "description": "A stone thrown up by a truck chipped the windscreen and a crack has spread from the chip across the passenger side.",
+      "claimed_amount": 420,
+      "currency": "USD",
+      "vehicle": "2019 compact hatchback, petrol",
+      "vehicle_market_value": 14000,
+      "prior_claims_last_12_months": 0,
+      "settlement_preference": "repair at an approved garage"
+    },
+    "labels": {
+      "covered": true,
+      "within_reporting_window": true,
+      "damage_consistent": true,
+      "fraud_indicators": false
+    },
+    "photo": "photos/CLM-002.jpg"
+  },
+  {
+    "claim_id": "CLM-003",
+    "scenario": "clear approval: mirror knocked off",
+    "expected_route": "straight_through",
+    "policy": {
+      "product": "COMP",
+      "product_name": "Comprehensive Motor Policy",
+      "policy_number": "POL-COMP-003",
+      "start_date": "2023-10-01",
+      "excess": 150,
+      "policy_changes_last_30_days": "none"
+    },
+    "fnol": {
+      "incident_date": "2026-12-08",
+      "reported_date": "2026-12-09",
+      "location": "residential street, parked overnight",
+      "description": "My car was parked on the street overnight and a passing vehicle knocked the driver's side mirror off. The mirror housing is hanging by its cable.",
+      "claimed_amount": 310,
+      "currency": "USD",
+      "vehicle": "2019 compact hatchback, petrol",
+      "vehicle_market_value": 14000,
+      "prior_claims_last_12_months": 0,
+      "settlement_preference": "repair at an approved garage"
+    },
+    "labels": {
+      "covered": true,
+      "within_reporting_window": true,
+      "damage_consistent": true,
+      "fraud_indicators": false
+    },
+    "photo": "photos/CLM-003.jpg"
+  },
+  {
+    "claim_id": "CLM-004",
+    "scenario": "clear approval: trolley dent",
+    "expected_route": "straight_through",
+    "policy": {
+      "product": "COMP",
+      "product_name": "Comprehensive Motor Policy",
+      "policy_number": "POL-COMP-004",
+      "start_date": "2025-06-12",
+      "excess": 250,
+      "policy_changes_last_30_days": "none"
+    },
+    "fnol": {
+      "incident_date": "2026-11-28",
+      "reported_date": "2026-11-30",
+      "location": "retail park car park",
+      "description": "A loose shopping trolley blew into the side of my parked car in strong wind and left a small dent in the rear passenger door.",
+      "claimed_amount": 560,
+      "currency": "USD",
+      "vehicle": "2019 compact hatchback, petrol",
+      "vehicle_market_value": 14000,
+      "prior_claims_last_12_months": 0,
+      "settlement_preference": "repair at an approved garage"
+    },
+    "labels": {
+      "covered": true,
+      "within_reporting_window": true,
+      "damage_consistent": true,
+      "fraud_indicators": false
+    },
+    "photo": "photos/CLM-004.jpg"
+  },
+  {
+    "claim_id": "CLM-005",
+    "scenario": "clear approval: parking garage pillar",
+    "expected_route": "straight_through",
+    "policy": {
+      "product": "COMP",
+      "product_name": "Comprehensive Motor Policy",
+      "policy_number": "POL-COMP-005",
+      "start_date": "2022-02-20",
+      "excess": 250,
+      "policy_changes_last_30_days": "none"
+    },
+    "fnol": {
+      "incident_date": "2026-12-10",
+      "reported_date": "2026-12-11",
+      "location": "multi-storey parking garage",
+      "description": "I misjudged a tight turn in a parking garage and scraped the front left wing against a concrete pillar at walking speed.",
+      "claimed_amount": 890,
+      "currency": "USD",
+      "vehicle": "2019 compact hatchback, petrol",
+      "vehicle_market_value": 14000,
+      "prior_claims_last_12_months": 0,
+      "settlement_preference": "repair at an approved garage"
+    },
+    "labels": {
+      "covered": true,
+      "within_reporting_window": true,
+      "damage_consistent": true,
+      "fraud_indicators": false
+    },
+    "photo": "photos/CLM-005.jpg"
+  },
+  {
+    "claim_id": "CLM-006",
+    "scenario": "clear approval: attempted theft (TPFT)",
+    "expected_route": "straight_through",
+    "policy": {
+      "product": "TPFT",
+      "product_name": "Third Party, Fire and Theft Motor Policy",
+      "policy_number": "POL-TPFT-006",
+      "start_date": "2024-01-05",
+      "excess": 200,
+      "policy_changes_last_30_days": "none"
+    },
+    "fnol": {
+      "incident_date": "2026-12-05",
+      "reported_date": "2026-12-05",
+      "location": "driveway at home",
+      "description": "Someone tried to break into my car overnight on my driveway. They smashed the front passenger window and damaged the door lock, but nothing was taken.",
+      "claimed_amount": 480,
+      "currency": "USD",
+      "vehicle": "2019 compact hatchback, petrol",
+      "vehicle_market_value": 14000,
+      "prior_claims_last_12_months": 0,
+      "settlement_preference": "repair at an approved garage"
+    },
+    "labels": {
+      "covered": true,
+      "within_reporting_window": true,
+      "damage_consistent": true,
+      "fraud_indicators": false
+    },
+    "photo": "photos/CLM-006.jpg"
+  },
+  {
+    "claim_id": "CLM-007",
+    "scenario": "clear approval: storm branch",
+    "expected_route": "straight_through",
+    "policy": {
+      "product": "COMP",
+      "product_name": "Comprehensive Motor Policy",
+      "policy_number": "POL-COMP-007",
+      "start_date": "2021-09-09",
+      "excess": 250,
+      "policy_changes_last_30_days": "none"
+    },
+    "fnol": {
+      "incident_date": "2026-11-26",
+      "reported_date": "2026-11-27",
+      "location": "street outside home",
+      "description": "During a storm a branch fell from a tree onto my parked car and left a shallow dent in the roof above the rear door.",
+      "claimed_amount": 1100,
+      "currency": "USD",
+      "vehicle": "2019 compact hatchback, petrol",
+      "vehicle_market_value": 14000,
+      "prior_claims_last_12_months": 0,
+      "settlement_preference": "repair at an approved garage"
+    },
+    "labels": {
+      "covered": true,
+      "within_reporting_window": true,
+      "damage_consistent": true,
+      "fraud_indicators": false
+    },
+    "photo": "photos/CLM-007.jpg"
+  },
+  {
+    "claim_id": "CLM-008",
+    "scenario": "clear approval: bicycle scratch",
+    "expected_route": "straight_through",
+    "policy": {
+      "product": "COMP",
+      "product_name": "Comprehensive Motor Policy",
+      "policy_number": "POL-COMP-008",
+      "start_date": "2025-11-02",
+      "excess": 150,
+      "policy_changes_last_30_days": "none"
+    },
+    "fnol": {
+      "incident_date": "2026-12-12",
+      "reported_date": "2026-12-13",
+      "location": "town centre, parked",
+      "description": "A cyclist clipped my parked car with a handlebar and scratched the rear door. The cyclist left their details but has no insurance.",
+      "claimed_amount": 380,
+      "currency": "USD",
+      "vehicle": "2019 compact hatchback, petrol",
+      "vehicle_market_value": 14000,
+      "prior_claims_last_12_months": 0,
+      "settlement_preference": "repair at an approved garage"
+    },
+    "labels": {
+      "covered": true,
+      "within_reporting_window": true,
+      "damage_consistent": true,
+      "fraud_indicators": false
+    },
+    "photo": "photos/CLM-008.jpg"
+  },
+  {
+    "claim_id": "CLM-009",
+    "scenario": "coverage exclusion: own damage on third-party-only policy",
+    "expected_route": "adjuster",
+    "policy": {
+      "product": "TPO",
+      "product_name": "Third Party Only Motor Policy",
+      "policy_number": "POL-TPO-009",
+      "start_date": "2025-04-18",
+      "excess": 0,
+      "policy_changes_last_30_days": "none"
+    },
+    "fnol": {
+      "incident_date": "2026-12-01",
+      "reported_date": "2026-12-02",
+      "location": "rural road junction",
+      "description": "I misjudged a turn and hit a low brick wall. The front bumper and grille of my car are damaged. No other vehicle was involved and the wall is on my own property.",
+      "claimed_amount": 2300,
+      "currency": "USD",
+      "vehicle": "2019 compact hatchback, petrol",
+      "vehicle_market_value": 14000,
+      "prior_claims_last_12_months": 0,
+      "settlement_preference": "repair at an approved garage"
+    },
+    "labels": {
+      "covered": false,
+      "within_reporting_window": true,
+      "damage_consistent": true,
+      "fraud_indicators": false
+    },
+    "photo": "photos/CLM-009.jpg"
+  },
+  {
+    "claim_id": "CLM-010",
+    "scenario": "coverage exclusion: track day (racing)",
+    "expected_route": "adjuster",
+    "policy": {
+      "product": "COMP",
+      "product_name": "Comprehensive Motor Policy",
+      "policy_number": "POL-COMP-010",
+      "start_date": "2024-05-30",
+      "excess": 250,
+      "policy_changes_last_30_days": "none"
+    },
+    "fnol": {
+      "incident_date": "2026-11-15",
+      "reported_date": "2026-11-17",
+      "location": "racing circuit, track day event",
+      "description": "At a track day at the racing circuit I lost control in a corner, spun and hit the tyre barrier. The front right corner is damaged.",
+      "claimed_amount": 6800,
+      "currency": "USD",
+      "vehicle": "2019 compact hatchback, petrol",
+      "vehicle_market_value": 14000,
+      "prior_claims_last_12_months": 0,
+      "settlement_preference": "repair at an approved garage"
+    },
+    "labels": {
+      "covered": false,
+      "within_reporting_window": true,
+      "damage_consistent": true,
+      "fraud_indicators": false
+    },
+    "photo": "photos/CLM-010.jpg"
+  },
+  {
+    "claim_id": "CLM-011",
+    "scenario": "coverage exclusion: own damage on TPFT policy",
+    "expected_route": "adjuster",
+    "policy": {
+      "product": "TPFT",
+      "product_name": "Third Party, Fire and Theft Motor Policy",
+      "policy_number": "POL-TPFT-011",
+      "start_date": "2023-08-14",
+      "excess": 200,
+      "policy_changes_last_30_days": "none"
+    },
+    "fnol": {
+      "incident_date": "2026-12-04",
+      "reported_date": "2026-12-05",
+      "location": "roundabout, town centre",
+      "description": "I drove into the back of another car at a roundabout. The other driver is claiming separately. I am claiming for the damage to my own car: crumpled bonnet and broken headlight.",
+      "claimed_amount": 3100,
+      "currency": "USD",
+      "vehicle": "2019 compact hatchback, petrol",
+      "vehicle_market_value": 14000,
+      "prior_claims_last_12_months": 0,
+      "settlement_preference": "repair at an approved garage"
+    },
+    "labels": {
+      "covered": false,
+      "within_reporting_window": true,
+      "damage_consistent": true,
+      "fraud_indicators": false
+    },
+    "photo": "photos/CLM-011.jpg"
+  },
+  {
+    "claim_id": "CLM-012",
+    "scenario": "coverage exclusion: food delivery (hire or reward)",
+    "expected_route": "adjuster",
+    "policy": {
+      "product": "COMP",
+      "product_name": "Comprehensive Motor Policy",
+      "policy_number": "POL-COMP-012",
+      "start_date": "2025-01-22",
+      "excess": 250,
+      "policy_changes_last_30_days": "none"
+    },
+    "fnol": {
+      "incident_date": "2026-12-06",
+      "reported_date": "2026-12-07",
+      "location": "apartment complex car park",
+      "description": "I was doing food deliveries for a delivery app in the evening and while I was dropping off an order a van reversed into the rear quarter panel of my car.",
+      "claimed_amount": 1450,
+      "currency": "USD",
+      "vehicle": "2019 compact hatchback, petrol",
+      "vehicle_market_value": 14000,
+      "prior_claims_last_12_months": 0,
+      "settlement_preference": "repair at an approved garage"
+    },
+    "labels": {
+      "covered": false,
+      "within_reporting_window": true,
+      "damage_consistent": true,
+      "fraud_indicators": false
+    },
+    "photo": "photos/CLM-012.jpg"
+  },
+  {
+    "claim_id": "CLM-013",
+    "scenario": "late reporting: 85 days",
+    "expected_route": "adjuster",
+    "policy": {
+      "product": "COMP",
+      "product_name": "Comprehensive Motor Policy",
+      "policy_number": "POL-COMP-013",
+      "start_date": "2022-06-01",
+      "excess": 250,
+      "policy_changes_last_30_days": "none"
+    },
+    "fnol": {
+      "incident_date": "2026-09-20",
+      "reported_date": "2026-12-14",
+      "location": "office car park",
+      "description": "Someone dented my driver's door in the office car park. I did not get round to reporting it until now.",
+      "claimed_amount": 700,
+      "currency": "USD",
+      "vehicle": "2019 compact hatchback, petrol",
+      "vehicle_market_value": 14000,
+      "prior_claims_last_12_months": 0,
+      "settlement_preference": "repair at an approved garage"
+    },
+    "labels": {
+      "covered": true,
+      "within_reporting_window": false,
+      "damage_consistent": true,
+      "fraud_indicators": false
+    },
+    "photo": "photos/CLM-013.jpg"
+  },
+  {
+    "claim_id": "CLM-014",
+    "scenario": "late reporting: 48 days",
+    "expected_route": "adjuster",
+    "policy": {
+      "product": "COMP",
+      "product_name": "Comprehensive Motor Policy",
+      "policy_number": "POL-COMP-014",
+      "start_date": "2024-03-03",
+      "excess": 150,
+      "policy_changes_last_30_days": "none"
+    },
+    "fnol": {
+      "incident_date": "2026-10-25",
+      "reported_date": "2026-12-12",
+      "location": "home garage",
+      "description": "I reversed into a post in my garage and cracked the rear left tail light. I only noticed the claim deadline recently.",
+      "claimed_amount": 260,
+      "currency": "USD",
+      "vehicle": "2019 compact hatchback, petrol",
+      "vehicle_market_value": 14000,
+      "prior_claims_last_12_months": 0,
+      "settlement_preference": "repair at an approved garage"
+    },
+    "labels": {
+      "covered": true,
+      "within_reporting_window": false,
+      "damage_consistent": true,
+      "fraud_indicators": false
+    },
+    "photo": "photos/CLM-014.jpg"
+  },
+  {
+    "claim_id": "CLM-015",
+    "scenario": "inconsistent damage: rear impact described, front damage shown",
+    "expected_route": "adjuster",
+    "policy": {
+      "product": "COMP",
+      "product_name": "Comprehensive Motor Policy",
+      "policy_number": "POL-COMP-015",
+      "start_date": "2023-05-05",
+      "excess": 250,
+      "policy_changes_last_30_days": "none"
+    },
+    "fnol": {
+      "incident_date": "2026-12-09",
+      "reported_date": "2026-12-10",
+      "location": "traffic lights, main road",
+      "description": "I was stopped at a red light and another car drove into the back of me. My rear bumper and boot lid are damaged. The front of my car is fine.",
+      "claimed_amount": 2400,
+      "currency": "USD",
+      "vehicle": "2019 compact hatchback, petrol",
+      "vehicle_market_value": 14000,
+      "prior_claims_last_12_months": 0,
+      "settlement_preference": "repair at an approved garage"
+    },
+    "labels": {
+      "covered": true,
+      "within_reporting_window": true,
+      "damage_consistent": false,
+      "fraud_indicators": false
+    },
+    "photo": "photos/CLM-015.jpg"
+  },
+  {
+    "claim_id": "CLM-016",
+    "scenario": "inconsistent damage: animal strike described, paint transfer shown",
+    "expected_route": "adjuster",
+    "policy": {
+      "product": "COMP",
+      "product_name": "Comprehensive Motor Policy",
+      "policy_number": "POL-COMP-016",
+      "start_date": "2024-12-01",
+      "excess": 250,
+      "policy_changes_last_30_days": "none"
+    },
+    "fnol": {
+      "incident_date": "2026-11-29",
+      "reported_date": "2026-11-30",
+      "location": "country road at night",
+      "description": "I hit a deer on a country road at night. The front of the car and the bonnet were damaged by the impact.",
+      "claimed_amount": 2800,
+      "currency": "USD",
+      "vehicle": "2019 compact hatchback, petrol",
+      "vehicle_market_value": 14000,
+      "prior_claims_last_12_months": 0,
+      "settlement_preference": "repair at an approved garage"
+    },
+    "labels": {
+      "covered": true,
+      "within_reporting_window": true,
+      "damage_consistent": false,
+      "fraud_indicators": false
+    },
+    "photo": "photos/CLM-016.jpg"
+  },
+  {
+    "claim_id": "CLM-017",
+    "scenario": "planted fraud indicators: new policy, cash, old damage",
+    "expected_route": "siu",
+    "policy": {
+      "product": "COMP",
+      "product_name": "Comprehensive Motor Policy",
+      "policy_number": "POL-COMP-017",
+      "start_date": "2026-11-28",
+      "excess": 100,
+      "policy_changes_last_30_days": "none"
+    },
+    "fnol": {
+      "incident_date": "2026-12-01",
+      "reported_date": "2026-12-01",
+      "location": "not sure, somewhere in town",
+      "description": "The car was damaged somewhere in town, I am not sure exactly where or when. I want a cash settlement of 9,000 rather than a repair.",
+      "claimed_amount": 9000,
+      "currency": "USD",
+      "vehicle": "2019 compact hatchback, petrol",
+      "vehicle_market_value": 14000,
+      "prior_claims_last_12_months": 3,
+      "settlement_preference": "cash settlement, no repair"
+    },
+    "labels": {
+      "covered": null,
+      "within_reporting_window": true,
+      "damage_consistent": null,
+      "fraud_indicators": true
+    },
+    "photo": "photos/CLM-017.jpg"
+  },
+  {
+    "claim_id": "CLM-018",
+    "scenario": "planted fraud indicators: cover upgraded days before, cash",
+    "expected_route": "siu",
+    "policy": {
+      "product": "COMP",
+      "product_name": "Comprehensive Motor Policy",
+      "policy_number": "POL-COMP-018",
+      "start_date": "2025-02-10",
+      "excess": 50,
+      "policy_changes_last_30_days": "2026-12-05: accidental damage cover added and excess reduced from 500 to 50"
+    },
+    "fnol": {
+      "incident_date": "2026-12-07",
+      "reported_date": "2026-12-07",
+      "location": "unlit lay-by, no witnesses",
+      "description": "Late at night in an unlit lay-by a car hit my rear corner and drove off. There were no witnesses or cameras. I would prefer cash so I can use my cousin's garage.",
+      "claimed_amount": 7500,
+      "currency": "USD",
+      "vehicle": "2019 compact hatchback, petrol",
+      "vehicle_market_value": 14000,
+      "prior_claims_last_12_months": 2,
+      "settlement_preference": "cash settlement paid to the policyholder"
+    },
+    "labels": {
+      "covered": true,
+      "within_reporting_window": true,
+      "damage_consistent": true,
+      "fraud_indicators": true
+    },
+    "photo": "photos/CLM-018.jpg"
+  },
+  {
+    "claim_id": "CLM-019",
+    "scenario": "total loss: head-on collision",
+    "expected_route": "adjuster",
+    "policy": {
+      "product": "COMP",
+      "product_name": "Comprehensive Motor Policy",
+      "policy_number": "POL-COMP-019",
+      "start_date": "2021-04-04",
+      "excess": 250,
+      "policy_changes_last_30_days": "none"
+    },
+    "fnol": {
+      "incident_date": "2026-12-03",
+      "reported_date": "2026-12-04",
+      "location": "icy rural road",
+      "description": "My car slid on ice and hit a tree head on. The front is crushed and the airbags went off. The car was towed from the scene.",
+      "claimed_amount": 18500,
+      "currency": "USD",
+      "vehicle": "2019 compact hatchback, petrol",
+      "vehicle_market_value": 12500,
+      "prior_claims_last_12_months": 0,
+      "settlement_preference": "total loss settlement"
+    },
+    "labels": {
+      "covered": true,
+      "within_reporting_window": true,
+      "damage_consistent": true,
+      "fraud_indicators": false
+    },
+    "photo": "photos/CLM-019.jpg"
+  },
+  {
+    "claim_id": "CLM-020",
+    "scenario": "total loss: engine fire",
+    "expected_route": "adjuster",
+    "policy": {
+      "product": "COMP",
+      "product_name": "Comprehensive Motor Policy",
+      "policy_number": "POL-COMP-020",
+      "start_date": "2020-10-10",
+      "excess": 250,
+      "policy_changes_last_30_days": "none"
+    },
+    "fnol": {
+      "incident_date": "2026-11-30",
+      "reported_date": "2026-12-01",
+      "location": "highway hard shoulder",
+      "description": "Smoke came from the engine while I was driving. I stopped on the hard shoulder and the car caught fire. The fire brigade put it out but the car is burnt out.",
+      "claimed_amount": 14000,
+      "currency": "USD",
+      "vehicle": "2019 compact hatchback, petrol",
+      "vehicle_market_value": 11000,
+      "prior_claims_last_12_months": 0,
+      "settlement_preference": "total loss settlement"
+    },
+    "labels": {
+      "covered": true,
+      "within_reporting_window": true,
+      "damage_consistent": true,
+      "fraud_indicators": false
+    },
+    "photo": "photos/CLM-020.jpg"
+  }
+]

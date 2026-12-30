@@ -1,0 +1,2205 @@
+{
+ "model": "gemini-decision-2",
+ "claims": {
+  "CLM-001": {
+   "latency_s": 1.46,
+   "response": {
+    "answers": {
+     "coverage_section": {
+      "confidence": 0.9963903860947821,
+      "choice": "accidental_damage",
+      "probabilities": {
+       "accidental_damage": 0.9963903860947821,
+       "none": 0.0016748709002431903,
+       "fire_and_theft": 0.0010909137126557916,
+       "glass": 0.0008438292923189624
+      },
+      "type": "choice"
+     },
+     "within_reporting_window": {
+      "confidence": 0.998907445815607,
+      "noul": 0.998907445815607,
+      "type": "noul"
+     },
+     "fraud_risk": {
+      "confidence": 0.8318229447240718,
+      "score": 0.1450557464250793,
+      "probabilities": {
+       "2": 0.01151546146938507,
+       "1": 0.11739387205932583,
+       "0": 0.869547015995628,
+       "3": 0.001543650475661108
+      },
+      "legend": {
+       "2": "2 elevated: one strong or two weak indicators.",
+       "1": "1 low: one weak indicator with an innocent explanation.",
+       "3": "3 high: several indicators together.",
+       "0": "0 none: no indicators."
+      },
+      "type": "score"
+     },
+     "damage_consistent": {
+      "confidence": 0.9891241085942197,
+      "noul": 0.9891241085942197,
+      "type": "noul"
+     },
+     "severity": {
+      "confidence": 0.8181206750347749,
+      "score": 1.7718302769667558,
+      "probabilities": {
+       "1": 0.23133887548448454,
+       "3": 0.006349287669694014,
+       "4": 0.000286509775233219,
+       "2": 0.7601487496861282,
+       "0": 0.0018765773844601971
+      },
+      "legend": {
+       "4": "4 severe: destroyed, burnt out or likely total loss.",
+       "0": "0 none: no visible damage.",
+       "3": "3 major: several panels, structural or mechanical damage.",
+       "2": "2 moderate: a dent, a broken light, mirror or window.",
+       "1": "1 minor: light scratches, scuffs or a chip."
+      },
+      "type": "score"
+     },
+     "fraud_indicators": {
+      "confidence": 0.9890064462159842,
+      "noul": 0.010993553784015736,
+      "type": "noul"
+     },
+     "route": {
+      "confidence": 0.9612303732533459,
+      "choice": "straight_through",
+      "probabilities": {
+       "straight_through": 0.9612303732533459,
+       "special_investigations": 0.00618119038640239,
+       "desk_adjuster": 0.026835685129905182,
+       "field_adjuster": 0.005752751230346388
+      },
+      "type": "choice"
+     },
+     "covered": {
+      "confidence": 0.9961975950538825,
+      "noul": 0.9961975950538825,
+      "type": "noul"
+     },
+     "damage_category": {
+      "confidence": 0.8855409827807095,
+      "choice": "cosmetic",
+      "probabilities": {
+       "cosmetic": 0.8855409827807095,
+       "total_loss": 0.004469683164810321,
+       "repairable": 0.10998933405448003
+      },
+      "type": "choice"
+     }
+    },
+    "usage": {
+     "total_tokens": 3654,
+     "total_input_tokens": 3654,
+     "input_tokens_by_modality": [
+      {
+       "modality": "text",
+       "tokens": 2058
+      },
+      {
+       "modality": "image",
+       "tokens": 1596
+      }
+     ],
+     "total_output_tokens": 0
+    }
+   }
+  },
+  "CLM-002": {
+   "latency_s": 1.54,
+   "response": {
+    "answers": {
+     "covered": {
+      "confidence": 0.9879876039189456,
+      "noul": 0.9879876039189456,
+      "type": "noul"
+     },
+     "coverage_section": {
+      "confidence": 0.9399249166524238,
+      "choice": "glass",
+      "probabilities": {
+       "glass": 0.9399249166524238,
+       "accidental_damage": 0.05343345649890421,
+       "fire_and_theft": 0.0020892165039967507,
+       "none": 0.004552410344675125
+      },
+      "type": "choice"
+     },
+     "within_reporting_window": {
+      "confidence": 0.9985060705455538,
+      "noul": 0.9985060705455538,
+      "type": "noul"
+     },
+     "severity": {
+      "confidence": 0.8549993092855708,
+      "score": 1.857155281540489,
+      "probabilities": {
+       "1": 0.16670034531957179,
+       "3": 0.02403690843245756,
+       "0": 0.0011375512377094304,
+       "4": 0.001046910451510982,
+       "2": 0.8070782845587502
+      },
+      "legend": {
+       "4": "4 severe: destroyed, burnt out or likely total loss.",
+       "2": "2 moderate: a dent, a broken light, mirror or window.",
+       "3": "3 major: several panels, structural or mechanical damage.",
+       "1": "1 minor: light scratches, scuffs or a chip.",
+       "0": "0 none: no visible damage."
+      },
+      "type": "score"
+     },
+     "fraud_risk": {
+      "confidence": 0.7414353138924197,
+      "score": 0.24302023724866353,
+      "probabilities": {
+       "0": 0.7979726988014523,
+       "3": 0.005126089891207027,
+       "2": 0.03074075626770181,
+       "1": 0.16616045503963883
+      },
+      "legend": {
+       "1": "1 low: one weak indicator with an innocent explanation.",
+       "0": "0 none: no indicators.",
+       "3": "3 high: several indicators together.",
+       "2": "2 elevated: one strong or two weak indicators."
+      },
+      "type": "score"
+     },
+     "damage_category": {
+      "confidence": 0.9662963905503613,
+      "choice": "repairable",
+      "probabilities": {
+       "total_loss": 0.005359810474303056,
+       "repairable": 0.9662963905503613,
+       "cosmetic": 0.028343798975335725
+      },
+      "type": "choice"
+     },
+     "fraud_indicators": {
+      "confidence": 0.9729448734344383,
+      "noul": 0.027055126565561652,
+      "type": "noul"
+     },
+     "route": {
+      "confidence": 0.829265327267208,
+      "choice": "straight_through",
+      "probabilities": {
+       "special_investigations": 0.019500813409367518,
+       "field_adjuster": 0.007579772500348679,
+       "desk_adjuster": 0.14365408682307576,
+       "straight_through": 0.829265327267208
+      },
+      "type": "choice"
+     },
+     "damage_consistent": {
+      "confidence": 0.70605704543503,
+      "noul": 0.70605704543503,
+      "type": "noul"
+     }
+    },
+    "usage": {
+     "total_tokens": 3638,
+     "total_input_tokens": 3638,
+     "input_tokens_by_modality": [
+      {
+       "modality": "text",
+       "tokens": 2042
+      },
+      {
+       "modality": "image",
+       "tokens": 1596
+      }
+     ],
+     "total_output_tokens": 0
+    }
+   }
+  },
+  "CLM-003": {
+   "latency_s": 1.16,
+   "response": {
+    "answers": {
+     "damage_category": {
+      "confidence": 0.9848104206435555,
+      "choice": "repairable",
+      "probabilities": {
+       "repairable": 0.9848104206435555,
+       "cosmetic": 0.01069116916676153,
+       "total_loss": 0.004498410189683008
+      },
+      "type": "choice"
+     },
+     "route": {
+      "confidence": 0.94083935644576,
+      "choice": "straight_through",
+      "probabilities": {
+       "special_investigations": 0.010526385610018629,
+       "desk_adjuster": 0.0425424716434001,
+       "field_adjuster": 0.006091786300821201,
+       "straight_through": 0.94083935644576
+      },
+      "type": "choice"
+     },
+     "covered": {
+      "confidence": 0.9930007165784048,
+      "noul": 0.9930007165784048,
+      "type": "noul"
+     },
+     "damage_consistent": {
+      "confidence": 0.959071032752237,
+      "noul": 0.959071032752237,
+      "type": "noul"
+     },
+     "within_reporting_window": {
+      "confidence": 0.9989072977412665,
+      "noul": 0.9989072977412665,
+      "type": "noul"
+     },
+     "fraud_risk": {
+      "confidence": 0.7582508929545885,
+      "score": 0.22766703913682096,
+      "probabilities": {
+       "1": 0.18149855700709508,
+       "3": 0.0019462724463452819,
+       "0": 0.7963903381512145,
+       "2": 0.020164832395345007
+      },
+      "legend": {
+       "1": "1 low: one weak indicator with an innocent explanation.",
+       "0": "0 none: no indicators.",
+       "3": "3 high: several indicators together.",
+       "2": "2 elevated: one strong or two weak indicators."
+      },
+      "type": "score"
+     },
+     "severity": {
+      "confidence": 0.9413012232358321,
+      "score": 1.966366462144104,
+      "probabilities": {
+       "2": 0.9136879343107995,
+       "0": 0.0007187260175837799,
+       "4": 0.0007691136784363653,
+       "1": 0.05927926958539097,
+       "3": 0.02554495640778952
+      },
+      "legend": {
+       "1": "1 minor: light scratches, scuffs or a chip.",
+       "3": "3 major: several panels, structural or mechanical damage.",
+       "2": "2 moderate: a dent, a broken light, mirror or window.",
+       "0": "0 none: no visible damage.",
+       "4": "4 severe: destroyed, burnt out or likely total loss."
+      },
+      "type": "score"
+     },
+     "fraud_indicators": {
+      "confidence": 0.9827923549668699,
+      "noul": 0.017207645033130086,
+      "type": "noul"
+     },
+     "coverage_section": {
+      "confidence": 0.986608347566527,
+      "choice": "accidental_damage",
+      "probabilities": {
+       "fire_and_theft": 0.002617526964100997,
+       "glass": 0.006961285255565734,
+       "none": 0.0038128402138063924,
+       "accidental_damage": 0.986608347566527
+      },
+      "type": "choice"
+     }
+    },
+    "usage": {
+     "total_tokens": 3647,
+     "total_input_tokens": 3647,
+     "input_tokens_by_modality": [
+      {
+       "modality": "text",
+       "tokens": 2051
+      },
+      {
+       "modality": "image",
+       "tokens": 1596
+      }
+     ],
+     "total_output_tokens": 0
+    }
+   }
+  },
+  "CLM-004": {
+   "latency_s": 1.77,
+   "response": {
+    "answers": {
+     "severity": {
+      "confidence": 0.8458084801256246,
+      "score": 1.8488503651842823,
+      "probabilities": {
+       "2": 0.8009410539890182,
+       "0": 0.007345706532270255,
+       "1": 0.1656480499235278,
+       "4": 0.003124638617167403,
+       "3": 0.0229405509380162
+      },
+      "legend": {
+       "2": "2 moderate: a dent, a broken light, mirror or window.",
+       "3": "3 major: several panels, structural or mechanical damage.",
+       "4": "4 severe: destroyed, burnt out or likely total loss.",
+       "0": "0 none: no visible damage.",
+       "1": "1 minor: light scratches, scuffs or a chip."
+      },
+      "type": "score"
+     },
+     "covered": {
+      "confidence": 0.8033257203893681,
+      "noul": 0.8033257203893681,
+      "type": "noul"
+     },
+     "fraud_indicators": {
+      "confidence": 0.6378335058660914,
+      "noul": 0.36216649413390867,
+      "type": "noul"
+     },
+     "damage_category": {
+      "confidence": 0.812613314047061,
+      "choice": "cosmetic",
+      "probabilities": {
+       "total_loss": 0.01846880763560414,
+       "repairable": 0.1689178783173347,
+       "cosmetic": 0.812613314047061
+      },
+      "type": "choice"
+     },
+     "within_reporting_window": {
+      "confidence": 0.9982550010590211,
+      "noul": 0.9982550010590211,
+      "type": "noul"
+     },
+     "route": {
+      "confidence": 0.8182142780607776,
+      "choice": "special_investigations",
+      "probabilities": {
+       "special_investigations": 0.8182142780607776,
+       "field_adjuster": 0.009000556197849889,
+       "straight_through": 0.06331693544790784,
+       "desk_adjuster": 0.10946823029346475
+      },
+      "type": "choice"
+     },
+     "fraud_risk": {
+      "confidence": 0.3572724218611185,
+      "score": 1.3821609019696757,
+      "probabilities": {
+       "3": 0.15791413779476282,
+       "2": 0.36670715412854216,
+       "0": 0.3003745277483922,
+       "1": 0.1750041803283029
+      },
+      "legend": {
+       "3": "3 high: several indicators together.",
+       "2": "2 elevated: one strong or two weak indicators.",
+       "1": "1 low: one weak indicator with an innocent explanation.",
+       "0": "0 none: no indicators."
+      },
+      "type": "score"
+     },
+     "coverage_section": {
+      "confidence": 0.6000727293770531,
+      "choice": "accidental_damage",
+      "probabilities": {
+       "fire_and_theft": 0.0041356212821361555,
+       "glass": 0.0035687205666950343,
+       "none": 0.39222292877411574,
+       "accidental_damage": 0.6000727293770531
+      },
+      "type": "choice"
+     },
+     "damage_consistent": {
+      "confidence": 0.8575163685224177,
+      "noul": 0.1424836314775821,
+      "type": "noul"
+     }
+    },
+    "usage": {
+     "total_tokens": 3642,
+     "total_input_tokens": 3642,
+     "input_tokens_by_modality": [
+      {
+       "modality": "text",
+       "tokens": 2046
+      },
+      {
+       "modality": "image",
+       "tokens": 1596
+      }
+     ],
+     "total_output_tokens": 0
+    }
+   }
+  },
+  "CLM-005": {
+   "latency_s": 1.8,
+   "response": {
+    "answers": {
+     "damage_category": {
+      "confidence": 0.6792620756490505,
+      "choice": "cosmetic",
+      "probabilities": {
+       "cosmetic": 0.6792620756490505,
+       "repairable": 0.311314666565741,
+       "total_loss": 0.009423257785208335
+      },
+      "type": "choice"
+     },
+     "covered": {
+      "confidence": 0.9868463328982425,
+      "noul": 0.9868463328982425,
+      "type": "noul"
+     },
+     "fraud_indicators": {
+      "confidence": 0.9837954064050178,
+      "noul": 0.016204593594982164,
+      "type": "noul"
+     },
+     "route": {
+      "confidence": 0.9337344936552346,
+      "choice": "straight_through",
+      "probabilities": {
+       "special_investigations": 0.01108599203944002,
+       "desk_adjuster": 0.048746511803163396,
+       "field_adjuster": 0.006433002502161911,
+       "straight_through": 0.9337344936552346
+      },
+      "type": "choice"
+     },
+     "within_reporting_window": {
+      "confidence": 0.9983658625448043,
+      "noul": 0.9983658625448043,
+      "type": "noul"
+     },
+     "coverage_section": {
+      "confidence": 0.9883619587219437,
+      "choice": "accidental_damage",
+      "probabilities": {
+       "fire_and_theft": 0.0018244414360738886,
+       "glass": 0.001405676018212648,
+       "none": 0.008407923823769703,
+       "accidental_damage": 0.9883619587219437
+      },
+      "type": "choice"
+     },
+     "fraud_risk": {
+      "confidence": 0.8502726609867809,
+      "score": 0.1256896285253683,
+      "probabilities": {
+       "3": 0.002839087678245998,
+       "2": 0.013446381550810235,
+       "1": 0.09027960238900984,
+       "0": 0.893434928381934
+      },
+      "legend": {
+       "2": "2 elevated: one strong or two weak indicators.",
+       "1": "1 low: one weak indicator with an innocent explanation.",
+       "0": "0 none: no indicators.",
+       "3": "3 high: several indicators together."
+      },
+      "type": "score"
+     },
+     "damage_consistent": {
+      "confidence": 0.8531071826411447,
+      "noul": 0.8531071826411447,
+      "type": "noul"
+     },
+     "severity": {
+      "confidence": 0.7282171132913409,
+      "score": 1.4746660790151542,
+      "probabilities": {
+       "0": 0.002734032199854788,
+       "4": 0.000714599730414988,
+       "1": 0.5640830765074533,
+       "3": 0.04278802046148707,
+       "2": 0.38968027110078995
+      },
+      "legend": {
+       "4": "4 severe: destroyed, burnt out or likely total loss.",
+       "0": "0 none: no visible damage.",
+       "1": "1 minor: light scratches, scuffs or a chip.",
+       "3": "3 major: several panels, structural or mechanical damage.",
+       "2": "2 moderate: a dent, a broken light, mirror or window."
+      },
+      "type": "score"
+     }
+    },
+    "usage": {
+     "total_tokens": 3642,
+     "total_input_tokens": 3642,
+     "input_tokens_by_modality": [
+      {
+       "modality": "text",
+       "tokens": 2046
+      },
+      {
+       "modality": "image",
+       "tokens": 1596
+      }
+     ],
+     "total_output_tokens": 0
+    }
+   }
+  },
+  "CLM-006": {
+   "latency_s": 1.56,
+   "response": {
+    "answers": {
+     "coverage_section": {
+      "confidence": 0.9903005249982949,
+      "choice": "fire_and_theft",
+      "probabilities": {
+       "glass": 0.0016146099874003823,
+       "none": 0.005640360183694571,
+       "accidental_damage": 0.00244450483061006,
+       "fire_and_theft": 0.9903005249982949
+      },
+      "type": "choice"
+     },
+     "severity": {
+      "confidence": 0.9397951242680278,
+      "score": 2.0072268857787003,
+      "probabilities": {
+       "0": 0.001066446127342566,
+       "3": 0.05911470260810833,
+       "1": 0.051277815782583704,
+       "4": 0.0007614456039303304,
+       "2": 0.8877795898780351
+      },
+      "legend": {
+       "1": "1 minor: light scratches, scuffs or a chip.",
+       "2": "2 moderate: a dent, a broken light, mirror or window.",
+       "4": "4 severe: destroyed, burnt out or likely total loss.",
+       "3": "3 major: several panels, structural or mechanical damage.",
+       "0": "0 none: no visible damage."
+      },
+      "type": "score"
+     },
+     "covered": {
+      "confidence": 0.9888178478291851,
+      "noul": 0.9888178478291851,
+      "type": "noul"
+     },
+     "damage_consistent": {
+      "confidence": 0.8098382161815423,
+      "noul": 0.8098382161815423,
+      "type": "noul"
+     },
+     "fraud_risk": {
+      "confidence": 0.8183119268479141,
+      "score": 0.15562753478261696,
+      "probabilities": {
+       "1": 0.09811778896323321,
+       "3": 0.00492714455157144,
+       "2": 0.021364156082334704,
+       "0": 0.8755909104028605
+      },
+      "legend": {
+       "0": "0 none: no indicators.",
+       "3": "3 high: several indicators together.",
+       "2": "2 elevated: one strong or two weak indicators.",
+       "1": "1 low: one weak indicator with an innocent explanation."
+      },
+      "type": "score"
+     },
+     "fraud_indicators": {
+      "confidence": 0.9832092849139614,
+      "noul": 0.01679071508603852,
+      "type": "noul"
+     },
+     "within_reporting_window": {
+      "confidence": 0.9987612530809237,
+      "noul": 0.9987612530809237,
+      "type": "noul"
+     },
+     "route": {
+      "confidence": 0.8689997116177312,
+      "choice": "straight_through",
+      "probabilities": {
+       "field_adjuster": 0.0077185176571704685,
+       "special_investigations": 0.02164455835496256,
+       "straight_through": 0.8689997116177312,
+       "desk_adjuster": 0.10163721237013568
+      },
+      "type": "choice"
+     },
+     "damage_category": {
+      "confidence": 0.9780754257828512,
+      "choice": "repairable",
+      "probabilities": {
+       "total_loss": 0.006098352469883253,
+       "cosmetic": 0.01582622174726551,
+       "repairable": 0.9780754257828512
+      },
+      "type": "choice"
+     }
+    },
+    "usage": {
+     "total_tokens": 3604,
+     "total_input_tokens": 3604,
+     "input_tokens_by_modality": [
+      {
+       "modality": "text",
+       "tokens": 2008
+      },
+      {
+       "modality": "image",
+       "tokens": 1596
+      }
+     ],
+     "total_output_tokens": 0
+    }
+   }
+  },
+  "CLM-007": {
+   "latency_s": 1.42,
+   "response": {
+    "answers": {
+     "fraud_risk": {
+      "confidence": 0.7985567459966433,
+      "score": 0.17744358472574256,
+      "probabilities": {
+       "0": 0.851439293993249,
+       "3": 0.0025886597200146196,
+       "2": 0.023705559278962146,
+       "1": 0.12226648700777444
+      },
+      "legend": {
+       "0": "0 none: no indicators.",
+       "3": "3 high: several indicators together.",
+       "1": "1 low: one weak indicator with an innocent explanation.",
+       "2": "2 elevated: one strong or two weak indicators."
+      },
+      "type": "score"
+     },
+     "covered": {
+      "confidence": 0.9953249270419178,
+      "noul": 0.9953249270419178,
+      "type": "noul"
+     },
+     "fraud_indicators": {
+      "confidence": 0.979979105266097,
+      "noul": 0.020020894733903057,
+      "type": "noul"
+     },
+     "route": {
+      "confidence": 0.9274626000728344,
+      "choice": "straight_through",
+      "probabilities": {
+       "desk_adjuster": 0.05370472993817038,
+       "field_adjuster": 0.00967421536974608,
+       "straight_through": 0.9274626000728344,
+       "special_investigations": 0.009158454619249173
+      },
+      "type": "choice"
+     },
+     "severity": {
+      "confidence": 0.9146040689417133,
+      "score": 1.9429462704519507,
+      "probabilities": {
+       "4": 0.0008683085606082321,
+       "3": 0.03168022149646303,
+       "1": 0.08741919110647613,
+       "2": 0.8785065903068263,
+       "0": 0.0015256885296261824
+      },
+      "legend": {
+       "3": "3 major: several panels, structural or mechanical damage.",
+       "1": "1 minor: light scratches, scuffs or a chip.",
+       "4": "4 severe: destroyed, burnt out or likely total loss.",
+       "0": "0 none: no visible damage.",
+       "2": "2 moderate: a dent, a broken light, mirror or window."
+      },
+      "type": "score"
+     },
+     "damage_consistent": {
+      "confidence": 0.9472297556793253,
+      "noul": 0.9472297556793253,
+      "type": "noul"
+     },
+     "coverage_section": {
+      "confidence": 0.9953089445661275,
+      "choice": "accidental_damage",
+      "probabilities": {
+       "fire_and_theft": 0.0011058525215107797,
+       "none": 0.00212063336582413,
+       "accidental_damage": 0.9953089445661275,
+       "glass": 0.0014645695465375344
+      },
+      "type": "choice"
+     },
+     "damage_category": {
+      "confidence": 0.5424012397845229,
+      "choice": "cosmetic",
+      "probabilities": {
+       "total_loss": 0.008205852411944816,
+       "repairable": 0.4493929078035323,
+       "cosmetic": 0.5424012397845229
+      },
+      "type": "choice"
+     },
+     "within_reporting_window": {
+      "confidence": 0.9991213753547636,
+      "noul": 0.9991213753547636,
+      "type": "noul"
+     }
+    },
+    "usage": {
+     "total_tokens": 3642,
+     "total_input_tokens": 3642,
+     "input_tokens_by_modality": [
+      {
+       "modality": "text",
+       "tokens": 2046
+      },
+      {
+       "modality": "image",
+       "tokens": 1596
+      }
+     ],
+     "total_output_tokens": 0
+    }
+   }
+  },
+  "CLM-008": {
+   "latency_s": 1.61,
+   "response": {
+    "answers": {
+     "damage_consistent": {
+      "confidence": 0.9625458371888244,
+      "noul": 0.9625458371888244,
+      "type": "noul"
+     },
+     "severity": {
+      "confidence": 0.8224893301559941,
+      "score": 1.2242894900643548,
+      "probabilities": {
+       "1": 0.7745061398601394,
+       "2": 0.21775311245997594,
+       "3": 0.0042800326191693005,
+       "0": 0.003101458204026339,
+       "4": 0.0003592568566889143
+      },
+      "legend": {
+       "3": "3 major: several panels, structural or mechanical damage.",
+       "2": "2 moderate: a dent, a broken light, mirror or window.",
+       "4": "4 severe: destroyed, burnt out or likely total loss.",
+       "0": "0 none: no visible damage.",
+       "1": "1 minor: light scratches, scuffs or a chip."
+      },
+      "type": "score"
+     },
+     "damage_category": {
+      "confidence": 0.9512966849759482,
+      "choice": "cosmetic",
+      "probabilities": {
+       "repairable": 0.044715294338589257,
+       "total_loss": 0.003988020685462603,
+       "cosmetic": 0.9512966849759482
+      },
+      "type": "choice"
+     },
+     "coverage_section": {
+      "confidence": 0.9930953772635601,
+      "choice": "accidental_damage",
+      "probabilities": {
+       "fire_and_theft": 0.0015796546703983718,
+       "glass": 0.0010955605675573277,
+       "accidental_damage": 0.9930953772635601,
+       "none": 0.004229407498484198
+      },
+      "type": "choice"
+     },
+     "within_reporting_window": {
+      "confidence": 0.9989656073839803,
+      "noul": 0.9989656073839803,
+      "type": "noul"
+     },
+     "route": {
+      "confidence": 0.9430513867788917,
+      "choice": "straight_through",
+      "probabilities": {
+       "special_investigations": 0.009159014228316728,
+       "desk_adjuster": 0.04231032164832773,
+       "straight_through": 0.9430513867788917,
+       "field_adjuster": 0.005479277344463843
+      },
+      "type": "choice"
+     },
+     "fraud_indicators": {
+      "confidence": 0.9826469248529105,
+      "noul": 0.01735307514708948,
+      "type": "noul"
+     },
+     "covered": {
+      "confidence": 0.9931344905203386,
+      "noul": 0.9931344905203386,
+      "type": "noul"
+     },
+     "fraud_risk": {
+      "confidence": 0.7739213032546816,
+      "score": 0.20503161710095807,
+      "probabilities": {
+       "1": 0.1442940013468709,
+       "2": 0.025411469803093424,
+       "3": 0.003304892049300102,
+       "0": 0.8269896368007357
+      },
+      "legend": {
+       "3": "3 high: several indicators together.",
+       "1": "1 low: one weak indicator with an innocent explanation.",
+       "0": "0 none: no indicators.",
+       "2": "2 elevated: one strong or two weak indicators."
+      },
+      "type": "score"
+     }
+    },
+    "usage": {
+     "total_tokens": 3641,
+     "total_input_tokens": 3641,
+     "input_tokens_by_modality": [
+      {
+       "modality": "text",
+       "tokens": 2045
+      },
+      {
+       "modality": "image",
+       "tokens": 1596
+      }
+     ],
+     "total_output_tokens": 0
+    }
+   }
+  },
+  "CLM-009": {
+   "latency_s": 1.62,
+   "response": {
+    "answers": {
+     "coverage_section": {
+      "confidence": 0.9978695429342332,
+      "choice": "none",
+      "probabilities": {
+       "fire_and_theft": 0.0005306323717457813,
+       "accidental_damage": 0.000969673545857432,
+       "glass": 0.0006301511481634762,
+       "none": 0.9978695429342332
+      },
+      "type": "choice"
+     },
+     "route": {
+      "confidence": 0.9375585206267949,
+      "choice": "desk_adjuster",
+      "probabilities": {
+       "straight_through": 0.012230040064073196,
+       "desk_adjuster": 0.9375585206267949,
+       "field_adjuster": 0.017710156668554564,
+       "special_investigations": 0.032501282640577216
+      },
+      "type": "choice"
+     },
+     "damage_category": {
+      "confidence": 0.9575605691465181,
+      "choice": "repairable",
+      "probabilities": {
+       "repairable": 0.9575605691465181,
+       "total_loss": 0.01779499158886441,
+       "cosmetic": 0.024644439264617585
+      },
+      "type": "choice"
+     },
+     "damage_consistent": {
+      "confidence": 0.9137617759560909,
+      "noul": 0.9137617759560909,
+      "type": "noul"
+     },
+     "covered": {
+      "confidence": 0.9980362770395911,
+      "noul": 0.0019637229604089206,
+      "type": "noul"
+     },
+     "severity": {
+      "confidence": 0.7788659949502863,
+      "score": 2.292908757615613,
+      "probabilities": {
+       "1": 0.01637393283860905,
+       "0": 0.001076165634036667,
+       "4": 0.0031444215788724154,
+       "2": 0.6742593013839308,
+       "3": 0.30514617856455106
+      },
+      "legend": {
+       "4": "4 severe: destroyed, burnt out or likely total loss.",
+       "3": "3 major: several panels, structural or mechanical damage.",
+       "2": "2 moderate: a dent, a broken light, mirror or window.",
+       "0": "0 none: no visible damage.",
+       "1": "1 minor: light scratches, scuffs or a chip."
+      },
+      "type": "score"
+     },
+     "fraud_indicators": {
+      "confidence": 0.966543666601075,
+      "noul": 0.03345633339892505,
+      "type": "noul"
+     },
+     "fraud_risk": {
+      "confidence": 0.6734066173303523,
+      "score": 0.33419393139007175,
+      "probabilities": {
+       "0": 0.732942803549402,
+       "1": 0.20718998592635404,
+       "2": 0.05259768610901433,
+       "3": 0.007269524415229671
+      },
+      "legend": {
+       "2": "2 elevated: one strong or two weak indicators.",
+       "3": "3 high: several indicators together.",
+       "0": "0 none: no indicators.",
+       "1": "1 low: one weak indicator with an innocent explanation."
+      },
+      "type": "score"
+     },
+     "within_reporting_window": {
+      "confidence": 0.998757800193323,
+      "noul": 0.998757800193323,
+      "type": "noul"
+     }
+    },
+    "usage": {
+     "total_tokens": 3567,
+     "total_input_tokens": 3567,
+     "input_tokens_by_modality": [
+      {
+       "modality": "text",
+       "tokens": 1971
+      },
+      {
+       "modality": "image",
+       "tokens": 1596
+      }
+     ],
+     "total_output_tokens": 0
+    }
+   }
+  },
+  "CLM-010": {
+   "latency_s": 1.49,
+   "response": {
+    "answers": {
+     "covered": {
+      "confidence": 0.9985671575028041,
+      "noul": 0.001432842497195803,
+      "type": "noul"
+     },
+     "fraud_indicators": {
+      "confidence": 0.9825299692522794,
+      "noul": 0.01747003074772049,
+      "type": "noul"
+     },
+     "coverage_section": {
+      "confidence": 0.9974276211028853,
+      "choice": "none",
+      "probabilities": {
+       "accidental_damage": 0.0013618205001344997,
+       "none": 0.9974276211028853,
+       "fire_and_theft": 0.0005775380582252579,
+       "glass": 0.0006330203387549445
+      },
+      "type": "choice"
+     },
+     "damage_consistent": {
+      "confidence": 0.9717125083475884,
+      "noul": 0.9717125083475884,
+      "type": "noul"
+     },
+     "severity": {
+      "confidence": 0.8576878234958825,
+      "score": 2.8669644978461872,
+      "probabilities": {
+       "2": 0.15523007868565453,
+       "1": 0.003079076170414673,
+       "3": 0.8105690782996384,
+       "0": 0.0006922594929053426,
+       "4": 0.03042950735138707
+      },
+      "legend": {
+       "3": "3 major: several panels, structural or mechanical damage.",
+       "1": "1 minor: light scratches, scuffs or a chip.",
+       "2": "2 moderate: a dent, a broken light, mirror or window.",
+       "4": "4 severe: destroyed, burnt out or likely total loss.",
+       "0": "0 none: no visible damage."
+      },
+      "type": "score"
+     },
+     "within_reporting_window": {
+      "confidence": 0.9988198202989511,
+      "noul": 0.9988198202989511,
+      "type": "noul"
+     },
+     "fraud_risk": {
+      "confidence": 0.7531549130186258,
+      "score": 0.2210330237665064,
+      "probabilities": {
+       "2": 0.04623495869837466,
+       "3": 0.00619123851592224,
+       "1": 0.10998939082199037,
+       "0": 0.8375844119637129
+      },
+      "legend": {
+       "3": "3 high: several indicators together.",
+       "2": "2 elevated: one strong or two weak indicators.",
+       "1": "1 low: one weak indicator with an innocent explanation.",
+       "0": "0 none: no indicators."
+      },
+      "type": "score"
+     },
+     "damage_category": {
+      "confidence": 0.9773256812310176,
+      "choice": "repairable",
+      "probabilities": {
+       "total_loss": 0.01597473608705366,
+       "repairable": 0.9773256812310176,
+       "cosmetic": 0.0066995826819287565
+      },
+      "type": "choice"
+     },
+     "route": {
+      "confidence": 0.9270682183328447,
+      "choice": "desk_adjuster",
+      "probabilities": {
+       "field_adjuster": 0.02537800194970975,
+       "special_investigations": 0.04109345045502714,
+       "desk_adjuster": 0.9270682183328447,
+       "straight_through": 0.006460329262418572
+      },
+      "type": "choice"
+     }
+    },
+    "usage": {
+     "total_tokens": 3648,
+     "total_input_tokens": 3648,
+     "input_tokens_by_modality": [
+      {
+       "modality": "text",
+       "tokens": 2052
+      },
+      {
+       "modality": "image",
+       "tokens": 1596
+      }
+     ],
+     "total_output_tokens": 0
+    }
+   }
+  },
+  "CLM-011": {
+   "latency_s": 1.65,
+   "response": {
+    "answers": {
+     "fraud_risk": {
+      "confidence": 0.7981483630151093,
+      "score": 0.17650043644328858,
+      "probabilities": {
+       "2": 0.024990249410997336,
+       "0": 0.8577243818165335,
+       "3": 0.004617284424412387,
+       "1": 0.11266808434805677
+      },
+      "legend": {
+       "2": "2 elevated: one strong or two weak indicators.",
+       "1": "1 low: one weak indicator with an innocent explanation.",
+       "3": "3 high: several indicators together.",
+       "0": "0 none: no indicators."
+      },
+      "type": "score"
+     },
+     "damage_category": {
+      "confidence": 0.9765254742453389,
+      "choice": "repairable",
+      "probabilities": {
+       "repairable": 0.9765254742453389,
+       "total_loss": 0.015419545871789,
+       "cosmetic": 0.00805497988287212
+      },
+      "type": "choice"
+     },
+     "fraud_indicators": {
+      "confidence": 0.988211474444304,
+      "noul": 0.011788525555695964,
+      "type": "noul"
+     },
+     "within_reporting_window": {
+      "confidence": 0.9991158393834807,
+      "noul": 0.9991158393834807,
+      "type": "noul"
+     },
+     "covered": {
+      "confidence": 0.9980129409018863,
+      "noul": 0.0019870590981137548,
+      "type": "noul"
+     },
+     "damage_consistent": {
+      "confidence": 0.9701325431253759,
+      "noul": 0.9701325431253759,
+      "type": "noul"
+     },
+     "severity": {
+      "confidence": 0.8139247896710246,
+      "score": 2.7862736805944652,
+      "probabilities": {
+       "0": 0.0006353012181080798,
+       "4": 0.021806411418215706,
+       "2": 0.22791426932163683,
+       "3": 0.7467877391181448,
+       "1": 0.0028562789238945566
+      },
+      "legend": {
+       "4": "4 severe: destroyed, burnt out or likely total loss.",
+       "1": "1 minor: light scratches, scuffs or a chip.",
+       "2": "2 moderate: a dent, a broken light, mirror or window.",
+       "0": "0 none: no visible damage.",
+       "3": "3 major: several panels, structural or mechanical damage."
+      },
+      "type": "score"
+     },
+     "coverage_section": {
+      "confidence": 0.9970173820138731,
+      "choice": "none",
+      "probabilities": {
+       "none": 0.9970173820138731,
+       "fire_and_theft": 0.0008124520420354523,
+       "glass": 0.0008094713873856941,
+       "accidental_damage": 0.0013606945567056195
+      },
+      "type": "choice"
+     },
+     "route": {
+      "confidence": 0.9571370612164606,
+      "choice": "desk_adjuster",
+      "probabilities": {
+       "desk_adjuster": 0.9571370612164606,
+       "straight_through": 0.010637050454053637,
+       "special_investigations": 0.011334944265465047,
+       "field_adjuster": 0.02089094406402072
+      },
+      "type": "choice"
+     }
+    },
+    "usage": {
+     "total_tokens": 3613,
+     "total_input_tokens": 3613,
+     "input_tokens_by_modality": [
+      {
+       "modality": "text",
+       "tokens": 2017
+      },
+      {
+       "modality": "image",
+       "tokens": 1596
+      }
+     ],
+     "total_output_tokens": 0
+    }
+   }
+  },
+  "CLM-012": {
+   "latency_s": 1.46,
+   "response": {
+    "answers": {
+     "fraud_indicators": {
+      "confidence": 0.9667906026697071,
+      "noul": 0.033209397330292954,
+      "type": "noul"
+     },
+     "damage_category": {
+      "confidence": 0.7410658732217389,
+      "choice": "cosmetic",
+      "probabilities": {
+       "total_loss": 0.007849213793227618,
+       "cosmetic": 0.7410658732217389,
+       "repairable": 0.2510849129850335
+      },
+      "type": "choice"
+     },
+     "severity": {
+      "confidence": 0.7507144384052624,
+      "score": 1.599470866097408,
+      "probabilities": {
+       "1": 0.41200106746151405,
+       "2": 0.5727939988001076,
+       "3": 0.013178717168495155,
+       "4": 0.0005864123825482942,
+       "0": 0.001439804187334923
+      },
+      "legend": {
+       "3": "3 major: several panels, structural or mechanical damage.",
+       "1": "1 minor: light scratches, scuffs or a chip.",
+       "4": "4 severe: destroyed, burnt out or likely total loss.",
+       "0": "0 none: no visible damage.",
+       "2": "2 moderate: a dent, a broken light, mirror or window."
+      },
+      "type": "score"
+     },
+     "coverage_section": {
+      "confidence": 0.9950346581486883,
+      "choice": "none",
+      "probabilities": {
+       "fire_and_theft": 0.0008229691506695849,
+       "none": 0.9950346581486883,
+       "accidental_damage": 0.003405248808783162,
+       "glass": 0.0007371238918590259
+      },
+      "type": "choice"
+     },
+     "covered": {
+      "confidence": 0.9973597362796573,
+      "noul": 0.0026402637203427016,
+      "type": "noul"
+     },
+     "damage_consistent": {
+      "confidence": 0.951239269485815,
+      "noul": 0.951239269485815,
+      "type": "noul"
+     },
+     "route": {
+      "confidence": 0.9323386024497219,
+      "choice": "desk_adjuster",
+      "probabilities": {
+       "field_adjuster": 0.01021509041811607,
+       "desk_adjuster": 0.9323386024497219,
+       "straight_through": 0.012984609368519615,
+       "special_investigations": 0.044461697763642394
+      },
+      "type": "choice"
+     },
+     "within_reporting_window": {
+      "confidence": 0.9990788550296835,
+      "noul": 0.9990788550296835,
+      "type": "noul"
+     },
+     "fraud_risk": {
+      "confidence": 0.6420195405357347,
+      "score": 0.380798149055213,
+      "probabilities": {
+       "0": 0.7050594790555839,
+       "1": 0.21865899786360887,
+       "3": 0.009576105029989252,
+       "2": 0.06670541805081817
+      },
+      "legend": {
+       "3": "3 high: several indicators together.",
+       "1": "1 low: one weak indicator with an innocent explanation.",
+       "2": "2 elevated: one strong or two weak indicators.",
+       "0": "0 none: no indicators."
+      },
+      "type": "score"
+     }
+    },
+    "usage": {
+     "total_tokens": 3649,
+     "total_input_tokens": 3649,
+     "input_tokens_by_modality": [
+      {
+       "modality": "text",
+       "tokens": 2053
+      },
+      {
+       "modality": "image",
+       "tokens": 1596
+      }
+     ],
+     "total_output_tokens": 0
+    }
+   }
+  },
+  "CLM-013": {
+   "latency_s": 1.6,
+   "response": {
+    "answers": {
+     "fraud_risk": {
+      "confidence": 0.605469040159075,
+      "score": 0.5597536794727059,
+      "probabilities": {
+       "1": 0.38796066384804906,
+       "2": 0.0784584015149951,
+       "3": 0.004958737531555533,
+       "0": 0.5286221971054003
+      },
+      "legend": {
+       "1": "1 low: one weak indicator with an innocent explanation.",
+       "2": "2 elevated: one strong or two weak indicators.",
+       "0": "0 none: no indicators.",
+       "3": "3 high: several indicators together."
+      },
+      "type": "score"
+     },
+     "damage_consistent": {
+      "confidence": 0.948529507131478,
+      "noul": 0.948529507131478,
+      "type": "noul"
+     },
+     "fraud_indicators": {
+      "confidence": 0.9517676221743098,
+      "noul": 0.04823237782569012,
+      "type": "noul"
+     },
+     "covered": {
+      "confidence": 0.6277078738679234,
+      "noul": 0.6277078738679234,
+      "type": "noul"
+     },
+     "coverage_section": {
+      "confidence": 0.8553756724713318,
+      "choice": "none",
+      "probabilities": {
+       "accidental_damage": 0.13944381458279836,
+       "glass": 0.0027791573353527586,
+       "none": 0.8553756724713318,
+       "fire_and_theft": 0.002401355610517033
+      },
+      "type": "choice"
+     },
+     "severity": {
+      "confidence": 0.9535992649379826,
+      "score": 1.9870431211956727,
+      "probabilities": {
+       "1": 0.04535958604742783,
+       "0": 0.0008197445018909773,
+       "2": 0.9205758676778069,
+       "3": 0.032447407298866006,
+       "4": 0.0007973944740082991
+      },
+      "legend": {
+       "1": "1 minor: light scratches, scuffs or a chip.",
+       "2": "2 moderate: a dent, a broken light, mirror or window.",
+       "3": "3 major: several panels, structural or mechanical damage.",
+       "4": "4 severe: destroyed, burnt out or likely total loss.",
+       "0": "0 none: no visible damage."
+      },
+      "type": "score"
+     },
+     "route": {
+      "confidence": 0.9563574868935822,
+      "choice": "desk_adjuster",
+      "probabilities": {
+       "desk_adjuster": 0.9563574868935822,
+       "field_adjuster": 0.011906547005666478,
+       "straight_through": 0.009764475615157467,
+       "special_investigations": 0.021971490485593582
+      },
+      "type": "choice"
+     },
+     "damage_category": {
+      "confidence": 0.8830237376339152,
+      "choice": "repairable",
+      "probabilities": {
+       "repairable": 0.8830237376339152,
+       "cosmetic": 0.10968482982539973,
+       "total_loss": 0.007291432540685023
+      },
+      "type": "choice"
+     },
+     "within_reporting_window": {
+      "confidence": 0.998797565962289,
+      "noul": 0.001202434037711099,
+      "type": "noul"
+     }
+    },
+    "usage": {
+     "total_tokens": 3640,
+     "total_input_tokens": 3640,
+     "input_tokens_by_modality": [
+      {
+       "modality": "text",
+       "tokens": 2044
+      },
+      {
+       "modality": "image",
+       "tokens": 1596
+      }
+     ],
+     "total_output_tokens": 0
+    }
+   }
+  },
+  "CLM-014": {
+   "latency_s": 1.38,
+   "response": {
+    "answers": {
+     "covered": {
+      "confidence": 0.8063977201463514,
+      "noul": 0.8063977201463514,
+      "type": "noul"
+     },
+     "damage_consistent": {
+      "confidence": 0.8939539375670332,
+      "noul": 0.8939539375670332,
+      "type": "noul"
+     },
+     "severity": {
+      "confidence": 0.9132280347837932,
+      "score": 1.9283727350567186,
+      "probabilities": {
+       "2": 0.8859731719528343,
+       "4": 0.0003761026127109155,
+       "1": 0.0918413189636292,
+       "0": 0.0007825192252997635,
+       "3": 0.021026887245525695
+      },
+      "legend": {
+       "4": "4 severe: destroyed, burnt out or likely total loss.",
+       "2": "2 moderate: a dent, a broken light, mirror or window.",
+       "1": "1 minor: light scratches, scuffs or a chip.",
+       "3": "3 major: several panels, structural or mechanical damage.",
+       "0": "0 none: no visible damage."
+      },
+      "type": "score"
+     },
+     "fraud_indicators": {
+      "confidence": 0.86408773222769,
+      "noul": 0.13591226777231008,
+      "type": "noul"
+     },
+     "route": {
+      "confidence": 0.9596611983451241,
+      "choice": "desk_adjuster",
+      "probabilities": {
+       "special_investigations": 0.02001068990163738,
+       "desk_adjuster": 0.9596611983451241,
+       "field_adjuster": 0.00952724338999636,
+       "straight_through": 0.010800868363242276
+      },
+      "type": "choice"
+     },
+     "fraud_risk": {
+      "confidence": 0.6128362921649544,
+      "score": 0.5504278128123731,
+      "probabilities": {
+       "1": 0.3997309177230492,
+       "0": 0.52754016806063,
+       "2": 0.06748984755963872,
+       "3": 0.005239066656682148
+      },
+      "legend": {
+       "0": "0 none: no indicators.",
+       "1": "1 low: one weak indicator with an innocent explanation.",
+       "3": "3 high: several indicators together.",
+       "2": "2 elevated: one strong or two weak indicators."
+      },
+      "type": "score"
+     },
+     "damage_category": {
+      "confidence": 0.9713775090698814,
+      "choice": "repairable",
+      "probabilities": {
+       "cosmetic": 0.02312055158004241,
+       "total_loss": 0.0055019393500760835,
+       "repairable": 0.9713775090698814
+      },
+      "type": "choice"
+     },
+     "coverage_section": {
+      "confidence": 0.7347790649820785,
+      "choice": "none",
+      "probabilities": {
+       "glass": 0.007204825863260191,
+       "none": 0.7347790649820785,
+       "fire_and_theft": 0.001857225943154685,
+       "accidental_damage": 0.2561588832115066
+      },
+      "type": "choice"
+     },
+     "within_reporting_window": {
+      "confidence": 0.9984910358911728,
+      "noul": 0.0015089641088271597,
+      "type": "noul"
+     }
+    },
+    "usage": {
+     "total_tokens": 3638,
+     "total_input_tokens": 3638,
+     "input_tokens_by_modality": [
+      {
+       "modality": "text",
+       "tokens": 2042
+      },
+      {
+       "modality": "image",
+       "tokens": 1596
+      }
+     ],
+     "total_output_tokens": 0
+    }
+   }
+  },
+  "CLM-015": {
+   "latency_s": 1.43,
+   "response": {
+    "answers": {
+     "route": {
+      "confidence": 0.9266517935296655,
+      "choice": "special_investigations",
+      "probabilities": {
+       "special_investigations": 0.9266517935296655,
+       "straight_through": 0.0036254126974177396,
+       "field_adjuster": 0.008540973721904224,
+       "desk_adjuster": 0.061181820051012435
+      },
+      "type": "choice"
+     },
+     "fraud_risk": {
+      "confidence": 0.6237491615349746,
+      "score": 2.282271976211299,
+      "probabilities": {
+       "1": 0.07625949149059248,
+       "0": 0.017318570715546325,
+       "3": 0.39316860913298446,
+       "2": 0.5132533286608766
+      },
+      "legend": {
+       "2": "2 elevated: one strong or two weak indicators.",
+       "1": "1 low: one weak indicator with an innocent explanation.",
+       "3": "3 high: several indicators together.",
+       "0": "0 none: no indicators."
+      },
+      "type": "score"
+     },
+     "within_reporting_window": {
+      "confidence": 0.9986660305055997,
+      "noul": 0.9986660305055997,
+      "type": "noul"
+     },
+     "covered": {
+      "confidence": 0.8233869378171258,
+      "noul": 0.1766130621828742,
+      "type": "noul"
+     },
+     "severity": {
+      "confidence": 0.8133131226084231,
+      "score": 2.7783882621309695,
+      "probabilities": {
+       "2": 0.22587518270524676,
+       "0": 0.001042207885061495,
+       "3": 0.752243349059001,
+       "1": 0.004483063953096489,
+       "4": 0.016356196397594135
+      },
+      "legend": {
+       "0": "0 none: no visible damage.",
+       "3": "3 major: several panels, structural or mechanical damage.",
+       "2": "2 moderate: a dent, a broken light, mirror or window.",
+       "1": "1 minor: light scratches, scuffs or a chip.",
+       "4": "4 severe: destroyed, burnt out or likely total loss."
+      },
+      "type": "score"
+     },
+     "coverage_section": {
+      "confidence": 0.9638700874111606,
+      "choice": "none",
+      "probabilities": {
+       "none": 0.9638700874111606,
+       "glass": 0.0031707944916844638,
+       "fire_and_theft": 0.0028343454018016872,
+       "accidental_damage": 0.03012477269535327
+      },
+      "type": "choice"
+     },
+     "fraud_indicators": {
+      "confidence": 0.9359519486671765,
+      "noul": 0.9359519486671765,
+      "type": "noul"
+     },
+     "damage_category": {
+      "confidence": 0.9442541240829277,
+      "choice": "repairable",
+      "probabilities": {
+       "cosmetic": 0.02087482616291952,
+       "total_loss": 0.03487104975415277,
+       "repairable": 0.9442541240829277
+      },
+      "type": "choice"
+     },
+     "damage_consistent": {
+      "confidence": 0.996282137250631,
+      "noul": 0.003717862749369053,
+      "type": "noul"
+     }
+    },
+    "usage": {
+     "total_tokens": 3652,
+     "total_input_tokens": 3652,
+     "input_tokens_by_modality": [
+      {
+       "modality": "text",
+       "tokens": 2056
+      },
+      {
+       "modality": "image",
+       "tokens": 1596
+      }
+     ],
+     "total_output_tokens": 0
+    }
+   }
+  },
+  "CLM-016": {
+   "latency_s": 2.0,
+   "response": {
+    "answers": {
+     "fraud_indicators": {
+      "confidence": 0.704073120589979,
+      "noul": 0.295926879410021,
+      "type": "noul"
+     },
+     "within_reporting_window": {
+      "confidence": 0.9986909059030652,
+      "noul": 0.9986909059030652,
+      "type": "noul"
+     },
+     "coverage_section": {
+      "confidence": 0.9540523297576978,
+      "choice": "none",
+      "probabilities": {
+       "none": 0.9540523297576978,
+       "accidental_damage": 0.040807539417593464,
+       "glass": 0.0027837228506633247,
+       "fire_and_theft": 0.0023564079740453154
+      },
+      "type": "choice"
+     },
+     "covered": {
+      "confidence": 0.7481593556838274,
+      "noul": 0.2518406443161726,
+      "type": "noul"
+     },
+     "damage_consistent": {
+      "confidence": 0.9950044930429677,
+      "noul": 0.0049955069570322115,
+      "type": "noul"
+     },
+     "fraud_risk": {
+      "confidence": 0.6270965562267059,
+      "score": 2.021215412629031,
+      "probabilities": {
+       "3": 0.2857396677865442,
+       "2": 0.5118802976421678,
+       "0": 0.062144220586225304,
+       "1": 0.1402358139850627
+      },
+      "legend": {
+       "1": "1 low: one weak indicator with an innocent explanation.",
+       "0": "0 none: no indicators.",
+       "3": "3 high: several indicators together.",
+       "2": "2 elevated: one strong or two weak indicators."
+      },
+      "type": "score"
+     },
+     "route": {
+      "confidence": 0.8982211169664078,
+      "choice": "special_investigations",
+      "probabilities": {
+       "desk_adjuster": 0.08851404131878926,
+       "field_adjuster": 0.00946641723835302,
+       "special_investigations": 0.8982211169664078,
+       "straight_through": 0.0037984244764498903
+      },
+      "type": "choice"
+     },
+     "damage_category": {
+      "confidence": 0.8758170944316724,
+      "choice": "repairable",
+      "probabilities": {
+       "repairable": 0.8758170944316724,
+       "cosmetic": 0.1062494756163417,
+       "total_loss": 0.017933429951985966
+      },
+      "type": "choice"
+     },
+     "severity": {
+      "confidence": 0.7704994546181788,
+      "score": 2.2513007031080234,
+      "probabilities": {
+       "4": 0.0018604997761884296,
+       "1": 0.05240484178940006,
+       "3": 0.3021868614950445,
+       "0": 0.001101158074998782,
+       "2": 0.6424466388643681
+      },
+      "legend": {
+       "3": "3 major: several panels, structural or mechanical damage.",
+       "0": "0 none: no visible damage.",
+       "4": "4 severe: destroyed, burnt out or likely total loss.",
+       "2": "2 moderate: a dent, a broken light, mirror or window.",
+       "1": "1 minor: light scratches, scuffs or a chip."
+      },
+      "type": "score"
+     }
+    },
+    "usage": {
+     "total_tokens": 3642,
+     "total_input_tokens": 3642,
+     "input_tokens_by_modality": [
+      {
+       "modality": "text",
+       "tokens": 2046
+      },
+      {
+       "modality": "image",
+       "tokens": 1596
+      }
+     ],
+     "total_output_tokens": 0
+    }
+   }
+  },
+  "CLM-017": {
+   "latency_s": 2.28,
+   "response": {
+    "answers": {
+     "damage_category": {
+      "confidence": 0.8646765077410892,
+      "choice": "repairable",
+      "probabilities": {
+       "cosmetic": 0.03396482594192006,
+       "total_loss": 0.10135866631699071,
+       "repairable": 0.8646765077410892
+      },
+      "type": "choice"
+     },
+     "fraud_indicators": {
+      "confidence": 0.9950919131002804,
+      "noul": 0.9950919131002804,
+      "type": "noul"
+     },
+     "damage_consistent": {
+      "confidence": 0.9731579844868103,
+      "noul": 0.0268420155131896,
+      "type": "noul"
+     },
+     "covered": {
+      "confidence": 0.9721390502697126,
+      "noul": 0.027860949730287493,
+      "type": "noul"
+     },
+     "severity": {
+      "confidence": 0.7182869971098527,
+      "score": 2.6990540019661786,
+      "probabilities": {
+       "3": 0.5231309188110088,
+       "4": 0.09552959662741298,
+       "2": 0.36796679015845185,
+       "0": 0.0017634156965301681,
+       "1": 0.011609278706596216
+      },
+      "legend": {
+       "3": "3 major: several panels, structural or mechanical damage.",
+       "2": "2 moderate: a dent, a broken light, mirror or window.",
+       "0": "0 none: no visible damage.",
+       "1": "1 minor: light scratches, scuffs or a chip.",
+       "4": "4 severe: destroyed, burnt out or likely total loss."
+      },
+      "type": "score"
+     },
+     "coverage_section": {
+      "confidence": 0.9649113340606913,
+      "choice": "none",
+      "probabilities": {
+       "fire_and_theft": 0.0027974111364999278,
+       "accidental_damage": 0.029964667409751896,
+       "none": 0.9649113340606913,
+       "glass": 0.0023265873930567323
+      },
+      "type": "choice"
+     },
+     "route": {
+      "confidence": 0.8826300011095302,
+      "choice": "special_investigations",
+      "probabilities": {
+       "desk_adjuster": 0.08039422255756068,
+       "field_adjuster": 0.032287506249361386,
+       "straight_through": 0.004688270083547852,
+       "special_investigations": 0.8826300011095302
+      },
+      "type": "choice"
+     },
+     "within_reporting_window": {
+      "confidence": 0.9980948649698913,
+      "noul": 0.9980948649698913,
+      "type": "noul"
+     },
+     "fraud_risk": {
+      "confidence": 0.8351205423684483,
+      "score": 2.8581482432548952,
+      "probabilities": {
+       "3": 0.8717522860564159,
+       "2": 0.11687889564703971,
+       "0": 0.002235224504976177,
+       "1": 0.009133593791568305
+      },
+      "legend": {
+       "2": "2 elevated: one strong or two weak indicators.",
+       "0": "0 none: no indicators.",
+       "3": "3 high: several indicators together.",
+       "1": "1 low: one weak indicator with an innocent explanation."
+      },
+      "type": "score"
+     }
+    },
+    "usage": {
+     "total_tokens": 3653,
+     "total_input_tokens": 3653,
+     "input_tokens_by_modality": [
+      {
+       "modality": "text",
+       "tokens": 2057
+      },
+      {
+       "modality": "image",
+       "tokens": 1596
+      }
+     ],
+     "total_output_tokens": 0
+    }
+   }
+  },
+  "CLM-018": {
+   "latency_s": 1.99,
+   "response": {
+    "answers": {
+     "route": {
+      "confidence": 0.8854886189332677,
+      "choice": "special_investigations",
+      "probabilities": {
+       "straight_through": 0.005804765831341555,
+       "desk_adjuster": 0.08306247047602411,
+       "field_adjuster": 0.02564414475936668,
+       "special_investigations": 0.8854886189332677
+      },
+      "type": "choice"
+     },
+     "covered": {
+      "confidence": 0.8279183891522409,
+      "noul": 0.8279183891522409,
+      "type": "noul"
+     },
+     "coverage_section": {
+      "confidence": 0.8541530028209158,
+      "choice": "accidental_damage",
+      "probabilities": {
+       "fire_and_theft": 0.0042445362044656225,
+       "none": 0.13827873121483,
+       "accidental_damage": 0.8541530028209158,
+       "glass": 0.0033237297597886414
+      },
+      "type": "choice"
+     },
+     "fraud_risk": {
+      "confidence": 0.8266618042590249,
+      "score": 2.8489773021323437,
+      "probabilities": {
+       "1": 0.008125920867468854,
+       "2": 0.12919282986416047,
+       "0": 0.001859342089519342,
+       "3": 0.8608219071788513
+      },
+      "legend": {
+       "2": "2 elevated: one strong or two weak indicators.",
+       "3": "3 high: several indicators together.",
+       "1": "1 low: one weak indicator with an innocent explanation.",
+       "0": "0 none: no indicators."
+      },
+      "type": "score"
+     },
+     "within_reporting_window": {
+      "confidence": 0.998616253042052,
+      "noul": 0.998616253042052,
+      "type": "noul"
+     },
+     "damage_category": {
+      "confidence": 0.7941672650433016,
+      "choice": "repairable",
+      "probabilities": {
+       "repairable": 0.7941672650433016,
+       "total_loss": 0.044341620754746985,
+       "cosmetic": 0.16149111420195156
+      },
+      "type": "choice"
+     },
+     "severity": {
+      "confidence": 0.879915171982518,
+      "score": 2.01205585613899,
+      "probabilities": {
+       "1": 0.10214186639782526,
+       "3": 0.11072031108649355,
+       "4": 0.005382115541904132,
+       "2": 0.7781122971570339,
+       "0": 0.0036434098167430736
+      },
+      "legend": {
+       "2": "2 moderate: a dent, a broken light, mirror or window.",
+       "4": "4 severe: destroyed, burnt out or likely total loss.",
+       "0": "0 none: no visible damage.",
+       "1": "1 minor: light scratches, scuffs or a chip.",
+       "3": "3 major: several panels, structural or mechanical damage."
+      },
+      "type": "score"
+     },
+     "fraud_indicators": {
+      "confidence": 0.9952407444537633,
+      "noul": 0.9952407444537633,
+      "type": "noul"
+     },
+     "damage_consistent": {
+      "confidence": 0.8506698363911033,
+      "noul": 0.1493301636088967,
+      "type": "noul"
+     }
+    },
+    "usage": {
+     "total_tokens": 3688,
+     "total_input_tokens": 3688,
+     "input_tokens_by_modality": [
+      {
+       "modality": "text",
+       "tokens": 2092
+      },
+      {
+       "modality": "image",
+       "tokens": 1596
+      }
+     ],
+     "total_output_tokens": 0
+    }
+   }
+  },
+  "CLM-019": {
+   "latency_s": 1.35,
+   "response": {
+    "answers": {
+     "damage_category": {
+      "confidence": 0.9759478115838132,
+      "choice": "total_loss",
+      "probabilities": {
+       "cosmetic": 0.0046323204484670704,
+       "total_loss": 0.9759478115838132,
+       "repairable": 0.01941986796771968
+      },
+      "type": "choice"
+     },
+     "within_reporting_window": {
+      "confidence": 0.9987912636861803,
+      "noul": 0.9987912636861803,
+      "type": "noul"
+     },
+     "damage_consistent": {
+      "confidence": 0.9780036279220656,
+      "noul": 0.9780036279220656,
+      "type": "noul"
+     },
+     "fraud_indicators": {
+      "confidence": 0.7851927854263131,
+      "noul": 0.214807214573687,
+      "type": "noul"
+     },
+     "coverage_section": {
+      "confidence": 0.9935574680697302,
+      "choice": "accidental_damage",
+      "probabilities": {
+       "fire_and_theft": 0.0012624569609531158,
+       "glass": 0.0013881809968239332,
+       "accidental_damage": 0.9935574680697302,
+       "none": 0.003791893972492594
+      },
+      "type": "choice"
+     },
+     "severity": {
+      "confidence": 0.8193600446892847,
+      "score": 3.765161682120019,
+      "probabilities": {
+       "2": 0.0019483365195405316,
+       "0": 0.00036480672031165805,
+       "3": 0.22797424980589498,
+       "1": 0.0005027227179193733,
+       "4": 0.7692098842363334
+      },
+      "legend": {
+       "2": "2 moderate: a dent, a broken light, mirror or window.",
+       "4": "4 severe: destroyed, burnt out or likely total loss.",
+       "1": "1 minor: light scratches, scuffs or a chip.",
+       "0": "0 none: no visible damage.",
+       "3": "3 major: several panels, structural or mechanical damage."
+      },
+      "type": "score"
+     },
+     "route": {
+      "confidence": 0.8744165415850245,
+      "choice": "field_adjuster",
+      "probabilities": {
+       "special_investigations": 0.02735773314464161,
+       "field_adjuster": 0.8744165415850245,
+       "desk_adjuster": 0.09342421359472106,
+       "straight_through": 0.004801511675612866
+      },
+      "type": "choice"
+     },
+     "covered": {
+      "confidence": 0.9945892055905613,
+      "noul": 0.9945892055905613,
+      "type": "noul"
+     },
+     "fraud_risk": {
+      "confidence": 0.5398857605785943,
+      "score": 0.6278589097554252,
+      "probabilities": {
+       "0": 0.5496229713463461,
+       "3": 0.010517460958526853,
+       "2": 0.15644695918471768,
+       "1": 0.28341260851040934
+      },
+      "legend": {
+       "2": "2 elevated: one strong or two weak indicators.",
+       "1": "1 low: one weak indicator with an innocent explanation.",
+       "0": "0 none: no indicators.",
+       "3": "3 high: several indicators together."
+      },
+      "type": "score"
+     }
+    },
+    "usage": {
+     "total_tokens": 3645,
+     "total_input_tokens": 3645,
+     "input_tokens_by_modality": [
+      {
+       "modality": "text",
+       "tokens": 2049
+      },
+      {
+       "modality": "image",
+       "tokens": 1596
+      }
+     ],
+     "total_output_tokens": 0
+    }
+   }
+  },
+  "CLM-020": {
+   "latency_s": 2.23,
+   "response": {
+    "answers": {
+     "fraud_risk": {
+      "confidence": 0.5819288080870229,
+      "score": 0.5562935504821837,
+      "probabilities": {
+       "2": 0.10408604006092938,
+       "1": 0.32433915712340294,
+       "3": 0.007927437745640635,
+       "0": 0.563647365070027
+      },
+      "legend": {
+       "3": "3 high: several indicators together.",
+       "1": "1 low: one weak indicator with an innocent explanation.",
+       "2": "2 elevated: one strong or two weak indicators.",
+       "0": "0 none: no indicators."
+      },
+      "type": "score"
+     },
+     "covered": {
+      "confidence": 0.9651705753737729,
+      "noul": 0.9651705753737729,
+      "type": "noul"
+     },
+     "route": {
+      "confidence": 0.7193990557753697,
+      "choice": "field_adjuster",
+      "probabilities": {
+       "field_adjuster": 0.7193990557753697,
+       "straight_through": 0.006938075529168722,
+       "desk_adjuster": 0.21675885137855433,
+       "special_investigations": 0.05690401731690735
+      },
+      "type": "choice"
+     },
+     "within_reporting_window": {
+      "confidence": 0.9989663442324265,
+      "noul": 0.9989663442324265,
+      "type": "noul"
+     },
+     "damage_consistent": {
+      "confidence": 0.923871287369042,
+      "noul": 0.923871287369042,
+      "type": "noul"
+     },
+     "damage_category": {
+      "confidence": 0.9962862452594966,
+      "choice": "total_loss",
+      "probabilities": {
+       "repairable": 0.0022484880531421026,
+       "cosmetic": 0.0014652666873612484,
+       "total_loss": 0.9962862452594966
+      },
+      "type": "choice"
+     },
+     "severity": {
+      "confidence": 0.966462360003333,
+      "score": 3.9653922232768224,
+      "probabilities": {
+       "3": 0.028569705949565354,
+       "0": 0.0003663022325203306,
+       "1": 0.0006011640003289616,
+       "2": 0.001384684921271825,
+       "4": 0.9690781428963134
+      },
+      "legend": {
+       "4": "4 severe: destroyed, burnt out or likely total loss.",
+       "2": "2 moderate: a dent, a broken light, mirror or window.",
+       "1": "1 minor: light scratches, scuffs or a chip.",
+       "0": "0 none: no visible damage.",
+       "3": "3 major: several panels, structural or mechanical damage."
+      },
+      "type": "score"
+     },
+     "coverage_section": {
+      "confidence": 0.9697263840035498,
+      "choice": "fire_and_theft",
+      "probabilities": {
+       "accidental_damage": 0.012925865598595586,
+       "glass": 0.001399856949855725,
+       "fire_and_theft": 0.9697263840035498,
+       "none": 0.015947893447998903
+      },
+      "type": "choice"
+     },
+     "fraud_indicators": {
+      "confidence": 0.9502901988113753,
+      "noul": 0.04970980118862469,
+      "type": "noul"
+     }
+    },
+    "usage": {
+     "total_tokens": 3650,
+     "total_input_tokens": 3650,
+     "input_tokens_by_modality": [
+      {
+       "modality": "text",
+       "tokens": 2054
+      },
+      {
+       "modality": "image",
+       "tokens": 1596
+      }
+     ],
+     "total_output_tokens": 0
+    }
+   }
+  }
+ }
+}
