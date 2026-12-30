@@ -47,7 +47,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(REPO_ROOT / "tools"))
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
 from ci_message import (  # noqa: E402
     EXIT_OK,
     Diagnostic,
@@ -57,9 +60,10 @@ from ci_message import (  # noqa: E402
     report,
     report_infra_fault,
 )
+from recipe_manifests import SCAN_ROOTS, SKIP_DIRS  # noqa: E402
 
 CHECKER = "check_recipe_docker.py"
-RECIPE_ROOTS = ("core", "contrib", "plugins")
+RECIPE_ROOTS = tuple(SCAN_ROOTS)
 DEFAULT_DOCKER_TIMEOUT = 30
 
 DEFAULT_PROBE_PATHS = (
@@ -284,8 +288,9 @@ def validate_recipe_docker(
     probe_timeout: int = 90,
     port: int = 8080,
     probe_paths: tuple[str, ...] = DEFAULT_PROBE_PATHS,
+    prebuilt_image: str | None = None,
 ) -> ValidationResult:
-    """Build Dockerfile and verify container accessibility for a recipe directory."""
+    """Build (or reuse) a Docker image and verify container accessibility."""
     recipe_rel = os.path.relpath(recipe_dir, REPO_ROOT)
     dockerfile_path = recipe_dir / "Dockerfile"
 
@@ -297,47 +302,74 @@ def validate_recipe_docker(
         )
 
     tag_suffix = sanitize_tag(recipe_rel)
-    image_tag = f"adk-verify/{tag_suffix}:test"
+    image_tag = prebuilt_image or f"adk-verify/{tag_suffix}:test"
     container_name = f"adk-verify-{tag_suffix}-{int(time.time())}"
 
     result = ValidationResult(recipe=recipe_rel, has_dockerfile=True)
 
-    # 1. Build the Docker image
-    print(f"\n[BUILD] Building Docker image for {recipe_rel} ({image_tag})...")
-    build_proc = run_cmd(
-        [
-            "docker",
-            "build",
-            "--platform",
-            "linux/amd64",
-            "-t",
-            image_tag,
-            "-f",
-            str(dockerfile_path),
-            str(recipe_dir),
-        ],
-        timeout=build_timeout,
-    )
-
-    if build_proc.returncode != 0:
-        result.build_passed = False
-        tail_output = (build_proc.stderr or build_proc.stdout).strip()
-        lines = tail_output.splitlines()
-        result.log_tail = "\n".join(lines[-35:]) if lines else "No output"
-        err_reason, solution = diagnose_build_failure(
-            build_proc.stderr, build_proc.stdout
+    # 1. Build the Docker image (or verify a caller-built image exists locally)
+    if prebuilt_image:
+        print(
+            f"\n[SKIP-BUILD] Using prebuilt Docker image for {recipe_rel} ({image_tag})..."
         )
-        result.error_message = err_reason
-        result.solution = solution
-
-        # Cleanup image if partially tagged
-        run_cmd(
-            ["docker", "rmi", "-f", image_tag], timeout=DEFAULT_DOCKER_TIMEOUT
+        inspect_img = run_cmd(
+            ["docker", "image", "inspect", image_tag],
+            timeout=DEFAULT_DOCKER_TIMEOUT,
         )
-        return result
+        if inspect_img.returncode != 0:
+            result.build_passed = False
+            result.log_tail = (
+                inspect_img.stderr or inspect_img.stdout
+            ).strip() or "No output"
+            result.error_message = (
+                f"Prebuilt Docker image '{image_tag}' was not found locally."
+            )
+            result.solution = (
+                "Ensure the image was built and loaded into the local Docker "
+                "daemon (e.g. 'load: true' with docker/build-push-action) "
+                "before invoking check_recipe_docker.py --image."
+            )
+            return result
+        result.build_passed = True
+    else:
+        print(
+            f"\n[BUILD] Building Docker image for {recipe_rel} ({image_tag})..."
+        )
+        build_proc = run_cmd(
+            [
+                "docker",
+                "build",
+                "--platform",
+                "linux/amd64",
+                "-t",
+                image_tag,
+                "-f",
+                str(dockerfile_path),
+                str(recipe_dir),
+            ],
+            timeout=build_timeout,
+        )
 
-    result.build_passed = True
-    print(f"[PASS] Docker image built successfully: {image_tag}")
+        if build_proc.returncode != 0:
+            result.build_passed = False
+            tail_output = (build_proc.stderr or build_proc.stdout).strip()
+            lines = tail_output.splitlines()
+            result.log_tail = "\n".join(lines[-35:]) if lines else "No output"
+            err_reason, solution = diagnose_build_failure(
+                build_proc.stderr, build_proc.stdout
+            )
+            result.error_message = err_reason
+            result.solution = solution
+
+            # Cleanup image if partially tagged
+            run_cmd(
+                ["docker", "rmi", "-f", image_tag],
+                timeout=DEFAULT_DOCKER_TIMEOUT,
+            )
+            return result
+
+        result.build_passed = True
+        print(f"[PASS] Docker image built successfully: {image_tag}")
 
     # 2. Run the container and test accessibility
     try:
@@ -477,15 +509,17 @@ def validate_recipe_docker(
         return result
 
     finally:
-        # Cleanup container and image
+        # Cleanup container, plus any image we built ourselves (leave caller-provided
+        # prebuilt images intact).
         run_cmd(
             ["docker", "rm", "-f", container_name],
             timeout=DEFAULT_DOCKER_TIMEOUT,
         )
-        run_cmd(
-            ["docker", "rmi", "-f", image_tag],
-            timeout=DEFAULT_DOCKER_TIMEOUT,
-        )
+        if prebuilt_image is None:
+            run_cmd(
+                ["docker", "rmi", "-f", image_tag],
+                timeout=DEFAULT_DOCKER_TIMEOUT,
+            )
 
 
 def _get_container_logs(name: str, max_lines: int = 40) -> str:
@@ -501,17 +535,32 @@ def _get_container_logs(name: str, max_lines: int = 40) -> str:
 def find_recipes_with_dockerfile(
     root: Path = REPO_ROOT,
 ) -> list[Path]:
-    """Find all recipe directories under core/, contrib/, plugins/ with a root Dockerfile."""
+    """Find live recipe directories under core/, contrib/, plugins/ with a root Dockerfile.
+
+    Depth-first order matches recipe_images_matrix.discover so nested
+    sub-service directories beneath a recipe root (e.g. data-ingestion workers
+    that carry their own Dockerfile) are excluded.
+    """
     recipes: list[Path] = []
+    seen_rels: list[Path] = []
     for root_name in RECIPE_ROOTS:
         root_dir = root / root_name
         if not root_dir.is_dir():
             continue
-        for manifest_path in root_dir.rglob("manifest.yaml"):
-            recipe_dir = manifest_path.parent
-            if (recipe_dir / "Dockerfile").is_file():
-                recipes.append(recipe_dir)
-    return sorted(set(recipes))
+        for dockerfile in sorted(
+            root_dir.rglob("Dockerfile"), key=lambda p: (len(p.parts), p)
+        ):
+            recipe_dir = dockerfile.parent
+            rel = recipe_dir.relative_to(root)
+            if any(part in SKIP_DIRS for part in rel.parts):
+                continue
+            if not (recipe_dir / "manifest.yaml").is_file():
+                continue
+            if any(rel.is_relative_to(parent) for parent in seen_rels):
+                continue
+            seen_rels.append(rel)
+            recipes.append(recipe_dir)
+    return sorted(recipes)
 
 
 def to_diagnostic(result: ValidationResult) -> Diagnostic | None:
@@ -575,6 +624,16 @@ def _run() -> int:
         help="Validate all recipes in the repository that contain a root Dockerfile.",
     )
     parser.add_argument(
+        "--list",
+        action="store_true",
+        help="Print discovered recipe directories with root Dockerfiles (one per line) and exit.",
+    )
+    parser.add_argument(
+        "--image",
+        default=None,
+        help="Use an already-built local Docker image tag instead of running 'docker build' (single recipe only).",
+    )
+    parser.add_argument(
         "--build-timeout",
         type=int,
         default=900,
@@ -594,6 +653,14 @@ def _run() -> int:
     )
 
     args = parser.parse_args()
+
+    if args.list:
+        for recipe_dir in find_recipes_with_dockerfile(REPO_ROOT):
+            print(recipe_dir.relative_to(REPO_ROOT).as_posix())
+        return EXIT_OK
+
+    if args.image and args.all:
+        parser.error("--image cannot be combined with --all")
 
     # Determine which recipe directories to validate
     target_dirs: list[Path] = []
@@ -634,6 +701,9 @@ def _run() -> int:
         )
         return EXIT_OK
 
+    if args.image and len(docker_targets) > 1:
+        parser.error("--image can only be used with a single recipe")
+
     # Verify Docker is available
     docker_check = run_cmd(
         ["docker", "info", "--format", "{{.ServerVersion}}"], timeout=15
@@ -656,6 +726,7 @@ def _run() -> int:
             build_timeout=args.build_timeout,
             probe_timeout=args.probe_timeout,
             port=args.port,
+            prebuilt_image=args.image,
         )
         results.append(res)
         diag = to_diagnostic(res)

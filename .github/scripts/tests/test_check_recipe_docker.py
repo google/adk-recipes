@@ -19,6 +19,8 @@ import sys
 from pathlib import Path
 
 import check_recipe_docker as m
+import pytest
+import yaml
 
 
 def test_parse_env_example(tmp_path: Path):
@@ -310,3 +312,175 @@ def test_200_wins_over_a_404_on_an_earlier_path(tmp_path: Path, monkeypatch):
     )
     assert result.run_passed
     assert result.accessible_endpoint == "/docs (HTTP 200)"
+
+
+def test_find_recipes_with_dockerfile_skips_nested_and_skip_dirs(
+    tmp_path: Path,
+):
+    """Nested sub-services and ignored directories (.venv, node_modules) are skipped."""
+    parent = tmp_path / "contrib" / "python" / "rag"
+    parent.mkdir(parents=True)
+    (parent / "manifest.yaml").write_text(
+        "language: python\n", encoding="utf-8"
+    )
+    (parent / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+
+    # Nested sub-service that sorts lexicographically before parent/Dockerfile ('B' < 'D')
+    nested = parent / "Bar"
+    nested.mkdir(parents=True)
+    (nested / "manifest.yaml").write_text(
+        "language: python\n", encoding="utf-8"
+    )
+    (nested / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+
+    # Ignored .venv directory
+    vendored = tmp_path / "core" / "python" / "demo" / ".venv" / "pkg"
+    vendored.mkdir(parents=True)
+    (vendored / "manifest.yaml").write_text(
+        "language: python\n", encoding="utf-8"
+    )
+    (vendored / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+
+    found = m.find_recipes_with_dockerfile(tmp_path)
+    assert found == [parent]
+
+
+def test_validate_recipe_docker_prebuilt_image_skips_build_and_rmi(
+    tmp_path: Path, monkeypatch
+):
+    """When --image is given, skip `docker build` and leave the caller's image intact."""
+    recipe = _recipe_with_dockerfile(tmp_path)
+    commands: list[list[str]] = []
+
+    def mock_run_cmd(cmd, **kwargs):
+        commands.append(cmd)
+        if cmd[:3] == ["docker", "image", "inspect"]:
+            return subprocess.CompletedProcess(
+                args=cmd, returncode=0, stdout="[]", stderr=""
+            )
+        if "run" in cmd:
+            return subprocess.CompletedProcess(
+                args=cmd, returncode=0, stdout="container-456", stderr=""
+            )
+        if "port" in cmd:
+            return subprocess.CompletedProcess(
+                args=cmd,
+                returncode=0,
+                stdout="8080/tcp -> 127.0.0.1:32769\n",
+                stderr="",
+            )
+        if "inspect" in cmd:
+            return subprocess.CompletedProcess(
+                args=cmd, returncode=0, stdout="true\n", stderr=""
+            )
+        return subprocess.CompletedProcess(
+            args=cmd, returncode=0, stdout="", stderr=""
+        )
+
+    monkeypatch.setattr(m, "run_cmd", mock_run_cmd)
+    monkeypatch.setattr(
+        m, "probe_http", lambda url, timeout=5: (200, '["app"]')
+    )
+
+    result = m.validate_recipe_docker(
+        recipe, probe_timeout=2, prebuilt_image="adk-verify/recipe:test"
+    )
+    assert result.passed
+    assert result.accessible_endpoint == "/list-apps (HTTP 200)"
+    assert not any("build" in cmd for cmd in commands)
+    assert any(cmd[:3] == ["docker", "image", "inspect"] for cmd in commands)
+    assert any(cmd[:2] == ["docker", "rm"] for cmd in commands)
+    assert not any(cmd[:2] == ["docker", "rmi"] for cmd in commands)
+
+
+def test_validate_recipe_docker_prebuilt_image_missing_fails_cleanly(
+    tmp_path: Path, monkeypatch
+):
+    recipe = _recipe_with_dockerfile(tmp_path)
+
+    def mock_run_cmd(cmd, **kwargs):
+        return subprocess.CompletedProcess(
+            args=cmd, returncode=1, stdout="", stderr="No such image"
+        )
+
+    monkeypatch.setattr(m, "run_cmd", mock_run_cmd)
+
+    result = m.validate_recipe_docker(
+        recipe, prebuilt_image="adk-verify/missing:test"
+    )
+    assert not result.build_passed
+    assert not result.passed
+    assert "not found locally" in (result.error_message or "")
+
+
+def test_main_list_mode_requires_no_docker(tmp_path: Path, monkeypatch, capsys):
+    recipe = tmp_path / "core" / "python" / "alpha"
+    recipe.mkdir(parents=True)
+    (recipe / "manifest.yaml").write_text(
+        "language: python\n", encoding="utf-8"
+    )
+    (recipe / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+
+    monkeypatch.setattr(m, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(sys, "argv", ["check_recipe_docker.py", "--list"])
+    monkeypatch.setattr(
+        m,
+        "run_cmd",
+        lambda *a, **kw: pytest.fail("--list must not invoke docker"),
+    )
+
+    assert m.main() == 0
+    assert capsys.readouterr().out.strip() == "core/python/alpha"
+
+
+def test_main_image_rejects_all_and_multiple_recipes(
+    tmp_path: Path, monkeypatch
+):
+    monkeypatch.setattr(
+        sys, "argv", ["check_recipe_docker.py", "--all", "--image", "img:test"]
+    )
+    with pytest.raises(SystemExit) as exc:
+        m.main()
+    assert exc.value.code == 2
+
+    r1 = tmp_path / "r1"
+    r2 = tmp_path / "r2"
+    for r in (r1, r2):
+        r.mkdir()
+        (r / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["check_recipe_docker.py", "--image", "img:test", str(r1), str(r2)],
+    )
+    with pytest.raises(SystemExit) as exc2:
+        m.main()
+    assert exc2.value.code == 2
+
+
+def test_recipe_docker_build_workflow_contract():
+    """Pin the scalable parallel matrix + diff-scoped push + gate invariants."""
+    wf_path = (
+        Path(__file__).resolve().parents[2]
+        / "workflows"
+        / "recipe-docker-build.yml"
+    )
+    doc = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+    triggers = doc.get("on") or doc.get(True)
+    assert "pull_request" in triggers
+    assert "push" in triggers
+    assert "schedule" in triggers
+    assert "workflow_dispatch" in triggers
+
+    jobs = doc["jobs"]
+    assert {
+        "detect-recipes",
+        "validate-recipe",
+        "validate-docker-build",
+    } <= set(jobs)
+    assert jobs["validate-recipe"]["strategy"]["fail-fast"] is False
+    assert jobs["validate-recipe"]["strategy"]["max-parallel"] >= 4
+    gate = jobs["validate-docker-build"]
+    assert gate["name"] == "Check recipe Docker builds"
+    assert gate["if"] == "always()"
+    assert set(gate["needs"]) == {"detect-recipes", "validate-recipe"}
