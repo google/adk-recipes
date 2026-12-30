@@ -28,6 +28,7 @@ from .process_toolset import download_batch_async, fetch_document_urls_async
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
 )
+logger = logging.getLogger(__name__)
 
 CHUNK_SIZE = int(os.environ["BATCH_SIZE"])
 MODEL_NAME = os.getenv("MODEL_NAME_DOC_PROCESSING")
@@ -42,7 +43,7 @@ def get_model_instance() -> GenerativeModel:
         try:
             credentials, project_id = google.auth.default()
             if not project_id:
-                logging.warning(
+                logger.warning(
                     "Project ID could not be determined. Ensure GOOGLE_CLOUD_PROJECT is set."
                 )
 
@@ -51,7 +52,7 @@ def get_model_instance() -> GenerativeModel:
             )
             _MODEL_INSTANCE = GenerativeModel(MODEL_NAME)
         except Exception as e:
-            logging.error(f"Failed to initialize Vertex AI: {e}")
+            logger.error("Failed to initialize Vertex AI: %s", e)
             raise
     return _MODEL_INSTANCE
 
@@ -76,7 +77,7 @@ async def analyze_document_next_chunk(
         state_idx_key = f"idx_{collection_id}_{sort_order}"
 
         if reset_search:
-            logging.info(
+            logger.info(
                 f"TOOL: Reset requested. Restarting index to 0 (Order: {sort_order})."
             )
             tool_context.state[state_idx_key] = 0
@@ -85,9 +86,7 @@ async def analyze_document_next_chunk(
         current_idx = tool_context.state.get(state_idx_key, 0)
 
         if not all_urls:
-            logging.info(
-                f"TOOL: Fetching URLs for collection {collection_id}..."
-            )
+            logger.info(f"TOOL: Fetching URLs for collection {collection_id}...")
             all_urls = await fetch_document_urls_async(collection_id)
 
             if not all_urls:
@@ -95,7 +94,7 @@ async def analyze_document_next_chunk(
 
             if sort_order == "desc":
                 all_urls.reverse()
-                logging.info("TOOL: List reversed for DESCENDING analysis.")
+                logger.info("TOOL: List reversed for DESCENDING analysis.")
 
             tool_context.state[state_urls_key] = all_urls
             tool_context.state[state_idx_key] = 0
@@ -118,22 +117,18 @@ async def analyze_document_next_chunk(
 
         is_descending = sort_order == "desc"
         start_label = (
-            f"#{total_docs - current_idx}"
-            if is_descending
-            else f"#{current_idx + 1}"
+            f"#{total_docs - current_idx}" if is_descending else f"#{current_idx + 1}"
         )
-        end_label = (
-            f"#{total_docs - end_idx + 1}" if is_descending else f"#{end_idx}"
-        )
+        end_label = f"#{total_docs - end_idx + 1}" if is_descending else f"#{end_idx}"
 
-        logging.info(
+        logger.info(
             f"TOOL: Batch {current_idx + 1}-{end_idx}. Real IDs: {start_label} to {end_label}"
         )
 
         downloaded_files = await download_batch_async(chunk_urls)
 
         if not downloaded_files:
-            logging.warning("TOOL: No files downloaded, skipping index.")
+            logger.warning("TOOL: No files downloaded, skipping index.")
             tool_context.state[state_idx_key] = end_idx
             return {
                 "status": "continue",
@@ -191,14 +186,11 @@ async def analyze_document_next_chunk(
                 else:
                     prompt_parts.append(str(file_data["data"]))
                 valid_docs_count += 1
-            except Exception as e:
-                logging.warning(
-                    f"Failed to process {label} ({type(e).__name__})."
-                )
-
-        tool_context.state[state_idx_key] = end_idx
+            except Exception as e:  # noqa: BLE001 - skip individual malformed documents
+                logger.warning(f"Failed to process {label} ({type(e).__name__}).")
 
         if valid_docs_count == 0:
+            tool_context.state[state_idx_key] = end_idx
             return {
                 "status": "continue",
                 "content": "No valid documents. Continuing...",
@@ -208,17 +200,17 @@ async def analyze_document_next_chunk(
         model = get_model_instance()
         response = await model.generate_content_async(
             prompt_parts,
-            generation_config=GenerationConfig(
-                temperature=0.1, max_output_tokens=4096
-            ),
+            generation_config=GenerationConfig(temperature=0.1, max_output_tokens=4096),
         )
+        content = response.text
+        tool_context.state[state_idx_key] = end_idx
 
         return {
             "status": "success",
-            "content": response.text,
+            "content": content,
             "progress": f"Read {end_idx} of {total_docs} documents.",
         }
 
     except Exception as e:
-        logging.error(f"TOOL Error: {e}", exc_info=True)
+        logger.exception("Failed to analyze document batch")
         return {"status": "error", "content": f"Error: {e!s}"}
