@@ -628,8 +628,10 @@ func CheckBroadPkillCommand(cmd string) string {
 	return checkBroadPkillCommand(cmd, 0)
 }
 
+const maxShellUnwrapDepth = 4
+
 func checkBroadPkillCommand(cmd string, depth int) string {
-	if depth > 4 {
+	if depth > maxShellUnwrapDepth {
 		return ""
 	}
 	for _, fields := range splitShellCommands(cmd) {
