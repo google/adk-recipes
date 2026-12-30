@@ -32,6 +32,7 @@ import (
 
 	"github.com/google/adk-recipes/core/go/computer-use/internal/actions"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/decisions"
+	"github.com/google/adk-recipes/core/go/computer-use/internal/desktop"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/jscanvas"
 )
 
@@ -1846,4 +1847,216 @@ func TestTurnEngineCancelDuringCompletionAuditReturnsCancelledWithoutFinalizing(
 			t.Fatalf("expected barge-in goal preserved, got %q", gotGoal)
 		}
 	})
+}
+
+func TestLatchDynamicScreenLatchesWithAutonomousMotionEvenWhenDragMentioned(t *testing.T) {
+	t.Parallel()
+	e, _, _ := newTestTurnEngine(t, "Drag from bank to bank and draw a stroke across the gap", TurnOptions{})
+	e.needsDrag = true
+	e.genCfg = &genai.GenerateContentConfig{}
+	e.r.cfg.HostBridge = &fakePlannerBridge{}
+	mb := NewFrameMailbox()
+	e.r.cfg.Mailbox = mb
+	// Simulate autonomous motion (>=2 distinct frames >=320ms apart, no recent mutating action).
+	mb.lastAutoMotionNs.Store(time.Now().UnixNano())
+	mb.autoMotionCount.Store(3)
+
+	e.latchDynamicScreenIfDetected(&stepRunCtx{stepNum: 1})
+	if !e.isDynamicScreen {
+		t.Fatalf("expected isDynamicScreen=true when HasAutonomousMotion() is true even with drag/stroke prompt")
+	}
+
+	// Without autonomous motion (static canvas), isDynamicScreen must remain false.
+	eStatic, _, _ := newTestTurnEngine(t, "Drag a rectangle on the static canvas", TurnOptions{})
+	eStatic.needsDrag = true
+	eStatic.genCfg = &genai.GenerateContentConfig{}
+	eStatic.r.cfg.HostBridge = &fakePlannerBridge{}
+	eStatic.r.cfg.Mailbox = NewFrameMailbox()
+	eStatic.latchDynamicScreenIfDetected(&stepRunCtx{stepNum: 1})
+	if eStatic.isDynamicScreen {
+		t.Fatalf("expected isDynamicScreen=false on static canvas without autonomous motion")
+	}
+
+	// Build a genuine dense 8-control lobby summary via Desktop.ApplyControlsSnapshot so parseAXControlsSummary sees 8 controls.
+	lobbyDS := desktop.NewState()
+	lobbyCtrls := make([]desktop.Control, 8)
+	for i := range lobbyCtrls {
+		lobbyCtrls[i] = desktop.Control{
+			ID: i + 1, Label: "Btn" + string(rune('A'+i)), Role: "button",
+			X: 100 + i*80, Y: 50, W: 60, H: 24,
+		}
+	}
+	lobbyChange := lobbyDS.ApplyControlsSnapshot("Google Chrome", lobbyCtrls, nil, "", "")
+	if got := len(parseAXControlsSummary(lobbyChange.Summary)); got != 8 {
+		t.Fatalf("test setup error: expected 8 parsed lobby controls, got %d from %q", got, lobbyChange.Summary)
+	}
+
+	// Live Desktop controls (2) must override a stale 8-control lastAXSummary from a lobby screen.
+	eTransition, _, _ := newTestTurnEngine(t, "Play live canvas", TurnOptions{})
+	eTransition.genCfg = &genai.GenerateContentConfig{}
+	eTransition.r.cfg.HostBridge = &fakePlannerBridge{}
+	eTransition.r.cfg.Mailbox = mb
+	eTransition.lastAXSummary = lobbyChange.Summary
+	ds := desktop.NewState()
+	ds.ApplyControlsSnapshot("Google Chrome", []desktop.Control{
+		{ID: 1, Label: "Exit", Role: "button", X: 950, Y: 40, W: 40, H: 20},
+		{ID: 2, Label: "Sound", Role: "button", X: 880, Y: 40, W: 40, H: 20},
+	}, nil, "", "")
+	eTransition.r.cfg.Desktop = ds
+	eTransition.latchDynamicScreenIfDetected(&stepRunCtx{stepNum: 1})
+	if !eTransition.isDynamicScreen {
+		t.Fatalf("expected live low-control Desktop snapshot to override stale dense lastAXSummary and latch isDynamicScreen")
+	}
+
+	// Fresh zero-control Desktop snapshot (pure bitmap canvas) must ALSO override a stale 8-control lastAXSummary.
+	eZero, _, _ := newTestTurnEngine(t, "Play pure bitmap canvas", TurnOptions{})
+	eZero.genCfg = &genai.GenerateContentConfig{}
+	eZero.r.cfg.HostBridge = &fakePlannerBridge{}
+	eZero.r.cfg.Mailbox = mb
+	eZero.lastAXSummary = lobbyChange.Summary
+	dsZero := desktop.NewState()
+	dsZero.ApplyControlsSnapshot("Google Chrome", nil, nil, "", "")
+	eZero.r.cfg.Desktop = dsZero
+	eZero.latchDynamicScreenIfDetected(&stepRunCtx{stepNum: 1})
+	if !eZero.isDynamicScreen {
+		t.Fatalf("expected fresh 0-control Desktop snapshot to override stale dense lastAXSummary and latch isDynamicScreen")
+	}
+}
+
+func TestFrameMailboxHasAutonomousMotionWithoutLiveMarkSent(t *testing.T) {
+	t.Parallel()
+	mb := NewFrameMailbox()
+	f1 := makeDistinctTestJPEG(t, 10, 230, 50, 50)
+	f2 := makeDistinctTestJPEG(t, 60, 50, 230, 80)
+	f3 := makeDistinctTestJPEG(t, 110, 60, 120, 240)
+	f4 := makeDistinctTestJPEG(t, 35, 220, 180, 40)
+	f5 := makeDistinctTestJPEG(t, 85, 190, 40, 210)
+
+	if _, err := mb.Put(1, 64, 36, f1); err != nil {
+		t.Fatalf("put f1: %v", err)
+	}
+	// Simulate 2 own clicks spaced ~1s apart where CDP pushes the post-action frame
+	// BEFORE action_ack / TriggerPushAfter (guarded by BeginAction/EndAction).
+	mb.BeginAction()
+	if _, err := mb.Put(2, 64, 36, f2); err != nil {
+		t.Fatalf("put post-click1 f2: %v", err)
+	}
+	mb.EndAction()
+	mb.TriggerPushAfter(1)
+	mb.lastActionNs.Store(time.Now().Add(-1100 * time.Millisecond).UnixNano())
+
+	mb.BeginAction()
+	if _, err := mb.Put(3, 64, 36, f3); err != nil {
+		t.Fatalf("put post-click2 f3: %v", err)
+	}
+	mb.EndAction()
+	mb.TriggerPushAfter(2)
+	if mb.HasAutonomousMotion() {
+		t.Fatal("own clicks whose post-action frames arrive before TriggerPushAfter must NOT set HasAutonomousMotion")
+	}
+
+	// Long in-flight action (>500ms after BeginAction) must still block motion counting until EndAction.
+	mb.BeginAction()
+	mb.lastActionNs.Store(time.Now().Add(-600 * time.Millisecond).UnixNano())
+	for i, img := range [][]byte{f1, f2, f4, f5} {
+		if _, err := mb.Put(int64(20+i), 64, 36, img); err != nil {
+			t.Fatalf("put in-flight %d: %v", i, err)
+		}
+		mb.lastAutoMotionNs.Store(time.Now().Add(-400 * time.Millisecond).UnixNano())
+	}
+	mb.EndAction()
+	if mb.HasAutonomousMotion() {
+		t.Fatal("frames arriving while BeginAction is still in flight (>500ms) must NOT set HasAutonomousMotion")
+	}
+
+	// Identical static frames must not trigger autonomous motion even while postActionTarget is still set.
+	mb.lastActionNs.Store(time.Now().Add(-700 * time.Millisecond).UnixNano())
+	if _, err := mb.Put(4, 64, 36, f3); err != nil {
+		t.Fatalf("put static f3: %v", err)
+	}
+	if mb.HasAutonomousMotion() {
+		t.Fatal("static identical frame must not set HasAutonomousMotion")
+	}
+
+	// One-off loading + result repaints (2 transitions) within 3s of an own action must not falsely latch,
+	// AND must not flip to true later once >3s elapses after the click.
+	if _, err := mb.Put(5, 64, 36, f1); err != nil {
+		t.Fatalf("put paint1: %v", err)
+	}
+	mb.lastAutoMotionNs.Store(time.Now().Add(-400 * time.Millisecond).UnixNano())
+	if _, err := mb.Put(6, 64, 36, f2); err != nil {
+		t.Fatalf("put paint2: %v", err)
+	}
+	if mb.HasAutonomousMotion() {
+		t.Fatal("2 one-off post-click repaints within 3s must not falsely latch HasAutonomousMotion")
+	}
+	// Simulate 3.4s having elapsed since the click (lastAutoMotionNs was 1.3s after click -> still within 3s of lastAct).
+	now := time.Now()
+	mb.lastActionNs.Store(now.Add(-3400 * time.Millisecond).UnixNano())
+	mb.lastAutoMotionNs.Store(now.Add(-2100 * time.Millisecond).UnixNano())
+	if mb.HasAutonomousMotion() {
+		t.Fatal("2 one-off post-click repaints must not flip to true once 3s elapses after click")
+	}
+
+	// A second click 2s later followed by 2 more repaints must restart the count (not accumulate 2+2=4).
+	mb.lastActionNs.Store(now.Add(-1400 * time.Millisecond).UnixNano())
+	if _, err := mb.Put(7, 64, 36, f4); err != nil {
+		t.Fatalf("put second-click paint1: %v", err)
+	}
+	mb.lastAutoMotionNs.Store(time.Now().Add(-400 * time.Millisecond).UnixNano())
+	if _, err := mb.Put(8, 64, 36, f5); err != nil {
+		t.Fatalf("put second-click paint2: %v", err)
+	}
+	if mb.HasAutonomousMotion() {
+		t.Fatal("post-click repaints across separate clicks must not accumulate into HasAutonomousMotion")
+	}
+
+	// Continuous autonomous motion (4 transitions >=320ms apart) must latch even without MarkSent.
+	mb.lastAutoMotionNs.Store(time.Now().Add(-400 * time.Millisecond).UnixNano())
+	if _, err := mb.Put(9, 64, 36, f1); err != nil {
+		t.Fatalf("put auto3: %v", err)
+	}
+	mb.lastAutoMotionNs.Store(time.Now().Add(-400 * time.Millisecond).UnixNano())
+	if _, err := mb.Put(10, 64, 36, f2); err != nil {
+		t.Fatalf("put auto4: %v", err)
+	}
+	if !mb.HasAutonomousMotion() {
+		t.Fatal("expected HasAutonomousMotion=true after 4 autonomous frames >500ms after TriggerPushAfter without MarkSent")
+	}
+}
+
+func TestHealthyActiveDeadlineHonorsExplicitParentCtxUpTo5m(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	parentCtx, cancel := context.WithDeadline(context.Background(), now.Add(5*time.Minute))
+	defer cancel()
+	e, _, _ := newTestTurnEngine(t, "multi-round active task", TurnOptions{})
+	e.parentCtx = parentCtx
+	e.t0 = now.Add(-175 * time.Second)
+	e.turnDeadline = now.Add(5 * time.Second)
+	e.maxSteps = 48
+	e.tl.MutatingSteps = 20
+
+	sc := &stepRunCtx{
+		step: 20,
+		sl:   stepLedger{AllOK: true},
+	}
+	e.autoExtendHealthyBudget(sc, 0)
+	if !e.turnDeadline.After(e.t0.Add(3 * time.Minute)) {
+		t.Fatalf("expected healthy active deadline to extend past 3m when parentCtx allows 5m, got +%s",
+			e.turnDeadline.Sub(e.t0).Round(time.Second))
+	}
+
+	// Without a parentCtx deadline, cap remains at 3m.
+	eNoDL, _, _ := newTestTurnEngine(t, "voice active task", TurnOptions{})
+	eNoDL.parentCtx = context.Background()
+	eNoDL.t0 = now.Add(-175 * time.Second)
+	eNoDL.turnDeadline = now.Add(5 * time.Second)
+	eNoDL.maxSteps = 48
+	eNoDL.tl.MutatingSteps = 20
+	eNoDL.autoExtendHealthyBudget(sc, 0)
+	if eNoDL.turnDeadline.After(eNoDL.t0.Add(3*time.Minute + time.Second)) {
+		t.Fatalf("expected unbounded parentCtx to remain capped at 3m, got +%s",
+			eNoDL.turnDeadline.Sub(eNoDL.t0).Round(time.Second))
+	}
 }

@@ -781,11 +781,7 @@ func (h *Hub) StartSession(ctx context.Context, textOnly bool) (retErr error) {
 	}
 	liveCfg := live.Config{
 		Settings: func() protocol.Settings {
-			st, err := h.store.GetSettings()
-			if err != nil {
-				return protocol.DefaultSettings()
-			}
-			return st
+			return h.currentSettings()
 		},
 		Mailbox:               h.mailbox,
 		Executor:              h.executor,
@@ -1276,6 +1272,11 @@ func (h *Hub) waitMemoryDistill() {
 
 // StopSession closes any active Live session without clearing paired hosts.
 func (h *Hub) StopSession(reason string) {
+	h.clearSoftYieldHold()
+	h.clearIdleDemoBaseline()
+	if h.sessionCtx != nil {
+		h.sessionCtx.ClearDemoSteps()
+	}
 	h.distillSessionMemory()
 	h.stopEpoch.Add(1)
 	h.sttShadowGen.Add(1)
@@ -1401,6 +1402,9 @@ func (h *Hub) setRecorderWorkspacePrivacy(denylisted bool) {
 	if rec != nil {
 		rec.SetPrivacyPaused(paused)
 	}
+	if h.sessionCtx != nil {
+		h.sessionCtx.SetPrivacyPaused(paused)
+	}
 }
 
 func (h *Hub) setRecorderUserIdlePrivacy(screenLocked, secureInput bool) {
@@ -1412,6 +1416,9 @@ func (h *Hub) setRecorderUserIdlePrivacy(screenLocked, secureInput bool) {
 	h.recMu.Unlock()
 	if rec != nil {
 		rec.SetPrivacyPaused(paused)
+	}
+	if h.sessionCtx != nil {
+		h.sessionCtx.SetPrivacyPaused(paused)
 	}
 }
 

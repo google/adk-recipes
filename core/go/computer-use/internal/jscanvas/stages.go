@@ -90,16 +90,17 @@ type StageRef struct {
 
 // UncommentOpts configures stage uncommenting and Decision canvas operations.
 type UncommentOpts struct {
-	Producer   Producer
-	CommitGate CommitWaiter
-	PointOnly  bool
-	DryRun     bool
-	Partial    bool
-	Preempt    bool
-	Goal       string
-	EpisodeID  string
-	HostTools  *HostTools
-	Context    context.Context
+	Producer              Producer
+	CommitGate            CommitWaiter
+	PointOnly             bool
+	DryRun                bool
+	Partial               bool
+	Preempt               bool
+	Goal                  string
+	EpisodeID             string
+	HostTools             *HostTools
+	ExpectedUserEditEpoch *uint64
+	Context               context.Context
 }
 
 type checklistItem struct {
@@ -1186,17 +1187,18 @@ func (c *Canvas) UncommentStage(ref StageRef, opts UncommentOpts) (string, error
 		stageHostTools = opts.HostTools
 	}
 	spec := BlockSpec{
-		Producer:        opts.Producer,
-		Title:           "uncomment:" + want,
-		Code:            found.Code,
-		PersistBindings: true,
-		DryRun:          opts.DryRun,
-		CommitGate:      opts.CommitGate,
-		PointOnly:       opts.PointOnly || found.PointOnly,
-		Goal:            firstNonEmpty(found.Goal, opts.Goal),
-		EpisodeID:       firstNonEmpty(found.EpisodeID, opts.EpisodeID),
-		HostTools:       stageHostTools,
-		Context:         opts.Context,
+		Producer:              opts.Producer,
+		Title:                 "uncomment:" + want,
+		Code:                  found.Code,
+		PersistBindings:       true,
+		DryRun:                opts.DryRun,
+		CommitGate:            opts.CommitGate,
+		PointOnly:             opts.PointOnly || found.PointOnly,
+		Goal:                  firstNonEmpty(found.Goal, opts.Goal),
+		EpisodeID:             firstNonEmpty(found.EpisodeID, opts.EpisodeID),
+		HostTools:             stageHostTools,
+		ExpectedUserEditEpoch: opts.ExpectedUserEditEpoch,
+		Context:               opts.Context,
 	}
 	id := c.enqueueLocked(spec, opts.Preempt)
 	c.mu.Unlock()

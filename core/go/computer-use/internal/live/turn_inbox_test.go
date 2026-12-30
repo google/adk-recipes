@@ -354,3 +354,75 @@ func TestTurnInboxConcurrentRace(t *testing.T) {
 		t.Fatal("expected closed inbox to reject appends")
 	}
 }
+
+func TestTurnInboxObservationSemantics(t *testing.T) {
+	t.Parallel()
+
+	b := NewTurnInbox(true)
+	var preTTFTFired atomic.Int32
+	var auditFired atomic.Int32
+	b.SetPreTTFTCancel(func(DirectiveKind) { preTTFTFired.Add(1) })
+	b.SetAuditCancel(func() { auditFired.Add(1) })
+
+	if !b.AppendObservation("[USER MANUAL EDIT] User edited title field.") {
+		t.Fatal("expected AppendObservation to succeed on open accepting inbox")
+	}
+	if !b.HasPending() {
+		t.Fatal("expected HasPending()==true for DirectiveObservation")
+	}
+	if b.HasPendingUser() {
+		t.Fatal("expected HasPendingUser()==false for DirectiveObservation")
+	}
+	if preTTFTFired.Load() != 0 {
+		t.Fatalf("expected DirectiveObservation NOT to trigger preTTFTCancel, got %d", preTTFTFired.Load())
+	}
+	if auditFired.Load() != 1 {
+		t.Fatalf("expected DirectiveObservation to cancel in-flight pre-exit audit, got %d", auditFired.Load())
+	}
+	select {
+	case <-b.Wake():
+	default:
+		t.Fatal("expected DirectiveObservation to signal Wake()")
+	}
+
+	// Registering SetPreTTFTCancel while only DirectiveObservation is queued must not fire immediately.
+	b.SetPreTTFTCancel(func(DirectiveKind) { preTTFTFired.Add(1) })
+	if preTTFTFired.Load() != 0 {
+		t.Fatalf("expected SetPreTTFTCancel NOT to fire for pending DirectiveObservation, got %d", preTTFTFired.Load())
+	}
+
+	// DrainObservations extracts only observations and preserves user appends.
+	_, _ = b.Append("and bold the heading", AppendDirectiveOptions{SkipPreTTFTCancel: true})
+	obs := b.DrainObservations()
+	if len(obs) != 1 || obs[0].Kind != DirectiveObservation || obs[0].CleanGoalText != "" {
+		t.Fatalf("unexpected DrainObservations result: %+v", obs)
+	}
+	if got := TurnDirectiveGoalTexts(obs); len(got) != 0 {
+		t.Fatalf("expected empty CleanGoalText for DirectiveObservation, got %+v", got)
+	}
+	rest := b.Drain()
+	if len(rest) != 1 || rest[0].Kind != DirectiveAppend || rest[0].CleanGoalText != "and bold the heading" {
+		t.Fatalf("expected user append preserved after DrainObservations, got %+v", rest)
+	}
+
+	// Handoff helper preserves user goal verbatim while routing observation to prompt notes.
+	base, revs, notes, merged := applyLiveActorHandoffDirectives("fill invoice", []TurnDirective{
+		{Kind: DirectiveObservation, PromptText: "[USER MANUAL EDIT] user updated row 1", CleanGoalText: ""},
+	})
+	if base != "fill invoice" || merged != "fill invoice" || len(revs) != 0 {
+		t.Fatalf("observation mutated user goal: base=%q merged=%q revs=%+v", base, merged, revs)
+	}
+	if len(notes) != 1 || notes[0] != "[USER MANUAL EDIT] user updated row 1" {
+		t.Fatalf("expected observation in handoff notes, got %+v", notes)
+	}
+
+	// Closed or non-accepting inbox rejects observations cleanly.
+	bNo := NewTurnInbox(false)
+	if bNo.AppendObservation("[USER MANUAL EDIT] ignored") {
+		t.Fatal("expected non-accepting inbox to reject AppendObservation")
+	}
+	_ = b.Close()
+	if b.AppendObservation("[USER MANUAL EDIT] after close") {
+		t.Fatal("expected closed inbox to reject AppendObservation")
+	}
+}

@@ -1189,3 +1189,118 @@ func TestHostRuntimeRunSessionExitsWhenFramesSocketDropsWhileHostHealthy(t *test
 		t.Fatal("RunSession stayed blind forever after /frames dropped while /host stayed alive")
 	}
 }
+
+func TestHostRuntimeAdaptiveMotionFrameInterval(t *testing.T) {
+	t.Parallel()
+	creds := Creds{HostID: "h-adapt", Secret: "sec-adapt"}
+	authConn := func(ctx context.Context, c *websocket.Conn) bool {
+		if err := writeWSJSON(ctx, c, map[string]any{"type": "challenge", "challenge": "n1"}); err != nil {
+			return false
+		}
+		if _, _, err := c.Read(ctx); err != nil {
+			return false
+		}
+		return writeWSJSON(ctx, c, map[string]any{"type": "auth_ok", "supports_frame_hash": true}) == nil
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/host", func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.CloseNow() }()
+		ctx := r.Context()
+		if !authConn(ctx, c) {
+			return
+		}
+		for {
+			if _, _, err := c.Read(ctx); err != nil {
+				return
+			}
+		}
+	})
+	mux.HandleFunc("/frames", func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.CloseNow() }()
+		ctx := r.Context()
+		if !authConn(ctx, c) {
+			return
+		}
+		for {
+			if _, _, err := c.Read(ctx); err != nil {
+				return
+			}
+		}
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	// Two distinct JPEGs with different DiffHashes.
+	jpegA := makeSolidTestJPEG(t, 64, 48, color.RGBA{R: 20, G: 40, B: 220, A: 255})
+	jpegB := makeSolidTestJPEG(t, 64, 48, color.RGBA{R: 220, G: 40, B: 40, A: 255})
+
+	var (
+		rt           *HostRuntime
+		moving       atomic.Bool
+		captureCount atomic.Int32
+		flip         atomic.Bool
+	)
+	moving.Store(true)
+	driver := &fakeHostDriver{
+		captureFn: func(ctx context.Context, force bool) error {
+			captureCount.Add(1)
+			img := jpegA
+			dh := uint64(0x00ff00ff00ff00ff)
+			if moving.Load() && flip.Swap(!flip.Load()) {
+				img = jpegB
+				dh = uint64(0xff00ff00ff00ff00)
+			}
+			return rt.PushFrame(ctx, FrameInput{
+				JPEG:        img,
+				DiffHash:    dh,
+				HasDiffHash: true,
+				Width:       64,
+				Height:      48,
+				Force:       force,
+			})
+		},
+	}
+	rt = NewHostRuntime(driver, RuntimeConfig{
+		ServerURL:           srv.URL,
+		FrameInterval:       400 * time.Millisecond,
+		MotionFrameInterval: 25 * time.Millisecond,
+		Heartbeat:           time.Second,
+		Creds:               func() (Creds, error) { return creds, nil },
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- rt.RunSession(ctx) }()
+
+	// While moving, fast 25ms cadence should produce >=4 captures well inside 250ms.
+	deadline := time.Now().Add(400 * time.Millisecond)
+	for captureCount.Load() < 5 && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if got := captureCount.Load(); got < 5 {
+		t.Fatalf("expected >=5 rapid captures at 25ms MotionFrameInterval, got %d", got)
+	}
+
+	// Stop motion -> after 3 static frames, cadence backs off to 400ms FrameInterval.
+	moving.Store(false)
+	time.Sleep(150 * time.Millisecond) // allow 3 static ticks (~75ms) to enter backoff
+	before := captureCount.Load()
+	time.Sleep(220 * time.Millisecond)
+	after := captureCount.Load()
+	if delta := after - before; delta > 2 {
+		t.Fatalf("expected static backoff to 400ms FrameInterval (<=2 captures in 220ms), got %d", delta)
+	}
+	cancel()
+	<-done
+}

@@ -30,6 +30,9 @@ const DefaultLiveModel = DefaultTranscribeLiveModel
 //   - RouterGate:  gemini-decision-2        (sub-200ms routing, click chokepoint, safety, step_done)
 //   - MiddleActor: gemini-3.5-flash-lite    (0-thought fast middle actor before sticky Helium escalation)
 //   - Planner:     gemini-helium            (Planner HTTP streaming, supervisor, deep reasoning)
+//
+// In addition, gemini-4-neon (DefaultRescueModel) is enabled by default as the
+// once-per-turn rescue actor (ResolveEscalationModel), failing over to gemini-helium.
 type CoreModelRoster struct {
 	Ears        string `json:"ears"`
 	RouterGate  string `json:"router_gate"`

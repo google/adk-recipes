@@ -167,6 +167,76 @@ func (f *DecodedFrame) CachedBounds() (w, h int, ok bool) {
 	return b.Dx(), b.Dy(), !b.Empty()
 }
 
+// ExtractNormBoxCrop extracts a native-resolution JPEG crop for normalized
+// 0..1000 rectangle [x0, y0, x1, y1] from the cached decoded image.
+func (f *DecodedFrame) ExtractNormBoxCrop(x0, y0, x1, y1, quality int) ([]byte, error) {
+	img, err := f.Image()
+	if err != nil {
+		return nil, err
+	}
+	return ExtractNormBoxCropFromImage(img, x0, y0, x1, y1, quality)
+}
+
+// ExtractNormBoxCropFromImage crops normalized 0..1000 box [x0, y0, x1, y1]
+// at native pixel resolution from img and encodes it as JPEG.
+func ExtractNormBoxCropFromImage(img image.Image, x0, y0, x1, y1, quality int) ([]byte, error) {
+	if img == nil {
+		return nil, errors.New("nil image")
+	}
+	bounds := img.Bounds()
+	if bounds.Empty() {
+		return nil, errors.New("decoded frame has empty bounds")
+	}
+	x0 = max(0, min(1000, x0))
+	y0 = max(0, min(1000, y0))
+	x1 = max(0, min(1000, x1))
+	y1 = max(0, min(1000, y1))
+	if x0 > x1 {
+		x0, x1 = x1, x0
+	}
+	if y0 > y1 {
+		y0, y1 = y1, y0
+	}
+	w, h := bounds.Dx(), bounds.Dy()
+	px0 := bounds.Min.X + int(math.Floor(float64(x0)*float64(w)/1000.0))
+	py0 := bounds.Min.Y + int(math.Floor(float64(y0)*float64(h)/1000.0))
+	px1 := bounds.Min.X + int(math.Ceil(float64(x1)*float64(w)/1000.0))
+	py1 := bounds.Min.Y + int(math.Ceil(float64(y1)*float64(h)/1000.0))
+	if px1-px0 < 8 {
+		px1 = min(bounds.Max.X, px0+8)
+		px0 = max(bounds.Min.X, px1-8)
+	}
+	if py1-py0 < 8 {
+		py1 = min(bounds.Max.Y, py0+8)
+		py0 = max(bounds.Min.Y, py1-8)
+	}
+	rect := image.Rect(px0, py0, px1, py1).Intersect(bounds)
+	if rect.Empty() {
+		return nil, errors.New("empty crop rectangle")
+	}
+	q := normalizeQuality(quality, 82)
+	switch src := img.(type) {
+	case *image.YCbCr:
+		return encodeJPEG(src.SubImage(rect), q)
+	case subImager:
+		return encodeJPEG(src.SubImage(rect), q)
+	}
+	dst := getPooledRGBA(rect.Dx(), rect.Dy())
+	defer putPooledRGBA(dst)
+	for y := rect.Min.Y; y < rect.Max.Y; y++ {
+		rowOff := (y - rect.Min.Y) * dst.Stride
+		for x := rect.Min.X; x < rect.Max.X; x++ {
+			r, g, b, _ := img.At(x, y).RGBA()
+			off := rowOff + (x-rect.Min.X)*4
+			dst.Pix[off] = uint8(r >> 8)
+			dst.Pix[off+1] = uint8(g >> 8)
+			dst.Pix[off+2] = uint8(b >> 8)
+			dst.Pix[off+3] = 255
+		}
+	}
+	return encodeJPEG(dst, q)
+}
+
 // ExtractROICrop extracts a native-resolution ROI crop from the cached decoded
 // image (with optional landing crosshair), returning JPEG bytes and exact global
 // normalized bounds.

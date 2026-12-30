@@ -33,6 +33,7 @@ const (
 	DirectiveAppend DirectiveKind = iota
 	DirectiveCorrection
 	DirectiveRetraction
+	DirectiveObservation
 )
 
 // TurnDirective separates internal LLM steering markers ([LIVE ASR CORRECTION]
@@ -425,13 +426,80 @@ func (b *TurnInbox) RetractText(text string) (removedQueued bool, retractedActiv
 	return false, true
 }
 
+// AppendObservation enqueues a non-goal system observation (such as a before/after
+// user manual edit diff on soft-yield resume). CleanGoalText stays empty so
+// internal markers never leak into SessionContext, UserIntent, or MEMORY.md.
+// It wakes Wake() and cancels any in-flight pre-exit audit without cancelling
+// an active pre-TTFT LLM stream.
+func (b *TurnInbox) AppendObservation(promptText string) bool {
+	if b == nil {
+		return false
+	}
+	clean := strings.TrimSpace(promptText)
+	if clean == "" {
+		return false
+	}
+	b.mu.Lock()
+	if b.closed || !b.acceptsAppend {
+		b.mu.Unlock()
+		return false
+	}
+	b.pending = append(b.pending, TurnDirective{
+		Kind:          DirectiveObservation,
+		PromptText:    clean,
+		CleanGoalText: "",
+	})
+	b.pendingCount.Store(int32(len(b.pending)))
+	b.notifyWakeLocked()
+	auditCancel := b.auditCancel
+	b.mu.Unlock()
+	if auditCancel != nil {
+		auditCancel()
+	}
+	return true
+}
+
+// DrainObservations removes and returns only queued DirectiveObservation entries,
+// preserving any queued user appends, corrections, or retractions in order.
+func (b *TurnInbox) DrainObservations() []TurnDirective {
+	if b == nil || b.pendingCount.Load() == 0 {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.pending) == 0 {
+		return nil
+	}
+	var obs []TurnDirective
+	kept := b.pending[:0]
+	for _, d := range b.pending {
+		if d.Kind == DirectiveObservation {
+			obs = append(obs, d)
+		} else {
+			kept = append(kept, d)
+		}
+	}
+	if len(obs) == 0 {
+		return nil
+	}
+	if len(kept) == 0 {
+		b.pending = nil
+		b.drainWakeLocked()
+	} else {
+		b.pending = kept
+	}
+	b.pendingCount.Store(int32(len(b.pending)))
+	return obs
+}
+
 // HasPending reports whether at least one directive is currently queued.
 func (b *TurnInbox) HasPending() bool {
 	return b != nil && b.pendingCount.Load() > 0
 }
 
 // HasPendingUser reports whether a user continuation or retraction is pending,
-// excluding background shadow-STT corrections so mid-batch atomic edits finish.
+// excluding background shadow-STT corrections and system observations so
+// mid-batch atomic edits and healthy streams finish cleanly.
 func (b *TurnInbox) HasPendingUser() bool {
 	if b == nil || b.pendingCount.Load() == 0 {
 		return false
@@ -439,7 +507,7 @@ func (b *TurnInbox) HasPendingUser() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, d := range b.pending {
-		if d.Kind != DirectiveCorrection {
+		if d.Kind != DirectiveCorrection && d.Kind != DirectiveObservation {
 			return true
 		}
 	}
@@ -602,9 +670,13 @@ func (b *TurnInbox) SetPreTTFTCancel(cancel func(DirectiveKind)) {
 		return
 	}
 	b.preTTFTCancel = cancel
-	hasPending := len(b.pending) > 0
+	hasPending := false
 	pendingKind := DirectiveAppend
 	for _, d := range b.pending {
+		if d.Kind == DirectiveObservation {
+			continue
+		}
+		hasPending = true
 		if d.Kind == DirectiveRetraction {
 			pendingKind = DirectiveRetraction
 			break

@@ -265,6 +265,8 @@ type Settings struct {
 	VoiceActivation    VoiceActivationMode `json:"voice_activation"`
 	WakeWord           string              `json:"wake_word"`
 	BackgroundAX       bool                `json:"background_ax"`
+	ProactiveWatchAct  bool                `json:"proactive_watch_act"`
+	DemoObserve        bool                `json:"demo_observe"`
 	StartersDismissed  bool                `json:"starters_dismissed"`
 	OverlayFadeS       float64             `json:"overlay_fade_s"`
 	TextFg             string              `json:"text_fg"`
@@ -294,24 +296,26 @@ type BackendInfo struct {
 // DefaultSettings returns safe standalone defaults.
 func DefaultSettings() Settings {
 	return Settings{
-		Enabled:          true,
-		Shortcut:         "Ctrl+Space",
-		ModelSpeed:       ModelSpeedDefault,
-		ActionSpeed:      ActionSpeedFast,
-		KeepFocus:        KeepFocusAutomatic,
-		PointerTolerance: PointerToleranceStandard,
-		SafetyProbe:      false,
-		DryRun:           false,
-		SafetyMode:       SafetyModeStandard,
-		ReviewPauseS:     3.0,
-		Voice:            "Aoede",
-		VoiceOutput:      false,
-		VoiceActivation:  VoiceActivationSmart,
-		WakeWord:         DefaultWakeWord,
-		OverlayFadeS:     30.0,
-		TextFg:           "#ffffff",
-		TextBg:           "rgba(15, 23, 42, 0.88)",
-		Backend:          BackendAuto,
+		Enabled:           true,
+		Shortcut:          "Ctrl+Space",
+		ModelSpeed:        ModelSpeedDefault,
+		ActionSpeed:       ActionSpeedFast,
+		KeepFocus:         KeepFocusAutomatic,
+		PointerTolerance:  PointerToleranceStandard,
+		SafetyProbe:       false,
+		DryRun:            false,
+		SafetyMode:        SafetyModeStandard,
+		ReviewPauseS:      3.0,
+		Voice:             "Aoede",
+		VoiceOutput:       false,
+		VoiceActivation:   VoiceActivationSmart,
+		WakeWord:          DefaultWakeWord,
+		ProactiveWatchAct: false,
+		DemoObserve:       false,
+		OverlayFadeS:      30.0,
+		TextFg:            "#ffffff",
+		TextBg:            "rgba(15, 23, 42, 0.88)",
+		Backend:           BackendAuto,
 	}
 }
 

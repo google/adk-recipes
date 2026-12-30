@@ -155,7 +155,7 @@ func (h *Hub) handleObserverWS(w http.ResponseWriter, r *http.Request) {
 	}
 	h.mu.Unlock()
 
-	settings, _ := h.store.GetSettings()
+	settings := h.currentSettings()
 	wakeMode, wakeWord, wakeAwake := h.wakeHUDState()
 	_ = client.sendJSON(r.Context(), map[string]any{
 		"type":           "ready",
@@ -403,17 +403,19 @@ func (h *Hub) broadcastStateWithThinking(thinking bool) {
 	mode := h.mode
 	h.mu.RUnlock()
 
+	softYieldActive := h.isSoftYieldActive()
 	wakeMode, wakeWord, wakeAwake := h.wakeHUDState()
 	h.broadcastAll(map[string]any{
-		"type":           "state",
-		"session_active": sessionActive,
-		"host_connected": hostConnected,
-		"host_name":      hostName,
-		"mode":           mode,
-		"thinking":       thinking,
-		"wake_mode":      wakeMode,
-		"wake_word":      wakeWord,
-		"wake_awake":     wakeAwake,
+		"type":              "state",
+		"session_active":    sessionActive,
+		"host_connected":    hostConnected,
+		"host_name":         hostName,
+		"mode":              mode,
+		"soft_yield_active": softYieldActive,
+		"thinking":          thinking,
+		"wake_mode":         wakeMode,
+		"wake_word":         wakeWord,
+		"wake_awake":        wakeAwake,
 	})
 }
 
@@ -428,16 +430,18 @@ func (h *Hub) broadcastState() {
 	mode := h.mode
 	h.mu.RUnlock()
 
+	softYieldActive := h.isSoftYieldActive()
 	wakeMode, wakeWord, wakeAwake := h.wakeHUDState()
 	h.broadcastAll(map[string]any{
-		"type":           "state",
-		"session_active": sessionActive,
-		"host_connected": hostConnected,
-		"host_name":      hostName,
-		"mode":           mode,
-		"wake_mode":      wakeMode,
-		"wake_word":      wakeWord,
-		"wake_awake":     wakeAwake,
+		"type":              "state",
+		"session_active":    sessionActive,
+		"host_connected":    hostConnected,
+		"host_name":         hostName,
+		"mode":              mode,
+		"soft_yield_active": softYieldActive,
+		"wake_mode":         wakeMode,
+		"wake_word":         wakeWord,
+		"wake_awake":        wakeAwake,
 	})
 }
 

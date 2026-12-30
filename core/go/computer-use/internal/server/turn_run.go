@@ -52,6 +52,7 @@ func (h *Hub) interrupt(reason string, scope interruptScope) {
 	if h == nil {
 		return
 	}
+	clearedSoftYield := h.clearSoftYieldHold()
 	switch scope {
 	case scopePreserveConfirms:
 		if h.controller != nil {
@@ -119,6 +120,9 @@ func (h *Hub) interrupt(reason string, scope interruptScope) {
 		h.StopSession(reason)
 		h.overlays.Clear(nil, false)
 		h.broadcastOverlays()
+	}
+	if clearedSoftYield && scope != scopeStopAll {
+		h.broadcastState()
 	}
 }
 
@@ -412,6 +416,7 @@ func (h *Hub) beginTurn(ctx context.Context, spec turnSpec) (*turnRun, error) {
 		releaseExistingOnErr()
 		return nil, errors.New("planner unavailable")
 	}
+	h.clearIdleDemoBaseline()
 
 	startStopEpoch := spec.StartStopEpoch
 	if startStopEpoch > 0 && h.stopEpoch.Load() != startStopEpoch {

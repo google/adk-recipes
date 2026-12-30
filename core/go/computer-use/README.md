@@ -101,6 +101,7 @@ Four Gemini models run concurrently inside an **ADK for Go workflow** (`RunLive`
 | Decision gate | `gemini-decision-2` | None | Routes in ~150 ms and runs clicks, scrolls, or `@stage` rules without writing code. |
 | Fast actor | `gemini-3.5-flash-lite` | Minimal (0-thought) | Drafts Step 1 in parallel behind `TurnCommitGate`. |
 | Planner | `gemini-helium` | Minimal / low | Writes multi-step loops, session state, and `@stage` rules; checks completion. |
+| Rescue | `gemini-4-neon` | Low / medium | Takes over for up to 20 steps when the planner's work is rejected twice or it gives up too early. |
 
 **1. Loop (multi-step planning).** "Log taxi 42.10, hotel 310 and lunch 18.50." `gemini-helium` writes one loop onto the JS Canvas, turning 15 clicks and keystrokes into a single model call:
 

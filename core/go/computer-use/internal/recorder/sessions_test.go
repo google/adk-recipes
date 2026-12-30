@@ -636,3 +636,39 @@ func TestScrubSecretsPreservesBenignText(t *testing.T) {
 		}
 	}
 }
+
+func TestScrubCredentialsOnlyPreservesDatesSizesEmailsAndRedactsCredentials(t *testing.T) {
+	t.Parallel()
+
+	in := strings.Join([]string{
+		"-rw-r--r-- 1 user staff 4096 2026-12-29 22:49 out.csv",
+		"owner=alice@example.com",
+		"Authorization: Bearer sk-live-secret-1234567890abcdef",
+		"key=AIzaSyD1234567890abcdefghijklmno",
+		"aws=AKIA" + "1234567890ABCDEF",
+		"gcp=ya29." + "a0AfH6SMBx1234567890abcdef",
+		"password=supersecretpass",
+		"-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAtestkey\n-----END RSA PRIVATE KEY-----",
+	}, "\n")
+	got := ScrubCredentialsOnly(in)
+	for _, keep := range []string{
+		"4096 2026-12-29 22:49 out.csv",
+		"alice@example.com",
+	} {
+		if !strings.Contains(got, keep) {
+			t.Errorf("ScrubCredentialsOnly lost %q:\n%s", keep, got)
+		}
+	}
+	for _, leak := range []string{
+		"sk-live-secret-1234567890abcdef",
+		"AIzaSyD1234567890abcdefghijklmno",
+		"AKIA" + "1234567890ABCDEF",
+		"ya29." + "a0AfH6SMBx1234567890abcdef",
+		"supersecretpass",
+		"MIIEpAIBAAKCAQEAtestkey",
+	} {
+		if strings.Contains(got, leak) {
+			t.Errorf("ScrubCredentialsOnly leaked %q:\n%s", leak, got)
+		}
+	}
+}

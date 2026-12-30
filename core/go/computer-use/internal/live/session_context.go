@@ -33,6 +33,7 @@ import (
 	"github.com/google/adk-recipes/core/go/computer-use/internal/actions"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/protocol"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/recorder"
+	"github.com/google/adk-recipes/core/go/computer-use/internal/safety"
 )
 
 const (
@@ -187,6 +188,7 @@ type SessionContextSnapshot struct {
 	ComposerFocused       bool              `json:"composer_focused,omitempty"`
 	SecureInput           bool              `json:"secure_input,omitempty"`
 	ScreenLocked          bool              `json:"screen_locked,omitempty"`
+	PrivacyPaused         bool              `json:"privacy_paused,omitempty"`
 	BannerRect            string            `json:"banner_rect,omitempty"`
 	AXControlsSummary     string            `json:"ax_controls_summary,omitempty"`
 	CursorSummary         string            `json:"cursor_summary,omitempty"`
@@ -196,6 +198,7 @@ type SessionContextSnapshot struct {
 	VisitedViews          []string          `json:"visited_views,omitempty"`
 	RecentFacts           []string          `json:"recent_facts,omitempty"`
 	Scratchpad            []ScratchpadEntry `json:"scratchpad,omitempty"`
+	DemoSteps             []DemoStep        `json:"demo_steps,omitempty"`
 }
 
 // SessionContext is the centralized, thread-safe, bounded, privacy-scrubbed
@@ -221,6 +224,7 @@ type SessionContext struct {
 	visitedViews []string
 	recentFacts  []string
 	scratchpad   []ScratchpadEntry
+	demoBuf      *DemoBuffer
 
 	activeApp         string
 	activeWindow      string
@@ -233,6 +237,7 @@ type SessionContext struct {
 	composerFocused   bool
 	secureInput       bool
 	screenLocked      bool
+	privacyPaused     bool
 	bannerRect        string
 	bannerExpiresAt   time.Time
 	axControlsSummary string
@@ -250,7 +255,8 @@ type SessionContext struct {
 // NewSessionContext creates a new centralized SessionContext.
 func NewSessionContext() *SessionContext {
 	return &SessionContext{
-		clock: time.Now,
+		clock:   time.Now,
+		demoBuf: NewDemoBuffer(),
 	}
 }
 
@@ -272,6 +278,9 @@ func (c *SessionContext) SetClock(fn func() time.Time) {
 	}
 	c.mu.Lock()
 	c.clock = fn
+	if c.demoBuf != nil {
+		c.demoBuf.SetClock(fn)
+	}
 	c.mu.Unlock()
 }
 
@@ -283,7 +292,26 @@ func (c *SessionContext) nowLocked() time.Time {
 }
 
 func (c *SessionContext) isPrivacyPausedLocked() bool {
-	return c.denylisted || c.secureInput || c.screenLocked
+	return c.denylisted || c.secureInput || c.screenLocked || c.privacyPaused
+}
+
+// SetPrivacyPaused explicitly toggles privacy pause mode on SessionContext.
+// Turning privacy pause on atomically wipes sensitive state and DemoBuffer.
+func (c *SessionContext) SetPrivacyPaused(paused bool) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	prev := c.privacyPaused
+	cb := c.onSensitiveWipe
+	c.privacyPaused = paused
+	if paused {
+		c.wipeSensitiveLocked()
+	}
+	c.mu.Unlock()
+	if !prev && paused && cb != nil {
+		cb("privacy_paused")
+	}
 }
 
 // PrivacyPaused reports whether denylisted, secure-input, or screen-lock
@@ -324,6 +352,9 @@ func (c *SessionContext) wipeSensitiveLocked() {
 	c.scratchpad = nil
 	c.standingTask = ""
 	c.standingTaskExpiresAt = time.Time{}
+	if c.demoBuf != nil {
+		c.demoBuf.Clear()
+	}
 }
 
 func scrubContextLine(s string, maxChars int) string {
@@ -1178,6 +1209,70 @@ func (c *SessionContext) pruneExpiredInsightsLocked(now time.Time) {
 	c.insights = kept
 }
 
+// RecordDemoStep records a manual user demonstration step into the bounded
+// DemoBuffer. It is a fail-closed no-op whenever privacy pause, secure input,
+// screen lock, or a denylisted app is active.
+func (c *SessionContext) RecordDemoStep(step DemoStep) bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.isPrivacyPausedLocked() {
+		return false
+	}
+	if safety.IsDenylistedApp(c.activeApp, c.activeWindow) {
+		return false
+	}
+	if c.demoBuf == nil {
+		c.demoBuf = NewDemoBuffer()
+		if c.clock != nil {
+			c.demoBuf.SetClock(c.clock)
+		}
+	}
+	return c.demoBuf.Record(step)
+}
+
+// DemoSteps returns a deep copy of non-expired recorded demonstration steps,
+// or nil when privacy-paused.
+func (c *SessionContext) DemoSteps() []DemoStep {
+	if c == nil {
+		return nil
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.isPrivacyPausedLocked() || c.demoBuf == nil {
+		return nil
+	}
+	return c.demoBuf.Steps()
+}
+
+// ClearDemoSteps atomically wipes all recorded demonstration steps.
+func (c *SessionContext) ClearDemoSteps() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	if c.demoBuf != nil {
+		c.demoBuf.Clear()
+	}
+	c.mu.Unlock()
+}
+
+// RenderDemoContext returns the formatted untrusted demonstration evidence
+// block, or "" when privacy-paused or empty.
+func (c *SessionContext) RenderDemoContext(maxChars int) string {
+	if c == nil {
+		return ""
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.isPrivacyPausedLocked() || c.demoBuf == nil {
+		return ""
+	}
+	return c.demoBuf.Render(maxChars)
+}
+
 // ClearHostPrivacy resets host-level privacy flags (called when a different OS
 // host registers on /host so stale flags from the prior host cannot wedge it).
 func (c *SessionContext) ClearHostPrivacy() {
@@ -1188,6 +1283,7 @@ func (c *SessionContext) ClearHostPrivacy() {
 	c.denylisted = false
 	c.secureInput = false
 	c.screenLocked = false
+	c.privacyPaused = false
 	c.mu.Unlock()
 }
 
@@ -1214,6 +1310,9 @@ func (c *SessionContext) Reset() {
 	c.visitedViews = nil
 	c.recentFacts = nil
 	c.scratchpad = nil
+	if c.demoBuf != nil {
+		c.demoBuf.Clear()
+	}
 	c.activeApp = ""
 	c.activeWindow = ""
 	c.bundleID = ""
@@ -1272,6 +1371,7 @@ func (c *SessionContext) Snapshot() SessionContextSnapshot {
 		ComposerFocused:   c.composerFocused,
 		SecureInput:       c.secureInput,
 		ScreenLocked:      c.screenLocked,
+		PrivacyPaused:     c.privacyPaused,
 		BannerRect:        activeBanner,
 		AXUpdatedAt:       c.axUpdatedAt,
 		LatestFrameID:     c.latestFrameID,
@@ -1280,6 +1380,9 @@ func (c *SessionContext) Snapshot() SessionContextSnapshot {
 		snap.ActiveWindow = c.activeWindow
 		snap.AXControlsSummary = c.axControlsSummary
 		snap.CursorSummary = c.cursorSummary
+		if c.demoBuf != nil {
+			snap.DemoSteps = c.demoBuf.Steps()
+		}
 	}
 	if !paused && c.standingTask != "" && !c.standingTaskExpiresAt.IsZero() && now.Before(c.standingTaskExpiresAt) {
 		snap.StandingTask = c.standingTask
@@ -1365,7 +1468,7 @@ func (c *SessionContext) renderPromptContext(
 	}
 
 	snap := c.Snapshot()
-	paused := snap.Denylisted || snap.SecureInput || snap.ScreenLocked
+	paused := snap.Denylisted || snap.SecureInput || snap.ScreenLocked || snap.PrivacyPaused
 
 	// 1. Goal & workspace header.
 	var meta []string
@@ -1421,6 +1524,7 @@ func (c *SessionContext) renderPromptContext(
 		turnsSec      string
 		actionsSec    string
 		insightsSec   string
+		demoSec       string
 		untrustedSec  string
 	)
 	if len(meta) > 0 {
@@ -1514,6 +1618,12 @@ func (c *SessionContext) renderPromptContext(
 		}
 	}
 
+	// 4b. Recent user manual edits (demonstration evidence, suppressed while
+	// privacy-paused or in VisionRing projection).
+	if !omitScratchpad && !paused {
+		demoSec = c.RenderDemoContext(min(demoBufferMaxRenderChars, maxChars))
+	}
+
 	// 5. Untrusted screen-derived data (window title, visited views, extracted
 	// facts, AX controls, and cursor deixis), fenced explicitly.
 	if !paused {
@@ -1547,16 +1657,16 @@ func (c *SessionContext) renderPromptContext(
 		}
 	}
 
-	assemble := func(m, sp, t, a, ins, u string) string {
-		parts := make([]string, 0, 6)
-		for _, s := range []string{m, sp, t, a, ins, u} {
+	assemble := func(m, sp, t, a, ins, d, u string) string {
+		parts := make([]string, 0, 7)
+		for _, s := range []string{m, sp, t, a, ins, d, u} {
 			if s != "" {
 				parts = append(parts, s)
 			}
 		}
 		return strings.Join(parts, "\n")
 	}
-	joined := assemble(metaSec, scratchpadSec, turnsSec, actionsSec, insightsSec, untrustedSec)
+	joined := assemble(metaSec, scratchpadSec, turnsSec, actionsSec, insightsSec, demoSec, untrustedSec)
 	if joined == "" || len(joined) <= maxChars {
 		return joined
 	}
@@ -1592,10 +1702,28 @@ func (c *SessionContext) renderPromptContext(
 				turnsSec,
 				actionsSec,
 				insightsSec,
+				demoSec,
 				untrustedSec,
 			); len(
 				joined,
 			) <= maxChars {
+				return joined
+			}
+		}
+	}
+	if demoSec != "" {
+		demoCap := min(600, maxChars/3)
+		if len(demoSec) > demoCap {
+			demoSec = c.RenderDemoContext(demoCap)
+			if joined = assemble(
+				metaSec,
+				scratchpadSec,
+				turnsSec,
+				actionsSec,
+				insightsSec,
+				demoSec,
+				untrustedSec,
+			); len(joined) <= maxChars {
 				return joined
 			}
 		}
@@ -1608,6 +1736,7 @@ func (c *SessionContext) renderPromptContext(
 		turnsSec,
 		actionsSec,
 		insightsSec,
+		demoSec,
 		untrustedSec,
 	); len(
 		joined,
@@ -1622,13 +1751,14 @@ func (c *SessionContext) renderPromptContext(
 		turnsSec,
 		actionsSec,
 		insightsSec,
+		demoSec,
 		untrustedSec,
 	); len(
 		joined,
 	) <= maxChars {
 		return joined
 	}
-	// 3. scratchpad to 240, insights to 2, scratchpad out
+	// 3. scratchpad to 240, insights to 2, demo to 2, scratchpad out
 	if scratchpadSec != "" {
 		scratchpadSec = truncateAdvisorText(scratchpadSec, 240)
 		if joined = assemble(
@@ -1637,6 +1767,7 @@ func (c *SessionContext) renderPromptContext(
 			turnsSec,
 			actionsSec,
 			insightsSec,
+			demoSec,
 			untrustedSec,
 		); len(
 			joined,
@@ -1651,6 +1782,21 @@ func (c *SessionContext) renderPromptContext(
 		turnsSec,
 		actionsSec,
 		insightsSec,
+		demoSec,
+		untrustedSec,
+	); len(
+		joined,
+	) <= maxChars {
+		return joined
+	}
+	demoSec = trimLinesTail(demoSec, 2)
+	if joined = assemble(
+		metaSec,
+		scratchpadSec,
+		turnsSec,
+		actionsSec,
+		insightsSec,
+		demoSec,
 		untrustedSec,
 	); len(
 		joined,
@@ -1664,13 +1810,14 @@ func (c *SessionContext) renderPromptContext(
 		turnsSec,
 		actionsSec,
 		insightsSec,
+		demoSec,
 		untrustedSec,
 	); len(
 		joined,
 	) <= maxChars {
 		return joined
 	}
-	// 4. actions to 1, insights out, untrusted screen/AX out
+	// 4. actions to 1, insights out, demo out, untrusted screen/AX out
 	actionsSec = trimLinesTail(actionsSec, 1)
 	if joined = assemble(
 		metaSec,
@@ -1678,6 +1825,7 @@ func (c *SessionContext) renderPromptContext(
 		turnsSec,
 		actionsSec,
 		insightsSec,
+		demoSec,
 		untrustedSec,
 	); len(
 		joined,
@@ -1691,11 +1839,26 @@ func (c *SessionContext) renderPromptContext(
 		turnsSec,
 		actionsSec,
 		insightsSec,
+		demoSec,
 		untrustedSec,
 	); len(
 		joined,
 	) <= maxChars {
 		return joined
+	}
+	if demoSec != "" {
+		demoSec = ""
+		if joined = assemble(
+			metaSec,
+			scratchpadSec,
+			turnsSec,
+			actionsSec,
+			insightsSec,
+			demoSec,
+			untrustedSec,
+		); len(joined) <= maxChars {
+			return joined
+		}
 	}
 	if untrustedSec != "" {
 		untrustedSec = ""
@@ -1705,6 +1868,7 @@ func (c *SessionContext) renderPromptContext(
 			turnsSec,
 			actionsSec,
 			insightsSec,
+			demoSec,
 			untrustedSec,
 		); len(
 			joined,
@@ -1720,6 +1884,7 @@ func (c *SessionContext) renderPromptContext(
 		turnsSec,
 		actionsSec,
 		insightsSec,
+		demoSec,
 		untrustedSec,
 	); len(
 		joined,
@@ -1733,6 +1898,7 @@ func (c *SessionContext) renderPromptContext(
 		turnsSec,
 		actionsSec,
 		insightsSec,
+		demoSec,
 		untrustedSec,
 	); len(
 		joined,
@@ -1764,18 +1930,18 @@ func (c *SessionContext) renderPromptContext(
 				turnsSec = truncateUTF8Bytes(turnsSec, turnBudget)
 			}
 		}
-		if joined = assemble(metaSec, "", turnsSec, "", "", untrustedSec); len(joined) <= maxChars {
+		if joined = assemble(metaSec, "", turnsSec, "", "", "", untrustedSec); len(joined) <= maxChars {
 			return joined
 		}
 		if metaSec != "" && len(metaSec)+1+len(turnsSec) > maxChars {
 			metaBudget := maxChars - len(turnsSec) - 1
 			if metaBudget > 0 {
 				metaSec = truncateUTF8Bytes(metaSec, metaBudget)
-				return assemble(metaSec, "", turnsSec, "", "", "")
+				return assemble(metaSec, "", turnsSec, "", "", "", "")
 			}
 			return truncateUTF8Bytes(turnsSec, maxChars)
 		}
-		joined = assemble(metaSec, "", turnsSec, "", "", untrustedSec)
+		joined = assemble(metaSec, "", turnsSec, "", "", "", untrustedSec)
 	}
 	return truncateUTF8Bytes(joined, maxChars)
 }

@@ -1017,4 +1017,41 @@ func TestCDPRequestFrameResetsAXDigestAndFrameMetaTargetLabel(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for pushDecodedFrameFast frame_meta")
 	}
+
+	// 6. Lobby -> request_frame (clears lastAXDigest) -> empty 0-control canvas MUST emit
+	// an empty ax_controls_snapshot so the server clears the stale dense lobby controls.
+	h.mu.Lock()
+	h.lastAXDigest = "" // simulates OnRequestFrame clearing cached digest
+	h.mu.Unlock()
+	h.maybeEmitAXControlsSnapshot(ctx, PageAXSnapshot{Controls: nil})
+	select {
+	case snap := <-axSnaps:
+		ctrls, ok := snap["controls"].([]any)
+		if !ok || len(ctrls) != 0 {
+			t.Fatalf("expected empty controls [] in ax_controls_snapshot after request_frame, got %+v", snap)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected empty ax_controls_snapshot emitted after request_frame cleared lastAXDigest")
+	}
+}
+
+func TestParseCDPDragPointsClampsAndValidates(t *testing.T) {
+	t.Parallel()
+	got := parseCDPDragPoints([]any{
+		[]any{float64(-10), float64(500)},
+		[]any{float64(450), float64(320)},
+		[]any{float64(1200), float64(700)},
+	})
+	want := [][2]int{{0, 500}, {450, 320}, {1000, 700}}
+	if len(got) != len(want) {
+		t.Fatalf("len=%d, want %d (%v)", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("pt[%d]=%v, want %v", i, got[i], want[i])
+		}
+	}
+	if bad := parseCDPDragPoints([]any{[]any{float64(10), float64(20)}}); bad != nil {
+		t.Fatalf("expected nil for <2 points, got %v", bad)
+	}
 }

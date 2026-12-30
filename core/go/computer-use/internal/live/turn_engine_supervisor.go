@@ -30,7 +30,10 @@ import (
 	"github.com/google/adk-recipes/core/go/computer-use/internal/vision"
 )
 
-const postMutateAuditPaintSettle = 150 * time.Millisecond
+const (
+	postMutateAuditPaintSettle           = 150 * time.Millisecond
+	plannerMaxPromotedMonitorAuditVetoes = 2
+)
 
 // supervisorTurnState encapsulates all mutex-guarded supervisor, quick_check,
 // and shadow_verifier state shared across the turn loop and async workers.
@@ -180,22 +183,23 @@ const (
 )
 
 type supervisorVerdictInput struct {
-	Source              supervisorVerdictSource
-	Mode                string
-	ExitSource          string
-	Reply               string
-	DegradedFallback    bool
-	AwaitingVerbal      bool
-	Step                int
-	StepNum             int
-	CapturedStep        int
-	CapturedMutateSeq   int
-	CapturedGoalEpoch   int64
-	CapturedFrameID     int64
-	LaunchedAt          time.Time
-	AuditFrame          []byte
-	QuickApprovedFrame  *LatestFrame
-	StrictFallbackAudit bool
+	Source                  supervisorVerdictSource
+	Mode                    string
+	ExitSource              string
+	Reply                   string
+	DegradedFallback        bool
+	AwaitingVerbal          bool
+	Step                    int
+	StepNum                 int
+	CapturedStep            int
+	CapturedMutateSeq       int
+	CapturedGoalEpoch       int64
+	CapturedFrameID         int64
+	LaunchedAt              time.Time
+	AuditFrame              []byte
+	QuickApprovedFrame      *LatestFrame
+	StrictFallbackAudit     bool
+	PromotedMonitorGuidance bool
 }
 
 type supervisorVerdictOutcome struct {
@@ -233,7 +237,7 @@ func (e *TurnEngine) extendBudgetOnSupervisorVeto(step int) {
 		log.Printf("[adk-computer-use] fast_hands expanded budget -> 48 steps (supervisor_veto)")
 	}
 	if !e.longHorizon && time.Until(e.turnDeadline) < 35*time.Second {
-		maxDeadline := e.t0.Add(3 * time.Minute)
+		maxDeadline := e.maxHealthyTurnDeadline()
 		extended := time.Now().Add(45 * time.Second)
 		if extended.After(maxDeadline) {
 			extended = maxDeadline
@@ -276,7 +280,11 @@ func (e *TurnEngine) applySupervisorVerdict(in supervisorVerdictInput) superviso
 	// Pre-exit audit COMPLETE must not override fresh in-flight monitor guidance
 	// or a degraded fallback while an earlier monitor warning is unresolved.
 	if in.Source == verdictSourcePreExitAudit && verdict == "COMPLETE" {
-		verdict, detail = e.checkPreExitCompleteOverride(in.DegradedFallback, verdict, detail)
+		var overriddenByMonitor bool
+		verdict, detail, overriddenByMonitor = e.checkPreExitCompleteOverride(in.DegradedFallback, verdict, detail)
+		if overriddenByMonitor {
+			in.PromotedMonitorGuidance = true
+		}
 	}
 
 	out := supervisorVerdictOutcome{Verdict: verdict, Detail: detail}
@@ -301,7 +309,7 @@ func (e *TurnEngine) applySupervisorVerdict(in supervisorVerdictInput) superviso
 	return out
 }
 
-func (e *TurnEngine) checkPreExitCompleteOverride(degradedFallback bool, verdict, detail string) (string, string) {
+func (e *TurnEngine) checkPreExitCompleteOverride(degradedFallback bool, verdict, detail string) (string, string, bool) {
 	e.sup.mu.Lock()
 	lateMonGuidance := ""
 	if !e.sup.pendingIsSynthetic && (e.sup.pendingMutateSeq == 0 || e.sup.pendingMutateSeq >= e.tl.MutateSeq) {
@@ -316,13 +324,16 @@ func (e *TurnEngine) checkPreExitCompleteOverride(degradedFallback bool, verdict
 		e.sup.clearMonitorGuidanceLocked()
 	}
 	e.sup.mu.Unlock()
-	if lateMonGuidance != "" {
+	if lateMonGuidance != "" && e.promotedMonitorVetoes < plannerMaxPromotedMonitorAuditVetoes {
+		e.promotedMonitorVetoes++
 		log.Printf(
-			"[adk-computer-use] supervisor -> overriding audit COMPLETE with fresh in-flight monitor GUIDANCE: %q",
+			"[adk-computer-use] supervisor -> overriding audit COMPLETE with fresh in-flight monitor GUIDANCE (%d/%d): %q",
+			e.promotedMonitorVetoes,
+			plannerMaxPromotedMonitorAuditVetoes,
 			lateMonGuidance,
 		)
 		e.awaitingUserInput = false
-		return "CONTINUE", lateMonGuidance
+		return "CONTINUE", lateMonGuidance, true
 	}
 	if degradedFallback && stillUnresolved && e.totalSupervisorVetoes.Load() == 0 {
 		if fallbackMonGuidance == "" {
@@ -333,9 +344,9 @@ func (e *TurnEngine) checkPreExitCompleteOverride(degradedFallback bool, verdict
 			fallbackMonGuidance,
 		)
 		e.awaitingUserInput = false
-		return "CONTINUE", fallbackMonGuidance
+		return "CONTINUE", fallbackMonGuidance, true
 	}
-	return verdict, detail
+	return verdict, detail, false
 }
 
 func (e *TurnEngine) applySupervisorOK(in supervisorVerdictInput) {
@@ -496,6 +507,9 @@ func (e *TurnEngine) applySupervisorComplete(
 
 	case verdictSourcePostSettleAudit:
 		if !in.StrictFallbackAudit {
+			if isDoneAwaitingUserReply(in.Reply) {
+				e.awaitingUserInput = true
+			}
 			if in.CapturedMutateSeq > 0 && e.tl.MutateSeqAtomic.Load() == int64(in.CapturedMutateSeq) {
 				e.sup.mu.Lock()
 				if e.goalEpoch.Load() == in.CapturedGoalEpoch && !e.sup.awaitingActorAfterDirective &&
@@ -515,12 +529,25 @@ func (e *TurnEngine) applySupervisorComplete(
 			out.LiveDirs = liveDirs
 			return out
 		}
+		if isDoneAwaitingUserReply(in.Reply) {
+			e.awaitingUserInput = true
+		}
 		log.Printf("[adk-computer-use] supervisor -> COMPLETE")
 		e.tl.ExitPath = "supervisor_complete"
 		e.tl.CompletedNormally = true
 		out.Complete = true
 	}
 	return out
+}
+
+func (e *TurnEngine) maybeEscalateOnRealAuditVeto(in supervisorVerdictInput) {
+	if in.PromotedMonitorGuidance || strings.TrimSpace(in.Reply) == plannerShellUnfinishedAutoVetoReply {
+		return
+	}
+	e.realAuditVetoes++
+	if e.realAuditVetoes >= 2 {
+		e.escalateHard("audit_veto_2")
+	}
 }
 
 func (e *TurnEngine) applySupervisorGuidanceOrContinue(
@@ -613,6 +640,7 @@ func (e *TurnEngine) applySupervisorGuidanceOrContinue(
 				newVetoes,
 				plannerMaxSupervisorVetoes,
 			)
+			e.maybeEscalateOnRealAuditVeto(in)
 			out.Continue = true
 			out.SupervisorVeto = true
 			out.Note = "[SUPERVISOR AUDIT VETO]: " + detail
@@ -638,6 +666,7 @@ func (e *TurnEngine) applySupervisorGuidanceOrContinue(
 				Role:  genai.RoleUser,
 				Parts: vetoParts,
 			})
+			e.maybeEscalateOnRealAuditVeto(in)
 			if !e.explicitOverride && e.totalComplexFails < 2 && e.modelName != e.complexModel {
 				log.Printf(
 					"[adk-computer-use] fast_hands escalating after supervisor veto model=%s -> %s",
@@ -847,6 +876,36 @@ func (e *TurnEngine) isDryRun() bool {
 	return e.r != nil && e.r.cfg.Executor != nil && e.r.cfg.Executor.IsDryRunContext(e.turnCtx)
 }
 
+func (e *TurnEngine) buildAuditContextBlock(history []string, proposedSummary string) string {
+	supCtxBlock := e.r.renderSupervisorContextWithMemory(history, e.workingMem)
+	if e.opts.EnableRunShell {
+		if supCtxBlock != "" {
+			supCtxBlock += "\n"
+		}
+		supCtxBlock += "Host mode: EnableRunShell (run_js with ask(question)/infeasible(reason) and runShell/viewFile/recallDoc are available)"
+		if evBlock := e.tl.renderHostToolEvidenceBlock(); evBlock != "" {
+			supCtxBlock += "\n" + evBlock
+		}
+		if canvasBlock := e.r.livingCanvasBlock(1500); canvasBlock != "" {
+			supCtxBlock += "\n" + canvasBlock
+		}
+	}
+	if trimmedSummary := strings.TrimSpace(proposedSummary); trimmedSummary != "" {
+		summaryCap := 800
+		if e.opts.EnableRunShell {
+			summaryCap = 2000
+		}
+		if len(trimmedSummary) > summaryCap {
+			trimmedSummary = trimmedSummary[:summaryCap] + "..."
+		}
+		if supCtxBlock != "" {
+			supCtxBlock += "\n"
+		}
+		supCtxBlock += "Actor's proposed summary: " + trimmedSummary
+	}
+	return supCtxBlock
+}
+
 func (e *TurnEngine) runPostSettleAudit(sc *stepRunCtx, exitSource string, voiceReplyNeeded bool) postSettleTickResult {
 	if e.isTurnCancelled() {
 		return postSettleTickResult{Cancelled: true}
@@ -864,6 +923,7 @@ func (e *TurnEngine) runPostSettleAudit(sc *stepRunCtx, exitSource string, voice
 		e.sup.mu.Lock()
 		defer e.sup.mu.Unlock()
 		return !e.opts.DisablePointOnlyAutoDetect &&
+			!e.opts.EnableRunShell &&
 			!e.sup.sawUnresolvedGuidance &&
 			pendingTotal == 0 &&
 			e.consecutiveSupervisorVeto == 0 &&
@@ -872,7 +932,7 @@ func (e *TurnEngine) runPostSettleAudit(sc *stepRunCtx, exitSource string, voice
 	cachedAlreadyComplete := checkCachedComplete()
 	wantDragPostSettle := e.tl.DidDrag && e.tl.MutatingSteps >= 2 && !e.tl.PostSettleVisualAuditRan &&
 		(hasDecisions || e.r.supervisorEnabled())
-	eligibleMultiStepAudit := (e.deepReasoning || e.tl.MutatingSteps >= 2 || e.steps >= 2 || e.tl.FlashLiteMiddleEscalated || e.tl.TurnHadTrouble) &&
+	eligibleMultiStepAudit := (e.deepReasoning || e.opts.EnableRunShell || e.tl.MutatingSteps >= 2 || e.steps >= 2 || e.tl.FlashLiteMiddleEscalated || e.tl.TurnHadTrouble) &&
 		e.r.supervisorEnabled() &&
 		!e.tl.AskedUser &&
 		!e.tl.ReportedInfeasible &&
@@ -969,15 +1029,7 @@ func (e *TurnEngine) runPostSettleAudit(sc *stepRunCtx, exitSource string, voice
 				cpOut,
 				&e.tl,
 				e.modelName,
-				func(reason string) (map[string]any, bool) {
-					return e.r.evaluateInfeasibleRefusal(
-						e.turnCtx,
-						e.clean,
-						reason,
-						e.tl.MutatingSteps,
-						&e.tl.InfeasibleVerifyPrompted,
-					)
-				},
+				e.evaluateInfeasibleRefusal,
 			); termReason != "" {
 				return postSettleTickResult{TerminalReason: termReason}
 			}
@@ -1070,7 +1122,7 @@ func (e *TurnEngine) runPostSettleAudit(sc *stepRunCtx, exitSource string, voice
 	}
 	// If an audit for the exact (mutateSeq, goalEpoch) is already in flight
 	// (e.g. quick_check's audit started during this step), join it before launching another.
-	if !wantDragPostSettle && !e.opts.DisablePointOnlyAutoDetect && pendingTotal == 0 &&
+	if !wantDragPostSettle && !e.opts.DisablePointOnlyAutoDetect && !e.opts.EnableRunShell && pendingTotal == 0 &&
 		e.consecutiveSupervisorVeto == 0 &&
 		e.tl.MutateSeq > 0 {
 		e.sup.mu.Lock()
@@ -1204,7 +1256,11 @@ func (e *TurnEngine) runPostSettleAudit(sc *stepRunCtx, exitSource string, voice
 			return postSettleTickResult{}
 		}
 	}
+	mediumAudit := e.opts.EnableRunShell && !e.tl.ReportedInfeasible
 	auditTimeout := 2 * plannerSupervisorLongAuditTimeout
+	if mediumAudit {
+		auditTimeout = plannerSupervisorPrimaryTimeout + plannerSupervisorLongAuditTimeout
+	}
 	if rem := time.Until(e.turnDeadline); rem > 0 && rem < auditTimeout {
 		auditTimeout = rem
 	}
@@ -1219,16 +1275,7 @@ func (e *TurnEngine) runPostSettleAudit(sc *stepRunCtx, exitSource string, voice
 			fmt.Sprintf("step %d: %s", sc.stepNum, strings.Join(sc.sl.ActionSummaries, "; ")),
 		)
 	}
-	supCtxBlock := e.r.renderSupervisorContextWithMemory(auditHistory, e.workingMem)
-	if trimmedSummary := strings.TrimSpace(firstNonEmpty(sc.sl.SpokenReplyText, e.tl.FinalText)); trimmedSummary != "" {
-		if len(trimmedSummary) > 800 {
-			trimmedSummary = trimmedSummary[:800] + "..."
-		}
-		if supCtxBlock != "" {
-			supCtxBlock += "\n"
-		}
-		supCtxBlock += "Actor's proposed summary: " + trimmedSummary
-	}
+	supCtxBlock := e.buildAuditContextBlock(auditHistory, firstNonEmpty(sc.sl.SpokenReplyText, e.tl.FinalText))
 	reply, _, supErr := e.r.callSupervisorWithDeltaOpts(
 		supCtx,
 		"audit",
@@ -1237,7 +1284,7 @@ func (e *TurnEngine) runPostSettleAudit(sc *stepRunCtx, exitSource string, voice
 		auditFrame,
 		supCtxBlock,
 		false,
-		false,
+		mediumAudit,
 	)
 	supCancel()
 	e.inbox.SetAuditCancel(nil)
@@ -1271,6 +1318,7 @@ func (e *TurnEngine) runPostSettleAudit(sc *stepRunCtx, exitSource string, voice
 		}
 		return postSettleTickResult{}
 	}
+	e.awaitingUserInput = false
 	vOut := e.applySupervisorVerdict(supervisorVerdictInput{
 		Source:            verdictSourcePostSettleAudit,
 		Mode:              "audit",
@@ -1338,13 +1386,13 @@ func (e *TurnEngine) runPreExitCompletionAudit(
 	}
 	curEpoch := e.goalEpoch.Load()
 	e.sup.mu.Lock()
-	cachedComplete := !e.opts.DisablePointOnlyAutoDetect && !unresolvedMonitor && pendingTotal == 0 &&
+	cachedComplete := !e.opts.DisablePointOnlyAutoDetect && !e.opts.EnableRunShell && !unresolvedMonitor && pendingTotal == 0 &&
 		e.consecutiveSupervisorVeto == 0 &&
 		!e.sup.awaitingActorAfterDirective &&
 		e.sup.completeFrameID > 0 &&
 		e.sup.completeGoalEpoch == curEpoch &&
 		(curFrameID == e.sup.completeFrameID || e.sup.isCompleteForMutateSeqLocked(e.tl.MutateSeq, e.tl.PrevStepVisualMutated))
-	quickApproved := !e.sup.awaitingActorAfterDirective && e.sup.quickApprovedGoalEpoch == curEpoch &&
+	quickApproved := !e.opts.EnableRunShell && !e.sup.awaitingActorAfterDirective && e.sup.quickApprovedGoalEpoch == curEpoch &&
 		quickApprovalHolds(quickApprovalState{
 			ApprovedSeq:        e.sup.quickApprovedMutateSeq,
 			MutateSeq:          e.tl.MutateSeq,
@@ -1412,11 +1460,7 @@ func (e *TurnEngine) runPreExitCompletionAudit(
 	if len(auditFrame) == 0 {
 		auditFrame = e.r.captureFreshFrameBytes()
 	}
-	lowFinalText := strings.ToLower(e.tl.FinalText)
-	isInfeasibleRefusal := e.tl.ReportedInfeasible ||
-		strings.Contains(lowFinalText, "infeasible") ||
-		strings.Contains(lowFinalText, "does not support") ||
-		strings.Contains(lowFinalText, "cannot be completed")
+	isInfeasibleRefusal := e.tl.ReportedInfeasible
 	mediumAudit := !isInfeasibleRefusal && e.opts.EnableRunShell
 	openCanvasItems := (!e.opts.QuestionOnly && e.r.hasActiveCanvasPlan()) ||
 		e.r.canvasOpenItemCount(e.clean, e.opts.QuestionOnly) > 0
@@ -1451,27 +1495,13 @@ func (e *TurnEngine) runPreExitCompletionAudit(
 	e.curPhaseAtomic.Store("Verifying…")
 	e.emitProgress(int(e.curStepAtomic.Load()), "Verifying…")
 	e.inbox.SetAuditCancel(supCancel)
-	supCtxBlock := e.r.renderSupervisorContextWithMemory(e.tl.RecentStepHistory, e.workingMem)
-	if e.opts.EnableRunShell {
-		if supCtxBlock != "" {
-			supCtxBlock += "\n"
-		}
-		supCtxBlock += "Host mode: EnableRunShell (run_js with ask(question)/infeasible(reason) and runShell/viewFile/recallDoc are available)"
-	}
-	if trimmedSummary := strings.TrimSpace(e.tl.FinalText); trimmedSummary != "" {
-		if len(trimmedSummary) > 800 {
-			trimmedSummary = trimmedSummary[:800] + "..."
-		}
-		if supCtxBlock != "" {
-			supCtxBlock += "\n"
-		}
-		supCtxBlock += "Actor's proposed summary: " + trimmedSummary
-	}
+	supCtxBlock := e.buildAuditContextBlock(e.tl.RecentStepHistory, e.tl.FinalText)
 
 	var (
-		reply            string
-		degradedFallback bool
-		supErr           error
+		reply                   string
+		degradedFallback        bool
+		supErr                  error
+		promotedMonitorGuidance bool
 	)
 	e.sup.mu.Lock()
 	pendingMonGuidance := ""
@@ -1485,9 +1515,13 @@ func (e *TurnEngine) runPreExitCompletionAudit(
 		e.sup.clearPendingGuidanceLocked()
 	}
 	e.sup.mu.Unlock()
-	if pendingMonGuidance != "" {
+	if pendingMonGuidance != "" && e.promotedMonitorVetoes < plannerMaxPromotedMonitorAuditVetoes {
+		e.promotedMonitorVetoes++
+		promotedMonitorGuidance = true
 		log.Printf(
-			"[adk-computer-use] supervisor (audit) <- promoted pending monitor GUIDANCE to CONTINUE veto: %q",
+			"[adk-computer-use] supervisor (audit) <- promoted pending monitor GUIDANCE to CONTINUE veto (%d/%d): %q",
+			e.promotedMonitorVetoes,
+			plannerMaxPromotedMonitorAuditVetoes,
 			pendingMonGuidance,
 		)
 		e.r.emitDebugEvent("supervisor_audit", map[string]any{
@@ -1497,6 +1531,12 @@ func (e *TurnEngine) runPreExitCompletionAudit(
 			"detail":  pendingMonGuidance,
 		}, auditFrame, curFrameID)
 		reply = "CONTINUE: " + pendingMonGuidance
+	} else if pendingMonGuidance != "" {
+		log.Printf(
+			"[adk-computer-use] supervisor (audit) <- skipping pending monitor GUIDANCE promotion (%d/%d cap reached); running real audit",
+			e.promotedMonitorVetoes,
+			plannerMaxPromotedMonitorAuditVetoes,
+		)
 	}
 	if reply == "" && e.opts.EnableRunShell && !isInfeasibleRefusal && !e.tl.ReportedInfeasible && !e.tl.AskedUser &&
 		shouldAutoVetoUnfinishedShellExit(e.tl.FinalText) {
@@ -1511,7 +1551,7 @@ func (e *TurnEngine) runPreExitCompletionAudit(
 		}, auditFrame, curFrameID)
 		reply = plannerShellUnfinishedAutoVetoReply
 	}
-	if reply == "" && !e.opts.DisablePointOnlyAutoDetect && !unresolvedMonitor && pendingTotal == 0 &&
+	if reply == "" && !e.opts.DisablePointOnlyAutoDetect && !e.opts.EnableRunShell && !unresolvedMonitor && pendingTotal == 0 &&
 		e.consecutiveSupervisorVeto == 0 &&
 		e.tl.MutateSeq > 0 {
 		e.sup.mu.Lock()
@@ -1529,7 +1569,7 @@ func (e *TurnEngine) runPreExitCompletionAudit(
 	}
 
 	e.awaitingUserInput = false
-	usePrescreen := !e.opts.DisablePointOnlyAutoDetect && reply == "" && pendingTotal == 0 && !unresolvedMonitor &&
+	usePrescreen := !e.opts.DisablePointOnlyAutoDetect && !e.opts.EnableRunShell && reply == "" && pendingTotal == 0 && !unresolvedMonitor &&
 		e.tl.TotalToolCalls < 6
 	if usePrescreen {
 		if fastVerdict, handled := e.r.prescreenSupervisorWithDecisions(
@@ -1555,7 +1595,7 @@ func (e *TurnEngine) runPreExitCompletionAudit(
 	}
 	if reply == "" {
 		var monShortCircuit atomic.Bool
-		if !e.opts.DisablePointOnlyAutoDetect && !unresolvedMonitor && pendingTotal == 0 &&
+		if !e.opts.DisablePointOnlyAutoDetect && !e.opts.EnableRunShell && !unresolvedMonitor && pendingTotal == 0 &&
 			e.consecutiveSupervisorVeto == 0 &&
 			e.tl.MutateSeq > 0 {
 			expectedMutSeq := e.tl.MutateSeq
@@ -1645,12 +1685,13 @@ func (e *TurnEngine) runPreExitCompletionAudit(
 	}
 
 	vOut := e.applySupervisorVerdict(supervisorVerdictInput{
-		Source:           verdictSourcePreExitAudit,
-		Mode:             "audit",
-		Reply:            reply,
-		DegradedFallback: degradedFallback,
-		Step:             sc.step,
-		AuditFrame:       auditFrame,
+		Source:                  verdictSourcePreExitAudit,
+		Mode:                    "audit",
+		Reply:                   reply,
+		DegradedFallback:        degradedFallback,
+		Step:                    sc.step,
+		AuditFrame:              auditFrame,
+		PromotedMonitorGuidance: promotedMonitorGuidance,
 	})
 	if vOut.Complete {
 		return true, false, nil

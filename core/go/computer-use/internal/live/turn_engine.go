@@ -91,18 +91,26 @@ type TurnEngine struct {
 	turnDeadline time.Time
 
 	// Model selection & environment classification.
-	explicitOverride     bool
-	complexModel         string
-	baseModel            string
-	modelName            string
-	lastStepModel        string
-	startComplexEnv      string
-	startComplexDisabled bool
-	startComplex         bool
-	pureBitmapView       bool
-	isDynamicScreen      bool
-	lowAXSpatialView     bool
-	allowBrowserInspect  bool
+	explicitOverride          bool
+	complexModel              string
+	baseComplexModel          string
+	baseModel                 string
+	modelName                 string
+	lastStepModel             string
+	hardEscalated             bool
+	hardEscalationStepsLeft   int
+	hardEscalationDisabled    bool
+	realAuditVetoes           int
+	promotedMonitorVetoes     int
+	stepRespPending           bool
+	pendingModelSwitchFlatten bool
+	startComplexEnv           string
+	startComplexDisabled      bool
+	startComplex              bool
+	pureBitmapView            bool
+	isDynamicScreen           bool
+	lowAXSpatialView          bool
+	allowBrowserInspect       bool
 
 	// Context, frames, and conversation contents.
 	workingMem           *turnWorkingMemory
@@ -177,6 +185,7 @@ type TurnEngine struct {
 	stuckCircuitBreaker           bool
 	totalRecoveryRescues          int
 	preTTFTDirectiveRestarts      int
+	recentObservations            []string
 
 	// Supervisor / quick_check / shadow verifier coordination state.
 	sup supervisorTurnState
@@ -243,6 +252,116 @@ func (e *TurnEngine) enableLongHorizon(reason string) {
 	}
 	e.turnDeadline = clampTurnDeadline(e.parentCtx, e.t0.Add(budget))
 	log.Printf("[adk-computer-use] fast_hands expanded budget -> %d steps / %s (%s)", e.maxSteps, budget, reason)
+}
+
+const (
+	plannerHardEscalationMaxSteps         = 20
+	plannerHardEscalationFallbackReserve  = 15 * time.Second
+	plannerHardEscalationMinRemainingTurn = 30 * time.Second
+)
+
+func (e *TurnEngine) canRunHardEscalated() bool {
+	if e.isDynamicScreen || e.pointOnly || e.opts.QuestionOnly {
+		return false
+	}
+	return e.turnDeadline.IsZero() || time.Until(e.turnDeadline) >= plannerHardEscalationMinRemainingTurn
+}
+
+// escalateHard switches the actor once per turn to ADK_COMPUTER_USE_ESCALATION_MODEL for up to 20 steps.
+func (e *TurnEngine) escalateHard(reason string) bool {
+	escModel := ResolveEscalationModel()
+	if escModel == "" || e.explicitOverride || hasExplicitPlannerModelEnvOverride() ||
+		e.hardEscalationDisabled || !e.canRunHardEscalated() {
+		return false
+	}
+	if e.baseComplexModel == "" {
+		e.baseComplexModel = firstNonEmpty(e.complexModel, ResolveComplexModel())
+	}
+	if strings.EqualFold(e.baseComplexModel, escModel) || strings.EqualFold(e.modelName, escModel) {
+		return false
+	}
+	fromModel := e.modelName
+	e.complexModel = escModel
+	e.modelName = escModel
+	e.hardEscalated = true
+	e.hardEscalationDisabled = true
+	e.hardEscalationStepsLeft = plannerHardEscalationMaxSteps
+	if e.tl.FlashLiteMiddleActive {
+		e.tl.FlashLiteMiddleEscalated = true
+	}
+	if !e.stepRespPending {
+		if e.r != nil && len(e.contents) > 0 {
+			e.contents = e.r.flattenForModelSwitch(e.contents)
+		}
+		e.sentTurns = 0
+		e.pendingModelSwitchFlatten = false
+	} else {
+		e.pendingModelSwitchFlatten = true
+	}
+	log.Printf("[adk-computer-use] hard_escalate -> %s (reason=%s, steps=%d)", escModel, reason, plannerHardEscalationMaxSteps)
+	if e.r != nil {
+		e.r.emitDebugEvent("model_failover", map[string]any{
+			"event":      "hard_escalate",
+			"step":       e.steps + 1,
+			"from_model": fromModel,
+			"to_model":   escModel,
+			"reason":     reason,
+			"steps":      plannerHardEscalationMaxSteps,
+		}, nil, e.r.latestFrameID())
+	}
+	return true
+}
+
+// revertHardEscalation restores baseComplexModel for the remainder of the turn.
+func (e *TurnEngine) revertHardEscalation(reason string) {
+	if !e.hardEscalated {
+		return
+	}
+	fromModel := e.modelName
+	target := firstNonEmpty(e.baseComplexModel, ResolveComplexModel())
+	e.complexModel = target
+	e.modelName = target
+	e.hardEscalated = false
+	e.hardEscalationDisabled = true
+	e.hardEscalationStepsLeft = 0
+	if !e.stepRespPending {
+		if e.r != nil && len(e.contents) > 0 {
+			e.contents = e.r.flattenForModelSwitch(e.contents)
+		}
+		e.sentTurns = 0
+		e.pendingModelSwitchFlatten = false
+	} else {
+		e.pendingModelSwitchFlatten = true
+	}
+	log.Printf("[adk-computer-use] hard_escalate revert -> %s (reason=%s)", target, reason)
+	if e.r != nil {
+		e.r.emitDebugEvent("model_failover", map[string]any{
+			"event":      "hard_escalate_revert",
+			"step":       e.steps + 1,
+			"from_model": fromModel,
+			"to_model":   target,
+			"reason":     reason,
+		}, nil, e.r.latestFrameID())
+	}
+}
+
+func (e *TurnEngine) evaluateInfeasibleRefusal(reason string) (map[string]any, bool) {
+	curStepNum := max(int(e.curStepAtomic.Load()), e.steps)
+	hasNextStep := e.maxSteps <= 0 || curStepNum < e.maxSteps
+	hasDeadlineBudget := e.turnDeadline.IsZero() || time.Until(e.turnDeadline) >= 15*time.Second
+	challengeOnce := (e.opts.EnableRunShell || e.longHorizon) && hasNextStep && hasDeadlineBudget
+	vetoOut, vetoed := e.r.evaluateInfeasibleRefusal(
+		e.turnCtx,
+		e.clean,
+		reason,
+		e.tl.MutatingSteps,
+		challengeOnce,
+		&e.tl.InfeasibleVerifyPrompted,
+	)
+	if vetoed && challengeOnce && !isBlankScreenInfeasibleReason(reason) {
+		e.escalateHard("infeasible_challenge")
+	}
+	return vetoOut, vetoed
 }
 
 func (e *TurnEngine) emitProgress(stepN int, status string) {
@@ -401,13 +520,28 @@ func (e *TurnEngine) awaitCommit(ctx context.Context) error {
 }
 
 func (e *TurnEngine) hasDenseDesktopAXControls() bool {
-	if len(parseAXControlsSummary(e.lastAXSummary)) > 6 {
-		return true
+	if e.r.cfg.Desktop != nil {
+		// Trust any fresh Desktop AX snapshot (including 0 controls on a live canvas)
+		// so a stale pre-click lobby lastAXSummary cannot shadow it.
+		if n, fresh := e.r.cfg.Desktop.FreshControlsCount(); fresh {
+			return n > 6
+		}
 	}
-	if e.r.cfg.Desktop != nil && len(e.r.cfg.Desktop.Controls()) > 6 {
-		return true
+	return len(parseAXControlsSummary(e.lastAXSummary)) > 6
+}
+
+// maxHealthyTurnDeadline returns the extension ceiling for active/vetoed turns:
+// 3m by default, or up to 5m when the caller provided an explicit parentCtx deadline.
+func (e *TurnEngine) maxHealthyTurnDeadline() time.Time {
+	maxDeadline := e.t0.Add(3 * time.Minute)
+	if ctxDL, ok := e.parentCtx.Deadline(); ok && ctxDL.After(maxDeadline) {
+		capDL := e.t0.Add(5 * time.Minute)
+		if ctxDL.Before(capDL) {
+			return ctxDL
+		}
+		return capDL
 	}
-	return false
+	return maxDeadline
 }
 
 func (e *TurnEngine) refreshGoalClassification() {
@@ -757,6 +891,7 @@ func (e *TurnEngine) selectInitialModel() {
 
 	e.explicitOverride = hasExplicitPlannerModelOverride(settings)
 	e.complexModel = ResolveComplexModel()
+	e.baseComplexModel = e.complexModel
 	e.baseModel = ResolveFastModel(settings)
 	e.modelName = e.baseModel
 	e.startComplexEnv = strings.ToLower(strings.TrimSpace(os.Getenv("ADK_COMPUTER_USE_START_COMPLEX")))
@@ -1077,6 +1212,9 @@ func (e *TurnEngine) buildTurn0ContentsAndConfig(liveActorHandoff *liveActorHand
 			e.pointOnly,
 			e.opts.QuestionOnly,
 		)
+		if !e.pointOnly && !e.opts.QuestionOnly && e.r.isProactiveWatchActEnabled() {
+			appendProactiveWatchActAddendum(e.genCfg)
+		}
 		e.genCfg.ServiceTier = e.r.serviceTierForModel(e.modelName)
 	}
 }
@@ -1188,10 +1326,21 @@ func (e *TurnEngine) absorbLiveDirectives(dirs []TurnDirective, parts *[]*genai.
 		return
 	}
 	hasGoalUpdate := false
+	hasNonObservation := false
 	for _, dir := range dirs {
 		promptText := strings.TrimSpace(dir.PromptText)
 		switch dir.Kind {
+		case DirectiveObservation:
+			if promptText != "" {
+				log.Printf("[adk-computer-use] fast_hands absorbed user_manual_edit observation (step=%d)", e.steps)
+				e.r.emitDebugEvent("user_manual_edit_observed", map[string]any{
+					"step": e.steps,
+				}, nil, e.r.latestFrameID())
+				e.recentObservations = append(e.recentObservations, promptText)
+				*parts = append(*parts, genai.NewPartFromText(promptText))
+			}
 		case DirectiveRetraction:
+			hasNonObservation = true
 			orig := strings.TrimSpace(dir.OriginalText)
 			if orig != "" {
 				removed := false
@@ -1224,6 +1373,7 @@ func (e *TurnEngine) absorbLiveDirectives(dirs []TurnDirective, parts *[]*genai.
 				*parts = append(*parts, genai.NewPartFromText(promptText))
 			}
 		case DirectiveCorrection:
+			hasNonObservation = true
 			corr := strings.TrimSpace(dir.CleanGoalText)
 			orig := strings.TrimSpace(dir.OriginalText)
 			if corr != "" {
@@ -1268,6 +1418,7 @@ func (e *TurnEngine) absorbLiveDirectives(dirs []TurnDirective, parts *[]*genai.
 				*parts = append(*parts, genai.NewPartFromText(promptText))
 			}
 		default:
+			hasNonObservation = true
 			d := strings.TrimSpace(dir.CleanGoalText)
 			if d == "" {
 				continue
@@ -1291,14 +1442,18 @@ func (e *TurnEngine) absorbLiveDirectives(dirs []TurnDirective, parts *[]*genai.
 			))
 		}
 	}
-	e.goalEpoch.Add(1)
+	if hasNonObservation {
+		e.goalEpoch.Add(1)
+	}
 	e.tl.DidSuperBatch = false
 	e.postSuperBatchSteps = 0
 	e.postSuperBatchNonBatch = 0
 	e.sup.resetOnDirective(hasGoalUpdate)
 	e.consecutiveStalls = 0
 	e.consecutiveSupervisorVeto = 0
-	e.enableLongHorizon("live_voice_continuation")
+	if hasNonObservation {
+		e.enableLongHorizon("live_voice_continuation")
+	}
 	if e.r.takePendingDeepPromotion(e.myGen) {
 		e.deepReasoning = true
 		if e.modelName != e.complexModel && !e.explicitOverride && e.totalComplexFails < 2 {

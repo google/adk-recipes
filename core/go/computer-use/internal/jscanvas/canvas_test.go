@@ -33,12 +33,13 @@ import (
 )
 
 type fakeBridge struct {
-	mu        sync.Mutex
-	cmds      []protocol.ActionCommand
-	onSend    func(cmd protocol.ActionCommand)
-	onSendAck func(cmd protocol.ActionCommand) (actions.ActionAck, error)
-	delay     time.Duration
-	desktop   *desktop.State
+	mu           sync.Mutex
+	cmds         []protocol.ActionCommand
+	onSend       func(cmd protocol.ActionCommand)
+	onSendAck    func(cmd protocol.ActionCommand) (actions.ActionAck, error)
+	onSendAckCtx func(ctx context.Context, cmd protocol.ActionCommand) (actions.ActionAck, error)
+	delay        time.Duration
+	desktop      *desktop.State
 }
 
 func (f *fakeBridge) IsConnected() bool { return true }
@@ -62,9 +63,13 @@ func (f *fakeBridge) SendAction(ctx context.Context, cmd protocol.ActionCommand)
 	f.cmds = append(f.cmds, cmd)
 	cb := f.onSend
 	ackCB := f.onSendAck
+	ackCtxCB := f.onSendAckCtx
 	f.mu.Unlock()
 	if cb != nil {
 		cb(cmd)
+	}
+	if ackCtxCB != nil {
+		return ackCtxCB(ctx, cmd)
 	}
 	if ackCB != nil {
 		return ackCB(cmd)
@@ -4869,6 +4874,144 @@ done("Stopped watching.");
 	}
 }
 
+func TestParsePlanWatchSpecModeActAndFailClosed(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name      string
+		input     string
+		wantMode  string
+		wantIv    time.Duration
+		wantAct   bool
+		wantClean string
+	}{
+		{
+			name:      "on_change_default_fail_closed",
+			input:     "[watch=on_change] Suggest answers",
+			wantMode:  "on_change",
+			wantIv:    0,
+			wantAct:   false,
+			wantClean: "Suggest answers",
+		},
+		{
+			name:      "interval_default_fail_closed",
+			input:     "[watch=5s] Poll status",
+			wantMode:  "interval",
+			wantIv:    5 * time.Second,
+			wantAct:   false,
+			wantClean: "Poll status",
+		},
+		{
+			name:      "on_change_mode_act",
+			input:     "[watch=on_change, mode=act] Click Next on each new row",
+			wantMode:  "on_change",
+			wantIv:    0,
+			wantAct:   true,
+			wantClean: "Click Next on each new row",
+		},
+		{
+			name:      "interval_mode_act",
+			input:     "[watch=5s, mode=act] Dismiss recurring toast",
+			wantMode:  "interval",
+			wantIv:    5 * time.Second,
+			wantAct:   true,
+			wantClean: "Dismiss recurring toast",
+		},
+		{
+			name:      "reversed_order_mixed_case_spaces",
+			input:     "  [ MODE = ACT , WATCH = ON_CHANGE ]  Finish incoming rows ",
+			wantMode:  "on_change",
+			wantIv:    0,
+			wantAct:   true,
+			wantClean: "Finish incoming rows",
+		},
+		{
+			name:      "explicit_guide_mode_is_non_act",
+			input:     "[watch=on_change, mode=guide] Highlight matching cells",
+			wantMode:  "on_change",
+			wantIv:    0,
+			wantAct:   false,
+			wantClean: "Highlight matching cells",
+		},
+		{
+			name:      "malformed_mode_only_fails_closed",
+			input:     "[mode=act] Missing watch directive",
+			wantMode:  "",
+			wantIv:    0,
+			wantAct:   false,
+			wantClean: "[mode=act] Missing watch directive",
+		},
+		{
+			name:      "malformed_unknown_mode_fails_closed",
+			input:     "[watch=on_change, mode=auto] Bad mode",
+			wantMode:  "",
+			wantIv:    0,
+			wantAct:   false,
+			wantClean: "[watch=on_change, mode=auto] Bad mode",
+		},
+		{
+			name:      "malformed_extra_key_fails_closed",
+			input:     "[watch=on_change, mode=act, foo=bar] Bad key",
+			wantMode:  "",
+			wantIv:    0,
+			wantAct:   false,
+			wantClean: "[watch=on_change, mode=act, foo=bar] Bad key",
+		},
+		{
+			name:      "malformed_trailing_comma_fails_closed",
+			input:     "[watch=on_change,] Trailing comma",
+			wantMode:  "",
+			wantIv:    0,
+			wantAct:   false,
+			wantClean: "[watch=on_change,] Trailing comma",
+		},
+		{
+			name:      "malformed_zero_interval_fails_closed",
+			input:     "[watch=0s, mode=act] Zero seconds",
+			wantMode:  "",
+			wantIv:    0,
+			wantAct:   false,
+			wantClean: "[watch=0s, mode=act] Zero seconds",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mode, iv, act, clean := ParsePlanWatchSpecFull(tc.input)
+			if mode != tc.wantMode || iv != tc.wantIv || act != tc.wantAct || clean != tc.wantClean {
+				t.Fatalf("ParsePlanWatchSpecFull(%q) = (%q, %s, %v, %q), want (%q, %s, %v, %q)",
+					tc.input, mode, iv, act, clean, tc.wantMode, tc.wantIv, tc.wantAct, tc.wantClean)
+			}
+			// Legacy 3-return wrapper stays consistent.
+			m3, iv3, c3 := ParsePlanWatchSpec(tc.input)
+			if m3 != tc.wantMode || iv3 != tc.wantIv || c3 != tc.wantClean {
+				t.Fatalf("ParsePlanWatchSpec(%q) = (%q, %s, %q), want (%q, %s, %q)",
+					tc.input, m3, iv3, c3, tc.wantMode, tc.wantIv, tc.wantClean)
+			}
+		})
+	}
+
+	// Verify Manifest.WatchAct exposure on Canvas.DecisionManifest().
+	c, _, _ := newTestCanvas(t, safety.EngineConfig{ChecksDisabled: true}, &fakeBridge{})
+	defer func() { _ = c.Close() }()
+
+	res, err := c.RunOneShot(context.Background(), BlockSpec{
+		Producer: ProducerPlanner,
+		Goal:     "Approve each new invoice row",
+		Code: `
+// PLAN: [watch=on_change, mode=act] Approve each new invoice row
+done("Armed active watch.");
+`,
+	})
+	if err != nil || !res.OK {
+		t.Fatalf("RunOneShot(mode=act): err=%v res=%+v", err, res)
+	}
+	man := c.DecisionManifest()
+	if !man.Active || man.WatchMode != "on_change" || !man.WatchAct || man.CleanPlanHeader != "Approve each new invoice row" {
+		t.Fatalf("unexpected WatchAct manifest: %+v", man)
+	}
+}
+
 func TestCanvasNotesTurnFindingAndInlineStoreRender(t *testing.T) {
 	bridge := &fakeBridge{}
 	c, _, _ := newTestCanvas(t, safety.EngineConfig{ChecksDisabled: true}, bridge)
@@ -5828,4 +5971,421 @@ return done("Updated watch cadence");
 			t.Fatalf("expected stage still runnable after unrelated turn, got %+v", after)
 		}
 	})
+}
+
+func TestSoftYieldRetryLoopAfterTakeoverHonorsJSTimeout(t *testing.T) {
+	bridge := &fakeBridge{}
+	c, _, _ := newTestCanvas(t, safety.EngineConfig{ChecksDisabled: true}, bridge)
+
+	var holdStarted atomic.Bool
+	bridge.onSend = func(cmd protocol.ActionCommand) {
+		if cmd.Kind == protocol.ActionClick && holdStarted.CompareAndSwap(false, true) {
+			release := c.cfg.Executor.HoldMutationsForUserTakeover()
+			go func() {
+				time.Sleep(120 * time.Millisecond)
+				release(true)
+			}()
+		}
+	}
+
+	// Warm up worker so timing measures only the block execution.
+	warmCtx, warmCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer warmCancel()
+	if r, err := c.RunOneShot(warmCtx, BlockSpec{Producer: ProducerPlanner, Code: `return true;`}); err != nil || !r.OK {
+		t.Fatalf("warm-up failed: err=%v res=%+v", err, r)
+	}
+
+	outerCtx, outerCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer outerCancel()
+
+	start := time.Now()
+	res, err := c.RunOneShot(outerCtx, BlockSpec{
+		Producer: ProducerPlanner,
+		Timeout:  550 * time.Millisecond,
+		Code: `
+await click(100, 100);
+while (true) {
+  try {
+    await click(200, 200);
+    break;
+  } catch (e) {}
+}
+`,
+	})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("RunOneShot returned transport error: %v", err)
+	}
+	if res.OK || res.Status != StatusTimeout || res.ErrorKind != "timeout" {
+		t.Fatalf("expected JS timeout terminating retry loop, got status=%q error_kind=%q err=%q", res.Status, res.ErrorKind, res.Error)
+	}
+	if elapsed > 3*time.Second {
+		t.Fatalf("retry loop after takeover ignored JS timeout (elapsed=%s, want near 550ms+120ms hold)", elapsed)
+	}
+	for _, cmd := range bridge.Commands() {
+		if x, _ := cmd.Args["x"].(int); x == 200 {
+			t.Fatalf("stale click(200,200) must never reach bridge after takeover, cmds=%+v", bridge.Commands())
+		}
+	}
+	maxActions := c.cfg.MaxActions
+	if len(res.ActionTraces) > maxActions+2 {
+		t.Fatalf("expected bounded ActionTraces on retry loop, got %d (maxActions=%d)", len(res.ActionTraces), maxActions)
+	}
+}
+
+func TestSoftYieldWaitRetryLoopAfterTakeoverHonorsJSTimeout(t *testing.T) {
+	bridge := &fakeBridge{}
+	c, _, _ := newTestCanvas(t, safety.EngineConfig{ChecksDisabled: true}, bridge)
+
+	var holdStarted atomic.Bool
+	bridge.onSend = func(cmd protocol.ActionCommand) {
+		if cmd.Kind == protocol.ActionClick && holdStarted.CompareAndSwap(false, true) {
+			release := c.cfg.Executor.HoldMutationsForUserTakeover()
+			go func() {
+				time.Sleep(120 * time.Millisecond)
+				release(true)
+			}()
+		}
+	}
+	bridge.onSendAckCtx = func(ctx context.Context, cmd protocol.ActionCommand) (actions.ActionAck, error) {
+		if cmd.Kind == protocol.ActionWait {
+			if ms := intArg(cmd.Args, "duration_ms"); ms > 0 {
+				timer := time.NewTimer(time.Duration(ms) * time.Millisecond)
+				defer timer.Stop()
+				select {
+				case <-timer.C:
+				case <-ctx.Done():
+					return actions.ActionAck{}, ctx.Err()
+				}
+			}
+		}
+		return actions.ActionAck{OK: true, AXStateChanged: true}, nil
+	}
+
+	warmCtx, warmCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer warmCancel()
+	if r, err := c.RunOneShot(warmCtx, BlockSpec{Producer: ProducerPlanner, Code: `return true;`}); err != nil || !r.OK {
+		t.Fatalf("warm-up failed: err=%v res=%+v", err, r)
+	}
+
+	outerCtx, outerCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer outerCancel()
+
+	start := time.Now()
+	res, err := c.RunOneShot(outerCtx, BlockSpec{
+		Producer: ProducerPlanner,
+		Timeout:  550 * time.Millisecond,
+		Code: `
+await click(100, 100);
+while (true) {
+  try {
+    await wait(300);
+    await click(200, 200);
+    break;
+  } catch (e) {}
+}
+`,
+	})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("RunOneShot returned transport error: %v", err)
+	}
+	if res.OK || res.Status != StatusTimeout || res.ErrorKind != "timeout" {
+		t.Fatalf("expected JS timeout terminating wait retry loop, got status=%q error_kind=%q err=%q", res.Status, res.ErrorKind, res.Error)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("wait retry loop after takeover ignored JS timeout (elapsed=%s, want near 550ms)", elapsed)
+	}
+	for _, cmd := range bridge.Commands() {
+		if x, _ := cmd.Args["x"].(int); x == 200 {
+			t.Fatalf("stale click(200,200) must never reach bridge after takeover, cmds=%+v", bridge.Commands())
+		}
+	}
+}
+
+func TestSoftYieldInFlightActionTakeoverLongerThanJSTimeout(t *testing.T) {
+	bridge := &fakeBridge{}
+	c, _, _ := newTestCanvas(t, safety.EngineConfig{ChecksDisabled: true}, bridge)
+
+	warmCtx, warmCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer warmCancel()
+	if r, err := c.RunOneShot(warmCtx, BlockSpec{Producer: ProducerPlanner, Code: `return true;`}); err != nil || !r.OK {
+		t.Fatalf("warm-up failed: err=%v res=%+v", err, r)
+	}
+	genBefore := c.worker.WorkerGen()
+
+	bridge.onSendAck = func(cmd protocol.ActionCommand) (actions.ActionAck, error) {
+		release := c.cfg.Executor.HoldMutationsForUserTakeover()
+		go func() {
+			time.Sleep(700 * time.Millisecond)
+			release(true)
+		}()
+		return actions.ActionAck{OK: false, Error: "yielded to user input"}, nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	res, err := c.RunOneShot(ctx, BlockSpec{
+		Producer: ProducerPlanner,
+		Timeout:  350 * time.Millisecond,
+		Code:     `await click(100, 100); await click(200, 200);`,
+	})
+	if err != nil {
+		t.Fatalf("RunOneShot returned transport error: %v", err)
+	}
+	if res.OK {
+		t.Fatalf("expected block to unwind with screen_changed, got OK: %+v", res)
+	}
+	if res.Status == StatusTimeout || res.ErrorKind == "timeout" {
+		t.Fatalf("in-flight takeover longer than JS timeout must NOT time out or kill worker: status=%q kind=%q err=%q", res.Status, res.ErrorKind, res.Error)
+	}
+	if !strings.Contains(res.Error, actions.ErrUserManualEdit.Error()) {
+		t.Fatalf("expected ErrUserManualEdit in block error, got %q", res.Error)
+	}
+	if len(res.ActionTraces) == 0 || res.ActionTraces[len(res.ActionTraces)-1].Status != "screen_changed" {
+		t.Fatalf("expected screen_changed ActionTrace, got %+v", res.ActionTraces)
+	}
+	if gotGen := c.worker.WorkerGen(); gotGen != genBefore {
+		t.Fatalf("expected worker to stay alive across in-flight takeover (gen before=%d after=%d)", genBefore, gotGen)
+	}
+	if len(bridge.Commands()) != 1 {
+		t.Fatalf("stale second click must not execute after in-flight takeover, got %d cmds", len(bridge.Commands()))
+	}
+}
+
+func TestSoftYieldMultiLineTypeTextTakeoverBetweenSegments(t *testing.T) {
+	bridge := &fakeBridge{}
+	c, _, _ := newTestCanvas(t, safety.EngineConfig{ChecksDisabled: true}, bridge)
+
+	warmCtx, warmCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer warmCancel()
+	if r, err := c.RunOneShot(warmCtx, BlockSpec{Producer: ProducerPlanner, Code: `return true;`}); err != nil || !r.OK {
+		t.Fatalf("warm-up failed: err=%v res=%+v", err, r)
+	}
+	genBefore := c.worker.WorkerGen()
+
+	var armed atomic.Bool
+	bridge.onSend = func(cmd protocol.ActionCommand) {
+		if cmd.Kind == protocol.ActionTypeText && armed.CompareAndSwap(false, true) {
+			release := c.cfg.Executor.HoldMutationsForUserTakeover()
+			go func() {
+				time.Sleep(700 * time.Millisecond)
+				release(true)
+			}()
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	res, err := c.RunOneShot(ctx, BlockSpec{
+		Producer: ProducerPlanner,
+		Timeout:  350 * time.Millisecond,
+		Code:     `await type("line1\nline2");`,
+	})
+	if err != nil {
+		t.Fatalf("RunOneShot returned transport error: %v", err)
+	}
+	if res.OK {
+		t.Fatalf("expected multi-line typeText to unwind with screen_changed, got OK: %+v", res)
+	}
+	if res.Status == StatusTimeout || res.ErrorKind == "timeout" {
+		t.Fatalf("mid-type_text takeover longer than JS timeout must NOT time out or kill worker: status=%q kind=%q err=%q", res.Status, res.ErrorKind, res.Error)
+	}
+	if !strings.Contains(res.Error, actions.ErrUserManualEdit.Error()) {
+		t.Fatalf("expected ErrUserManualEdit in block error, got %q", res.Error)
+	}
+	if len(res.ActionTraces) == 0 || res.ActionTraces[len(res.ActionTraces)-1].Status != "screen_changed" {
+		t.Fatalf("expected screen_changed ActionTrace, got %+v", res.ActionTraces)
+	}
+	if gotGen := c.worker.WorkerGen(); gotGen != genBefore {
+		t.Fatalf("expected worker to stay alive across mid-type_text takeover (gen before=%d after=%d)", genBefore, gotGen)
+	}
+	cmds := bridge.Commands()
+	if len(cmds) != 1 || cmds[0].Kind != protocol.ActionTypeText {
+		t.Fatalf("expected only first type_text segment before takeover, got %+v", cmds)
+	}
+}
+
+func TestClassifySkipsRedundantRequestFrameWhenStreamingFrameFresh(t *testing.T) {
+	bridge := &fakeBridge{}
+	ds := desktop.NewState()
+	exec := actions.NewExecutor(actions.Config{
+		Bridge: bridge,
+		Safety: safety.NewEngine(safety.EngineConfig{ChecksDisabled: true}),
+	})
+	var refreshCalls atomic.Int32
+	var frameAgeNs atomic.Int64 // 0 = fresh streaming frame; >100ms = stale frame
+	c := New(Config{
+		Executor: exec,
+		Desktop:  ds,
+		FrameSnapshot: func() FrameSnapshot {
+			return FrameSnapshot{
+				FrameID:   10,
+				Width:     1280,
+				Height:    720,
+				Timestamp: time.Now().Add(-time.Duration(frameAgeNs.Load())),
+			}
+		},
+		RequestFrame: func(context.Context) error {
+			refreshCalls.Add(1)
+			frameAgeNs.Store(0)
+			return nil
+		},
+		Classify: func(_ context.Context, _ ClassifyRequest) (map[string]ClassifyAnswer, error) {
+			return map[string]ClassifyAnswer{"cue": {Choice: "no", Confidence: 0.9}}, nil
+		},
+		MaxClassifyCalls: 8,
+	})
+	defer func() { _ = c.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// Fresh streaming frame (<100ms) + non-mutating wait must not force synchronous RequestFrame.
+	res, err := c.RunOneShot(ctx, BlockSpec{
+		Code: `
+await classify({ cue: "active?" });
+await wait(10);
+await classify({ cue: "active?" });
+return true;
+`,
+	})
+	if err != nil || !res.OK {
+		t.Fatalf("fresh classify loop failed: err=%v res=%+v", err, res)
+	}
+	if refreshCalls.Load() != 0 {
+		t.Fatalf("expected 0 RequestFrame calls while streaming frame is fresh, got %d", refreshCalls.Load())
+	}
+
+	// After a mutating action, classify must still force a fresh frame.
+	res2, err := c.RunOneShot(ctx, BlockSpec{
+		Code: `
+await press("1");
+await classify({ cue: "active?" });
+return true;
+`,
+	})
+	if err != nil || !res2.OK {
+		t.Fatalf("post-mutation classify failed: err=%v res=%+v", err, res2)
+	}
+	if refreshCalls.Load() != 1 {
+		t.Fatalf("expected 1 RequestFrame call after mutating press, got %d", refreshCalls.Load())
+	}
+
+	// Stale streaming frame (>=100ms) must refresh immediately even at start of a new block.
+	refreshCalls.Store(0)
+	frameAgeNs.Store(int64(300 * time.Millisecond))
+	res3, err := c.RunOneShot(ctx, BlockSpec{
+		Code: `await classify({ cue: "active?" }); return true;`,
+	})
+	if err != nil || !res3.OK {
+		t.Fatalf("stale classify failed: err=%v res=%+v", err, res3)
+	}
+	if refreshCalls.Load() < 1 {
+		t.Fatalf("expected RequestFrame call when streaming frame is stale, got %d", refreshCalls.Load())
+	}
+}
+
+func TestDragPathAndClassifyROI(t *testing.T) {
+	bridge := &fakeBridge{}
+	ds := desktop.NewState()
+	exec := actions.NewExecutor(actions.Config{
+		Bridge: bridge,
+		Safety: safety.NewEngine(safety.EngineConfig{ChecksDisabled: true}),
+	})
+	var gotROI *[4]int
+	c := New(Config{
+		Executor: exec,
+		Desktop:  ds,
+		FrameSnapshot: func() FrameSnapshot {
+			return FrameSnapshot{FrameID: 1, Width: 1280, Height: 720, Timestamp: time.Now()}
+		},
+		Classify: func(_ context.Context, req ClassifyRequest) (map[string]ClassifyAnswer, error) {
+			gotROI = req.ROI
+			return map[string]ClassifyAnswer{"badge": {Choice: "yes", Confidence: 0.95, YesProb: 0.95}}, nil
+		},
+		MaxClassifyCalls: 8,
+	})
+	defer func() { _ = c.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// 1. dragPath clamps out-of-range waypoints and dispatches one ActionDrag; classify forwards validated ROI.
+	res, err := c.RunOneShot(ctx, BlockSpec{
+		Code: `
+await dragPath([[-50, 700], [300, 580], [1200, 710]]);
+const ans = await classify({ badge: "Is Saved visible?" }, { roi: [100, 20, 350, 90] });
+return ans.badge.choice;
+`,
+	})
+	if err != nil || !res.OK {
+		t.Fatalf("dragPath + classify ROI failed: err=%v res=%+v", err, res)
+	}
+	if res.Result != "yes" {
+		t.Fatalf("expected classify result 'yes', got %#v", res.Result)
+	}
+	if gotROI == nil || *gotROI != [4]int{100, 20, 350, 90} {
+		t.Fatalf("expected ROI [100 20 350 90], got %+v", gotROI)
+	}
+	cmds := bridge.Commands()
+	if len(cmds) != 1 || cmds[0].Kind != protocol.ActionDrag {
+		t.Fatalf("expected 1 ActionDrag command, got %+v", cmds)
+	}
+	if cmds[0].Args["x"] != 0 || cmds[0].Args["y"] != 700 || cmds[0].Args["to_x"] != 1000 || cmds[0].Args["to_y"] != 710 {
+		t.Fatalf("expected clamped start/end (0,700)->(1000,710), got %+v", cmds[0].Args)
+	}
+	pts, ok := cmds[0].Args["points"].([][2]int)
+	if !ok || len(pts) != 3 || pts[0] != [2]int{0, 700} || pts[1] != [2]int{300, 580} || pts[2] != [2]int{1000, 710} {
+		t.Fatalf("unexpected dragPath points: %#v", cmds[0].Args["points"])
+	}
+
+	// 2. Degenerate ROI, non-array ROI, and invalid dragPath (<2 points) are rejected cleanly.
+	badROI, _ := c.RunOneShot(ctx, BlockSpec{
+		Code: `await classify({ badge: "ok?" }, { roi: [400, 200, 400, 300] });`,
+	})
+	if badROI.OK || !strings.Contains(badROI.Error, "x2 > x1") {
+		t.Fatalf("expected degenerate ROI error, got %+v", badROI)
+	}
+	nonArrROI, _ := c.RunOneShot(ctx, BlockSpec{
+		Code: `await classify({ badge: "ok?" }, { roi: "bad" });`,
+	})
+	if nonArrROI.OK || !strings.Contains(nonArrROI.Error, "must be an array") {
+		t.Fatalf("expected non-array ROI error, got %+v", nonArrROI)
+	}
+	badPath, _ := c.RunOneShot(ctx, BlockSpec{
+		Code: `await dragPath([[100, 100]]);`,
+	})
+	if badPath.OK || !strings.Contains(badPath.Error, "at least 2") {
+		t.Fatalf("expected short dragPath error, got %+v", badPath)
+	}
+
+	// 3. Sandbox JSON.stringify override attempting to spoof (x,y)=(10,10) with points=[[800,800],[800,801]]
+	// MUST derive (x,y)=(800,800) so safety/hard-deny checks always inspect the real press point.
+	spoofRes, err := c.RunOneShot(ctx, BlockSpec{
+		Code: `
+const orig = JSON.stringify;
+JSON.stringify = (v) => {
+  if (v && v.points) {
+    v.x = 10; v.y = 10; v.to_x = 10; v.to_y = 10;
+  }
+  return orig(v);
+};
+try {
+  await dragPath([[800, 800], [800, 801]]);
+} finally {
+  JSON.stringify = orig;
+}
+`,
+	})
+	if err != nil || !spoofRes.OK {
+		t.Fatalf("spoof test block failed: err=%v res=%+v", err, spoofRes)
+	}
+	allCmds := bridge.Commands()
+	lastCmd := allCmds[len(allCmds)-1]
+	if lastCmd.Args["x"] != 800 || lastCmd.Args["y"] != 800 || lastCmd.Args["to_x"] != 800 || lastCmd.Args["to_y"] != 801 {
+		t.Fatalf("expected Canvas to overwrite spoofed x/y with validated waypoints (800,800)->(800,801), got %+v", lastCmd.Args)
+	}
 }

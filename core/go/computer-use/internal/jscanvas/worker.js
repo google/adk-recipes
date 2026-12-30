@@ -250,6 +250,33 @@ function createSession(sessionId) {
     }
     return rpc('drag', { x: Number(a), y: Number(b), to_x: Number(c), to_y: Number(d) });
   };
+  const dragPath = (points) => {
+    if (!Array.isArray(points) || points.length < 2) {
+      throw new Error('dragPath requires an array of at least 2 [x, y] points');
+    }
+    if (points.length > 32) {
+      throw new Error('dragPath supports at most 32 waypoints');
+    }
+    const pts = points.map((p, idx) => {
+      let x, y;
+      if (Array.isArray(p) && p.length >= 2) {
+        x = Number(p[0]);
+        y = Number(p[1]);
+      } else if (p && typeof p === 'object') {
+        x = Number(p.x);
+        y = Number(p.y);
+      } else {
+        throw new Error('dragPath point ' + idx + ' must be [x, y] or {x, y}');
+      }
+      if (!Number.isFinite(x) || !Number.isFinite(y)) {
+        throw new Error('dragPath point ' + idx + ' has non-finite coordinates');
+      }
+      return [x, y];
+    });
+    const first = pts[0];
+    const last = pts[pts.length - 1];
+    return rpc('drag', { x: first[0], y: first[1], to_x: last[0], to_y: last[1], points: pts });
+  };
   const scroll = (dx, dy, x, y) => {
     if (dy === undefined && dx && typeof dx === 'object') {
       const o = dx;
@@ -404,11 +431,18 @@ function createSession(sessionId) {
       ? Boolean(o.include_screenshot)
       : (o.includeScreenshot !== undefined ? Boolean(o.includeScreenshot) : true);
     const resolution = o.resolution ? String(o.resolution) : 'low';
-    return rpc('classify', {
+    const payload = {
       questions: normalized,
       include_screenshot: includeScreenshot,
       resolution,
-    });
+    };
+    if (o.roi !== undefined && o.roi !== null) {
+      if (!Array.isArray(o.roi)) {
+        throw new Error('classify roi must be an array [x1, y1, x2, y2]');
+      }
+      payload.roi = o.roi.map((n) => Number(n));
+    }
+    return rpc('classify', payload);
   };
 
   const MAX_STORE_VALUE_BYTES = 256 * 1024;
@@ -685,7 +719,7 @@ function createSession(sessionId) {
   };
 
   const screen = Object.freeze({
-    click, doubleClick, tripleClick, rightClick, hover, move, drag, scroll,
+    click, doubleClick, tripleClick, rightClick, hover, move, drag, dragPath, scroll,
     type, press, hotkey, modHotkey, selectLine, replaceField, wait, openApp, openUrl, captureClip,
     runShell, viewFile, recallDoc, waitSeconds, browserInspect, browserAct,
     state, controls, find, waitForChange, waitUntil, waitStable, scrollUntil,
@@ -701,7 +735,7 @@ function createSession(sessionId) {
     mem: vars,
     setTimeout,
     clearTimeout,
-    click, doubleClick, tripleClick, rightClick, hover, move, drag, scroll,
+    click, doubleClick, tripleClick, rightClick, hover, move, drag, dragPath, scroll,
     type, press, hotkey, modHotkey, selectLine, replaceField, wait, openApp, openUrl, captureClip,
     runShell, viewFile, recallDoc, waitSeconds, browserInspect, browserAct,
     run_shell: runShell, view_file: viewFile, recall_doc: recallDoc,
@@ -771,6 +805,7 @@ const RESERVED_DSL_GLOBALS = new Set([
   "hover",
   "move",
   "drag",
+  "dragPath",
   "scroll",
   "type",
   "press",

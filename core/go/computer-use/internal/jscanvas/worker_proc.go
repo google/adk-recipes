@@ -90,9 +90,10 @@ type workerMsg struct {
 }
 
 type rpcError struct {
-	msg       string
-	status    string
-	retryable bool
+	msg          string
+	status       string
+	retryable    bool
+	userTakeover bool
 }
 
 func (e *rpcError) Error() string { return e.msg }
@@ -788,17 +789,47 @@ func (w *workerProc) Eval(
 					timerStarted = time.Now()
 					timer.Reset(remaining)
 				default:
-					left := remaining - time.Since(timerStarted)
-					if left < time.Millisecond {
-						left = time.Millisecond
+					if !timer.Stop() {
+						select {
+						case <-timer.C:
+						default:
+						}
 					}
-					rpcCtx, rpcCancel := context.WithTimeout(ctx, left)
+					remaining -= time.Since(timerStarted)
+					if remaining < time.Millisecond {
+						remaining = time.Millisecond
+					}
+					rpcCtx, rpcCancel := context.WithTimeout(ctx, remaining)
+					tCall := time.Now()
 					data, err = onCall(rpcCtx, m.Op, m.Args)
+					var re *rpcError
+					pausedForTakeover := errors.As(err, &re) && re.userTakeover
+					rpcTimedOut := errors.Is(rpcCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil && !pausedForTakeover
 					rpcCancel()
+					if rpcTimedOut {
+						w.killLocked()
+						return evalResp{
+							OK:           false,
+							Error:        context.DeadlineExceeded.Error(),
+							HostCallTime: hostTime + time.Since(t0),
+							TimedOut:     true,
+							Killed:       true,
+						}, context.DeadlineExceeded
+					}
+					if !pausedForTakeover {
+						remaining -= time.Since(tCall)
+					}
+					if pausedForTakeover && remaining < 100*time.Millisecond {
+						remaining = 100 * time.Millisecond
+					} else if remaining < time.Millisecond {
+						remaining = time.Millisecond
+					}
 					// A later host tool that worked supersedes an earlier budget refusal.
 					if err == nil && (m.Op == "browser_inspect" || m.Op == "recall_doc") {
 						budgetExceeded = false
 					}
+					timerStarted = time.Now()
+					timer.Reset(remaining)
 				}
 				hostTime += time.Since(t0)
 				reply := map[string]any{

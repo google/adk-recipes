@@ -207,6 +207,7 @@ func (h *Hub) handleGetSettings(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	st = applySettingsEnvOverrides(st)
 	writeJSON(w, http.StatusOK, settingsResponse{
 		Settings:    st,
 		BackendInfo: live.ResolveBackendInfo(st),
@@ -225,6 +226,7 @@ func (h *Hub) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	updated = applySettingsEnvOverrides(updated)
 	h.overlays.SetTextStyle(&updated.TextFg, &updated.TextBg)
 	h.safety.ApplyPolicy(safety.Policy{
 		Mode:          updated.SafetyMode,
@@ -248,6 +250,18 @@ func (h *Hub) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if updated.VoiceActivation != prevSettings.VoiceActivation {
 		h.resetWakeWindow()
+	}
+	if _, ok := patch["demo_observe"]; ok && !updated.DemoObserve {
+		h.clearIdleDemoBaseline()
+		if h.sessionCtx != nil {
+			h.sessionCtx.ClearDemoSteps()
+		}
+	}
+	if _, ok := patch["proactive_watch_act"]; ok {
+		if prevSettings.ProactiveWatchAct && !updated.ProactiveWatchAct {
+			h.CancelBackgroundWatcher("proactive_watch_act_disabled")
+		}
+		h.notifyCanvasStageWatcher()
 	}
 	if _, ok := patch["voice_output"]; ok {
 		if h.Session() != nil && h.directAudioActive.Load() != h.UseDirectAudioMode() {
@@ -347,10 +361,7 @@ func (h *Hub) isDirectVoiceListening() bool {
 }
 
 func (h *Hub) handleGetStatus(w http.ResponseWriter, r *http.Request) {
-	st, err := h.store.GetSettings()
-	if err != nil {
-		st = protocol.DefaultSettings()
-	}
+	st := h.currentSettings()
 
 	h.mu.RLock()
 	sess := h.session
@@ -384,6 +395,8 @@ func (h *Hub) handleGetStatus(w http.ResponseWriter, r *http.Request) {
 		"wake_word":               wakeWord,
 		"wake_awake":              wakeAwake,
 		"reactive_funnel_enabled": reactiveFunnelEnabled,
+		"proactive_watch_act":     st.ProactiveWatchAct,
+		"demo_observe":            st.DemoObserve,
 		"direct_audio":            h.directAudioActive.Load(),
 		"node_ready":              nodeReady,
 	}

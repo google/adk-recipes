@@ -37,6 +37,7 @@ Change these to test or pin a different Gemini model for any role in the core ro
 | `ADK_COMPUTER_USE_FLASH_LITE_MIDDLE` | `1` (on) | Enables the 0-thought `gemini-3.5-flash-lite` middle actor on Step 1 before sticky escalation to the planner; set `0`, `false`, `off`, or `no` to go straight to the planner. |
 | `ADK_COMPUTER_USE_PLANNER_MODEL` / `ADK_COMPUTER_USE_MODEL` | `gemini-helium` | Overrides the planner model (`ADK_COMPUTER_USE_MODEL` beats saved `planner_model`, which beats `ADK_COMPUTER_USE_PLANNER_MODEL`, and setting either skips the middle actor). |
 | `ADK_COMPUTER_USE_COMPLEX_MODEL` | `gemini-helium` | Sets the complex-tier reasoning model (set `gemini-4-neon` here to opt into it). |
+| `ADK_COMPUTER_USE_ESCALATION_MODEL` | `gemini-4-neon` | Once-per-turn rescue actor invoked for up to 20 steps after a second real audit veto or a challenged infeasible refusal, reverting to `gemini-helium` on budget expiry, error, 404/403, or failover. Set `off`, `none`, `0`, or `false` to disable. |
 | `ADK_COMPUTER_USE_SUPERVISOR_MODEL` | `gemini-helium` | Sets the background completion and quality supervisor model. |
 | `ADK_COMPUTER_USE_VERIFIER_MODEL` | inherits `ADK_COMPUTER_USE_PLANNER_MODEL`, then `gemini-helium` | Overrides the Tier-2 safety reasoning verifier model. |
 | `ADK_COMPUTER_USE_STT_MODEL` | `gemini-transcribe-1` | Sets the speech-to-text model for standalone transcription and as the fallback for Shadow STT. |
@@ -161,6 +162,8 @@ Change these to point the JS Canvas sandbox at a specific Node.js binary, or to 
 | `ADK_COMPUTER_USE_DUAL_FIRE` | on | Set `0` to disable dual-lane HTTP/2 hedging on fast-tier deep-reasoning planner calls. |
 | `ADK_COMPUTER_USE_BROWSER_STATE_DIFF` | on | Diffs browser state snapshots between planner steps; set `0` to disable. |
 | `ADK_COMPUTER_USE_EXPLICIT_CACHE` | on | Enables explicit prompt prefix caching; set `0`, `false`, or `off` to disable. |
+| `ADK_COMPUTER_USE_PROACTIVE_WATCH_ACT` | off (falls back to saved `proactive_watch_act`) | Set `1`/`true`/`yes`/`on` to enable opt-in mutating standing watch plans (`[watch=..., mode=act]`), or `0`/`false`/`no`/`off` to force guidance-only fail-closed watches. |
+| `ADK_COMPUTER_USE_DEMO_OBSERVE` | off (falls back to saved `demo_observe`) | Set `1`/`true`/`yes`/`on` to enable privacy-scrubbed manual demonstration capture into the short-lived `DemoBuffer`, or `0`/`false`/`no`/`off` to force off. |
 
 Code: `internal/jscanvas/worker_proc.go`, `internal/live/planner.go`.
 
@@ -188,6 +191,8 @@ Change these in the Settings UI or with `PATCH /api/settings` to persist runtime
 | `overlay_fade_s` | `30.0` | Time in seconds before screen overlays fade (`0..120`). |
 | `push_to_talk` | `false` | `bool`; enables hold-to-talk mode on supported hosts. |
 | `background_ax` | `false` | `bool`; enables background Accessibility execution on macOS. |
+| `proactive_watch_act` | `false` | `bool`; opt-in gate allowing `[watch=..., mode=act]` standing watch plans to execute mutating OS actions when the user's pointer is idle (fail-closed guidance-only when `false`; overridden by `ADK_COMPUTER_USE_PROACTIVE_WATCH_ACT`). |
+| `demo_observe` | `false` | `bool`; opt-in gate capturing privacy-scrubbed user manual demonstrations (soft-yield diffs, idle screen diffs, and sanitized click targets) into the ephemeral 2-minute `DemoBuffer` (overridden by `ADK_COMPUTER_USE_DEMO_OBSERVE`). |
 | `starters_dismissed` | `false` | `bool`; hides the first-run starter scenarios card on the floating HUD once dismissed or after the first session. |
 | `text_fg` | `"#ffffff"` | Overlay text color, validated as a safe CSS color. |
 | `text_bg` | `"rgba(15, 23, 42, 0.88)"` | Overlay background color, validated as a safe CSS color (alpha allowed). |

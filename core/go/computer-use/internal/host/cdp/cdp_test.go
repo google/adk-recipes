@@ -25,6 +25,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -5060,6 +5061,107 @@ func TestCDPClickAndDragAlwaysReleaseMouseOnCancel(t *testing.T) {
 	mu.Unlock()
 	if !strings.Contains(strings.Join(dragEvents, ","), "mouseReleased") {
 		t.Fatalf("ActionDrag cancelled mid-drag did not dispatch mouseReleased: %v", dragEvents)
+	}
+
+	// 3. Multi-point ActionDrag dispatches mousePressed at p0, passes through p1, and releases once at p2.
+	type mouseEvt struct {
+		typ     string
+		x, y    float64
+		buttons float64
+	}
+	var mpMu sync.Mutex
+	var mpEvts []mouseEvt
+	mpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.CloseNow() }()
+		ctx := r.Context()
+		for {
+			_, data, err := c.Read(ctx)
+			if err != nil {
+				return
+			}
+			var req struct {
+				ID     int64          `json:"id"`
+				Method string         `json:"method"`
+				Params map[string]any `json:"params"`
+			}
+			if json.Unmarshal(data, &req) != nil {
+				continue
+			}
+			if req.Method == "Input.dispatchMouseEvent" {
+				typ, _ := req.Params["type"].(string)
+				ex, _ := req.Params["x"].(float64)
+				ey, _ := req.Params["y"].(float64)
+				btn, _ := req.Params["buttons"].(float64)
+				mpMu.Lock()
+				mpEvts = append(mpEvts, mouseEvt{typ: typ, x: ex, y: ey, buttons: btn})
+				mpMu.Unlock()
+			}
+			resp, _ := json.Marshal(map[string]any{"id": req.ID, "result": map[string]any{}})
+			_ = c.Write(ctx, websocket.MessageText, resp)
+		}
+	}))
+	defer mpSrv.Close()
+	mpConn, _, err := websocket.Dial(baseCtx, "ws"+strings.TrimPrefix(mpSrv.URL, "http"), nil)
+	if err != nil {
+		t.Fatalf("dial mpSrv: %v", err)
+	}
+	hMP := &Host{
+		cfg:       Config{Width: 1000, Height: 1000},
+		cdpConn:   mpConn,
+		cdpDone:   make(chan struct{}),
+		cdpStopCh: make(chan struct{}),
+	}
+	defer func() { _ = hMP.Close() }()
+	go hMP.cdpReadLoop()
+
+	if _, err := hMP.dispatchAction(baseCtx, protocol.ActionCommand{
+		Kind:  protocol.ActionDrag,
+		Speed: protocol.ActionSpeedFast,
+		Args: map[string]any{
+			"x":      100,
+			"y":      500,
+			"to_x":   500,
+			"to_y":   500,
+			"points": [][2]int{{100, 500}, {300, 200}, {500, 500}},
+		},
+	}, 100, 500, true, true); err != nil {
+		t.Fatalf("multi-point ActionDrag failed: %v", err)
+	}
+	mpMu.Lock()
+	gotEvts := append([]mouseEvt(nil), mpEvts...)
+	mpMu.Unlock()
+	presses, releases := 0, 0
+	sawMid := false
+	var pressEvt, relEvt mouseEvt
+	for _, ev := range gotEvts {
+		switch ev.typ {
+		case "mousePressed":
+			presses++
+			pressEvt = ev
+		case "mouseReleased":
+			releases++
+			relEvt = ev
+		case "mouseMoved":
+			if ev.buttons == 1 && math.Abs(ev.x-300) < 2 && math.Abs(ev.y-200) < 2 {
+				sawMid = true
+			}
+		}
+	}
+	if presses != 1 || releases != 1 {
+		t.Fatalf("expected exactly 1 press and 1 release, got presses=%d releases=%d", presses, releases)
+	}
+	if math.Abs(pressEvt.x-100) > 2 || math.Abs(pressEvt.y-500) > 2 {
+		t.Fatalf("unexpected press coords: %+v", pressEvt)
+	}
+	if !sawMid {
+		t.Fatalf("expected mouseMoved with buttons=1 passing through midpoint (300,200), got %+v", gotEvts)
+	}
+	if math.Abs(relEvt.x-500) > 2 || math.Abs(relEvt.y-500) > 2 {
+		t.Fatalf("unexpected release coords: %+v", relEvt)
 	}
 }
 

@@ -95,21 +95,22 @@ type ChokepointDecision struct {
 // CanvasTickRequest carries one screen-change evaluation pass against the
 // Canvas manifest without importing internal/jscanvas.
 type CanvasTickRequest struct {
-	Goal         string
-	App          string
-	Window       string
-	Dialog       string
-	HasDialog    bool
-	CanvasTail   string
-	LastOutcome  string   // optional most-recent handled outcome for standing WatchPlan dedupe
-	SlotIDs      []string // runnable [risk=low] 2-char slot IDs ("a0".."ff")
-	HasItem      bool     // true when Manifest.Item is set (open non-final checklist item)
-	FrameJPEG    []byte
-	PageText     string // AX or page text; sent (<=900 runes) when len(FrameJPEG)==0 or WatchMode==true
-	Boxes        []Box  // optional visible controls on proactive wakes
-	DisableHedge bool
-	WatchMode    bool // true for proactive canvas_stage_watcher ticks (enables medium-res + AX PageText)
-	WatchPlan    bool // true when Canvas has a standing [watch=on_change]/[watch=Ns] plan that may wake Planner
+	Goal          string
+	App           string
+	Window        string
+	Dialog        string
+	HasDialog     bool
+	CanvasTail    string
+	LastOutcome   string   // optional most-recent handled outcome for standing WatchPlan dedupe
+	SlotIDs       []string // runnable [risk=low] 2-char slot IDs ("a0".."ff")
+	HasItem       bool     // true when Manifest.Item is set (open non-final checklist item)
+	FrameJPEG     []byte
+	PageText      string // AX or page text; sent (<=900 runes) when len(FrameJPEG)==0 or WatchMode==true
+	Boxes         []Box  // optional visible controls on proactive wakes
+	DisableHedge  bool
+	WatchMode     bool // true for proactive canvas_stage_watcher ticks (enables medium-res + AX PageText)
+	WatchPlan     bool // true when Canvas has a standing [watch=on_change]/[watch=Ns] plan that may wake Planner
+	DisallowClick bool // when true, pass Boxes as control context without offering direct OpClick
 }
 
 // CanvasTickDecision is the single-pass output of EvaluateCanvasTick:
@@ -827,7 +828,7 @@ func EvaluateCanvasTick(
 	}
 
 	var offeredItems map[string]struct{}
-	if len(boxes) > 0 {
+	if len(boxes) > 0 && !req.DisallowClick {
 		questions["click_applies"] = map[string]any{
 			"type":         "noul",
 			"instructions": "Does one visible control above clearly advance the current goal or Canvas plan right now?",
@@ -931,7 +932,7 @@ func EvaluateCanvasTick(
 	}
 
 	// 2. Evaluate click fallback ONLY when no stage qualified.
-	if !out.RunSlot && len(boxes) > 0 {
+	if !out.RunSlot && len(boxes) > 0 && !req.DisallowClick {
 		hasClickApplies := false
 		if cAns, ok := resp.Answers["click_applies"]; ok && cAns.Noul != nil {
 			out.ClickAppliesP = *cAns.Noul

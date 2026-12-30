@@ -23,6 +23,7 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
+	"math"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -4487,4 +4488,194 @@ func TestActionAckPrePHashPreferredOverPreCropDHash(t *testing.T) {
 			t.Fatalf("expected fallback to preCropDHash when PrePHash is invalid, got %+v", res)
 		}
 	})
+}
+
+func TestWaitActionSkipsVisualActionHooksAndPostActionRequestFrame(t *testing.T) {
+	t.Parallel()
+	bridge := newFakeBridge()
+	var reqFrames atomic.Int32
+	bridge.requestFrameFn = func(_ context.Context) error {
+		reqFrames.Add(1)
+		return nil
+	}
+	var committed atomic.Int32
+	var visualCommitted atomic.Int32
+	var visualStarts, visualEnds atomic.Int32
+	exec := NewExecutor(Config{
+		Bridge:            bridge,
+		Safety:            safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
+		OnCommitted:       func() { committed.Add(1) },
+		OnVisualCommitted: func() { visualCommitted.Add(1) },
+		OnVisualAction: func(starting bool) {
+			if starting {
+				visualStarts.Add(1)
+			} else {
+				visualEnds.Add(1)
+			}
+		},
+	})
+
+	// Non-visual waits still fire OnCommitted (preserving recorder step counts)
+	// while skipping OnVisualCommitted, OnVisualAction, and RequestFrame.
+	res := exec.Execute(context.Background(), protocol.ActionCommand{
+		ID:   "wait-1",
+		Kind: protocol.ActionWait,
+		Args: map[string]any{"duration_ms": 50},
+	})
+	if !res.OK {
+		t.Fatalf("expected wait ok, got %+v", res)
+	}
+	time.Sleep(25 * time.Millisecond)
+	if committed.Load() != 1 {
+		t.Fatalf("expected ActionWait to preserve OnCommitted for recorder, got %d", committed.Load())
+	}
+	if visualCommitted.Load() != 0 {
+		t.Fatalf("ActionWait must not fire OnVisualCommitted, got %d", visualCommitted.Load())
+	}
+	if visualStarts.Load() != 0 || visualEnds.Load() != 0 {
+		t.Fatalf("ActionWait must not invoke OnVisualAction, got starts=%d ends=%d", visualStarts.Load(), visualEnds.Load())
+	}
+	if reqFrames.Load() != 0 {
+		t.Fatalf("ActionWait must not spawn post-action RequestFrame, got %d", reqFrames.Load())
+	}
+
+	// Visual GUI actions invoke OnVisualAction(true/false) and OnVisualCommitted.
+	clickRes := exec.Execute(context.Background(), protocol.ActionCommand{
+		ID:   "click-1",
+		Kind: protocol.ActionClick,
+		Args: map[string]any{"x": 100, "y": 100},
+	})
+	if !clickRes.OK {
+		t.Fatalf("expected click ok, got %+v", clickRes)
+	}
+	if committed.Load() != 2 || visualCommitted.Load() != 1 {
+		t.Fatalf("expected click committed=2 visualCommitted=1, got %d/%d", committed.Load(), visualCommitted.Load())
+	}
+	if visualStarts.Load() != 1 || visualEnds.Load() != 1 {
+		t.Fatalf("expected balanced OnVisualAction(1/1) for click, got starts=%d ends=%d", visualStarts.Load(), visualEnds.Load())
+	}
+
+	// run_shell can open windows, so it must also invoke OnVisualAction and OnVisualCommitted.
+	shellRes := exec.Execute(context.Background(), protocol.ActionCommand{
+		ID:   "shell-1",
+		Kind: protocol.ActionRunShell,
+		Args: map[string]any{"command": "echo hi"},
+	})
+	if !shellRes.OK {
+		t.Fatalf("expected run_shell ok, got %+v", shellRes)
+	}
+	if visualCommitted.Load() != 2 || visualStarts.Load() != 2 || visualEnds.Load() != 2 {
+		t.Fatalf("expected run_shell to fire OnVisualCommitted and OnVisualAction, got vc=%d starts=%d ends=%d",
+			visualCommitted.Load(), visualStarts.Load(), visualEnds.Load())
+	}
+}
+
+type dragCapFakeBridge struct {
+	*fakeBridge
+	allowDragPoints bool
+}
+
+func (b *dragCapFakeBridge) SupportsDragPoints() bool { return b.allowDragPoints }
+
+func TestDragPointsValidationSpoofGuardSignatureAndCapability(t *testing.T) {
+	t.Parallel()
+
+	// 1. []any branch clamping including 1e300 -> 1000, -50 -> 0, NaN/Inf, <2 and >32.
+	clamped, err := clampDragPoints([]any{
+		[]any{float64(-50), float64(200)},
+		[]any{float64(450), float64(1e300)},
+	})
+	if err != nil {
+		t.Fatalf("clampDragPoints valid []any: %v", err)
+	}
+	if clamped[0] != [2]int{0, 200} || clamped[1] != [2]int{450, 1000} {
+		t.Fatalf("unexpected clamped points: %v", clamped)
+	}
+	for _, bad := range []any{
+		[]any{[]any{math.NaN(), 100.0}, []any{200.0, 200.0}},
+		[]any{[]any{math.Inf(1), 100.0}, []any{200.0, 200.0}},
+		[]any{[]any{100.0, 100.0}}, // <2
+		make([]any, 33),            // >32
+	} {
+		if _, err := clampDragPoints(bad); err == nil {
+			t.Fatalf("expected error for invalid drag points %T", bad)
+		}
+	}
+
+	// 2. Spoofed mismatched endpoints (x,y != points[0]) MUST be rejected at trust boundary
+	// before reaching SendAction (prevents bypassing hard-deny / safety checks at (x,y)).
+	baseBridge := newFakeBridge()
+	var sent atomic.Int32
+	baseBridge.sendActionFn = func(_ context.Context, _ protocol.ActionCommand) (ActionAck, error) {
+		sent.Add(1)
+		return ActionAck{OK: true}, nil
+	}
+	exec := NewExecutor(Config{
+		Bridge: &dragCapFakeBridge{fakeBridge: baseBridge, allowDragPoints: true},
+		Safety: safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
+	})
+	spoofRes := exec.Execute(context.Background(), protocol.ActionCommand{
+		ID:   "drag-spoof",
+		Kind: protocol.ActionDrag,
+		Args: map[string]any{
+			"x":      10,
+			"y":      10,
+			"to_x":   10,
+			"to_y":   10,
+			"points": []any{[]any{800.0, 800.0}, []any{800.0, 801.0}},
+		},
+	})
+	if spoofRes.OK || !strings.Contains(spoofRes.Error, "endpoints must match") {
+		t.Fatalf("expected endpoint mismatch rejection, got %+v", spoofRes)
+	}
+	if sent.Load() != 0 {
+		t.Fatalf("spoofed dragPath must never reach SendAction, sent=%d", sent.Load())
+	}
+
+	// 3. Different arcs with identical start/end produce distinct actionSignature values.
+	sigUp := actionSignature(protocol.ActionDrag, map[string]any{
+		"x": 100, "y": 500, "to_x": 400, "to_y": 500,
+		"points": [][2]int{{100, 500}, {250, 350}, {400, 500}},
+	}, 100, 500, true)
+	sigDown := actionSignature(protocol.ActionDrag, map[string]any{
+		"x": 100, "y": 500, "to_x": 400, "to_y": 500,
+		"points": [][2]int{{100, 500}, {250, 650}, {400, 500}},
+	}, 100, 500, true)
+	if sigUp == sigDown {
+		t.Fatalf("expected distinct actionSignature for different arcs, both=%q", sigUp)
+	}
+
+	// 4. Hosts without drag_points capability reject >2 waypoints cleanly while allowing 2-point drags.
+	noCapExec := NewExecutor(Config{
+		Bridge: &dragCapFakeBridge{fakeBridge: baseBridge, allowDragPoints: false},
+		Safety: safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
+	})
+	noCapRes := noCapExec.Execute(context.Background(), protocol.ActionCommand{
+		ID:   "drag-nocap",
+		Kind: protocol.ActionDrag,
+		Args: map[string]any{
+			"x":      100,
+			"y":      500,
+			"to_x":   400,
+			"to_y":   500,
+			"points": [][2]int{{100, 500}, {250, 350}, {400, 500}},
+		},
+	})
+	if noCapRes.OK || !strings.Contains(noCapRes.Error, "does not support multi-point dragPath") {
+		t.Fatalf("expected unsupported dragPath error on non-capable host, got %+v", noCapRes)
+	}
+	ok2Pt := noCapExec.Execute(context.Background(), protocol.ActionCommand{
+		ID:   "drag-2pt",
+		Kind: protocol.ActionDrag,
+		Args: map[string]any{
+			"x":      100,
+			"y":      500,
+			"to_x":   400,
+			"to_y":   500,
+			"points": [][2]int{{100, 500}, {400, 500}},
+		},
+	})
+	if !ok2Pt.OK {
+		t.Fatalf("expected 2-point drag allowed on non-capable host, got %+v", ok2Pt)
+	}
 }

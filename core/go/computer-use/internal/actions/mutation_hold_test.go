@@ -485,3 +485,119 @@ func TestMutationHoldDryRunAndRespondConfirmNoDeadlock(t *testing.T) {
 		t.Fatalf("expected 1 committed action total, got %d", got)
 	}
 }
+
+func TestExecutorUserTakeoverHoldManualEditUnwindsAsScreenChanged(t *testing.T) {
+	t.Parallel()
+
+	t.Run("release_with_manual_edit_unwinds_blocked_action_as_screen_changed", func(t *testing.T) {
+		t.Parallel()
+		var sent atomic.Int32
+		br := &fakeBridge{
+			connected: true,
+			sendActionFn: func(_ context.Context, _ protocol.ActionCommand) (ActionAck, error) {
+				sent.Add(1)
+				return ActionAck{OK: true}, nil
+			},
+		}
+		exec := NewExecutor(Config{
+			Bridge:       br,
+			Safety:       safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
+			DedupeWindow: time.Nanosecond,
+		})
+
+		beforeEpoch := exec.UserEditEpoch()
+		rel := exec.HoldMutationsForUserTakeover()
+		if exec.HoldCount() != 1 || !exec.IsUserTakeoverHoldActive() {
+			t.Fatalf("expected holdCount=1 and takeover active, got count=%d active=%v", exec.HoldCount(), exec.IsUserTakeoverHoldActive())
+		}
+
+		done := make(chan Result, 1)
+		go func() {
+			done <- exec.Execute(context.Background(), protocol.ActionCommand{
+				Kind: protocol.ActionClick,
+				Args: map[string]any{"x": 120, "y": 240},
+			})
+		}()
+
+		select {
+		case res := <-done:
+			t.Fatalf("click committed while user takeover hold was active: %+v", res)
+		case <-time.After(40 * time.Millisecond):
+		}
+
+		// Resume with markUserEdit=true -> must unwind cleanly as screen_changed without committing!
+		rel(true)
+		// Idempotent second release must not underflow HoldCount.
+		rel(true)
+
+		select {
+		case res := <-done:
+			if res.OK || res.Status != "screen_changed" || res.Error != ErrUserManualEdit.Error() {
+				t.Fatalf("expected screen_changed ErrUserManualEdit, got %+v", res)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for blocked action after takeover release")
+		}
+		if got := sent.Load(); got != 0 {
+			t.Fatalf("expected 0 committed actions on manual edit unwind, got %d", got)
+		}
+		if exec.HoldCount() != 0 || exec.IsUserTakeoverHoldActive() {
+			t.Fatalf("expected holdCount=0 and takeover inactive, got count=%d active=%v", exec.HoldCount(), exec.IsUserTakeoverHoldActive())
+		}
+		if exec.UserEditEpoch() != beforeEpoch+1 {
+			t.Fatalf("expected UserEditEpoch=%d, got %d", beforeEpoch+1, exec.UserEditEpoch())
+		}
+	})
+
+	t.Run("inflight_sendaction_yield_error_during_takeover_waits_and_unwinds_as_screen_changed", func(t *testing.T) {
+		t.Parallel()
+		var exec *Executor
+		var rel func(bool)
+		inSend := make(chan struct{})
+		proceedSend := make(chan struct{})
+		br := &fakeBridge{
+			connected: true,
+			sendActionFn: func(_ context.Context, _ protocol.ActionCommand) (ActionAck, error) {
+				close(inSend)
+				<-proceedSend
+				return ActionAck{OK: false, Error: "Action aborted: yielded to user input."}, nil
+			},
+		}
+		exec = NewExecutor(Config{
+			Bridge:       br,
+			Safety:       safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
+			DedupeWindow: time.Nanosecond,
+		})
+
+		done := make(chan Result, 1)
+		go func() {
+			done <- exec.Execute(context.Background(), protocol.ActionCommand{
+				Kind: protocol.ActionClick,
+				Args: map[string]any{"x": 300, "y": 400},
+			})
+		}()
+
+		<-inSend
+		rel = exec.HoldMutationsForUserTakeover()
+		close(proceedSend)
+
+		select {
+		case res := <-done:
+			t.Fatalf("in-flight yield error returned before takeover hold resumed: %+v", res)
+		case <-time.After(40 * time.Millisecond):
+		}
+
+		rel(true)
+		select {
+		case res := <-done:
+			if res.OK || res.Status != "screen_changed" || res.Error != ErrUserManualEdit.Error() {
+				t.Fatalf("expected screen_changed after resume, got %+v", res)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for in-flight action unwind")
+		}
+		if exec.HoldCount() != 0 {
+			t.Fatalf("expected HoldCount=0, got %d", exec.HoldCount())
+		}
+	})
+}

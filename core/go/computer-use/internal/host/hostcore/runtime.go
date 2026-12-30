@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"math/bits"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -100,16 +101,17 @@ type FrameGateConfig struct {
 
 // RuntimeConfig configures a HostRuntime instance.
 type RuntimeConfig struct {
-	ServerURL        string
-	FrameInterval    time.Duration
-	Heartbeat        time.Duration
-	WriteTimeout     time.Duration
-	FrameGate        FrameGateConfig
-	Creds            func() (Creds, error)
-	OnSessionStart   func(sessionCtx context.Context) (cleanup func(), err error)
-	OnRequestFrame   func()
-	OnControlMessage func(ctx context.Context, msgType string, env map[string]any, raw []byte)
-	LogError         func(format string, args ...any)
+	ServerURL           string
+	FrameInterval       time.Duration
+	MotionFrameInterval time.Duration // Optional faster capture cadence while frames are changing.
+	Heartbeat           time.Duration
+	WriteTimeout        time.Duration
+	FrameGate           FrameGateConfig
+	Creds               func() (Creds, error)
+	OnSessionStart      func(sessionCtx context.Context) (cleanup func(), err error)
+	OnRequestFrame      func()
+	OnControlMessage    func(ctx context.Context, msgType string, env map[string]any, raw []byte)
+	LogError            func(format string, args ...any)
 }
 
 // FrameMeta describes metadata and follow-up messages emitted atomically with a frame.
@@ -172,6 +174,7 @@ type HostRuntime struct {
 	lastDiffHash        uint64
 	hasDiffHash         bool
 	lastSentAt          time.Time
+	consecutiveStatic   atomic.Int32
 	seenActions         map[string]struct{}
 	seenOrder           []string
 	activeActions       map[string]*inFlightAction
@@ -320,11 +323,19 @@ func (r *HostRuntime) RunSession(ctx context.Context) error {
 	}()
 
 	go func() {
-		ticker := time.NewTicker(r.cfg.FrameInterval)
-		defer ticker.Stop()
+		r.consecutiveStatic.Store(0)
+		nextInterval := func() time.Duration {
+			if r.cfg.MotionFrameInterval > 0 && r.cfg.MotionFrameInterval < r.cfg.FrameInterval &&
+				r.consecutiveStatic.Load() < 3 {
+				return r.cfg.MotionFrameInterval
+			}
+			return r.cfg.FrameInterval
+		}
 		if err := r.driver.CaptureFrame(sessionCtx, true); err != nil && sessionCtx.Err() == nil {
 			r.logError("initial frame capture failed: %v", err)
 		}
+		timer := time.NewTimer(nextInterval())
+		defer timer.Stop()
 		for {
 			select {
 			case <-sessionCtx.Done():
@@ -336,13 +347,23 @@ func (r *HostRuntime) RunSession(ctx context.Context) error {
 					}
 					r.logError("request_frame capture failed: %v", err)
 				}
-			case <-ticker.C:
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				timer.Reset(nextInterval())
+			case <-timer.C:
 				if err := r.driver.CaptureFrame(sessionCtx, false); err != nil {
 					if errors.Is(err, context.Canceled) || sessionCtx.Err() != nil {
 						return
 					}
+					// Count failed captures toward static backoff so a dead tab does not spin at MotionFrameInterval.
+					r.consecutiveStatic.Add(1)
 					r.logError("periodic frame capture failed: %v", err)
 				}
+				timer.Reset(nextInterval())
 			}
 		}
 	}()
@@ -604,6 +625,7 @@ func (r *HostRuntime) PushFrame(ctx context.Context, in FrameInput) error {
 	if in.FetchMeta != nil {
 		r.mu.Lock()
 		if !in.Force && r.shouldSkipLocked(diffHash, len(jpegBytes), now) {
+			r.consecutiveStatic.Add(1)
 			r.mu.Unlock()
 			return nil
 		}
@@ -648,6 +670,7 @@ func (r *HostRuntime) PushFrame(ctx context.Context, in FrameInput) error {
 		}
 	} else {
 		if !in.Force && r.shouldSkipLocked(diffHash, len(jpegBytes), now) {
+			r.consecutiveStatic.Add(1)
 			r.mu.Unlock()
 			return nil
 		}
@@ -729,6 +752,7 @@ func (r *HostRuntime) PushFrame(ctx context.Context, in FrameInput) error {
 	r.lastDiffHash = diffHash
 	r.hasDiffHash = true
 	r.lastSentAt = now
+	r.consecutiveStatic.Store(0)
 	r.mu.Unlock()
 
 	if fm.OnCommitted != nil {

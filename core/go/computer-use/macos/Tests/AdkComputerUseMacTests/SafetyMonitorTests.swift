@@ -1094,4 +1094,162 @@ struct SafetyMonitorTests {
         #expect(emittedSafety == [true, false])
         #expect(emittedActivity == [true, false])
     }
+
+    @Test("Physical mouse_move keeps extending yield idle timer while soft-yield paused")
+    @MainActor
+    func mouseMoveExtendsYieldWhileTurnPausedForYield() async {
+        let monitor = SafetyMonitor()
+        defer {
+            monitor.setTurnPausedForYield(false)
+            monitor.setAgentActing(false)
+            monitor.setSessionActive(false)
+            monitor.stop()
+        }
+
+        monitor.setSessionActive(true)
+        monitor.setAgentActing(true)
+
+        let t0 = ProcessInfo.processInfo.systemUptime
+        monitor.handlePhysicalEvent(
+            type: .leftMouseDown,
+            location: CGPoint(x: 200, y: 200),
+            keyCode: 0,
+            flags: [],
+            isAutorepeat: false,
+            timestamp: t0
+        )
+        await waitForSafetyState(monitor, expected: .yielded)
+        #expect(monitor.currentStatus.state == .yielded)
+
+        // Server transitions to mode == "paused": acting is false, soft-yield pause is true.
+        monitor.setAgentActing(false)
+        monitor.setTurnPausedForYield(true)
+
+        // Keep moving the mouse across > 1.8s (exceeding userIdleResumeSeconds == 1.5s).
+        for step in 1...6 {
+            try? await Task.sleep(for: .milliseconds(300))
+            let ts = ProcessInfo.processInfo.systemUptime
+            monitor.handlePhysicalEvent(
+                type: .mouseMoved,
+                location: CGPoint(x: 200 + CGFloat(step * 60), y: 200),
+                keyCode: 0,
+                flags: [],
+                isAutorepeat: false,
+                timestamp: ts
+            )
+            monitor.drainPendingMouseMove()
+        }
+        #expect(monitor.currentStatus.state == .yielded)
+    }
+
+    @Test("setSessionActive(false) preserves .yielded while soft-yield paused and clears once pause ends")
+    @MainActor
+    func setSessionActiveFalsePreservesYieldWhileTurnPausedForYield() async {
+        let monitor = SafetyMonitor()
+        defer {
+            monitor.setTurnPausedForYield(false)
+            monitor.setAgentActing(false)
+            monitor.setSessionActive(false)
+            monitor.stop()
+        }
+
+        // Typed/API turn without a voice session (`session_active == false`).
+        monitor.setSessionActive(false)
+        monitor.setAgentActing(true)
+
+        let t0 = ProcessInfo.processInfo.systemUptime
+        monitor.handlePhysicalEvent(
+            type: .leftMouseDown,
+            location: CGPoint(x: 200, y: 200),
+            keyCode: 0,
+            flags: [],
+            isAutorepeat: false,
+            timestamp: t0
+        )
+        await waitForSafetyState(monitor, expected: .yielded)
+        #expect(monitor.currentStatus.state == .yielded)
+
+        // State frame arrives with soft_yield_active=true, session_active=false, mode="paused".
+        monitor.setTurnPausedForYield(true)
+        monitor.setSessionActive(false)
+        monitor.setAgentActing(false)
+        #expect(monitor.currentStatus.state == .yielded)
+
+        // Subsequent state frame with session_active=false while not acting must still preserve .yielded.
+        monitor.setSessionActive(false)
+        #expect(monitor.currentStatus.state == .yielded)
+
+        // Physical mouse movement keeps extending yield past userIdleResumeSeconds (1.5s).
+        for step in 1...6 {
+            try? await Task.sleep(for: .milliseconds(300))
+            let ts = ProcessInfo.processInfo.systemUptime
+            monitor.handlePhysicalEvent(
+                type: .mouseMoved,
+                location: CGPoint(x: 200 + CGFloat(step * 60), y: 200),
+                keyCode: 0,
+                flags: [],
+                isAutorepeat: false,
+                timestamp: ts
+            )
+            monitor.drainPendingMouseMove()
+        }
+        #expect(monitor.currentStatus.state == .yielded)
+
+        // Ending soft-yield pause clears the deferred .yielded state cleanly to .active.
+        monitor.setTurnPausedForYield(false)
+        #expect(monitor.currentStatus.state == .active)
+    }
+
+    @Test("Esc x2 while soft-yield paused without session triggers emergency stop")
+    @MainActor
+    func escDoublePressWhileSoftYieldPausedWithoutSessionTriggersEmergencyStop() async {
+        let monitor = SafetyMonitor()
+        defer {
+            monitor.setTurnPausedForYield(false)
+            monitor.setAgentActing(false)
+            monitor.setSessionActive(false)
+            monitor.stop()
+        }
+
+        var emergencyStops = 0
+        monitor.onEmergencyStop = {
+            emergencyStops += 1
+        }
+
+        monitor.setSessionActive(false)
+        monitor.setAgentActing(false)
+        monitor.setTurnPausedForYield(true)
+
+        let t0 = ProcessInfo.processInfo.systemUptime
+        monitor.handlePhysicalEvent(
+            type: .keyDown,
+            location: .zero,
+            keyCode: CGKeyCode(kVK_Escape),
+            flags: [],
+            isAutorepeat: false,
+            timestamp: t0
+        )
+        monitor.handlePhysicalEvent(
+            type: .keyDown,
+            location: .zero,
+            keyCode: CGKeyCode(kVK_Escape),
+            flags: [],
+            isAutorepeat: false,
+            timestamp: t0 + 0.15
+        )
+        await waitForSafetyState(monitor, expected: .stopped)
+        for _ in 0..<20 {
+            if emergencyStops > 0 {
+                break
+            }
+            await Task.yield()
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(monitor.currentStatus.state == .stopped)
+        #expect(emergencyStops == 1)
+
+        // Ending soft-yield pause must not clear a fresh .stopped state back to .active.
+        monitor.setTurnPausedForYield(false)
+        #expect(monitor.currentStatus.state == .stopped)
+    }
 }

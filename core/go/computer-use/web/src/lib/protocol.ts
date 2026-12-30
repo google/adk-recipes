@@ -113,6 +113,8 @@ export interface ComputerUseSettings {
   wake_word: string;
   push_to_talk: boolean;
   background_ax: boolean;
+  proactive_watch_act: boolean;
+  demo_observe: boolean;
   starters_dismissed?: boolean;
   overlay_fade_s: number;
   text_fg: string;
@@ -158,6 +160,8 @@ export const DEFAULT_SETTINGS: ComputerUseSettings = {
   wake_word: "Hey ADK",
   push_to_talk: false,
   background_ax: false,
+  proactive_watch_act: false,
+  demo_observe: false,
   starters_dismissed: false,
   overlay_fade_s: 30.0,
   text_fg: "#ffffff",
@@ -448,6 +452,7 @@ export interface WsStateFrame {
   host_connected: boolean;
   host_name: string;
   mode: ComputerUseMode;
+  soft_yield_active?: boolean;
   reconnecting?: boolean;
   wake_mode?: VoiceActivationMode;
   wake_word?: string;

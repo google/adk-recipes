@@ -314,6 +314,18 @@ func (h *Hub) SupportsCommitCropVerify() bool {
 	return hc.capabilities["verify_crop_phash"] || hc.capabilities["capture_crop_phash"]
 }
 
+// SupportsDragPoints reports whether the currently paired host executes
+// multi-waypoint (>2) ActionDrag paths natively.
+func (h *Hub) SupportsDragPoints() bool {
+	h.mu.RLock()
+	hc := h.host
+	h.mu.RUnlock()
+	if hc == nil || hc.capabilities == nil {
+		return false
+	}
+	return hc.capabilities["drag_points"]
+}
+
 func (h *Hub) localCropDHash(x, y int) (string, error) {
 	f := h.mailbox.Latest()
 	if f == nil || len(f.JPEG) == 0 {

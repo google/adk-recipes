@@ -15,6 +15,7 @@
 package live
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -96,19 +97,23 @@ type stepRunCtx struct {
 	driftStuckProb       float64
 	driftOnTrackProb     float64
 
-	streamRes   plannerStreamResult
-	stepModel   string
-	stepTTFTMs  float64
-	stepLLMMs   float64
-	stepExecMs  float64
-	stepHighRes bool
+	streamRes              plannerStreamResult
+	requestedModel         string
+	stepModel              string
+	revertedHardEscalation bool
+	stepTTFTMs             float64
+	stepLLMMs              float64
+	stepExecMs             float64
+	stepHighRes            bool
 
 	missingVersionedToken bool
 	postSupervisorVeto    bool
 	allowRichShellMedium  bool
 
-	roiCropBytes   []byte
-	roiCropCaption string
+	roiCropBytes       []byte
+	roiCropCaption     string
+	startUserEditEpoch uint64
+	hasUserEditEpoch   bool
 }
 
 func (e *TurnEngine) stepThinkingLevel(sc *stepRunCtx, m string) genai.ThinkingLevel {
@@ -183,6 +188,7 @@ func (e *TurnEngine) emitTerminalStep(sc *stepRunCtx, exitReason string) {
 // recovery, text-only exits, guards, chokepoint/exit evaluation, escalation,
 // post-action frame capture, and background supervision.
 func (e *TurnEngine) runStep(step int) stepOutcome {
+	defer func() { e.stepRespPending = false }()
 	if e.isTurnCancelled() {
 		return stepOutcome{
 			action: stepActionReturn,
@@ -246,7 +252,20 @@ func (e *TurnEngine) runStep(step int) stepOutcome {
 		e.emitProgress(sc.stepNum, formatProgressPulseStatus(sc.stepNum, "", 0))
 	}
 	sc.stepStart = time.Now()
-	e.refreshIdleFrameIfNeeded(sc)
+	// Capture UserEditEpoch BEFORE draining TurnInbox or requesting a fresh frame
+	// so a soft-yield resume landing between inbox drain and epoch capture cannot
+	// pair a pre-resume frame with the post-resume epoch.
+	if e.r.cfg.Executor != nil {
+		sc.startUserEditEpoch = e.r.cfg.Executor.UserEditEpoch()
+		sc.hasUserEditEpoch = true
+	}
+	obs := e.inbox.DrainObservations()
+	if len(obs) > 0 {
+		e.absorbLiveDirectivesIntoContents(obs)
+		e.refreshFrameAfterObservation(sc)
+	} else {
+		e.refreshIdleFrameIfNeeded(sc)
+	}
 	e.latestFrameAgeMs = sc.frameAgeMs
 
 	if out, handled := e.tryLocalStepDone(sc); handled {
@@ -254,6 +273,10 @@ func (e *TurnEngine) runStep(step int) stepOutcome {
 	}
 
 	thisStepTimeout := stepTimeoutForTurnStep(e.modelName, e.stepTimeout, e.genCfg)
+	if e.hardEscalated {
+		// Reserve time for Helium failover if a Neon actor step stalls.
+		thisStepTimeout = min(thisStepTimeout, remainingTurn-plannerHardEscalationFallbackReserve)
+	}
 	if remainingTurn < thisStepTimeout {
 		thisStepTimeout = remainingTurn
 	}
@@ -330,6 +353,8 @@ func (e *TurnEngine) runStep(step int) stepOutcome {
 	}
 
 	if !sc.cancelledByLiveDirective.Load() {
+		sc.requestedModel = e.modelName
+		e.stepRespPending = true
 		e.sentTurns = len(e.contents)
 		streamRes, streamErr = e.r.streamModelWithFallback(
 			stepParentCtx, e.modelName, e.contents, e.genCfg, thisStepTimeout, e.turnDeadline,
@@ -399,8 +424,14 @@ func (e *TurnEngine) runStep(step int) stepOutcome {
 	}
 
 	e.steps = sc.stepNum
-	sc.stepModel = e.modelName
+	sc.stepModel = firstNonEmpty(sc.requestedModel, e.modelName)
 	if streamErr != nil {
+		e.stepRespPending = false
+		if sc.requestedModel != "" && sc.requestedModel == ResolveEscalationModel() &&
+			e.hardEscalated && !e.isTurnCancelled() {
+			e.revertHardEscalation("escalated_model_error")
+			sc.revertedHardEscalation = true
+		}
 		noToolDispatched := !sc.dispatchedAny && len(sc.sl.CalledTools) == 0 && len(sc.sl.RespParts) == 0
 		if errors.Is(streamErr, errEmptyModelStream) && noToolDispatched {
 			e.escalateToComplexForRetry(sc, "empty_model_stream")
@@ -433,6 +464,11 @@ func (e *TurnEngine) runStep(step int) stepOutcome {
 	emptyOrThoughtOnly := len(sc.streamRes.Parts) == 0 || len(cleanModelParts) == 0 ||
 		(len(sc.sl.CalledTools) == 0 && visibleText == "")
 	if emptyOrThoughtOnly {
+		e.stepRespPending = false
+		if sc.requestedModel != "" && sc.requestedModel == ResolveEscalationModel() &&
+			e.hardEscalated && !e.isTurnCancelled() {
+			e.revertHardEscalation("escalated_model_empty")
+		}
 		return e.handleEmptyPartsStep(sc, nil)
 	}
 	e.emptyPartsRetries = 0
@@ -446,6 +482,7 @@ func (e *TurnEngine) runStep(step int) stepOutcome {
 	}
 
 	if len(sc.sl.CalledTools) == 0 {
+		e.stepRespPending = false
 		return e.handleTextOnlyStep(sc)
 	}
 
@@ -545,6 +582,20 @@ func (e *TurnEngine) compactContentsIfNeeded(step int) {
 }
 
 func (e *TurnEngine) applyPreStepEscalations(step int) {
+	if e.hardEscalated {
+		if e.hardEscalationStepsLeft <= 0 {
+			e.revertHardEscalation("budget_expired")
+		} else if !e.canRunHardEscalated() {
+			e.revertHardEscalation("ineligible_for_rescue")
+		}
+	}
+	if e.pendingModelSwitchFlatten {
+		e.pendingModelSwitchFlatten = false
+		if e.r != nil && len(e.contents) > 0 {
+			e.contents = e.r.flattenForModelSwitch(e.contents)
+		}
+		e.sentTurns = 0
+	}
 	if step > 0 && !e.explicitOverride && e.totalComplexFails < 2 && e.modelName != e.complexModel {
 		e.sup.mu.Lock()
 		curShadowStreak := e.sup.shadowMismatchStreak
@@ -649,6 +700,7 @@ func (e *TurnEngine) refreshIdleFrameIfNeeded(sc *stepRunCtx) {
 		sc.frameAgeMs = e.r.currentFrameAgeMs()
 		if nf != nil && nf.FrameID > staleID && len(nf.JPEG) > 0 {
 			if freshImg := e.r.capturePostActionFrameBytes(sc.stepHighRes); len(freshImg) > 0 {
+				e.lastPostActionFrame = freshImg
 				e.contents = refreshTrailingFrame(
 					e.contents,
 					e.sentTurns,
@@ -656,6 +708,33 @@ func (e *TurnEngine) refreshIdleFrameIfNeeded(sc *stepRunCtx) {
 					"[LIVE FRAME REFRESH]: Fresh screenshot captured after idle screen — verify current state before acting.",
 				)
 			}
+		}
+	}
+}
+
+func (e *TurnEngine) refreshFrameAfterObservation(sc *stepRunCtx) {
+	sc.frameAgeMs = e.r.currentFrameAgeMs()
+	if e.opts.QuestionOnly || isSessionPrivacyPaused(e.r.cfg.SessionContext) ||
+		e.r.cfg.Mailbox == nil || e.turnCtx.Err() != nil {
+		return
+	}
+	if e.r.cfg.HostBridge != nil && e.r.cfg.HostBridge.IsConnected() {
+		staleID := e.r.latestFrameID()
+		reqCtx, reqCancel := context.WithTimeout(e.turnCtx, 300*time.Millisecond)
+		_ = e.r.cfg.HostBridge.RequestFrame(reqCtx)
+		_ = e.r.cfg.Mailbox.WaitForFrameAfter(reqCtx, staleID, 300*time.Millisecond)
+		reqCancel()
+	}
+	sc.frameAgeMs = e.r.currentFrameAgeMs()
+	if freshImg := e.r.capturePostActionFrameBytes(sc.stepHighRes); len(freshImg) > 0 {
+		if !bytes.Equal(freshImg, e.lastPostActionFrame) {
+			e.lastPostActionFrame = freshImg
+			e.contents = refreshTrailingFrame(
+				e.contents,
+				e.sentTurns,
+				freshImg,
+				"[POST-EDIT FRAME]: Fresh screenshot captured after user manual edit — inspect the updated screen before acting.",
+			)
 		}
 	}
 }
@@ -1328,7 +1407,8 @@ func (e *TurnEngine) dispatchStreamPart(
 	}
 	if mutated {
 		sc.sl.NeedFreshFrame = true
-		if sc.sl.MutateCalls == 0 {
+		if !sc.sl.MutateSeqAdvanced {
+			sc.sl.MutateSeqAdvanced = true
 			e.tl.advanceMutateSeq()
 		}
 		sc.sl.MutateCalls++
@@ -1387,13 +1467,7 @@ func (e *TurnEngine) executeToolCall(
 		if reason == "" {
 			reason = "Task is infeasible."
 		}
-		if vetoOut, vetoed := e.r.evaluateInfeasibleRefusal(
-			e.turnCtx,
-			e.clean,
-			reason,
-			e.tl.MutatingSteps,
-			&e.tl.InfeasibleVerifyPrompted,
-		); vetoed {
+		if vetoOut, vetoed := e.evaluateInfeasibleRefusal(reason); vetoed {
 			if isBlankScreenInfeasibleReason(reason) {
 				sc.sl.NeedFreshFrame = true
 			}
@@ -1419,6 +1493,10 @@ func (e *TurnEngine) executeToolCall(
 			PointOnly:      e.pointOnly,
 			Goal:           e.clean,
 			EpisodeID:      e.opts.EpisodeID,
+		}
+		if sc.hasUserEditEpoch {
+			ep := sc.startUserEditEpoch
+			jsOpts.ExpectedUserEditEpoch = &ep
 		}
 		hostTools, releaseHostTools := e.buildJSHostTools(sc)
 		jsOpts.HostTools = hostTools
@@ -1469,7 +1547,9 @@ func (e *TurnEngine) executeToolCall(
 		if jsRes.WaitOnlyBlock {
 			sc.sl.HadWaitOnlyBatch = true
 		}
-		if mutated {
+		isUserManualEdit := isUserManualEditJSResult(jsRes) ||
+			(e.r.cfg.Executor != nil && sc.hasUserEditEpoch && e.r.cfg.Executor.UserEditEpoch() != sc.startUserEditEpoch)
+		if mutated || isUserManualEdit || jsRes.Status == "screen_changed" {
 			sc.sl.NeedFreshFrame = true
 		}
 		if jsRes.HadSensing && jsRes.ElapsedMs >= 5000 {
@@ -1485,15 +1565,7 @@ func (e *TurnEngine) executeToolCall(
 			gated,
 			isLiveDirectiveCancel,
 			&e.tl,
-			func(reason string) (map[string]any, bool) {
-				return e.r.evaluateInfeasibleRefusal(
-					e.turnCtx,
-					e.clean,
-					reason,
-					e.tl.MutatingSteps,
-					&e.tl.InfeasibleVerifyPrompted,
-				)
-			},
+			e.evaluateInfeasibleRefusal,
 		)
 		if jsAXChanged {
 			sc.gateMu.Lock()
@@ -1637,8 +1709,21 @@ func (e *TurnEngine) buildJSHostTools(sc *stepRunCtx) (*jscanvas.HostTools, func
 		}
 		ht.OnShellResult = func(command string, out map[string]any, ok bool, exitCode int, latMs float64) {
 			live(func() {
-				if !isLikelyReadOnlyShellForCache(command) && e.workingMem != nil {
-					e.workingMem.ClearViewedFilePages()
+				if !isLikelyReadOnlyShellForCache(command) {
+					st := argString(out, "status")
+					dryRun := st == "previewed" || st == "dry_run"
+					blockedOrGated := st == "blocked" || st == "denied" || st == "awaiting_user" || st == "cancelled"
+					timedOut, _ := out["timed_out"].(bool)
+					ran := ok || exitCode != 0 || timedOut || st == "error"
+					if !dryRun && !blockedOrGated && ran {
+						if e.workingMem != nil {
+							e.workingMem.ClearViewedFilePages()
+						}
+						if !sc.sl.MutateSeqAdvanced {
+							sc.sl.MutateSeqAdvanced = true
+							e.tl.advanceMutateSeq()
+						}
+					}
 				}
 				if !ok || exitCode != 0 {
 					e.consecutiveShellErrors++
@@ -1772,10 +1857,11 @@ func (e *TurnEngine) handleCancelledByStepDone(sc *stepRunCtx, doneProb, donePro
 // clean handoff otherwise).
 func (e *TurnEngine) handleStepError(sc *stepRunCtx, err error) stepOutcome {
 	stepTotalMs := float64(time.Since(sc.stepStart).Microseconds()) / 1000.0
+	failedModel := firstNonEmpty(sc.stepModel, e.modelName)
 	log.Printf(
 		"[adk-computer-use] fast_hands step=%d model=%s tools=%v ok=false ttft=%.0fms llm=%.0fms exec=%.0fms react=0ms frame_age=%.0fms err=%v",
 		e.steps,
-		e.modelName,
+		failedModel,
 		sc.sl.CalledTools,
 		sc.stepTTFTMs,
 		sc.stepLLMMs,
@@ -1795,8 +1881,8 @@ func (e *TurnEngine) handleStepError(sc *stepRunCtx, err error) stepOutcome {
 	if e.opts.CommitGate == nil || e.opts.CommitGate.Approved() {
 		e.r.emitDebugEvent("planner_step", map[string]any{
 			"step":          e.steps,
-			"model":         e.modelName,
-			"thinking":      string(e.stepThinkingLevel(sc, e.modelName)),
+			"model":         failedModel,
+			"thinking":      string(e.stepThinkingLevel(sc, failedModel)),
 			"ok":            false,
 			"tools":         sc.sl.CalledTools,
 			"tool_calls":    len(sc.sl.CalledTools),
@@ -1822,9 +1908,12 @@ func (e *TurnEngine) handleStepError(sc *stepRunCtx, err error) stepOutcome {
 	allowPostDispatchRecovery := dispatchedBeforeErr && !e.tl.StoppedForGate && !sc.sl.StoppedForYield &&
 		!sc.commitGateRejected
 	isCredErr := IsCredentialOrAuthError(err)
-	if !isCredErr && e.turnCtx.Err() == nil && !errors.Is(err, context.Canceled) && commitGateApproved &&
+	// Allow a single recovery onto gemini-helium when an escalated model (e.g.
+	// gemini-4-neon) fails with a model-access 403/PERMISSION_DENIED.
+	allowEscalationRevertRecovery := sc.revertedHardEscalation && !IsMissingCredentialError(err)
+	if (!isCredErr || allowEscalationRevertRecovery) && e.turnCtx.Err() == nil && !errors.Is(err, context.Canceled) && commitGateApproved &&
 		(canPreDispatchRecovery || allowPostDispatchRecovery) &&
-		e.totalStepRecoveries < plannerMaxStepRecoveries && time.Until(e.turnDeadline) > time.Second {
+		(e.totalStepRecoveries < plannerMaxStepRecoveries || sc.revertedHardEscalation) && time.Until(e.turnDeadline) > time.Second {
 		return e.recoverFromStepError(sc, err, dispatchedBeforeErr)
 	}
 
@@ -1835,12 +1924,13 @@ func (e *TurnEngine) handleStepError(sc *stepRunCtx, err error) stepOutcome {
 			"Paused after a temporary hiccup — say 'continue' to pick up where I left off.",
 		)
 	}
-	res := e.buildCancelledResult(e.modelName)
+	res := e.buildCancelledResult(failedModel)
 	res.PendingPlanSteps = e.r.canvasOpenItemCount(e.clean, e.opts.QuestionOnly)
 	return stepOutcome{action: stepActionReturn, res: res, err: err}
 }
 
 func (e *TurnEngine) recoverFromStepError(sc *stepRunCtx, err error, dispatchedBeforeErr bool) stepOutcome {
+	e.stepRespPending = false
 	e.totalStepRecoveries++
 	e.tl.TurnHadTrouble = true
 	errClass := classifyRecoveryErrorClass(err)
@@ -1870,7 +1960,7 @@ func (e *TurnEngine) recoverFromStepError(sc *stepRunCtx, err error, dispatchedB
 			e.modelName = e.complexModel
 		}
 		notice := FriendlyHiccupMessage(err)
-		if strings.HasPrefix(notice, "Paused ") {
+		if sc.revertedHardEscalation || strings.HasPrefix(notice, "Paused ") {
 			notice = "Hit a brief hiccup — retrying…"
 		}
 		e.r.emitHiccupNotice(e.turnCtx, e.opts.CommitGate, notice)
@@ -2078,30 +2168,52 @@ func (e *TurnEngine) recoverFromStepError(sc *stepRunCtx, err error, dispatchedB
 	if e.hasAudio {
 		handoffContent.Parts = append(handoffContent.Parts, genai.NewPartFromBytes(e.opts.AudioWAV, "audio/wav"))
 	}
+	for _, obs := range e.recentObservations {
+		handoffContent.Parts = append(handoffContent.Parts, genai.NewPartFromText(obs))
+	}
+	e.recentObservations = nil
 	e.contents = []*genai.Content{handoffContent}
 	e.sentTurns = 0
 	return stepOutcome{action: stepActionContinue, rewindStep: !dispatchedBeforeErr}
 }
 
 func (e *TurnEngine) reconcileStepModelAfterStream(sc *stepRunCtx) {
-	prevStepModel := e.modelName
-	sc.stepModel = e.modelName
+	prevStepModel := firstNonEmpty(sc.requestedModel, e.modelName)
+	midStreamEscalated := sc.requestedModel != "" && e.modelName != sc.requestedModel
+	sc.stepModel = prevStepModel
 	prevIsNeon := isNeonModel(prevStepModel)
+	if sc.streamRes.FailedOver && e.hardEscalated && !midStreamEscalated {
+		if sc.streamRes.Model != "" {
+			sc.stepModel = sc.streamRes.Model
+		}
+		e.lastStepModel = sc.stepModel
+		if len(sc.streamRes.BaseContents) > 0 && !sc.streamRes.KeepPrimaryModel {
+			e.contents = sc.streamRes.BaseContents
+			e.sentTurns = len(e.contents)
+		}
+		e.revertHardEscalation("escalated_model_failover")
+		if sc.stepModel == e.modelName {
+			e.pendingModelSwitchFlatten = false
+		}
+		return
+	}
 	if sc.streamRes.FailedOver && (prevStepModel == e.complexModel || prevIsNeon) && !sc.streamRes.KeepPrimaryModel {
 		e.totalComplexFails++
 	}
 	if sc.streamRes.Model != "" {
 		sc.stepModel = sc.streamRes.Model
-		keepPrimary := sc.streamRes.KeepPrimaryModel && (prevStepModel != e.complexModel || e.totalComplexFails < 2)
-		if prevIsNeon && e.totalComplexFails < 4 {
-			keepPrimary = true
-		}
-		if e.tl.FlashLiteMiddleActive && prevStepModel != e.complexModel && sc.streamRes.Model == e.complexModel {
-			keepPrimary = false
-			e.tl.FlashLiteMiddleEscalated = true
-		}
-		if !keepPrimary {
-			e.modelName = sc.streamRes.Model
+		if !midStreamEscalated {
+			keepPrimary := sc.streamRes.KeepPrimaryModel && (prevStepModel != e.complexModel || e.totalComplexFails < 2)
+			if prevIsNeon && e.totalComplexFails < 4 {
+				keepPrimary = true
+			}
+			if e.tl.FlashLiteMiddleActive && prevStepModel != e.complexModel && sc.streamRes.Model == e.complexModel {
+				keepPrimary = false
+				e.tl.FlashLiteMiddleEscalated = true
+			}
+			if !keepPrimary {
+				e.modelName = sc.streamRes.Model
+			}
 		}
 	}
 	e.lastStepModel = sc.stepModel
@@ -2112,6 +2224,9 @@ func (e *TurnEngine) reconcileStepModelAfterStream(sc *stepRunCtx) {
 		}
 	} else if !sc.streamRes.FailedOver && ((sc.stepModel == e.complexModel && sc.sl.AllOK) || isNeonModel(sc.stepModel)) {
 		e.totalComplexFails = 0
+	}
+	if e.hardEscalated && !midStreamEscalated && e.hardEscalationStepsLeft > 0 {
+		e.hardEscalationStepsLeft--
 	}
 }
 
@@ -3394,15 +3509,7 @@ func (e *TurnEngine) evaluatePostStepChokepointAndExit(
 			cpOut,
 			&e.tl,
 			sc.stepModel,
-			func(reason string) (map[string]any, bool) {
-				return e.r.evaluateInfeasibleRefusal(
-					e.turnCtx,
-					e.clean,
-					reason,
-					e.tl.MutatingSteps,
-					&e.tl.InfeasibleVerifyPrompted,
-				)
-			},
+			e.evaluateInfeasibleRefusal,
 		); termReason != "" {
 			e.emitTerminalStep(sc, termReason)
 			return exitDec, blockModelDoneOnAsyncSubmit, nil, true, nil
@@ -3672,7 +3779,8 @@ func (e *TurnEngine) evaluateMidTurnEscalation(
 			escalationReason = "flash_lite_middle_step_cap"
 		}
 	}
-	shouldMidTurnEscalate := !sc.sl.AllOK || sc.sl.HasVisualNoChange || gRes.repeatStreak >= gRes.repeatWarnThreshold ||
+	stepFailedForEscalation := !sc.sl.AllOK && !sc.sl.HadUserManualEdit
+	shouldMidTurnEscalate := stepFailedForEscalation || sc.sl.HasVisualNoChange || gRes.repeatStreak >= gRes.repeatWarnThreshold ||
 		gRes.repeatPivotTriggered ||
 		oscShouldEscalate ||
 		returnShouldEscalate ||
@@ -3752,7 +3860,7 @@ func (e *TurnEngine) evaluateMidTurnEscalation(
 			visualStateLoopDetected {
 			e.tl.TurnHadTrouble = true
 		}
-	} else if !e.explicitOverride && !e.startComplex && !e.tl.FlashLiteMiddleEscalated && !e.isDynamicScreen && e.modelName == e.complexModel && e.baseModel != e.complexModel && e.totalSupervisorVetoes.Load() == 0 && !e.multiAttrFormatting && (!e.deepReasoning || (!e.pureBitmapView && !e.lowAXSpatialView)) && e.complexEscalationCount < 2 {
+	} else if !e.explicitOverride && !e.hardEscalated && !e.startComplex && !e.tl.FlashLiteMiddleEscalated && !e.isDynamicScreen && e.modelName == e.complexModel && e.baseModel != e.complexModel && e.totalSupervisorVetoes.Load() == 0 && !e.multiAttrFormatting && (!e.deepReasoning || (!e.pureBitmapView && !e.lowAXSpatialView)) && e.complexEscalationCount < 2 {
 		if sc.sl.AllOK && !sc.sl.HasVisualNoChange && gRes.repeatWarning == "" && curShadowStreak == 0 {
 			e.complexCleanStreak++
 			if e.complexCleanStreak >= 2 {
@@ -3796,7 +3904,7 @@ func (e *TurnEngine) autoExtendHealthyBudget(sc *stepRunCtx, repeatStreak int) {
 		)
 	}
 	if time.Until(e.turnDeadline) < 12*time.Second {
-		maxDeadline := e.t0.Add(3 * time.Minute)
+		maxDeadline := e.maxHealthyTurnDeadline()
 		extended := time.Now().Add(45 * time.Second)
 		if extended.After(maxDeadline) {
 			extended = maxDeadline
@@ -4053,13 +4161,7 @@ func (e *TurnEngine) runChainedDecisionUncomments(sc *stepRunCtx) bool {
 		}
 		if pick.Result.Infeasible {
 			reason := firstNonEmpty(strings.TrimSpace(pick.Result.InfeasibleReason), "Task is infeasible.")
-			if vetoOut, vetoed := e.r.evaluateInfeasibleRefusal(
-				e.turnCtx,
-				e.clean,
-				reason,
-				e.tl.MutatingSteps,
-				&e.tl.InfeasibleVerifyPrompted,
-			); !vetoed {
+			if vetoOut, vetoed := e.evaluateInfeasibleRefusal(reason); !vetoed {
 				e.tl.ReportedInfeasible = true
 				e.tl.InfeasibleReason = reason
 				e.tl.FinalText = reason
@@ -4222,13 +4324,13 @@ func (e *TurnEngine) activeWorkspaceViewTag() string {
 }
 
 func (e *TurnEngine) latchDynamicScreenIfDetected(sc *stepRunCtx) {
-	if !e.isDynamicScreen && !e.pointOnly && !e.opts.QuestionOnly && !e.needsDrag &&
+	if !e.isDynamicScreen && !e.pointOnly && !e.opts.QuestionOnly &&
 		e.r.cfg.HostBridge != nil && e.r.cfg.HostBridge.IsConnected() &&
 		!e.hasDenseDesktopAXControls() && e.r.cfg.Mailbox != nil && e.r.cfg.Mailbox.HasAutonomousMotion() {
 		e.isDynamicScreen = true
 		if !e.pureBitmapView {
 			dynTools, dynSys := applyJSActionsToToolsAndPrompt(
-				nil,
+				buildPlannerToolsWithFullOptions(e.pointOnly, e.opts.EnableRunShell, false),
 				plannerJSOnlyDynamicSystemInstruction,
 				e.pointOnly,
 				e.opts.QuestionOnly,
@@ -4333,17 +4435,21 @@ func (e *TurnEngine) appendStepTurnToContents(
 	guidance string,
 	stepInlineImages []inlineImageAttachment,
 ) {
+	e.stepRespPending = false
 	if !escalatedThisStep {
+		e.recentObservations = nil
 		e.contents = append(e.contents, &genai.Content{
 			Role:  genai.RoleUser,
 			Parts: sc.sl.RespParts,
 		})
-		if sc.stepModel != e.modelName {
+		if sc.stepModel != e.modelName || e.pendingModelSwitchFlatten {
+			e.pendingModelSwitchFlatten = false
 			e.contents = e.r.flattenForModelSwitch(e.contents)
 			e.sentTurns = 0
 		}
 		return
 	}
+	e.pendingModelSwitchFlatten = false
 
 	handoffFrame := e.lastPostActionFrame
 	if len(handoffFrame) == 0 {
@@ -4402,6 +4508,10 @@ func (e *TurnEngine) appendStepTurnToContents(
 	if wmBlock := e.workingMem.RenderBlock(nil); wmBlock != "" {
 		handoffContent.Parts = append(handoffContent.Parts, genai.NewPartFromText(wmBlock))
 	}
+	for _, obs := range e.recentObservations {
+		handoffContent.Parts = append(handoffContent.Parts, genai.NewPartFromText(obs))
+	}
+	e.recentObservations = nil
 	e.workingMem.ClearViewedFilePages()
 	e.contents = []*genai.Content{handoffContent}
 	e.sentTurns = 0
