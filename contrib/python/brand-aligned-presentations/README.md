@@ -192,13 +192,13 @@ Use the `deploy.py` script located in the `deployment/` folder to containerize a
 
 **To Create a New App:**
 ```bash
-uv run python deployment/deploy.py --mode create
+uv run python app/deployment/deploy.py --mode create
 ```
 *Note: This will automatically update the `AGENT_ENGINE_ID` in your `.env` file.*
 
 **To Update an Existing App:**
 ```bash
-uv run python deployment/deploy.py --mode update
+uv run python app/deployment/deploy.py --mode update
 ```
 
 #### 2. Register to Gemini Enterprise
