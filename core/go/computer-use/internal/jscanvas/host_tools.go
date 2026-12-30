@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/adk-recipes/core/go/computer-use/internal/actions"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/protocol"
@@ -115,44 +116,615 @@ func ShouldAppendLibreOfficeHint(command string) bool {
 	return false
 }
 
+var pkillShortValueFlags = map[byte]bool{
+	'F': true, // --pidfile
+	'G': true, // --group
+	'M': true, // core file (FreeBSD/NetBSD)
+	'N': true, // system file (FreeBSD/NetBSD)
+	'O': true, // --older (Linux procps-ng)
+	'P': true, // --parent
+	'T': true, // routing table (OpenBSD)
+	'U': true, // --uid
+	'g': true, // --pgroup
+	'j': true, // jail ID (FreeBSD)
+	'q': true, // --queue (Linux procps-ng)
+	'r': true, // --runstates (Linux procps-ng)
+	's': true, // --session
+	't': true, // --terminal
+	'u': true, // --euid
+}
+
+type pkillLongOpt struct {
+	name     string
+	hasValue bool
+	isFull   bool
+	isExact  bool
+}
+
+// pkillLongOpts lists the procps-ng pkill long option table so GNU getopt_long
+// unambiguous abbreviations (e.g. --f, --fu, --eu, --sig) resolve identically.
+var pkillLongOpts = []pkillLongOpt{
+	{name: "--cgroup", hasValue: true},
+	{name: "--count"},
+	{name: "--echo"},
+	{name: "--euid", hasValue: true},
+	{name: "--exact", isExact: true},
+	{name: "--full", isFull: true},
+	{name: "--group", hasValue: true},
+	{name: "--help"},
+	{name: "--ignore-ancestors"},
+	{name: "--ignore-case"},
+	{name: "--logpidfile"},
+	{name: "--newest"},
+	{name: "--ns", hasValue: true},
+	{name: "--nslist", hasValue: true},
+	{name: "--older", hasValue: true},
+	{name: "--oldest"},
+	{name: "--parent", hasValue: true},
+	{name: "--pgroup", hasValue: true},
+	{name: "--pidfile", hasValue: true},
+	{name: "--queue", hasValue: true},
+	{name: "--require-handler"},
+	{name: "--runstates", hasValue: true},
+	{name: "--session", hasValue: true},
+	{name: "--signal", hasValue: true},
+	{name: "--terminal", hasValue: true},
+	{name: "--uid", hasValue: true},
+	{name: "--version"},
+}
+
+// pkillSignalNames enumerates POSIX, Linux, and BSD symbolic signal names
+// (without the optional "SIG" prefix) accepted by `pkill -<signal>`.
+var pkillSignalNames = map[string]bool{
+	"HUP": true, "INT": true, "QUIT": true, "ILL": true, "TRAP": true,
+	"ABRT": true, "IOT": true, "BUS": true, "FPE": true, "KILL": true,
+	"USR1": true, "SEGV": true, "USR2": true, "PIPE": true, "ALRM": true,
+	"TERM": true, "STKFLT": true, "CHLD": true, "CLD": true, "CONT": true,
+	"STOP": true, "TSTP": true, "TTIN": true, "TTOU": true, "URG": true,
+	"XCPU": true, "XFSZ": true, "VTALRM": true, "PROF": true, "WINCH": true,
+	"IO": true, "POLL": true, "PWR": true, "SYS": true, "UNUSED": true,
+	"LOST": true, "EMT": true, "INFO": true, "THR": true, "LWP": true,
+	"LIBRT": true,
+}
+
+func isAllASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isPkillSignalFlag(body string) bool {
+	if isAllASCIIDigits(body) {
+		return true
+	}
+	up := strings.TrimPrefix(strings.ToUpper(body), "SIG")
+	if pkillSignalNames[up] || up == "RTMIN" || up == "RTMAX" {
+		return true
+	}
+	if rest, ok := strings.CutPrefix(up, "RTMIN+"); ok {
+		return isAllASCIIDigits(rest)
+	}
+	if rest, ok := strings.CutPrefix(up, "RTMAX-"); ok {
+		return isAllASCIIDigits(rest)
+	}
+	return false
+}
+
+func resolvePkillLongOpt(arg string) (pkillLongOpt, bool, bool) {
+	name, _, hasInline := strings.Cut(arg, "=")
+	if len(name) <= 2 {
+		return pkillLongOpt{}, false, false
+	}
+	var matched pkillLongOpt
+	matches := 0
+	for _, opt := range pkillLongOpts {
+		if opt.name == name {
+			return opt, hasInline, true
+		}
+		if strings.HasPrefix(opt.name, name) {
+			matched = opt
+			matches++
+		}
+	}
+	if matches == 1 {
+		return matched, hasInline, true
+	}
+	return pkillLongOpt{}, false, false
+}
+
+func isShellWordDelim(c byte) bool {
+	switch c {
+	case ' ', '\t', '\r', '\n', ';', '&', '|', '(', ')', '`', '<', '>':
+		return true
+	default:
+		return false
+	}
+}
+
+func shellHexVal(b byte) (byte, bool) {
+	switch {
+	case b >= '0' && b <= '9':
+		return b - '0', true
+	case b >= 'a' && b <= 'f':
+		return b - 'a' + 10, true
+	case b >= 'A' && b <= 'F':
+		return b - 'A' + 10, true
+	default:
+		return 0, false
+	}
+}
+
+// readShellWord reads and decodes one shell word (preserving case) starting at
+// pos, handling single quotes, double quotes, ANSI-C $'...' quotes, and
+// backslash escapes without splitting whitespace or operators inside quotes.
+func readShellWord(s string, pos int) (string, bool, int) {
+	var b strings.Builder
+	quoted := false
+	i := pos
+	for i < len(s) && !isShellWordDelim(s[i]) {
+		c := s[i]
+		if c == '$' && i+1 < len(s) && s[i+1] == '\'' {
+			quoted = true
+			i += 2
+			for i < len(s) && s[i] != '\'' {
+				if s[i] == '\\' && i+1 < len(s) {
+					i++
+					esc := s[i]
+					switch esc {
+					case '\\', '\'', '"', '?':
+						b.WriteByte(esc)
+					case 'a':
+						b.WriteByte('\a')
+					case 'b':
+						b.WriteByte('\b')
+					case 'e', 'E':
+						b.WriteByte(0x1b)
+					case 'f':
+						b.WriteByte('\f')
+					case 'n':
+						b.WriteByte('\n')
+					case 'r':
+						b.WriteByte('\r')
+					case 't':
+						b.WriteByte('\t')
+					case 'v':
+						b.WriteByte('\v')
+					case 'x', 'X':
+						var val byte
+						digits := 0
+						for digits < 2 && i+1 < len(s) {
+							hv, ok := shellHexVal(s[i+1])
+							if !ok {
+								break
+							}
+							val = val*16 + hv
+							i++
+							digits++
+						}
+						if digits > 0 {
+							b.WriteByte(val)
+						} else {
+							b.WriteByte(esc)
+						}
+					case 'u', 'U':
+						maxDigits := 4
+						if esc == 'U' {
+							maxDigits = 8
+						}
+						var val rune
+						digits := 0
+						for digits < maxDigits && i+1 < len(s) {
+							hv, ok := shellHexVal(s[i+1])
+							if !ok {
+								break
+							}
+							val = val*16 + rune(hv)
+							i++
+							digits++
+						}
+						if digits > 0 {
+							b.WriteRune(val)
+						} else {
+							b.WriteByte(esc)
+						}
+					default:
+						if esc >= '0' && esc <= '7' {
+							val := esc - '0'
+							for digits := 1; digits < 3 && i+1 < len(s); digits++ {
+								nxt := s[i+1]
+								if nxt < '0' || nxt > '7' {
+									break
+								}
+								val = val*8 + (nxt - '0')
+								i++
+							}
+							b.WriteByte(val)
+						} else {
+							b.WriteByte('\\')
+							b.WriteByte(esc)
+						}
+					}
+					i++
+					continue
+				}
+				b.WriteByte(s[i])
+				i++
+			}
+			if i < len(s) && s[i] == '\'' {
+				i++
+			}
+			continue
+		}
+		if c == '\'' {
+			quoted = true
+			i++
+			for i < len(s) && s[i] != '\'' {
+				b.WriteByte(s[i])
+				i++
+			}
+			if i < len(s) && s[i] == '\'' {
+				i++
+			}
+			continue
+		}
+		if c == '"' {
+			quoted = true
+			i++
+			for i < len(s) && s[i] != '"' {
+				if s[i] == '\\' && i+1 < len(s) {
+					nxt := s[i+1]
+					if nxt == '"' || nxt == '\\' || nxt == '$' || nxt == '`' {
+						b.WriteByte(nxt)
+						i += 2
+						continue
+					}
+				}
+				b.WriteByte(s[i])
+				i++
+			}
+			if i < len(s) && s[i] == '"' {
+				i++
+			}
+			continue
+		}
+		if c == '\\' {
+			quoted = true
+			if i+1 < len(s) {
+				if s[i+1] == '\n' {
+					i += 2
+					continue
+				}
+				b.WriteByte(s[i+1])
+				i += 2
+				continue
+			}
+			i++
+			continue
+		}
+		b.WriteByte(c)
+		i++
+	}
+	return b.String(), quoted, i
+}
+
+// splitShellCommands tokenizes a shell command line into simple commands,
+// splitting only on unquoted separators/subshells and discarding redirections.
+func splitShellCommands(cmd string) [][]string {
+	var cmds [][]string
+	var cur []string
+	flush := func() {
+		if len(cur) > 0 {
+			cmds = append(cmds, cur)
+			cur = nil
+		}
+	}
+	skipRedirTarget := func(pos int) int {
+		for pos < len(cmd) && (cmd[pos] == ' ' || cmd[pos] == '\t') {
+			pos++
+		}
+		if pos < len(cmd) && !isShellWordDelim(cmd[pos]) {
+			_, _, pos = readShellWord(cmd, pos)
+		}
+		return pos
+	}
+
+	for i := 0; i < len(cmd); {
+		c := cmd[i]
+		if c == ' ' || c == '\t' || c == '\r' {
+			i++
+			continue
+		}
+		if c == '#' {
+			for i < len(cmd) && cmd[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if c == '&' && i+1 < len(cmd) && cmd[i+1] == '>' {
+			i += 2
+			if i < len(cmd) && cmd[i] == '>' {
+				i++
+			}
+			i = skipRedirTarget(i)
+			continue
+		}
+		switch c {
+		case ';', '&', '|', '\n', '(', ')', '`':
+			flush()
+			i++
+			continue
+		case '<', '>':
+			if i+1 < len(cmd) {
+				nxt := cmd[i+1]
+				switch {
+				case c == '<' && nxt == '<':
+					i += 2
+					if i < len(cmd) && cmd[i] == '<' {
+						i++
+					}
+				case c == '>' && (nxt == '>' || nxt == '&' || nxt == '|'):
+					i += 2
+				case c == '<' && (nxt == '&' || nxt == '>'):
+					i += 2
+				default:
+					i++
+				}
+			} else {
+				i++
+			}
+			i = skipRedirTarget(i)
+			continue
+		}
+
+		word, quoted, next := readShellWord(cmd, i)
+		if next == i {
+			i++
+			continue
+		}
+		if !quoted && isAllASCIIDigits(word) && next < len(cmd) && (cmd[next] == '<' || cmd[next] == '>') {
+			i = next
+			continue
+		}
+		cur = append(cur, word)
+		i = next
+	}
+	flush()
+	return cmds
+}
+
+func isShellEnvAssignment(tok string) bool {
+	eq := strings.IndexByte(tok, '=')
+	if eq <= 0 {
+		return false
+	}
+	for i := 0; i < eq; i++ {
+		c := tok[i]
+		isLetter := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+		isDigit := c >= '0' && c <= '9'
+		if (i == 0 && !isLetter) || (!isLetter && !isDigit) {
+			return false
+		}
+	}
+	return true
+}
+
+func shellBaseName(tok string) string {
+	if idx := strings.LastIndexByte(tok, '/'); idx >= 0 {
+		return tok[idx+1:]
+	}
+	return tok
+}
+
+// unwrapCommandIndex advances past leading environment assignments and common
+// transparent command wrappers (env, sudo, timeout, nohup, nice, etc.).
+func unwrapCommandIndex(fields []string) int {
+	i := 0
+	for i < len(fields) {
+		if isShellEnvAssignment(fields[i]) {
+			i++
+			continue
+		}
+		base := shellBaseName(fields[i])
+		switch base {
+		case "nohup", "exec", "time", "builtin":
+			i++
+		case "command":
+			i++
+			for i < len(fields) && strings.HasPrefix(fields[i], "-") {
+				if fields[i] == "--" {
+					i++
+					break
+				}
+				if strings.ContainsAny(fields[i][1:], "vV") {
+					return -1
+				}
+				i++
+			}
+		case "env":
+			i++
+			for i < len(fields) {
+				arg := fields[i]
+				if arg == "--" {
+					i++
+					break
+				}
+				if isShellEnvAssignment(arg) {
+					i++
+					continue
+				}
+				if strings.HasPrefix(arg, "-") && len(arg) > 1 {
+					if arg == "-u" || arg == "-C" || arg == "-S" || arg == "--unset" || arg == "--chdir" {
+						i += 2
+						continue
+					}
+					i++
+					continue
+				}
+				break
+			}
+		case "sudo":
+			i++
+			for i < len(fields) && strings.HasPrefix(fields[i], "-") {
+				arg := fields[i]
+				if arg == "--" {
+					i++
+					break
+				}
+				switch arg {
+				case "-u", "-g", "-C", "-h", "-p", "-r", "-t", "-T", "-U", "--user", "--group", "--chdir", "--host":
+					i += 2
+				default:
+					i++
+				}
+			}
+		case "nice":
+			i++
+			for i < len(fields) && strings.HasPrefix(fields[i], "-") {
+				arg := fields[i]
+				if arg == "--" {
+					i++
+					break
+				}
+				if arg == "-n" || arg == "--adjustment" {
+					i += 2
+					continue
+				}
+				i++
+			}
+		case "timeout":
+			i++
+			for i < len(fields) && strings.HasPrefix(fields[i], "-") {
+				arg := fields[i]
+				if arg == "--" {
+					i++
+					break
+				}
+				if arg == "-k" || arg == "-s" || arg == "--kill-after" || arg == "--signal" {
+					i += 2
+					continue
+				}
+				i++
+			}
+			// Skip the mandatory DURATION operand.
+			if i < len(fields) {
+				i++
+			}
+		default:
+			return i
+		}
+	}
+	return -1
+}
+
 // CheckBroadPkillCommand rejects short/broad `pkill -f <pat>` patterns (e.g.
 // `pkill -f et`) that match unrelated system/desktop/host processes by substring.
 func CheckBroadPkillCommand(cmd string) string {
-	for _, seg := range strings.FieldsFunc(cmd, func(r rune) bool {
-		return r == ';' || r == '&' || r == '|' || r == '\n'
-	}) {
-		fields := strings.Fields(seg)
-		for i := 0; i < len(fields); i++ {
-			tok := fields[i]
-			if tok != "pkill" && !strings.HasSuffix(tok, "/pkill") {
-				continue
-			}
-			hasFullMatch := false
-			pattern := ""
-			for j := i + 1; j < len(fields); j++ {
-				arg := fields[j]
+	return checkBroadPkillCommand(cmd, 0)
+}
+
+func checkBroadPkillCommand(cmd string, depth int) string {
+	if depth > 4 {
+		return ""
+	}
+	for _, fields := range splitShellCommands(cmd) {
+		idx := unwrapCommandIndex(fields)
+		if idx < 0 || idx >= len(fields) {
+			continue
+		}
+		base := shellBaseName(fields[idx])
+		switch base {
+		case "sh", "bash", "zsh", "dash", "ksh":
+			for k := idx + 1; k < len(fields); k++ {
+				arg := fields[k]
 				if arg == "--" {
-					if j+1 < len(fields) {
-						pattern = strings.Trim(fields[j+1], `"'`)
+					break
+				}
+				if arg == "-o" || arg == "+o" {
+					k++
+					continue
+				}
+				if !strings.HasPrefix(arg, "-") || len(arg) < 2 {
+					break
+				}
+				if !strings.HasPrefix(arg, "--") && strings.ContainsRune(arg[1:], 'c') && k+1 < len(fields) {
+					if reason := checkBroadPkillCommand(fields[k+1], depth+1); reason != "" {
+						return reason
 					}
 					break
 				}
-				if strings.HasPrefix(arg, "-") {
-					if strings.Contains(arg, "f") {
-						hasFullMatch = true
-					}
-					continue
-				}
-				pattern = strings.Trim(arg, `"'`)
+			}
+			continue
+		case "pkill":
+		default:
+			continue
+		}
+
+		hasFullMatch := false
+		hasExactMatch := false
+		var patterns []string
+		for j := idx + 1; j < len(fields); j++ {
+			arg := fields[j]
+			if arg == "--" {
+				patterns = append(patterns, fields[j+1:]...)
 				break
 			}
-			if hasFullMatch && len(pattern) > 0 && len(pattern) <= 3 {
-				return fmt.Sprintf(
-					"Refused broad 'pkill -f %s' (<=3 chars matches system/desktop processes by substring); use exact process name 'pkill -x %s' or 'killall %s' instead.",
-					pattern,
-					pattern,
-					pattern,
-				)
+			if strings.HasPrefix(arg, "--") {
+				if opt, hasInline, ok := resolvePkillLongOpt(arg); ok {
+					if opt.isFull {
+						hasFullMatch = true
+					}
+					if opt.isExact {
+						hasExactMatch = true
+					}
+					if opt.hasValue && !hasInline && j+1 < len(fields) {
+						j++
+					}
+				}
+				continue
+			}
+			if strings.HasPrefix(arg, "-") && len(arg) > 1 {
+				body := arg[1:]
+				if j == idx+1 && isPkillSignalFlag(body) {
+					continue
+				}
+				for k := 0; k < len(body); k++ {
+					ch := body[k]
+					if ch == 'f' {
+						hasFullMatch = true
+					}
+					if ch == 'x' {
+						hasExactMatch = true
+					}
+					if pkillShortValueFlags[ch] {
+						if k == len(body)-1 && j+1 < len(fields) {
+							j++
+						}
+						break
+					}
+				}
+				continue
+			}
+			patterns = append(patterns, arg)
+		}
+		if hasFullMatch && !hasExactMatch {
+			for _, pat := range patterns {
+				if strings.TrimSpace(pat) == "" {
+					return `Refused broad 'pkill -f ""' (empty/whitespace pattern matches all processes); use exact process name 'pkill -x <name>' or 'killall <name>' instead.`
+				}
+				if utf8.RuneCountInString(pat) <= 3 {
+					return fmt.Sprintf(
+						"Refused broad 'pkill -f %s' (<=3 chars matches system/desktop processes by substring); use exact process name 'pkill -x %s' or 'killall %s' instead.",
+						pat,
+						pat,
+						pat,
+					)
+				}
 			}
 		}
 	}
