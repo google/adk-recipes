@@ -91,10 +91,11 @@ type CommitWaiter interface {
 
 // FrameSnapshot carries the latest screen frame metadata for JS sensing.
 type FrameSnapshot struct {
-	FrameID int64
-	Hash    uint64
-	Width   int
-	Height  int
+	FrameID   int64
+	Hash      uint64
+	Width     int
+	Height    int
+	Timestamp time.Time
 }
 
 // ScreenState is the compact OS state returned by state() and attached to results.
@@ -138,7 +139,8 @@ type ClassifyQuestion struct {
 type ClassifyRequest struct {
 	Questions         map[string]ClassifyQuestion
 	IncludeScreenshot bool
-	Resolution        string // "low" | "medium"
+	Resolution        string  // "low" | "medium"
+	ROI               *[4]int // Optional [x1, y1, x2, y2] in 0..1000 coords for native-res crop.
 }
 
 // ClassifyAnswer is one structured answer returned by Config.Classify.
@@ -170,22 +172,23 @@ type StepTrace struct {
 
 // BlockSpec describes a JS block submitted to the Fast Canvas.
 type BlockSpec struct {
-	ID              string
-	Producer        Producer
-	Title           string
-	Code            string
-	Timeout         time.Duration
-	MaxActions      int
-	PersistBindings bool
-	DryRun          bool
-	CommitGate      CommitWaiter
-	PointOnly       bool
-	Goal            string
-	EpisodeID       string
-	NonExecutable   bool
-	HostTools       *HostTools
-	CmdOverrides    *ActionCmdOverrides
-	Context         context.Context
+	ID                    string
+	Producer              Producer
+	Title                 string
+	Code                  string
+	Timeout               time.Duration
+	MaxActions            int
+	PersistBindings       bool
+	DryRun                bool
+	CommitGate            CommitWaiter
+	PointOnly             bool
+	Goal                  string
+	EpisodeID             string
+	NonExecutable         bool
+	HostTools             *HostTools
+	CmdOverrides          *ActionCmdOverrides
+	ExpectedUserEditEpoch *uint64
+	Context               context.Context
 }
 
 // BlockResult is the immutable outcome of one executed JS block.
@@ -1079,7 +1082,7 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 		f := &HostToolFailure{Op: op, Error: errMsg}
 		if out != nil {
 			f.ExitCode, _ = intFromAny(out["exit_code"])
-			f.Stderr = tailRuneSafe(strArg(out, "stderr"), 600)
+			f.Stderr = tailRuneSafe(recorder.ScrubCredentialsOnly(strArg(out, "stderr")), 600)
 			if f.Error == "" {
 				f.Error = strArg(out, "error")
 			}
@@ -1104,6 +1107,8 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 	}
 
 	lastFrameRefreshAt := time.Now()
+	var lastClassifyRefreshAt time.Time
+	waitedSinceControlRefresh := false
 	requestFreshFrame := func(parent context.Context) {
 		if c.cfg.RequestFrame == nil {
 			return
@@ -1111,12 +1116,36 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 		fctx, fcancel := context.WithTimeout(parent, frameRefreshTimeout)
 		defer fcancel()
 		_ = c.cfg.RequestFrame(fctx)
-		lastFrameRefreshAt = time.Now()
+		now := time.Now()
+		lastFrameRefreshAt = now
+		lastClassifyRefreshAt = now
+		waitedSinceControlRefresh = false
 	}
 	refreshFrameForSensing := func(parent context.Context) {
-		if mutatedSinceFrame || time.Since(lastFrameRefreshAt) >= 150*time.Millisecond {
+		if mutatedSinceFrame || waitedSinceControlRefresh || time.Since(lastFrameRefreshAt) >= 150*time.Millisecond {
 			requestFreshFrame(parent)
 			mutatedSinceFrame = false
+		}
+	}
+	refreshFrameForClassify := func(parent context.Context) {
+		if mutatedSinceFrame {
+			requestFreshFrame(parent)
+			mutatedSinceFrame = false
+			return
+		}
+		if c.cfg.FrameSnapshot != nil {
+			if ts := c.cfg.FrameSnapshot().Timestamp; !ts.IsZero() {
+				if time.Since(ts) < 100*time.Millisecond {
+					return
+				}
+				if lastClassifyRefreshAt.IsZero() || time.Since(lastClassifyRefreshAt) >= 100*time.Millisecond {
+					requestFreshFrame(parent)
+				}
+				return
+			}
+		}
+		if time.Since(lastFrameRefreshAt) >= 150*time.Millisecond {
+			requestFreshFrame(parent)
 		}
 	}
 
@@ -1166,6 +1195,15 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 			c.openedWorkerGen = newGen
 		}
 		c.mu.Unlock()
+	}
+
+	var startUserEditEpoch uint64
+	if c.cfg.Executor != nil {
+		if spec.ExpectedUserEditEpoch != nil {
+			startUserEditEpoch = *spec.ExpectedUserEditEpoch
+		} else {
+			startUserEditEpoch = c.cfg.Executor.UserEditEpoch()
+		}
 	}
 
 	onCall := func(callCtx context.Context, op string, args map[string]any) (any, error) {
@@ -1226,7 +1264,7 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 					c.cfg.MaxClassifyCalls,
 				)
 			}
-			refreshFrameForSensing(callCtx)
+			refreshFrameForClassify(callCtx)
 			noteObservedModal()
 			req, err := parseClassifyRequest(args)
 			if err != nil {
@@ -1267,7 +1305,7 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 			return true, nil
 		case "wait_for_change", "wait_stable", "wait_until":
 			hadSensing = true
-			if mutatedSinceFrame {
+			if mutatedSinceFrame || waitedSinceControlRefresh {
 				requestFreshFrame(callCtx)
 				mutatedSinceFrame = false
 			}
@@ -1521,7 +1559,37 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 			}
 		}
 		if c.cfg.Executor != nil && isMutatingOp(op) && op != "wait" {
-			if err := c.cfg.Executor.WaitMutationHold(callCtx); err != nil {
+			waitCtx := callCtx
+			waitedForTakeover := c.cfg.Executor.IsUserTakeoverHoldActive()
+			if waitedForTakeover {
+				// Soft-yield user takeover pauses are bounded by blockCtx / softYieldMaxWait,
+				// never by the short per-block JS timeout.
+				waitCtx = blockCtx
+			}
+			err := c.cfg.Executor.WaitMutationHold(waitCtx)
+			if err != nil && !waitedForTakeover && errors.Is(err, context.DeadlineExceeded) &&
+				blockCtx.Err() == nil && c.cfg.Executor.IsUserTakeoverHoldActive() {
+				waitedForTakeover = true
+				err = c.cfg.Executor.WaitMutationHold(blockCtx)
+			}
+			if err != nil {
+				if errors.Is(err, actions.ErrUserManualEdit) {
+					msg := err.Error()
+					actionTraces = append(actionTraces, ActionTrace{
+						Seq:    callSeq,
+						Op:     op,
+						Target: summarizeActionTarget(op, args, protocol.ActionCommand{}),
+						OK:     false,
+						Status: "screen_changed",
+						Error:  msg,
+					})
+					return nil, &rpcError{
+						msg:          msg,
+						status:       "screen_changed",
+						retryable:    true,
+						userTakeover: true,
+					}
+				}
 				if budgetExpired(err) {
 					return nil, &rpcError{
 						msg:    op + " exceeded the time budget for this run_js block",
@@ -1530,6 +1598,25 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 				}
 				gateCancelled.Store(true)
 				return nil, err
+			}
+			if !spec.DryRun && c.cfg.Executor.UserEditEpoch() != startUserEditEpoch {
+				msg := actions.ErrUserManualEdit.Error()
+				if len(actionTraces) <= maxActions {
+					actionTraces = append(actionTraces, ActionTrace{
+						Seq:    callSeq,
+						Op:     op,
+						Target: summarizeActionTarget(op, args, protocol.ActionCommand{}),
+						OK:     false,
+						Status: "screen_changed",
+						Error:  msg,
+					})
+				}
+				return nil, &rpcError{
+					msg:          msg,
+					status:       "screen_changed",
+					retryable:    true,
+					userTakeover: waitedForTakeover,
+				}
 			}
 		}
 
@@ -1980,14 +2067,16 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 		n := int(actionsCount.Add(1))
 		if callSeq > maxActions {
 			err := fmt.Errorf("action budget exceeded (%d/%d actions in one JS block)", callSeq-1, maxActions)
-			actionTraces = append(actionTraces, ActionTrace{
-				Seq:    callSeq,
-				Op:     op,
-				Target: summarizeActionTarget(op, args, protocol.ActionCommand{}),
-				OK:     false,
-				Status: "budget_exceeded",
-				Error:  err.Error(),
-			})
+			if len(actionTraces) <= maxActions {
+				actionTraces = append(actionTraces, ActionTrace{
+					Seq:    callSeq,
+					Op:     op,
+					Target: summarizeActionTarget(op, args, protocol.ActionCommand{}),
+					OK:     false,
+					Status: "budget_exceeded",
+					Error:  err.Error(),
+				})
+			}
 			return nil, err
 		}
 
@@ -2130,6 +2219,10 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 			}()
 		}
 
+		var callEditEpoch uint64
+		if c.cfg.Executor != nil {
+			callEditEpoch = c.cfg.Executor.UserEditEpoch()
+		}
 		var res actions.Result
 		if n > 1 {
 			res = c.cfg.Executor.ExecuteContinuation(execCtx, cmd)
@@ -2210,6 +2303,56 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 			dryRunSeen.Store(true)
 		}
 		if !res.OK && res.Status != "previewed" && res.Status != "dry_run" {
+			// If the per-block JS deadline expired while an in-flight action or
+			// multi-segment type_text was paused on a user takeover hold, finish
+			// waiting on blockCtx so the block unwinds cleanly as screen_changed
+			// instead of killing the worker on a JS timeout.
+			if callCtx.Err() != nil && blockCtx.Err() == nil && c.cfg.Executor != nil {
+				if c.cfg.Executor.IsUserTakeoverHoldActive() {
+					holdErr := c.cfg.Executor.WaitMutationHold(blockCtx)
+					callElapsedMs = float64(time.Since(tCall).Microseconds()) / 1000.0
+					if errors.Is(holdErr, actions.ErrUserManualEdit) ||
+						(holdErr == nil && !spec.DryRun && c.cfg.Executor.UserEditEpoch() != startUserEditEpoch) {
+						msg := actions.ErrUserManualEdit.Error()
+						actionTraces = append(actionTraces, ActionTrace{
+							Seq:       callSeq,
+							Op:        op,
+							Target:    target,
+							OK:        false,
+							Status:    "screen_changed",
+							ElapsedMs: callElapsedMs,
+							Error:     msg,
+						})
+						return nil, &rpcError{
+							msg:          msg,
+							status:       "screen_changed",
+							retryable:    true,
+							userTakeover: true,
+						}
+					}
+					if holdErr != nil {
+						gateCancelled.Store(true)
+						return nil, holdErr
+					}
+				} else if !spec.DryRun && c.cfg.Executor.UserEditEpoch() != callEditEpoch {
+					msg := actions.ErrUserManualEdit.Error()
+					actionTraces = append(actionTraces, ActionTrace{
+						Seq:       callSeq,
+						Op:        op,
+						Target:    target,
+						OK:        false,
+						Status:    "screen_changed",
+						ElapsedMs: callElapsedMs,
+						Error:     msg,
+					})
+					return nil, &rpcError{
+						msg:          msg,
+						status:       "screen_changed",
+						retryable:    true,
+						userTakeover: true,
+					}
+				}
+			}
 			msg := firstNonEmpty(res.Error, "action failed: "+res.Status)
 			retryable := isRetryableActionError(res.Status, msg)
 			actionTraces = append(actionTraces, ActionTrace{
@@ -2222,9 +2365,10 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 				Error:     msg,
 			})
 			return nil, &rpcError{
-				msg:       msg,
-				status:    res.Status,
-				retryable: retryable,
+				msg:          msg,
+				status:       res.Status,
+				retryable:    retryable,
+				userTakeover: res.Status == "screen_changed" && strings.Contains(msg, actions.ErrUserManualEdit.Error()),
 			}
 		}
 
@@ -2233,7 +2377,11 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 			unresolvedWaitForChange = false
 		}
 		if !spec.DryRun && res.Status != "previewed" && res.Status != "dry_run" {
-			mutatedSinceFrame = true
+			if cmd.Kind == protocol.ActionWait {
+				waitedSinceControlRefresh = true
+			} else {
+				mutatedSinceFrame = true
+			}
 			commitFrame := cmd.FrameID
 			if c.cfg.FrameSnapshot != nil {
 				if curF := c.cfg.FrameSnapshot().FrameID; curF > commitFrame {
@@ -2380,8 +2528,12 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 		c.mu.Unlock()
 	}
 
-	if mutatedSinceFrame && !spec.DryRun && !wasCancelled && !resp.TimedOut {
-		requestFreshFrame(context.Background())
+	if !spec.DryRun && !wasCancelled && !resp.TimedOut {
+		if mutatedSinceFrame {
+			requestFreshFrame(context.Background())
+		} else if waitedSinceControlRefresh {
+			refreshFrameForClassify(context.Background())
+		}
 	}
 
 	elapsed := time.Since(t0)
@@ -3035,6 +3187,26 @@ func (c *Canvas) buildActionCommand(op string, args map[string]any) (protocol.Ac
 			}
 			x2, y2 = clampCoord(x2), clampCoord(y2)
 		}
+		if rawPts, hasPts := args["points"]; hasPts && rawPts != nil {
+			pts, err := parseDragPathPoints(rawPts)
+			if err != nil {
+				return protocol.ActionCommand{}, err
+			}
+			// Always derive start/end from validated waypoints so mismatched sandbox
+			// payloads can never bypass safety/hard-deny checks at (x, y).
+			last := pts[len(pts)-1]
+			return protocol.ActionCommand{
+				Kind:    protocol.ActionDrag,
+				FrameID: frameID,
+				Args: map[string]any{
+					"x":      pts[0][0],
+					"y":      pts[0][1],
+					"to_x":   last[0],
+					"to_y":   last[1],
+					"points": pts,
+				},
+			}, nil
+		}
 		return protocol.ActionCommand{
 			Kind:    protocol.ActionDrag,
 			FrameID: frameID,
@@ -3665,11 +3837,55 @@ func parseClassifyRequest(args map[string]any) (ClassifyRequest, error) {
 	if strings.EqualFold(strings.TrimSpace(strArg(args, "resolution")), "medium") {
 		resolution = "medium"
 	}
+	var roi *[4]int
+	if rawROI, hasROI := args["roi"]; hasROI && rawROI != nil {
+		arr, ok := rawROI.([]any)
+		if !ok || len(arr) != 4 {
+			return ClassifyRequest{}, errors.New("classify roi must be [x1, y1, x2, y2]")
+		}
+		var box [4]int
+		for i := 0; i < 4; i++ {
+			v, okNum := intArgOK(map[string]any{"v": arr[i]}, "v")
+			if !okNum {
+				return ClassifyRequest{}, errors.New("classify roi coordinates must be numbers")
+			}
+			box[i] = clampCoord(v)
+		}
+		if box[2] <= box[0] || box[3] <= box[1] {
+			return ClassifyRequest{}, errors.New("classify roi requires x2 > x1 and y2 > y1")
+		}
+		roi = &box
+	}
 	return ClassifyRequest{
 		Questions:         qs,
 		IncludeScreenshot: includeScreenshot,
 		Resolution:        resolution,
+		ROI:               roi,
 	}, nil
+}
+
+func parseDragPathPoints(raw any) ([][2]int, error) {
+	items, ok := raw.([]any)
+	if !ok || len(items) < 2 {
+		return nil, errors.New("drag points must be an array of at least 2 [x, y] waypoints")
+	}
+	if len(items) > 32 {
+		return nil, errors.New("drag points supports at most 32 waypoints")
+	}
+	out := make([][2]int, 0, len(items))
+	for i, item := range items {
+		pair, ok := item.([]any)
+		if !ok || len(pair) < 2 {
+			return nil, fmt.Errorf("drag point %d must be [x, y]", i)
+		}
+		px, okX := intArgOK(map[string]any{"v": pair[0]}, "v")
+		py, okY := intArgOK(map[string]any{"v": pair[1]}, "v")
+		if !okX || !okY {
+			return nil, fmt.Errorf("drag point %d coordinates must be numbers", i)
+		}
+		out = append(out, [2]int{clampCoord(px), clampCoord(py)})
+	}
+	return out, nil
 }
 
 func summarizeActionTarget(op string, args map[string]any, cmd protocol.ActionCommand) string {

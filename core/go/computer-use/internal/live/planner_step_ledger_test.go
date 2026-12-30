@@ -22,6 +22,7 @@ import (
 
 	"google.golang.org/genai"
 
+	"github.com/google/adk-recipes/core/go/computer-use/internal/actions"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/jscanvas"
 )
 
@@ -1002,4 +1003,67 @@ func TestSummarizeJSCallsAndStepLedgerIncludesRunJSActions(t *testing.T) {
 	if !strings.Contains(got, "x=999,y=888") {
 		t.Fatalf("expected tail preserved after truncation, got %q", got)
 	}
+}
+
+func TestUserManualEditExemptFromFlashLiteEscalation(t *testing.T) {
+	t.Parallel()
+
+	t.Run("user_manual_edit_does_not_escalate_flash_lite", func(t *testing.T) {
+		t.Parallel()
+		sl := newStepLedger()
+		var tl turnLedger
+		jsRes := jscanvas.BlockResult{
+			OK:     false,
+			Status: jscanvas.StatusFailed,
+			Error:  actions.ErrUserManualEdit.Error(),
+			ActionTraces: []jscanvas.ActionTrace{
+				{Seq: 1, Op: "click", Status: "screen_changed", OK: false, Error: actions.ErrUserManualEdit.Error()},
+			},
+		}
+		outMap := map[string]any{
+			"ok":     false,
+			"status": "screen_changed",
+			"error":  actions.ErrUserManualEdit.Error(),
+		}
+		outMap, _, _ = sl.absorbJSBlockResult(jsRes, outMap, false, false, false, &tl, nil)
+		sl.recordToolOutcome(
+			&genai.FunctionCall{Name: "run_js", Args: map[string]any{"code": "await click(900, 900);"}},
+			outMap,
+			false,
+			false,
+			toolOutcomeContext{},
+			&tl,
+		)
+		if sl.StepFlashLiteEscalate {
+			t.Fatalf("user manual edit must NOT escalate Flash-Lite -> Helium, got reason=%q", sl.StepFlashLiteEscalateReason)
+		}
+	})
+
+	t.Run("non_takeover_screen_changed_still_escalates", func(t *testing.T) {
+		t.Parallel()
+		sl := newStepLedger()
+		var tl turnLedger
+		jsRes := jscanvas.BlockResult{
+			OK:     false,
+			Status: "screen_changed",
+			Error:  "unexpected modal dialog appeared",
+		}
+		outMap := map[string]any{
+			"ok":     false,
+			"status": "screen_changed",
+			"error":  "unexpected modal dialog appeared",
+		}
+		outMap, _, _ = sl.absorbJSBlockResult(jsRes, outMap, false, false, false, &tl, nil)
+		sl.recordToolOutcome(
+			&genai.FunctionCall{Name: "run_js", Args: map[string]any{"code": "await click(900, 900);"}},
+			outMap,
+			false,
+			false,
+			toolOutcomeContext{},
+			&tl,
+		)
+		if !sl.StepFlashLiteEscalate {
+			t.Fatal("expected non-takeover screen_changed to still escalate Flash-Lite")
+		}
+	})
 }

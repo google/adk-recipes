@@ -2422,8 +2422,7 @@ func (h *Host) maybeEmitAXControlsSnapshot(ctx context.Context, snap PageAXSnaps
 	}
 	digest := axSnapshotDigest(snap)
 	h.mu.Lock()
-	if digest == h.lastAXDigest ||
-		(h.lastAXDigest == "" && len(snap.Controls) == 0 && snap.DialogText == "" && snap.Layer == "") {
+	if digest == h.lastAXDigest {
 		h.mu.Unlock()
 		return
 	}
@@ -2455,10 +2454,15 @@ func (h *Host) runtime() *hostcore.HostRuntime {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.rt == nil {
+		var motionInterval time.Duration
+		if h.cfg.FrameInterval <= defaultFrameInterval {
+			motionInterval = 150 * time.Millisecond
+		}
 		h.rt = hostcore.NewHostRuntime((*cdpDriver)(h), hostcore.RuntimeConfig{
-			ServerURL:     h.cfg.ServerURL,
-			FrameInterval: h.cfg.FrameInterval,
-			WriteTimeout:  wsWriteTimeout,
+			ServerURL:           h.cfg.ServerURL,
+			FrameInterval:       h.cfg.FrameInterval,
+			MotionFrameInterval: motionInterval,
+			WriteTimeout:        wsWriteTimeout,
 			FrameGate: hostcore.FrameGateConfig{
 				MaxDiffBits:        0,
 				RequireSameLength:  true,
@@ -2518,7 +2522,7 @@ func (d *cdpDriver) Hello() map[string]any {
 	return map[string]any{
 		"platform":     "chrome-cdp",
 		"version":      hostVersion,
-		"capabilities": []string{"capture_crop_phash", "request_frame", "inspect_ax"},
+		"capabilities": []string{"capture_crop_phash", "request_frame", "inspect_ax", "drag_points"},
 	}
 }
 
@@ -3124,16 +3128,22 @@ func (h *Host) dispatchAction(
 		if !hasX || !hasY || !ok1 || !ok2 {
 			return "", errors.New("drag requires x, y, to_x, to_y")
 		}
-		if err := h.moveMouseSmooth(ctx, x, y, cmd.Speed); err != nil {
+		waypoints := parseCDPDragPoints(cmd.Args["points"])
+		if len(waypoints) < 2 {
+			waypoints = [][2]int{{x, y}, {toX, toY}}
+		}
+		if err := h.moveMouseSmooth(ctx, waypoints[0][0], waypoints[0][1], cmd.Speed); err != nil {
 			return "", err
 		}
-		px0, py0 := h.scaleCoord(x, y)
-		px1, py1 := h.scaleCoord(toX, toY)
+		pxStart, pyStart := h.scaleCoord(waypoints[0][0], waypoints[0][1])
+		lastPt := waypoints[len(waypoints)-1]
+		pxEnd, pyEnd := h.scaleCoord(lastPt[0], lastPt[1])
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
 		var upErr error
 		released := false
+		curX, curY := pxStart, pyStart
 		release := func() {
 			if released {
 				return
@@ -3141,9 +3151,9 @@ func (h *Host) dispatchAction(
 			released = true
 			relCtx, relCancel := context.WithTimeout(context.Background(), time.Second)
 			defer relCancel()
-			upErr = h.dispatchMouse(relCtx, "mouseReleased", px1, py1, "left", 0, 1)
+			upErr = h.dispatchMouse(relCtx, "mouseReleased", curX, curY, "left", 0, 1)
 		}
-		pressErr := h.dispatchMouse(ctx, "mousePressed", px0, py0, "left", 1, 1)
+		pressErr := h.dispatchMouse(ctx, "mousePressed", pxStart, pyStart, "left", 1, 1)
 		if pressErr != nil && !errors.Is(pressErr, context.Canceled) && !errors.Is(pressErr, context.DeadlineExceeded) {
 			return "", pressErr
 		}
@@ -3152,7 +3162,23 @@ func (h *Host) dispatchAction(
 			release()
 			return "", pressErr
 		}
-		moveErr := h.dragMouseSmooth(ctx, px0, py0, px1, py1, cmd.Speed)
+		var moveErr error
+		// Keep multi-waypoint paths within the action deadline even at deliberate speed.
+		stepsPerSeg := 10
+		if segs := len(waypoints) - 1; segs > 1 {
+			stepsPerSeg = max(2, 24/segs)
+		}
+		for i := 1; i < len(waypoints); i++ {
+			nx, ny := h.scaleCoord(waypoints[i][0], waypoints[i][1])
+			if err := h.dragMouseSmoothSteps(ctx, curX, curY, nx, ny, cmd.Speed, stepsPerSeg); err != nil {
+				moveErr = err
+				break
+			}
+			curX, curY = nx, ny
+		}
+		if moveErr == nil {
+			curX, curY = pxEnd, pyEnd
+		}
 		release()
 		if moveErr != nil {
 			return "", moveErr
@@ -3440,6 +3466,49 @@ func (h *Host) pipelineCDPCalls(ctx context.Context, calls []cdpBatchCall) error
 	return nil
 }
 
+func parseCDPDragPoints(raw any) [][2]int {
+	clamp := func(v int) int {
+		if v < 0 {
+			return 0
+		}
+		if v > 1000 {
+			return 1000
+		}
+		return v
+	}
+	switch pts := raw.(type) {
+	case [][2]int:
+		if len(pts) < 2 || len(pts) > 32 {
+			return nil
+		}
+		out := make([][2]int, len(pts))
+		for i, p := range pts {
+			out[i] = [2]int{clamp(p[0]), clamp(p[1])}
+		}
+		return out
+	case []any:
+		if len(pts) < 2 || len(pts) > 32 {
+			return nil
+		}
+		out := make([][2]int, 0, len(pts))
+		for _, item := range pts {
+			pair, ok := item.([]any)
+			if !ok || len(pair) < 2 {
+				return nil
+			}
+			px, ok1 := argInt(map[string]any{"v": pair[0]}, "v")
+			py, ok2 := argInt(map[string]any{"v": pair[1]}, "v")
+			if !ok1 || !ok2 {
+				return nil
+			}
+			out = append(out, [2]int{clamp(px), clamp(py)})
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
 func (h *Host) dispatchTypeText(ctx context.Context, text string, speed protocol.ActionSpeed, maybeSelect bool) error {
 	// Native <select> elements in headless Chrome do not accept character
 	// insertion via Input.dispatchKeyEvent/Input.insertText; match option prefix
@@ -3609,15 +3678,21 @@ func (h *Host) moveMouseSmooth(ctx context.Context, normX, normY int, speed prot
 }
 
 func (h *Host) dragMouseSmooth(ctx context.Context, x0, y0, x1, y1 float64, speed protocol.ActionSpeed) error {
-	const dragSteps = 10
+	return h.dragMouseSmoothSteps(ctx, x0, y0, x1, y1, speed, 10)
+}
+
+func (h *Host) dragMouseSmoothSteps(ctx context.Context, x0, y0, x1, y1 float64, speed protocol.ActionSpeed, dragSteps int) error {
+	if dragSteps < 1 {
+		dragSteps = 1
+	}
 	var stepDelay time.Duration
 	if speed == protocol.ActionSpeedDeliberate {
 		stepDelay = 10 * time.Millisecond
 	}
 	if speed != protocol.ActionSpeedDeliberate {
-		// Each awaited move costs a display frame. Wait on three groups instead of
-		// ten moves; the page still receives every move.
-		const groups = 3
+		// Each awaited move costs a display frame. Wait on up to three groups instead of
+		// every individual move; the page still receives every move.
+		groups := min(3, dragSteps)
 		calls := make([]cdpBatchCall, 0, dragSteps)
 		for i := 1; i <= dragSteps; i++ {
 			t := float64(i) / float64(dragSteps)

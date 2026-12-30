@@ -555,6 +555,17 @@ func (s *State) CursorSummary() string {
 	return s.axCursorSummary
 }
 
+// FreshControlsCount reports the number of controls in the latest fresh AX snapshot
+// (including 0 on a zero-control canvas) and whether a fresh snapshot exists.
+func (s *State) FreshControlsCount() (int, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if !s.snapshotFreshLocked() {
+		return 0, false
+	}
+	return len(s.axControls), true
+}
+
 // Controls returns a defensive copy of the cached controls, or nil if empty or stale.
 func (s *State) Controls() []Control {
 	s.mu.RLock()

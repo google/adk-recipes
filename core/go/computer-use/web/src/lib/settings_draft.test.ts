@@ -107,3 +107,19 @@ test("optimistic PATCH rollback preserves staged edits when lastSyncedServer sta
     dry_run: true,
   });
 });
+
+test("proactive_watch_act and demo_observe default false and stage cleanly", () => {
+  assert.equal(DEFAULT_SETTINGS.proactive_watch_act, false);
+  assert.equal(DEFAULT_SETTINGS.demo_observe, false);
+
+  const committed: ComputerUseSettings = { ...DEFAULT_SETTINGS };
+  const draft = {
+    ...draftFromSettings(committed),
+    proactive_watch_act: true,
+    demo_observe: true,
+  };
+  assert.deepEqual(buildStagedSettingsPatch(draft, committed), {
+    proactive_watch_act: true,
+    demo_observe: true,
+  });
+});

@@ -289,6 +289,17 @@ type Hub struct {
 	osUserIdleSeq  atomic.Uint64
 	axSnapSeq      atomic.Uint64
 
+	softYieldMu       sync.Mutex
+	softYieldSeq      uint64
+	softYield         *softYieldSnapshot
+	softYieldMaxWait  time.Duration
+	recentManualEdits []UserManualEdit
+	onUserManualEdit  func(UserManualEdit)
+
+	demoObserveMu    sync.Mutex
+	idleDemoActive   bool
+	idleDemoBaseline *idleDemoSnapshot
+
 	reqSeq atomic.Uint64
 }
 
@@ -309,6 +320,7 @@ func NewHub(cfg HubConfig) (*Hub, error) {
 	if err != nil {
 		settings = protocol.DefaultSettings()
 	}
+	settings = applySettingsEnvOverrides(settings)
 	ov.SetTextStyle(&settings.TextFg, &settings.TextBg)
 
 	ctrl := cfg.Controller
@@ -457,11 +469,7 @@ func NewHub(cfg HubConfig) (*Hub, error) {
 			return h.currentUserIntent()
 		},
 		Settings: func() protocol.Settings {
-			st, err := h.store.GetSettings()
-			if err != nil {
-				return protocol.DefaultSettings()
-			}
-			return st
+			return h.currentSettings()
 		},
 		OnSafetyEvent: func(verdict protocol.SafetyVerdict, cmd *protocol.ActionCommand) {
 			h.broadcastAll(map[string]any{
@@ -477,9 +485,19 @@ func NewHub(cfg HubConfig) (*Hub, error) {
 				"decision":  string(decision),
 			})
 		},
-		OnCommitted: func() {
+		OnVisualAction: func(starting bool) {
+			if starting {
+				h.mailbox.BeginAction()
+			} else {
+				h.mailbox.EndAction()
+			}
+		},
+		OnVisualCommitted: func() {
 			fid := h.executor.LastCommittedFrameID()
 			h.mailbox.TriggerPushAfter(fid)
+		},
+		OnCommitted: func() {
+			fid := h.executor.LastCommittedFrameID()
 			h.recordEvent("action_committed", map[string]any{
 				"frame_id": fid,
 			})
@@ -552,11 +570,7 @@ func NewHub(cfg HubConfig) (*Hub, error) {
 	h.planner = live.NewPlanner(live.Config{
 		IsHostSafetyPaused: h.isHostSafetyPaused,
 		Settings: func() protocol.Settings {
-			st, err := h.store.GetSettings()
-			if err != nil {
-				return protocol.DefaultSettings()
-			}
-			return st
+			return h.currentSettings()
 		},
 		Mailbox:                    mb,
 		Executor:                   h.executor,

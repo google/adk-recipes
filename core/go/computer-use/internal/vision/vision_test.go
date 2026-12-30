@@ -1132,3 +1132,44 @@ func TestNewDecodedFrameWithHashSkipsEagerDecodeAndValidatesBounds(t *testing.T)
 		t.Fatalf("expected safety limits error for oversized JPEG, got %v", err)
 	}
 }
+
+func TestExtractNormBoxCrop(t *testing.T) {
+	t.Parallel()
+	img := image.NewRGBA(image.Rect(0, 0, 1000, 500))
+	for y := 0; y < 500; y++ {
+		for x := 0; x < 1000; x++ {
+			if x >= 200 && x < 400 && y >= 100 && y < 300 {
+				img.SetRGBA(x, y, color.RGBA{R: 220, G: 30, B: 30, A: 255})
+			} else {
+				img.SetRGBA(x, y, color.RGBA{R: 20, G: 30, B: 220, A: 255})
+			}
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90}); err != nil {
+		t.Fatalf("encode test JPEG: %v", err)
+	}
+	df := NewDecodedFrame(buf.Bytes())
+
+	cropBytes, err := df.ExtractNormBoxCrop(200, 200, 400, 600, 85)
+	if err != nil {
+		t.Fatalf("ExtractNormBoxCrop: %v", err)
+	}
+	dec, err := jpeg.Decode(bytes.NewReader(cropBytes))
+	if err != nil {
+		t.Fatalf("decode crop: %v", err)
+	}
+	b := dec.Bounds()
+	if b.Dx() != 200 || b.Dy() != 200 {
+		t.Fatalf("crop size = %dx%d, want 200x200", b.Dx(), b.Dy())
+	}
+	r, _, bl, _ := dec.At(b.Min.X+100, b.Min.Y+100).RGBA()
+	if r <= bl {
+		t.Fatalf("expected red ROI interior, got R=%d B=%d", r>>8, bl>>8)
+	}
+
+	// Inverted and out-of-range coords clamp cleanly without error.
+	if _, err := df.ExtractNormBoxCrop(500, 500, 499, 499, 80); err != nil {
+		t.Fatalf("tiny inverted crop failed: %v", err)
+	}
+}

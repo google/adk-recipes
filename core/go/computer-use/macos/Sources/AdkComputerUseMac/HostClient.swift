@@ -398,6 +398,7 @@ final class HostClient: NSObject, NSWindowDelegate {
     var onHudMessage: (@MainActor (String) -> Void)?
     var onServerError: (@MainActor (String) -> Void)?
     var onSessionActiveChanged: (@MainActor (Bool) -> Void)?
+    var onSoftYieldActiveChanged: (@MainActor (Bool) -> Void)?
     var onServerModeChanged: (@MainActor (String) -> Void)?
     /// Returns `true` when the mic state transition was accepted by `VoiceLifecycleState`
     /// and should be forwarded to the HUD; `false` when ignored (e.g. stale mute during start).
@@ -1077,6 +1078,7 @@ final class HostClient: NSObject, NSWindowDelegate {
 
         case "state":
             guard !isFramesSocket else { return }
+            onSoftYieldActiveChanged?((json["soft_yield_active"] as? Bool) ?? false)
             if let active = json["session_active"] as? Bool {
                 onSessionActiveChanged?(active)
             }
@@ -1088,6 +1090,7 @@ final class HostClient: NSObject, NSWindowDelegate {
         case "emergency_stop":
             guard !isFramesSocket else { return }
             clearActionQueue(reason: "emergency stop")
+            onSoftYieldActiveChanged?(false)
             onServerModeChanged?("idle")
             onHudMessage?(text)
 
@@ -1262,6 +1265,7 @@ final class HostClient: NSObject, NSWindowDelegate {
                     dispatchSettingsPayload(nestedSettings)
                 }
                 if payloadType == "state" {
+                    onSoftYieldActiveChanged?((payloadDict["soft_yield_active"] as? Bool) ?? false)
                     if let active = payloadDict["session_active"] as? Bool {
                         onSessionActiveChanged?(active)
                     }
@@ -1270,6 +1274,7 @@ final class HostClient: NSObject, NSWindowDelegate {
                     }
                 } else if payloadType == "emergency_stop" {
                     clearActionQueue(reason: "emergency stop")
+                    onSoftYieldActiveChanged?(false)
                     onServerModeChanged?("idle")
                 }
                 if payloadType == "mic_state" {

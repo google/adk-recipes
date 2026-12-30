@@ -31,40 +31,96 @@ const (
 )
 
 // ParsePlanWatchSpec parses an optional leading [watch=on_change] or [watch=Ns]
-// directive from a // PLAN: header, returning ("on_change"|"interval"|"", clamped
-// duration in [2s,30s], and the clean plan text without the tag).
+// directive (optionally paired with mode=act) from a // PLAN: header, returning
+// ("on_change"|"interval"|"", clamped duration in [2s,30s], and the clean plan
+// text without the tag).
 func ParsePlanWatchSpec(plan string) (mode string, interval time.Duration, clean string) {
+	mode, interval, _, clean = ParsePlanWatchSpecFull(plan)
+	return mode, interval, clean
+}
+
+// ParsePlanWatchSpecFull parses an optional leading [watch=...] directive from
+// a // PLAN: header, additionally reporting whether mode=act was explicitly
+// requested. Malformed or unknown tokens fail closed (mode="", watchAct=false).
+func ParsePlanWatchSpecFull(plan string) (mode string, interval time.Duration, watchAct bool, clean string) {
 	trimmed := strings.TrimSpace(plan)
 	if !strings.HasPrefix(trimmed, "[") {
-		return "", 0, trimmed
+		return "", 0, false, trimmed
 	}
 	end := strings.IndexByte(trimmed, ']')
 	if end <= 1 {
-		return "", 0, trimmed
+		return "", 0, false, trimmed
 	}
-	tag := strings.ToLower(strings.TrimSpace(trimmed[1:end]))
-	if !strings.HasPrefix(tag, "watch=") {
-		return "", 0, trimmed
+	rawTag := strings.TrimSpace(trimmed[1:end])
+	if rawTag == "" {
+		return "", 0, false, trimmed
 	}
-	val := strings.TrimSpace(strings.TrimPrefix(tag, "watch="))
-	rest := strings.TrimSpace(trimmed[end+1:])
-	if val == "on_change" || val == "onchange" {
-		return "on_change", 0, rest
-	}
-	if strings.HasSuffix(val, "s") && len(val) >= 2 {
-		if secs, err := strconv.Atoi(strings.TrimSuffix(val, "s")); err == nil && secs > 0 {
-			minS := int(planWatchMinInterval / time.Second)
-			maxS := int(planWatchMaxInterval / time.Second)
-			if secs < minS {
-				secs = minS
+	parts := strings.Split(rawTag, ",")
+	var (
+		seenWatch bool
+		seenMode  bool
+	)
+	for _, part := range parts {
+		tok := strings.TrimSpace(part)
+		if tok == "" {
+			return "", 0, false, trimmed
+		}
+		k, v, hasEq := strings.Cut(tok, "=")
+		if !hasEq {
+			return "", 0, false, trimmed
+		}
+		key := strings.ToLower(strings.TrimSpace(k))
+		val := strings.ToLower(strings.TrimSpace(v))
+		switch key {
+		case "watch":
+			if seenWatch {
+				return "", 0, false, trimmed
 			}
-			if secs > maxS {
-				secs = maxS
+			seenWatch = true
+			if val == "on_change" || val == "onchange" {
+				mode = "on_change"
+				interval = 0
+				continue
 			}
-			return "interval", time.Duration(secs) * time.Second, rest
+			if strings.HasSuffix(val, "s") && len(val) >= 2 {
+				secs, err := strconv.Atoi(strings.TrimSuffix(val, "s"))
+				if err == nil && secs > 0 {
+					minS := int(planWatchMinInterval / time.Second)
+					maxS := int(planWatchMaxInterval / time.Second)
+					if secs < minS {
+						secs = minS
+					}
+					if secs > maxS {
+						secs = maxS
+					}
+					mode = "interval"
+					interval = time.Duration(secs) * time.Second
+					continue
+				}
+			}
+			return "", 0, false, trimmed
+		case "mode":
+			if seenMode {
+				return "", 0, false, trimmed
+			}
+			seenMode = true
+			switch val {
+			case "act":
+				watchAct = true
+			case "guide", "point_only":
+				watchAct = false
+			default:
+				return "", 0, false, trimmed
+			}
+		default:
+			return "", 0, false, trimmed
 		}
 	}
-	return "", 0, trimmed
+	if !seenWatch {
+		return "", 0, false, trimmed
+	}
+	rest := strings.TrimSpace(trimmed[end+1:])
+	return mode, interval, watchAct, rest
 }
 
 const (
@@ -87,6 +143,7 @@ type Manifest struct {
 	CleanPlanHeader string        // PlanHeader with any leading [watch=...] tag stripped
 	WatchMode       string        // "" | "on_change" | "interval"
 	WatchInterval   time.Duration // clamped 2s..30s when WatchMode=="interval", else 0
+	WatchAct        bool          // true only when [watch=..., mode=act] was explicitly set
 	Text            string        // prompt lines, scrubbed, <= 900 bytes, cut at line ends
 	Runs            []SlotRef     // <= 8 runnable [risk=low] stages, sorted by ID
 	Item            SlotRef       // first open item; zero when it is the last one
@@ -153,7 +210,7 @@ func (c *Canvas) DecisionManifest() Manifest {
 		return out
 	}
 	out.PlanHeader = c.head.plan
-	out.WatchMode, out.WatchInterval, out.CleanPlanHeader = ParsePlanWatchSpec(c.head.plan)
+	out.WatchMode, out.WatchInterval, out.WatchAct, out.CleanPlanHeader = ParsePlanWatchSpecFull(c.head.plan)
 
 	var openItems []checklistItem
 	for _, it := range c.head.items {

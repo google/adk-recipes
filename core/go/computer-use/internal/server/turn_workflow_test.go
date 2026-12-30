@@ -363,8 +363,21 @@ func TestHubTurnWorkflowCancelMidNode(t *testing.T) {
 			},
 		},
 		{
-			name: "handleUserYield",
+			name: "safety_state_stopped",
 			interrupt: func(h *Hub) {
+				h.mu.Lock()
+				h.hostSafetyState = "stopped"
+				h.mu.Unlock()
+				h.clearSoftYieldHold()
+				h.interrupt("host_safety_stopped", scopeDropConfirms)
+			},
+		},
+		{
+			name: "handleUserYield_timeout",
+			interrupt: func(h *Hub) {
+				h.softYieldMu.Lock()
+				h.softYieldMaxWait = 60 * time.Millisecond
+				h.softYieldMu.Unlock()
 				h.handleUserYield("user_yielded")
 			},
 		},
@@ -434,6 +447,9 @@ func TestHubTurnWorkflowCancelMidNode(t *testing.T) {
 
 			if snap := hub.Snapshot(); snap.Active || snap.ActiveCount != 0 {
 				t.Fatalf("TurnLease leaked after %s: %+v", tc.name, snap)
+			}
+			if got := hub.executor.HoldCount(); got != 0 {
+				t.Fatalf("HoldMutations leaked after %s: count=%d", tc.name, got)
 			}
 		})
 	}

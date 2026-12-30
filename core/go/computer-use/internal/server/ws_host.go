@@ -492,10 +492,7 @@ func (h *Hub) handleHostWS(w http.ResponseWriter, r *http.Request) {
 		hc.sandboxPassword = helloMeta.sandboxPassword
 	}
 
-	st, stErr := h.store.GetSettings()
-	if stErr != nil {
-		st = protocol.DefaultSettings()
-	}
+	st := h.currentSettings()
 	authOKRaw, err := json.Marshal(map[string]any{
 		"type":           "auth_ok",
 		"host_id":        paired.HostID,
@@ -676,6 +673,7 @@ func (h *Hub) handleHostWS(w http.ResponseWriter, r *http.Request) {
 		}
 		h.mu.Unlock()
 		if wasCurrent {
+			h.clearSoftYieldHold()
 			h.sttShadowGen.Add(1)
 			h.resetDirectVoiceVAD()
 			h.resetDirectAudioVAD()
@@ -1076,10 +1074,7 @@ func (h *Hub) handleHostControlJSON(ctx context.Context, hc *hostConn, raw []byt
 		}
 		mode := h.mode
 		h.mu.RUnlock()
-		settings, err := h.store.GetSettings()
-		if err != nil {
-			settings = protocol.DefaultSettings()
-		}
+		settings := h.currentSettings()
 		snap := h.overlays.Snapshot()
 		wakeMode, wakeWord, wakeAwake := h.wakeHUDState()
 		_ = hc.sendJSON(ctx, map[string]any{
@@ -1553,27 +1548,18 @@ func (h *Hub) handleHostControlJSON(ctx context.Context, hc *hostConn, raw []byt
 				h.mu.Lock()
 				h.hostSafetyState = "stopped"
 				h.mu.Unlock()
+				clearedSoftYield := h.clearSoftYieldHold()
 				h.resetCanvasStageWatcher()
+				h.interrupt("host_safety_stopped", scopeDropConfirms)
+				if clearedSoftYield {
+					h.broadcastState()
+				}
 				h.broadcastAll(map[string]any{
 					"type":  "safety_state",
 					"state": "stopped",
 				})
 			case "active", "resumed", "observing":
-				h.mu.Lock()
-				h.hostSafetyState = "active"
-				changed := h.mode == "paused"
-				if changed {
-					h.mode = "observing"
-				}
-				h.mu.Unlock()
-				h.notifyCanvasStageWatcher()
-				if changed {
-					h.broadcastState()
-				}
-				h.broadcastAll(map[string]any{
-					"type":  "safety_state",
-					"state": state,
-				})
+				h.resumeFromSoftYield(state)
 			}
 		}
 
@@ -2301,6 +2287,7 @@ var allowedOSReactivePayloadKeys = map[string]struct{}{
 	"app_name": {}, "source_app": {}, "bundle_id": {}, "url_host": {},
 	"denylisted": {}, "event": {}, "space_changed": {}, "notification": {},
 	"role": {}, "label": {}, "summary": {}, "action": {},
+	"window": {}, "ax_role": {}, "target_label": {},
 	"x": {}, "y": {}, "w": {}, "h": {},
 	"visible": {}, "present": {}, "dismissed": {}, "cleared": {},
 	"frame_id": {}, "quad_mask": {}, "audio_output_active": {},
@@ -2318,11 +2305,16 @@ func (h *Hub) handleOSReactiveEvent(env map[string]any) {
 		wsSeq   uint64
 		idleSeq uint64
 	)
-	if ev.Source == "os:workspace" {
+	if ev.Source == "os:user_click_target" || ev.Kind == "os:user_click_target" {
+		if !h.handleUserClickTargetEvent(ev) {
+			return
+		}
+	} else if ev.Source == "os:workspace" {
 		wsSeq = h.osWorkspaceSeq.Add(1)
 		deny, _ := ev.Payload["denylisted"].(bool)
 		h.setRecorderWorkspacePrivacy(deny)
 		if deny {
+			h.clearIdleDemoBaseline()
 			h.clearDesktopControls()
 			h.clearRouterFrameCache()
 		}
@@ -2349,6 +2341,7 @@ func (h *Hub) handleOSReactiveEvent(env map[string]any) {
 			reason, _ := ev.Payload["reason"].(string)
 			h.sessionCtx.UpdateUserActivityWithReason(userActive, composerFocused, secureInput, screenLocked, reason)
 		}
+		h.handleIdleDemoTransition(userActive, composerFocused, secureInput, screenLocked)
 		reason, _ := ev.Payload["reason"].(string)
 		pointerOnlyMove := userActive &&
 			strings.EqualFold(strings.TrimSpace(reason), "mouse_move") &&
@@ -2495,7 +2488,7 @@ func sanitizeOSReactivePayload(raw map[string]any) map[string]any {
 				continue
 			}
 			maxLen := 96
-			if lk == "label" || lk == "summary" {
+			if lk == "label" || lk == "target_label" || lk == "summary" {
 				maxLen = 120
 			}
 			if clean := sanitizeAXToken(val, maxLen); clean != "" {
@@ -2629,17 +2622,42 @@ func (h *Hub) handleUserYield(reason string) {
 	}
 	log.Printf("[adk-computer-use] user_yield (reason=%s)", reason)
 	h.sttShadowGen.Add(1)
+
+	// Preserve passive mouse-move zero-mutation fencing before arming soft pause;
+	// for mutated turns or deliberate takeovers, arm HoldMutations BEFORE flipping
+	// hostSafetyState="yielded" so no concurrent Execute slips into SendAction.
+	hasPendingConfirm := h.hasPendingConfirm()
+	softYieldPassiveMouse := reason == "mouse_move" &&
+		!hasPendingConfirm &&
+		h.planner != nil &&
+		h.planner.TrySoftFenceZeroMutationTurn()
+	var (
+		softYieldSeq uint64
+		softPaused   bool
+	)
+	if !hasPendingConfirm && !softYieldPassiveMouse {
+		if turnGen, ok := h.activeTurnForSoftYield(); ok {
+			softYieldSeq = h.beginSoftYieldPause(turnGen, reason)
+			softPaused = softYieldSeq != 0
+		}
+	}
+
 	h.mu.Lock()
+	if h.hostSafetyState == "stopped" {
+		h.mu.Unlock()
+		if softPaused {
+			h.clearSoftYieldHoldForSeq(softYieldSeq)
+		}
+		return
+	}
 	h.hostSafetyState = "yielded"
 	if h.session != nil || h.isDirectVoiceListening() || h.mode == "acting" {
 		h.mode = "paused"
 	}
 	h.mu.Unlock()
-	softYieldPassiveMouse := reason == "mouse_move" &&
-		!h.hasPendingConfirm() &&
-		h.planner != nil &&
-		h.planner.TrySoftFenceZeroMutationTurn()
-	if h.hasPendingConfirm() {
+
+	if hasPendingConfirm || h.hasPendingConfirm() {
+		h.clearSoftYieldHold()
 		if h.controller != nil {
 			h.controller.CancelAll("user_yielded")
 		}
@@ -2657,6 +2675,13 @@ func (h *Hub) handleUserYield(reason string) {
 			"[adk-computer-use] user_yield soft (reason=%s, zero_mutation_turn=true; OS mutations fenced)",
 			reason,
 		)
+	} else if softPaused {
+		if h.controller != nil {
+			h.controller.CancelAll("user_yielded")
+		}
+		if !h.isHostSafetyYielded() {
+			h.clearSoftYieldHoldForSeq(softYieldSeq)
+		}
 	} else {
 		h.interrupt("user_yielded", scopePreserveConfirms)
 	}
@@ -2673,6 +2698,7 @@ func (h *Hub) handleUserYield(reason string) {
 // when the user issues a new explicit voice or text turn. It NEVER auto-resumes
 // a host that was explicitly emergency-stopped ("stopped", e.g. Esc x2).
 func (h *Hub) maybeAutoResumeYieldedHost() {
+	h.clearSoftYieldHold()
 	h.mu.Lock()
 	if h.hostSafetyState != "yielded" {
 		h.mu.Unlock()

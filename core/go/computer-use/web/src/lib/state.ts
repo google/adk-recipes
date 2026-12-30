@@ -1106,6 +1106,14 @@ export function reduceComputerUseFrame(
         backend: normalizeBackendMode(
           frame.settings?.backend ?? state.settings.backend,
         ),
+        proactive_watch_act:
+          typeof frame.settings?.proactive_watch_act === "boolean"
+            ? frame.settings.proactive_watch_act
+            : Boolean(state.settings.proactive_watch_act),
+        demo_observe:
+          typeof frame.settings?.demo_observe === "boolean"
+            ? frame.settings.demo_observe
+            : Boolean(state.settings.demo_observe),
       };
       const nextState: ComputerUseState = {
         ...state,
@@ -1178,6 +1186,14 @@ export function reduceComputerUseFrame(
       merged.backend = normalizeBackendMode(
         patch.backend !== undefined ? patch.backend : merged.backend,
       );
+      merged.proactive_watch_act =
+        typeof patch.proactive_watch_act === "boolean"
+          ? patch.proactive_watch_act
+          : Boolean(state.settings.proactive_watch_act);
+      merged.demo_observe =
+        typeof patch.demo_observe === "boolean"
+          ? patch.demo_observe
+          : Boolean(state.settings.demo_observe);
       return {
         ...state,
         settings: merged,

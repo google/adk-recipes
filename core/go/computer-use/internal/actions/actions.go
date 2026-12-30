@@ -79,7 +79,14 @@ const (
 	dialogTruncateMinNormRunes   = 100
 	noVisualChangeHint           = "screen did not visually change; verify state or stop — do NOT click unrelated or decoy controls"
 	repeatedNoEffectHint         = "repeated no-effect action blocked; re-check coordinates or try a different approach"
+	userManualEditHint           = "user manually took control and edited the screen; re-observe the updated screen before continuing"
 )
+
+// ErrUserManualEdit is returned by WaitMutationHold when a soft-yield user
+// takeover hold resumes after the user manually edited the screen, so stale
+// in-flight action batches unwind with status="screen_changed" instead of
+// clicking pre-edit coordinates.
+var ErrUserManualEdit = errors.New("screen_changed: user manually edited screen during pause")
 
 // ActionAck represents the execution acknowledgement returned by a paired host.
 type ActionAck struct {
@@ -118,6 +125,12 @@ type HostBridge interface {
 // CaptureFreshCropDHash round-trip.
 type CommitCropVerifier interface {
 	SupportsCommitCropVerify() bool
+}
+
+// DragPointsCapable is an optional HostBridge capability indicating the
+// connected host executes multi-waypoint (>2) ActionDrag paths natively.
+type DragPointsCapable interface {
+	SupportsDragPoints() bool
 }
 
 // ElementInspector is an optional HostBridge capability that inspects the live
@@ -178,6 +191,8 @@ type Config struct {
 	OnSafetyEvent        func(verdict protocol.SafetyVerdict, cmd *protocol.ActionCommand)
 	OnSafetyResolved     func(actionID string, decision safety.GateOutcome)
 	OnCommitted          func()
+	OnVisualCommitted    func()
+	OnVisualAction       func(starting bool)
 	OnOverlayChanged     func()
 	Clock                func() time.Time
 	DedupeWindow         time.Duration
@@ -232,6 +247,8 @@ type Executor struct {
 	onSafetyEvent        func(verdict protocol.SafetyVerdict, cmd *protocol.ActionCommand)
 	onSafetyResolved     func(actionID string, decision safety.GateOutcome)
 	onCommitted          func()
+	onVisualCommitted    func()
+	onVisualAction       func(starting bool)
 	onOverlayChanged     func()
 	clock                func() time.Time
 	dedupeWindow         time.Duration
@@ -252,9 +269,11 @@ type Executor struct {
 	dryRun            atomic.Bool
 	hasDryRunOverride atomic.Bool
 
-	holdCount atomic.Int32
-	holdMu    sync.Mutex
-	holdCh    chan struct{}
+	holdCount             atomic.Int32
+	userTakeoverHoldCount atomic.Int32
+	userEditEpoch         atomic.Uint64
+	holdMu                sync.Mutex
+	holdCh                chan struct{}
 }
 
 // NewExecutor creates a configured Executor with safe defaults.
@@ -322,6 +341,8 @@ func NewExecutor(cfg Config) *Executor {
 		onSafetyEvent:        cfg.OnSafetyEvent,
 		onSafetyResolved:     cfg.OnSafetyResolved,
 		onCommitted:          cfg.OnCommitted,
+		onVisualCommitted:    cfg.OnVisualCommitted,
+		onVisualAction:       cfg.OnVisualAction,
 		onOverlayChanged:     cfg.OnOverlayChanged,
 		clock:                clock,
 		dedupeWindow:         dedupeWindow,
@@ -476,6 +497,32 @@ func (e *Executor) ExecuteContinuation(ctx context.Context, cmd protocol.ActionC
 	return e.executeWithOptions(ctx, cmd, true)
 }
 
+// HoldCount returns the number of active mutation holds (0 when unheld).
+func (e *Executor) HoldCount() int32 {
+	if e == nil {
+		return 0
+	}
+	return e.holdCount.Load()
+}
+
+// UserEditEpoch returns the monotonic counter incremented whenever a soft-yield
+// user takeover hold resumes after a manual edit.
+func (e *Executor) UserEditEpoch() uint64 {
+	if e == nil {
+		return 0
+	}
+	return e.userEditEpoch.Load()
+}
+
+// IsUserTakeoverHoldActive reports whether a soft-yield user takeover hold is
+// currently pausing mutating OS actions.
+func (e *Executor) IsUserTakeoverHoldActive() bool {
+	if e == nil {
+		return false
+	}
+	return e.userTakeoverHoldCount.Load() > 0
+}
+
 // HoldMutations pauses new mutating OS actions until the returned release
 // callback is invoked (idempotent via sync.Once). Multiple concurrent callers
 // are reference-counted so mutations resume only when all holds release.
@@ -501,6 +548,37 @@ func (e *Executor) HoldMutations() (release func()) {
 	}
 }
 
+// HoldMutationsForUserTakeover pauses mutating OS actions while the user has
+// manual control during a soft yield. Passing markUserEdit=true to release
+// increments UserEditEpoch before waking blocked waiters so stale pre-edit
+// action batches unwind cleanly with ErrUserManualEdit.
+func (e *Executor) HoldMutationsForUserTakeover() (release func(markUserEdit bool)) {
+	if e == nil {
+		return func(bool) {}
+	}
+	e.holdMu.Lock()
+	e.userTakeoverHoldCount.Add(1)
+	if e.holdCount.Add(1) == 1 {
+		e.holdCh = make(chan struct{})
+	}
+	e.holdMu.Unlock()
+	var once sync.Once
+	return func(markUserEdit bool) {
+		once.Do(func() {
+			e.holdMu.Lock()
+			if markUserEdit {
+				e.userEditEpoch.Add(1)
+			}
+			e.userTakeoverHoldCount.Add(-1)
+			if e.holdCount.Add(-1) == 0 && e.holdCh != nil {
+				close(e.holdCh)
+				e.holdCh = nil
+			}
+			e.holdMu.Unlock()
+		})
+	}
+}
+
 func (e *Executor) waitMutationHold(ctx context.Context) (bool, error) {
 	if e == nil || e.holdCount.Load() == 0 {
 		return false, nil
@@ -508,13 +586,20 @@ func (e *Executor) waitMutationHold(ctx context.Context) (bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	startEditEpoch := e.userEditEpoch.Load()
 	waited := false
 	for {
 		e.holdMu.Lock()
 		ch := e.holdCh
 		e.holdMu.Unlock()
 		if ch == nil {
-			return waited, ctx.Err()
+			if err := ctx.Err(); err != nil {
+				return waited, err
+			}
+			if e.userEditEpoch.Load() != startEditEpoch {
+				return waited, ErrUserManualEdit
+			}
+			return waited, nil
 		}
 		waited = true
 		select {
@@ -523,11 +608,26 @@ func (e *Executor) waitMutationHold(ctx context.Context) (bool, error) {
 				return waited, err
 			}
 			if e.holdCount.Load() == 0 {
+				if e.userEditEpoch.Load() != startEditEpoch {
+					return waited, ErrUserManualEdit
+				}
 				return waited, nil
 			}
 		case <-ctx.Done():
 			return waited, ctx.Err()
 		}
+	}
+}
+
+func userManualEditResult(actionID string, verdict *protocol.SafetyVerdict, ack *ActionAck) Result {
+	return Result{
+		Status:   "screen_changed",
+		OK:       false,
+		ActionID: actionID,
+		Verdict:  verdict,
+		Ack:      ack,
+		Error:    ErrUserManualEdit.Error(),
+		Hint:     userManualEditHint,
 	}
 }
 
@@ -560,6 +660,9 @@ func (e *Executor) executeWithOptions(ctx context.Context, cmd protocol.ActionCo
 	}
 	if isMutatingActionKind(cmd.Kind) && !e.IsDryRunContext(ctx) {
 		if err := e.WaitMutationHold(ctx); err != nil {
+			if errors.Is(err, ErrUserManualEdit) {
+				return userManualEditResult(cmd.ID, nil, nil)
+			}
 			return Result{
 				Status:   "cancelled",
 				OK:       false,
@@ -613,6 +716,9 @@ func (e *Executor) executeWithOptions(ctx context.Context, cmd protocol.ActionCo
 		for i, seg := range segments {
 			if i > 0 && isMutatingActionKind(seg.Kind) && !e.IsDryRunContext(ctx) {
 				if err := e.WaitMutationHold(ctx); err != nil {
+					if errors.Is(err, ErrUserManualEdit) {
+						return userManualEditResult(cmd.ID, nil, nil)
+					}
 					return Result{
 						Status:   "cancelled",
 						OK:       false,
@@ -737,6 +843,18 @@ func (e *Executor) executeSingle(ctx context.Context, cmd protocol.ActionCommand
 				OK:       false,
 				ActionID: cmd.ID,
 				Error:    "no paired desktop host connected",
+			}
+		}
+	}
+	if cmd.Kind == protocol.ActionDrag {
+		if pts, ok := cmd.Args["points"].([][2]int); ok && len(pts) > 2 {
+			if capBridge, hasCap := e.bridge.(DragPointsCapable); hasCap && !capBridge.SupportsDragPoints() {
+				return Result{
+					Status:   "error",
+					OK:       false,
+					ActionID: cmd.ID,
+					Error:    "connected host does not support multi-point dragPath (>2 waypoints); use sequential drag() calls",
+				}
 			}
 		}
 	}
@@ -1302,6 +1420,16 @@ func (e *Executor) waitMutationHoldBeforeCommit(
 		return false, nil
 	}
 	waited, err := e.waitMutationHold(ctx)
+	if errors.Is(err, ErrUserManualEdit) {
+		e.recordAudit("action_screen_changed", err.Error(), map[string]any{
+			"action_id": cmd.ID,
+			"kind":      string(cmd.Kind),
+			"args":      RedactArgs(cmd.Kind, cmd.Args),
+			"error":     err.Error(),
+		})
+		res := userManualEditResult(cmd.ID, &verdict, nil)
+		return waited, &res
+	}
 	if err == nil && ctx != nil {
 		err = ctx.Err()
 	}
@@ -1898,6 +2026,11 @@ func (e *Executor) commitAction(
 		}
 	}
 
+	isVisualHostAction := isHostMotionAction(cmd.Kind)
+	if isVisualHostAction && e.onVisualAction != nil {
+		e.onVisualAction(true)
+		defer e.onVisualAction(false)
+	}
 	ack, err := e.bridge.SendAction(ctx, cmd)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
@@ -1933,6 +2066,27 @@ func (e *Executor) commitAction(
 		errMsg := ack.Error
 		if errMsg == "" {
 			errMsg = "host rejected action"
+		}
+		if strings.Contains(strings.ToLower(errMsg), "yielded to user input") && e.IsUserTakeoverHoldActive() {
+			if _, holdErr := e.waitMutationHold(ctx); holdErr != nil {
+				if errors.Is(holdErr, ErrUserManualEdit) {
+					e.recordAudit("action_screen_changed", holdErr.Error(), map[string]any{
+						"action_id": cmd.ID,
+						"kind":      string(cmd.Kind),
+						"args":      RedactArgs(cmd.Kind, cmd.Args),
+						"error":     holdErr.Error(),
+					})
+					return userManualEditResult(cmd.ID, &verdict, &ack)
+				}
+				return Result{
+					Status:   "cancelled",
+					OK:       false,
+					ActionID: cmd.ID,
+					Verdict:  &verdict,
+					Ack:      &ack,
+					Error:    holdErr.Error(),
+				}
+			}
 		}
 		status := "error"
 		if errors.Is(ctx.Err(), context.Canceled) {
@@ -2003,10 +2157,15 @@ func (e *Executor) commitAction(
 
 	// Wake immediate post-action frame push unless host already pushed one or
 	// returned an inline crop post_phash that satisfies verification.
+	// Always fire OnCommitted so session recorders keep accurate step counts;
+	// fire OnVisualCommitted per-commit for visual/shell actions without shared state.
 	if e.onCommitted != nil {
 		e.onCommitted()
 	}
-	needRequestFrame := !skipVisualVerify && !inlineCropChanged && e.bridge != nil && e.bridge.IsConnected() &&
+	if isVisualHostAction && e.onVisualCommitted != nil {
+		e.onVisualCommitted()
+	}
+	needRequestFrame := isVisualHostAction && !skipVisualVerify && !inlineCropChanged && e.bridge != nil && e.bridge.IsConnected() &&
 		ack.PostBytes == 0 && ack.PostDiffHash == 0 && (!hasInlineCropSample || forceVisualVerify || cmd.Kind == protocol.ActionHover)
 	if needRequestFrame {
 		go func() {
@@ -2866,6 +3025,82 @@ func roiExactPixelHash(img image.Image, normX, normY, size int) (uint64, bool) {
 	return h, true
 }
 
+// isHostMotionAction returns true for GUI input, navigation, and shell actions
+// whose resulting screen paint should not be mistaken for autonomous motion.
+func isHostMotionAction(kind protocol.ActionKind) bool {
+	switch kind {
+	case protocol.ActionWait, protocol.ActionWaitForChange,
+		protocol.ActionViewFile, protocol.ActionCaptureClip:
+		return false
+	default:
+		return true
+	}
+}
+
+func clampFloatCoord(f float64) int {
+	if f <= 0 {
+		return 0
+	}
+	if f >= 1000 {
+		return 1000
+	}
+	return int(math.Round(f))
+}
+
+func clampDragPoints(raw any) ([][2]int, error) {
+	clamp := func(v int) int {
+		if v < 0 {
+			return 0
+		}
+		if v > 1000 {
+			return 1000
+		}
+		return v
+	}
+	switch pts := raw.(type) {
+	case [][2]int:
+		if len(pts) < 2 || len(pts) > 32 {
+			return nil, errors.New("drag points must contain 2..32 waypoints")
+		}
+		out := make([][2]int, len(pts))
+		for i, p := range pts {
+			out[i] = [2]int{clamp(p[0]), clamp(p[1])}
+		}
+		return out, nil
+	case []any:
+		if len(pts) < 2 || len(pts) > 32 {
+			return nil, errors.New("drag points must contain 2..32 waypoints")
+		}
+		out := make([][2]int, 0, len(pts))
+		for i, item := range pts {
+			var fx, fy float64
+			switch pair := item.(type) {
+			case []any:
+				if len(pair) < 2 {
+					return nil, fmt.Errorf("drag point %d must be [x, y]", i)
+				}
+				var ok1, ok2 bool
+				fx, ok1 = asFloat(pair[0])
+				fy, ok2 = asFloat(pair[1])
+				if !ok1 || !ok2 {
+					return nil, fmt.Errorf("drag point %d must have numeric coordinates", i)
+				}
+			case [2]int:
+				fx, fy = float64(pair[0]), float64(pair[1])
+			default:
+				return nil, fmt.Errorf("drag point %d must be [x, y]", i)
+			}
+			if math.IsNaN(fx) || math.IsInf(fx, 0) || math.IsNaN(fy) || math.IsInf(fy, 0) {
+				return nil, fmt.Errorf("drag point %d has non-finite coordinates", i)
+			}
+			out = append(out, [2]int{clampFloatCoord(fx), clampFloatCoord(fy)})
+		}
+		return out, nil
+	default:
+		return nil, errors.New("drag points must be an array of [x, y] waypoints")
+	}
+}
+
 func isVisualMutatingAction(kind protocol.ActionKind) bool {
 	switch kind {
 	case protocol.ActionClick, protocol.ActionDoubleClick, protocol.ActionTripleClick, protocol.ActionRightClick,
@@ -2895,7 +3130,7 @@ func validateAndClampArgs(kind protocol.ActionKind, raw map[string]any) (map[str
 		if !ok || math.IsNaN(f) || math.IsInf(f, 0) {
 			return 0, false, fmt.Errorf("%s coordinate %q must be a finite number", kind, k)
 		}
-		clamped := clampCoord(int(math.Round(f)))
+		clamped := clampFloatCoord(f)
 		out[k] = clamped
 		return clamped, true, nil
 	}
@@ -2951,6 +3186,21 @@ func validateAndClampArgs(kind protocol.ActionKind, raw map[string]any) (map[str
 			out["to_y"] = v
 		} else {
 			return nil, 0, 0, false, errors.New("drag requires coordinate \"to_y\"")
+		}
+		if rawPts, hasPts := out["points"]; hasPts && rawPts != nil {
+			clampedPts, err := clampDragPoints(rawPts)
+			if err != nil {
+				return nil, 0, 0, false, err
+			}
+			toX, _ := out["to_x"].(int)
+			toY, _ := out["to_y"].(int)
+			last := clampedPts[len(clampedPts)-1]
+			// Enforce exact endpoint match so safety/hard-deny checks at (x, y)
+			// always inspect the exact press coordinate used by the host.
+			if clampedPts[0][0] != x || clampedPts[0][1] != y || last[0] != toX || last[1] != toY {
+				return nil, 0, 0, false, errors.New("drag points endpoints must match (x, y) and (to_x, to_y)")
+			}
+			out["points"] = clampedPts
 		}
 		return out, x, y, true, nil
 
@@ -3233,9 +3483,22 @@ func actionSignature(kind protocol.ActionKind, args map[string]any, x, y int, ha
 	case protocol.ActionDrag:
 		tx, _ := asFloat(args["to_x"])
 		ty, _ := asFloat(args["to_y"])
-		return fmt.Sprintf("drag:%d,%d->%d,%d",
+		base := fmt.Sprintf("drag:%d,%d->%d,%d",
 			quantizeCoord5(x), quantizeCoord5(y),
 			quantizeCoord5(int(math.Round(tx))), quantizeCoord5(int(math.Round(ty))))
+		if pts, ok := args["points"].([][2]int); ok && len(pts) > 2 {
+			var sb strings.Builder
+			sb.WriteString(base)
+			sb.WriteString("|pts:")
+			for i, p := range pts {
+				if i > 0 {
+					sb.WriteByte(';')
+				}
+				fmt.Fprintf(&sb, "%d,%d", quantizeCoord5(p[0]), quantizeCoord5(p[1]))
+			}
+			return sb.String()
+		}
+		return base
 	case protocol.ActionScroll:
 		dx, _ := asFloat(args["delta_x"])
 		if dx == 0 {

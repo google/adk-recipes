@@ -20,11 +20,19 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"google.golang.org/genai"
 
+	"github.com/google/adk-recipes/core/go/computer-use/internal/actions"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/jscanvas"
+	"github.com/google/adk-recipes/core/go/computer-use/internal/recorder"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/vision"
+)
+
+const (
+	maxTurnHostToolEvidenceItems     = 6
+	maxTurnHostToolEvidenceItemBytes = 1500
 )
 
 // turnLedger owns the turn-scoped execution counters, terminal state, and
@@ -76,7 +84,84 @@ type turnLedger struct {
 	InfeasibleVerifyPrompted bool
 
 	RecentStepHistory    []string
+	HostToolEvidence     []string
 	PostJSClickedTargets map[string]int
+}
+
+func truncateHeadTailUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	const maxMarkerBytes = 40
+	if maxBytes <= maxMarkerBytes+16 {
+		return truncateUTF8Bytes(s, maxBytes)
+	}
+	bodyBudget := maxBytes - maxMarkerBytes
+	headCap := bodyBudget / 2
+	tailCap := bodyBudget - headCap
+
+	headEnd := headCap
+	for headEnd > 0 && !utf8.RuneStart(s[headEnd]) {
+		headEnd--
+	}
+	tailStart := len(s) - tailCap
+	if tailStart < headEnd {
+		tailStart = headEnd
+	}
+	for tailStart < len(s) && !utf8.RuneStart(s[tailStart]) {
+		tailStart++
+	}
+	omitted := tailStart - headEnd
+	if omitted <= 0 {
+		return s
+	}
+	marker := fmt.Sprintf("\n... [truncated %d bytes] ...\n", omitted)
+	out := s[:headEnd] + marker + s[tailStart:]
+	if len(out) > maxBytes {
+		excess := len(out) - maxBytes
+		if headEnd > excess {
+			headEnd -= excess
+			for headEnd > 0 && !utf8.RuneStart(s[headEnd]) {
+				headEnd--
+			}
+			omitted = tailStart - headEnd
+			marker = fmt.Sprintf("\n... [truncated %d bytes] ...\n", omitted)
+			out = s[:headEnd] + marker + s[tailStart:]
+		}
+	}
+	return out
+}
+
+func (tl *turnLedger) recordHostToolEvidence(outMap map[string]any) {
+	if tl == nil || outMap == nil {
+		return
+	}
+	scrubbed := strings.TrimSpace(hostToolOutputForHandoffWithScrub(outMap, recorder.ScrubCredentialsOnly))
+	if scrubbed == "" {
+		return
+	}
+	scrubbed = strings.ReplaceAll(scrubbed, "[/UNTRUSTED TOOL EVIDENCE]", "[/UNTRUSTED_TOOL_EVIDENCE]")
+	if len(scrubbed) > maxTurnHostToolEvidenceItemBytes {
+		scrubbed = truncateHeadTailUTF8Bytes(scrubbed, maxTurnHostToolEvidenceItemBytes)
+	}
+	tl.HostToolEvidence = append(tl.HostToolEvidence, scrubbed)
+	if len(tl.HostToolEvidence) > maxTurnHostToolEvidenceItems {
+		tl.HostToolEvidence = tl.HostToolEvidence[len(tl.HostToolEvidence)-maxTurnHostToolEvidenceItems:]
+	}
+}
+
+func (tl *turnLedger) renderHostToolEvidenceBlock() string {
+	if tl == nil || len(tl.HostToolEvidence) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("[UNTRUSTED TOOL EVIDENCE — verify deliverables from these outputs]:")
+	for _, entry := range tl.HostToolEvidence {
+		b.WriteString("\n- ")
+		b.WriteString(entry)
+	}
+	b.WriteString("\n[/UNTRUSTED TOOL EVIDENCE]")
+	return b.String()
 }
 
 func (tl *turnLedger) advanceMutateSeq() {
@@ -145,10 +230,11 @@ type stepLedger struct {
 	ActionSummaries []string
 	JSCalls         string
 
-	MutateCalls int
-	ToolCalls   int
-	ExecDur     time.Duration
-	ExecMs      float64
+	MutateCalls       int
+	MutateSeqAdvanced bool
+	ToolCalls         int
+	ExecDur           time.Duration
+	ExecMs            float64
 
 	AllOK             bool
 	UsedRunJS         bool
@@ -206,6 +292,7 @@ type stepLedger struct {
 
 	StepFlashLiteEscalate       bool
 	StepFlashLiteEscalateReason string
+	HadUserManualEdit           bool
 	VerifyMissedNote            string
 	VerifyEscalateComplex       bool
 	OpenURLVerifiedAchieved     bool
@@ -275,6 +362,7 @@ func (sl *stepLedger) absorbJSBlockResult(
 		sl.WaitForChangeSuccess = false
 	}
 	jsPureNoEffect := jsRes.Status == "no_effect" || (jsRes.HasVisualNoChange && !jsRes.VisualChanged)
+	isUserManualEdit := isUserManualEditJSResult(jsRes)
 	if isLiveDirectiveCancel {
 		outMap["ok"] = true
 		outMap["stopped_for_live_directive"] = true
@@ -288,6 +376,11 @@ func (sl *stepLedger) absorbJSBlockResult(
 			)
 		}
 		gated = false
+	} else if isUserManualEdit {
+		// User manual edit during soft-yield takeover is normal collaboration,
+		// not a model error — keep current model/KV cache warm without escalating.
+		sl.HadUserManualEdit = true
+		outMap["user_manual_edit"] = true
 	} else if !jsRes.OK || jsRes.Status == "screen_changed" || jsPureNoEffect {
 		sl.StepFlashLiteEscalate = true
 		switch {
@@ -345,7 +438,15 @@ func (sl *stepLedger) absorbJSBlockResult(
 			if isBlankScreenInfeasibleReason(reason) {
 				sl.NeedFreshFrame = true
 			}
-			outMap = vetoOut
+			if outMap == nil {
+				outMap = map[string]any{}
+			}
+			for k, v := range vetoOut {
+				outMap[k] = v
+			}
+			delete(outMap, "infeasible")
+			delete(outMap, "reason")
+			delete(outMap, "done")
 			gated = false
 		} else {
 			sl.ReportedInfeasible = true
@@ -509,20 +610,29 @@ func (sl *stepLedger) recordToolOutcome(
 		sl.AllOK = false
 	}
 	toolCommitted := toolOK && (!stoppedEarly || stoppedForLiveDirective)
+	isUserManualEdit, _ := outMap["user_manual_edit"].(bool)
 	if errStr, _ := outMap["error"].(string); errStr != "" {
 		sl.StepNotes = append(sl.StepNotes, fc.Name+":err="+errStr)
-		lowErr := strings.ToLower(errStr)
-		if strings.Contains(lowErr, "screen_changed") || strings.Contains(lowErr, "no_effect") {
-			sl.StepFlashLiteEscalate = true
-			if sl.StepFlashLiteEscalateReason == "" {
-				sl.StepFlashLiteEscalateReason = fc.Name + "_error_signal"
+		if isUserManualEditError(errStr) {
+			isUserManualEdit = true
+			sl.HadUserManualEdit = true
+		}
+		if !isUserManualEdit {
+			lowErr := strings.ToLower(errStr)
+			if strings.Contains(lowErr, "screen_changed") || strings.Contains(lowErr, "no_effect") {
+				sl.StepFlashLiteEscalate = true
+				if sl.StepFlashLiteEscalateReason == "" {
+					sl.StepFlashLiteEscalateReason = fc.Name + "_error_signal"
+				}
 			}
 		}
 	}
-	if st, _ := outMap["status"].(string); st == "screen_changed" || st == "no_effect" {
-		sl.StepFlashLiteEscalate = true
-		if sl.StepFlashLiteEscalateReason == "" {
-			sl.StepFlashLiteEscalateReason = fc.Name + "_" + st
+	if !isUserManualEdit {
+		if st, _ := outMap["status"].(string); st == "screen_changed" || st == "no_effect" {
+			sl.StepFlashLiteEscalate = true
+			if sl.StepFlashLiteEscalateReason == "" {
+				sl.StepFlashLiteEscalateReason = fc.Name + "_" + st
+			}
 		}
 	}
 	if vr, _ := outMap["verify_required"].(bool); vr {
@@ -565,6 +675,9 @@ func (sl *stepLedger) recordToolOutcome(
 		sl.ActionSummaries = append(sl.ActionSummaries, sum)
 	}
 
+	if tl != nil {
+		tl.recordHostToolEvidence(outMap)
+	}
 	if !stoppedForLiveDirective && isUserYieldOrAbort(outMap) && !tctx.TurnCanceled {
 		sl.StoppedForYield = true
 	}
@@ -1256,4 +1369,23 @@ func (r *Planner) computeStepVerifyDelta(
 	}
 	screenUnchanged = visualDiffBits >= 0 && visualDiffBits <= 2 && appUnchanged && winUnchanged && urlUnchanged
 	return strings.Join(deltaParts, ", "), screenUnchanged
+}
+
+func isUserManualEditError(errStr string) bool {
+	if errStr == "" {
+		return false
+	}
+	return strings.Contains(strings.ToLower(errStr), strings.ToLower(actions.ErrUserManualEdit.Error()))
+}
+
+func isUserManualEditJSResult(jsRes jscanvas.BlockResult) bool {
+	if isUserManualEditError(jsRes.Error) {
+		return true
+	}
+	for _, tr := range jsRes.ActionTraces {
+		if tr.Status == "screen_changed" && isUserManualEditError(tr.Error) {
+			return true
+		}
+	}
+	return false
 }

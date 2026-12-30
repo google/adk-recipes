@@ -25,8 +25,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/adk-recipes/core/go/computer-use/internal/decisions/clickdriver"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/jscanvas"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/live"
+	"github.com/google/adk-recipes/core/go/computer-use/internal/safety"
 )
 
 const (
@@ -559,7 +561,8 @@ func (w *canvasStageWatcher) inspect(ctx context.Context, isHeartbeat bool) time
 		w.resetOnPause(frame)
 		return 0
 	}
-	pointerOnlySafe := manifest.WatchMode != ""
+	wantActWake := manifest.WatchAct && h.isProactiveWatchActEnabled()
+	pointerOnlySafe := manifest.WatchMode != "" && !wantActWake
 	if h.hasPendingConfirm() || h.hasPendingSafetyGate() || h.isCanvasWatcherUserBusyFor(pointerOnlySafe) {
 		w.touchActivity(h.clock())
 		return 0
@@ -742,7 +745,7 @@ func (w *canvasStageWatcher) inspect(ctx context.Context, isHeartbeat bool) time
 				return effectiveInterval - elapsed
 			}
 		}
-		if pointerOnlySafe && hamming < canvasWatcherSnapBackHammingBits && !epochChanged && !lastPlannerWakeAt.IsZero() {
+		if manifest.WatchMode != "" && hamming < canvasWatcherSnapBackHammingBits && !epochChanged && !lastPlannerWakeAt.IsZero() {
 			gap := minPlannerWakeGap
 			if hamming < canvasWatcherMinHammingBits && samePixelPlannerWakes > 0 {
 				shift := samePixelPlannerWakes
@@ -841,26 +844,45 @@ func (w *canvasStageWatcher) inspect(ctx context.Context, isHeartbeat bool) time
 		h.broadcastStateWithThinking(true)
 		return nil
 	}
+	boxes := w.collectBoxes(runCtx, curAX)
+	disableDirectClick := !wantActWake
 	pick, handled, tickErr := h.planner.TryProactiveCanvasTickWithHooks(runCtx, live.ProactiveCanvasTickOpts{
 		Goal:      tickGoal,
 		FrameJPEG: frame.JPEG,
 		FrameID:   frame.FrameID,
+		Boxes:     boxes,
 		StillIdle: func() bool {
-			// Stages may click, so they still wait for the pointer to stop.
-			return stillIdle() && !h.isCanvasWatcherUserBusyFor(len(manifest.Runs) == 0)
+			// Stages and direct clicks may mutate the screen, so they always wait for the pointer to stop.
+			if wantActWake && !h.isProactiveWatchActEnabled() {
+				return false
+			}
+			return stillIdle() && !h.isCanvasWatcherUserBusyFor(false)
 		},
-		DisableHedge:    true,
-		OnBeforeExecute: onBeforeExecute,
+		DisableHedge:       true,
+		DisableDirectClick: disableDirectClick,
+		OnBeforeExecute:    onBeforeExecute,
 	})
 	evalDoneAt := h.clock()
 	canRecord := runCtx.Err() == nil && !h.isHostSafetyPaused() && !h.isPrivacyPaused()
 
 	// Standing watch plans ([watch=on_change] / [watch=Ns]) without pre-authored
 	// @stage blocks wake a strictly PointOnly (overlay/say) proactive Planner turn
-	// when gemini-decision-2 reports plan_applies.
-	if (!handled || pick.Stage == "") && tickErr == nil && pick.NeedPlanner && pointerOnlySafe && canRecord && stillIdle() {
+	// by default, or an opt-in mutating turn when both [mode=act] and
+	// ProactiveWatchAct are enabled and the user's pointer is completely idle.
+	if (!handled || pick.Stage == "") && tickErr == nil && pick.NeedPlanner && manifest.WatchMode != "" && canRecord && stillIdle() {
 		curMan := canvas.DecisionManifest()
 		if curMan.Active && curMan.Epoch == manifest.Epoch && curMan.WatchMode != "" {
+			allowActWake := curMan.WatchAct &&
+				h.isProactiveWatchActEnabled() &&
+				!h.isPrivacyPaused() &&
+				!h.isHostSafetyPaused() &&
+				!h.hasPendingConfirm() &&
+				!h.hasPendingSafetyGate()
+			if allowActWake && h.isCanvasWatcherUserBusyFor(false) {
+				// Never act while user is moving pointer; defer until idle without advancing baseline.
+				w.touchActivity(evalDoneAt)
+				return 0
+			}
 			w.mu.Lock()
 			ttl := w.idleTTL
 			w.consumeTokenLocked(evalDoneAt)
@@ -870,17 +892,27 @@ func (w *canvasStageWatcher) inspect(ctx context.Context, isHeartbeat bool) time
 			if planGoal == "" {
 				planGoal = tickGoal
 			}
-			proactiveText := fmt.Sprintf(
-				"[AUTO STEP-IN — standing watch plan: %s] Screen updated. Inspect the current screenshot and draw/say concise visual guidance for the standing plan. Do not repeat an already-handled item, and leave // PLAN: intact without @plan: done unless the entire workflow is permanently finished.",
-				planGoal,
-			)
-			if stillIdle() && runCtx.Err() == nil {
+			pointOnly := !allowActWake
+			var proactiveText string
+			if allowActWake {
+				proactiveText = fmt.Sprintf(
+					"[AUTO STEP-IN — active standing watch plan: %s] Screen updated and pointer is idle. Inspect the current screenshot and execute the next step for the active standing plan via run_js (all standard safety checks apply). Do not repeat an already-handled item, and leave // PLAN: intact without @plan: done unless the entire workflow is permanently finished.",
+					planGoal,
+				)
+			} else {
+				proactiveText = fmt.Sprintf(
+					"[AUTO STEP-IN — standing watch plan: %s] Screen updated. Inspect the current screenshot and draw/say concise visual guidance for the standing plan. Do not repeat an already-handled item, and leave // PLAN: intact without @plan: done unless the entire workflow is permanently finished.",
+					planGoal,
+				)
+			}
+			readyToWake := stillIdle() && runCtx.Err() == nil && (!allowActWake || !h.isCanvasWatcherUserBusyFor(false))
+			if readyToWake {
 				released = true
 				tr, beginErr := h.beginTurn(runCtx, turnSpec{
 					Origin:            originProactive,
 					Text:              proactiveText,
 					IntentText:        planGoal,
-					PointOnly:         true,
+					PointOnly:         pointOnly,
 					InitialFrameFresh: true,
 					SkipCancelPrior:   true,
 					ExistingLease:     &lease,
@@ -900,6 +932,31 @@ func (w *canvasStageWatcher) inspect(ctx context.Context, isHeartbeat bool) time
 				wakeCompleted := turnErr == nil && !res.Cancelled && !res.StoppedForYield && !res.HitStepLimit && res.CompletedNormally
 				wakeNoop := wakeCompleted && res.ToolCalls == 0 && strings.TrimSpace(res.Text) == ""
 				wakeExhausted := turnErr == nil && !res.Cancelled && !res.StoppedForYield && !wakeCompleted
+
+				baseFrame := frame
+				baseAX := curAX
+				baseEpoch := manifest.Epoch
+				if !pointOnly && (wakeCompleted || wakeExhausted) && !h.isHostSafetyStopped() && !h.isPrivacyPaused() {
+					// After a mutating active-watch turn, rebaseline to the post-turn
+					// frame & AX state so the agent's own mutation does not immediately
+					// re-trigger itself.
+					if wakeCompleted && res.ToolCalls > 0 && h.IsConnected() {
+						curLatest := h.mailbox.Latest()
+						if curLatest == nil || curLatest.FrameID <= frame.FrameID {
+							reqCtx, reqCancel := context.WithTimeout(ctx, 250*time.Millisecond)
+							_ = h.RequestFrame(reqCtx)
+							_ = h.mailbox.WaitForFrameAfter(reqCtx, frame.FrameID, 250*time.Millisecond)
+							reqCancel()
+						}
+					}
+					if latest := h.mailbox.Latest(); latest != nil && latest.FrameID >= frame.FrameID {
+						baseFrame = latest
+					}
+					baseAX = h.LatestDecisionAXControlsSummary()
+					if postMan := canvas.DecisionManifest(); postMan.Active {
+						baseEpoch = postMan.Epoch
+					}
+				}
 
 				var retryAfter time.Duration
 				w.mu.Lock()
@@ -924,13 +981,13 @@ func (w *canvasStageWatcher) inspect(ctx context.Context, isHeartbeat bool) time
 						w.lastErrorAt = time.Time{}
 					}
 					// Preserve the pre-wake frame & AX baseline for non-mutating turns so
-					// any new page arriving while the Planner was thinking is evaluated next,
-					// while exhausted (step-limit/stall) turns do not spin on the same frame.
-					w.lastEvaluatedFrameID = frame.FrameID
-					w.lastEvaluatedHash = frame.Hash
-					w.lastEvaluatedContentTS = frame.ContentTS
-					w.lastEvaluatedEpoch = manifest.Epoch
-					w.lastEvaluatedAX = curAX
+					// any new page arriving while the Planner was thinking is evaluated next;
+					// mutating active-watch turns rebaseline to the post-turn frame above.
+					w.lastEvaluatedFrameID = baseFrame.FrameID
+					w.lastEvaluatedHash = baseFrame.Hash
+					w.lastEvaluatedContentTS = baseFrame.ContentTS
+					w.lastEvaluatedEpoch = baseEpoch
+					w.lastEvaluatedAX = baseAX
 					w.lastEvalAt = postNow
 					w.lastPlannerWakeAt = postNow
 					w.lastStaticCheckAt = postNow
@@ -950,10 +1007,11 @@ func (w *canvasStageWatcher) inspect(ctx context.Context, isHeartbeat bool) time
 				w.mu.Unlock()
 
 				log.Printf(
-					"[adk-computer-use] canvas_stage_watcher planner_wake (watch=%s plan_app=%.2f dec=%.0fms pointOnly=true steps=%d tools=%d ok=%v yielded=%v canceled=%v lat=%.0fms)",
+					"[adk-computer-use] canvas_stage_watcher planner_wake (watch=%s plan_app=%.2f dec=%.0fms pointOnly=%v steps=%d tools=%d ok=%v yielded=%v canceled=%v lat=%.0fms)",
 					curMan.WatchMode,
 					pick.PlanAppliesP,
 					pick.LatencyMs,
+					pointOnly,
 					res.Steps,
 					res.ToolCalls,
 					wakeCompleted,
@@ -1098,4 +1156,53 @@ func (w *canvasStageWatcher) maybeRequestFrameWithCooldown(ctx context.Context, 
 	reqCtx, cancel := context.WithTimeout(ctx, canvasWatcherRefreshTimeout)
 	defer cancel()
 	_ = w.hub.RequestFrame(reqCtx)
+}
+
+func (w *canvasStageWatcher) collectBoxes(ctx context.Context, curAX string) []clickdriver.Box {
+	h := w.hub
+	if h == nil || h.isPrivacyPaused() {
+		return nil
+	}
+	var activeApp string
+	if h.desktop != nil {
+		snap := h.desktop.Snapshot()
+		if snap.SecureInput || snap.ScreenLocked {
+			return nil
+		}
+		if safety.IsDenylistedApp(snap.FocusedApp, snap.FocusedWindow) {
+			return nil
+		}
+		activeApp = snap.FocusedApp
+		if strings.TrimSpace(curAX) == "" {
+			curAX = strings.TrimSpace(h.desktop.ControlsSummary())
+		}
+	}
+	bi, _ := h.hostBrowserInspectorAndEpisode(nil)
+	rawBoxes, _, _, _, _ := live.CollectDecisionBoxes(ctx, bi, curAX, activeApp)
+	return sanitizeProactiveBoxes(rawBoxes)
+}
+
+func sanitizeProactiveBoxes(boxes []clickdriver.Box) []clickdriver.Box {
+	if len(boxes) == 0 {
+		return nil
+	}
+	out := make([]clickdriver.Box, 0, len(boxes))
+	for _, b := range boxes {
+		if clickdriver.IsSensitiveControl(b) {
+			continue
+		}
+		b.Label = sanitizeSingleLineField(b.Label, 80)
+		b.Role = sanitizeSingleLineField(b.Role, 32)
+		b.ID = sanitizeSingleLineField(b.ID, 64)
+		b.Value = ""
+		b.SubmitsField = ""
+		if b.Label == "" && b.ID == "" {
+			continue
+		}
+		out = append(out, b)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }

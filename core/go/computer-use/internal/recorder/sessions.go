@@ -70,10 +70,13 @@ var (
 	secretJSONKeyIdent = secretKeyIdentPattern(`[A-Za-z0-9_.-]`)
 
 	secretTokenRules = []secretRule{
+		{re: regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)`), repl: "[REDACTED]"},
 		{re: regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}`), repl: "[REDACTED]"},
 		{re: regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{20,}\b`), repl: "[REDACTED]"},
 		{re: regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{16,}\b`), repl: "[REDACTED]"},
 		{re: regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{20,}\b`), repl: "[REDACTED]"},
+		{re: regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`), repl: "[REDACTED]"},
+		{re: regexp.MustCompile(`\bya29\.[0-9A-Za-z_-]{20,}\b`), repl: "[REDACTED]"},
 	}
 
 	secretKeyRules = []secretRule{
@@ -154,9 +157,10 @@ func hasSecretKeyHint(s string) bool {
 		strings.Contains(low, "passw")
 }
 
-// ScrubSecrets redacts bearer tokens, API keys, passwords, emails, and
-// card-like digit sequences from free-form text.
-func ScrubSecrets(s string) string {
+// ScrubCredentialsOnly redacts bearer tokens, API keys, cloud tokens, private
+// keys, and secret/password assignments while preserving benign structured text
+// such as dates, timestamps, file sizes, and ordinary email addresses.
+func ScrubCredentialsOnly(s string) string {
 	if s == "" {
 		return ""
 	}
@@ -169,6 +173,16 @@ func ScrubSecrets(s string) string {
 			out = rule.re.ReplaceAllString(out, rule.repl)
 		}
 	}
+	return out
+}
+
+// ScrubSecrets redacts bearer tokens, API keys, passwords, emails, and
+// card-like digit sequences from free-form text.
+func ScrubSecrets(s string) string {
+	if s == "" {
+		return ""
+	}
+	out := ScrubCredentialsOnly(s)
 	for _, rule := range secretPIIRules {
 		out = rule.re.ReplaceAllString(out, rule.repl)
 	}

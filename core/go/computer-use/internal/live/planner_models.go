@@ -43,6 +43,8 @@ const (
 	// DefaultComplexModel is the flagship synchronous Hands, Supervisor,
 	// Planner, and Background Advisor model (gemini-helium).
 	DefaultComplexModel = "gemini-helium"
+	// DefaultRescueModel is the default once-per-turn rescue actor model (gemini-4-neon).
+	DefaultRescueModel = "gemini-4-neon"
 	// FlashLiteMiddleModel is the Tier-1 0-thought fast generative middle
 	// actor used on simple non-deep turns before sticky escalation to DefaultComplexModel.
 	FlashLiteMiddleModel = "gemini-3.5-flash-lite"
@@ -251,6 +253,21 @@ func ResolveSupervisorModel() string {
 	return DefaultComplexModel
 }
 
+// ResolveEscalationModel selects the rescue actor model (default: gemini-4-neon;
+// set ADK_COMPUTER_USE_ESCALATION_MODEL to "off", "none", "0", or "false" to disable).
+func ResolveEscalationModel() string {
+	m := strings.TrimSpace(os.Getenv("ADK_COMPUTER_USE_ESCALATION_MODEL"))
+	if m == "" {
+		return DefaultRescueModel
+	}
+	switch strings.ToLower(m) {
+	case "off", "none", "0", "false":
+		return ""
+	default:
+		return m
+	}
+}
+
 func hasExplicitPlannerModelOverride(settings protocol.Settings) bool {
 	if strings.TrimSpace(os.Getenv("ADK_COMPUTER_USE_MODEL")) != "" {
 		return true
@@ -259,6 +276,11 @@ func hasExplicitPlannerModelOverride(settings protocol.Settings) bool {
 		return true
 	}
 	return false
+}
+
+func hasExplicitPlannerModelEnvOverride() bool {
+	m := strings.TrimSpace(os.Getenv("ADK_COMPUTER_USE_PLANNER_MODEL"))
+	return m != "" && !strings.EqualFold(m, DefaultPlannerModel)
 }
 
 func supportsMinimalThinkingModel(modelName string) bool {
@@ -1484,6 +1506,20 @@ func flattenCrossModelContents(contents []*genai.Content) []*genai.Content {
 						p.FunctionResponse.Response,
 						400,
 					)
+					verifyRequired, _ := p.FunctionResponse.Response["verify_required"].(bool)
+					if verifyRequired {
+						line += " verify_required=true"
+					}
+					if h, _ := p.FunctionResponse.Response["hint"].(string); h != "" {
+						maxHint := 120
+						if verifyRequired {
+							maxHint = 400
+						}
+						if len(h) > maxHint {
+							h = truncateUTF8Bytes(h, maxHint) + "…"
+						}
+						line += fmt.Sprintf(" hint=%q", h)
+					}
 					if detail := hostToolOutputForHandoff(p.FunctionResponse.Response); detail != "" {
 						line += " " + detail
 					}
@@ -2152,7 +2188,9 @@ func (r *Planner) streamModelWithFallback(
 				res plannerStreamResult
 				err error
 			)
+			raceStart := time.Now()
 			for retry := 0; retry <= len(planner429RetryBaseDelays); retry++ {
+				tryTimeout := attemptTimeout
 				if retry > 0 {
 					delay := jittered429BackoffDelay(planner429RetryBaseDelays[retry-1])
 					if !turnDeadline.IsZero() && time.Until(turnDeadline) <= delay {
@@ -2165,7 +2203,13 @@ func (r *Planner) streamModelWithFallback(
 						break
 					}
 				}
-				res, err = runOne(primaryModel, primaryReqs, primaryCfg, attemptTimeout, 0, false)
+				// Retries share one step budget so the Helium fallback reserve survives backoff.
+				if retry > 0 && isNeonModel(primaryModel) {
+					if tryTimeout = attemptTimeout - time.Since(raceStart); tryTimeout <= 0 {
+						break
+					}
+				}
+				res, err = runOne(primaryModel, primaryReqs, primaryCfg, tryTimeout, 0, false)
 				res.RaceLanes = 1
 				if err == nil || !isRateLimit429Error(err) || len(res.Parts) > 0 || parentCtx.Err() != nil {
 					break

@@ -121,6 +121,7 @@ final class SafetyMonitor: @unchecked Sendable {
     private var _state: SafetyState = .active
     private var _sessionActive: Bool = false
     private var _isAgentActing: Bool = false
+    private var _isTurnPausedForYield: Bool = false
     private var _pendingClearAfterActing: Bool = false
     private var _isExecutingOSInput: Bool = false
     private var _lastOSInputEndTime: TimeInterval = 0
@@ -496,7 +497,7 @@ final class SafetyMonitor: @unchecked Sendable {
                 resetMouseAnchorsAndApplyGraceLocked(now: now)
                 return nil
             }
-            if !acting && wasActing && _pendingClearAfterActing && !_sessionActive && (_state == .stopped || _state == .yielded) {
+            if !acting && wasActing && _pendingClearAfterActing && !_sessionActive && !_isTurnPausedForYield && (_state == .stopped || _state == .yielded) {
                 let wasStopped = (_state == .stopped)
                 _pendingClearAfterActing = false
                 _isExecutingOSInput = false
@@ -511,7 +512,7 @@ final class SafetyMonitor: @unchecked Sendable {
                     screenLocked: _screenLocked
                 )
             }
-            if !acting {
+            if !acting && !_isTurnPausedForYield {
                 _pendingClearAfterActing = false
             }
             return nil
@@ -524,6 +525,52 @@ final class SafetyMonitor: @unchecked Sendable {
         if acting {
             applySystemSecurityState(secureInputEnabled: IsSecureEventInputEnabled(), now: now)
         } else {
+            syncSecureInputEscapeHotKey(now: now)
+        }
+    }
+
+    /// Tracks whether the server is currently holding an active turn in soft-yield
+    /// pause (`soft_yield_active == true`). While paused and yielded, physical mouse
+    /// movement continues extending the idle-resume timer so macOS never auto-resumes
+    /// while the user is still actively moving the mouse.
+    @MainActor
+    func setTurnPausedForYield(_ paused: Bool) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let (changed, clearedStatus): (Bool, SafetyStatus?) = {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            let wasPaused = _isTurnPausedForYield
+            _isTurnPausedForYield = paused
+            let didChange = (wasPaused != paused)
+            if !paused && wasPaused && _pendingClearAfterActing && !_sessionActive && !_isAgentActing && (_state == .stopped || _state == .yielded) {
+                let wasStopped = (_state == .stopped)
+                _pendingClearAfterActing = false
+                _isExecutingOSInput = false
+                _lastOSInputEndTime = 0
+                _state = .active
+                if wasStopped {
+                    _lastEscTime = 0
+                }
+                return (
+                    didChange,
+                    SafetyStatus(
+                        state: _state,
+                        secureInputEnabled: _secureInputEnabled,
+                        screenLocked: _screenLocked
+                    )
+                )
+            }
+            if !paused && !_isAgentActing {
+                _pendingClearAfterActing = false
+            }
+            return (didChange, nil)
+        }()
+        if let status = clearedStatus {
+            idleResumeTimer?.invalidate()
+            idleResumeTimer = nil
+            onSafetyStatusChanged?(status)
+        }
+        if changed || clearedStatus != nil {
             syncSecureInputEscapeHotKey(now: now)
         }
     }
@@ -570,7 +617,7 @@ final class SafetyMonitor: @unchecked Sendable {
             _sessionActive = active
             if active {
                 _pendingClearAfterActing = false
-            } else if _isAgentActing {
+            } else if _isAgentActing || _isTurnPausedForYield {
                 if _state == .yielded || _state == .stopped {
                     _pendingClearAfterActing = true
                 }
@@ -807,13 +854,14 @@ final class SafetyMonitor: @unchecked Sendable {
             var movedBeyondJitter = false
             stateLock.lock()
             movedBeyondJitter = notePhysicalMouseJitterLocked(location: location)
+            let keepYieldAlive = (_state == .yielded) && (_isAgentActing || _isTurnPausedForYield)
             let effectiveExceeded = movedBeyondTolerance
-                && (isDrag || ((timestamp >= _actingMouseMoveGraceUntil) && isMouseMoveYieldArmedLocked(now: timestamp)))
+                && (isDrag || keepYieldAlive || ((timestamp >= _actingMouseMoveGraceUntil) && isMouseMoveYieldArmedLocked(now: timestamp)))
             _pendingMouseMoveLocation = location
             _pendingMouseMoveTimestamp = timestamp
             if effectiveExceeded {
                 _pendingMouseMoveExceeded = true
-                if isDrag {
+                if isDrag || keepYieldAlive {
                     _pendingMouseMoveBypassGraceAndArm = true
                 }
             }
@@ -940,9 +988,10 @@ final class SafetyMonitor: @unchecked Sendable {
         let withinDoublePressWindow = _lastEscTime > 0
             && (timestamp - _lastEscTime) >= 0
             && (timestamp - _lastEscTime) <= Self.escapeDoublePressWindow
-        if (_sessionActive || _isAgentActing || withinDoublePressWindow) && !_isComposerFocused {
+        if (_sessionActive || _isAgentActing || _isTurnPausedForYield || withinDoublePressWindow) && !_isComposerFocused {
             if withinDoublePressWindow {
                 _lastEscTime = 0
+                _pendingClearAfterActing = false
                 _state = .stopped
                 shouldTriggerStop = true
             } else {
@@ -1114,12 +1163,14 @@ final class SafetyMonitor: @unchecked Sendable {
             if reason != "mouse_move" {
                 _lastNonPointerActivityTime = timestamp
             }
-            guard (_sessionActive || _isAgentActing), _state != .stopped, (_isAgentActing || _state == .yielded) else {
+            guard (_sessionActive || _isAgentActing || _isTurnPausedForYield), _state != .stopped, (_isAgentActing || _state == .yielded) else {
                 return (false, nil)
             }
-            // Once the agent has stopped acting, passive mouse movement must not keep
-            // extending a prior yield indefinitely while the user navigates to the next page.
-            if !_isAgentActing && _state == .yielded && reason == "mouse_move" {
+            // While the agent is acting or paused waiting on a soft-yield takeover,
+            // physical mouse movement keeps extending the yield idle timer so macOS
+            // never auto-resumes mid-edit. Once the turn has stopped (observing),
+            // passive mouse movement does not hold a prior yield indefinitely.
+            if !_isAgentActing && !_isTurnPausedForYield && _state == .yielded && reason == "mouse_move" {
                 return (false, nil)
             }
             _lastYieldActivityTime = timestamp
@@ -1189,6 +1240,7 @@ final class SafetyMonitor: @unchecked Sendable {
             }
             _state = .active
             _lastYieldActivityTime = 0
+            _pendingClearAfterActing = false
             return (
                 SafetyStatus(
                     state: _state,
@@ -1392,14 +1444,15 @@ final class SafetyMonitor: @unchecked Sendable {
             defer { stateLock.unlock() }
             let elapsed = (_lastEscTime > 0) ? (now - _lastEscTime) : .infinity
             let hasPending = elapsed >= 0 && elapsed <= Self.escapeDoublePressWindow
+            let actingOrPaused = _isAgentActing || _isTurnPausedForYield
             let register = Self.shouldRegisterSecureInputEscapeHotKey(
                 secureInputEnabled: _secureInputEnabled,
-                isAgentActing: _isAgentActing,
+                isAgentActing: actingOrPaused,
                 hasPendingEscapeWindow: hasPending,
                 isComposerFocused: _isComposerFocused,
                 state: _state
             )
-            let remaining: TimeInterval? = (register && !_isAgentActing && hasPending)
+            let remaining: TimeInterval? = (register && !actingOrPaused && hasPending)
                 ? max(0.05, Self.escapeDoublePressWindow - elapsed + 0.02)
                 : nil
             return (register, remaining)

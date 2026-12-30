@@ -13,6 +13,7 @@ This file has two halves: [Studying the recipe](#what-this-recipe-teaches) and [
 | Decision gate | `gemini-decision-2` |
 | Middle actor | `gemini-3.5-flash-lite` |
 | Planner | `gemini-helium` |
+| Rescue | `gemini-4-neon` (fails over to `gemini-helium`) |
 
 ## What this recipe teaches
 

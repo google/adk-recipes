@@ -36,6 +36,8 @@ export interface SettingsDraft {
   action_speed: ActionSpeed;
   pointer_tolerance: PointerTolerance;
   background_ax: boolean;
+  proactive_watch_act: boolean;
+  demo_observe: boolean;
   project: string;
   live_model: string;
   planner_model: string;
@@ -71,6 +73,8 @@ export function draftFromSettings(cfg: ComputerUseSettings): SettingsDraft {
     action_speed: cfg.action_speed,
     pointer_tolerance: cfg.pointer_tolerance ?? "standard",
     background_ax: Boolean(cfg.background_ax),
+    proactive_watch_act: Boolean(cfg.proactive_watch_act),
+    demo_observe: Boolean(cfg.demo_observe),
     project: cfg.project ?? "",
     live_model: cfg.live_model ?? "",
     planner_model: cfg.planner_model ?? "",
@@ -119,6 +123,14 @@ export function mergeServerSettingsIntoDraft(
       draft.background_ax === prevServer.background_ax
         ? nextServer.background_ax
         : draft.background_ax,
+    proactive_watch_act:
+      draft.proactive_watch_act === prevServer.proactive_watch_act
+        ? nextServer.proactive_watch_act
+        : draft.proactive_watch_act,
+    demo_observe:
+      draft.demo_observe === prevServer.demo_observe
+        ? nextServer.demo_observe
+        : draft.demo_observe,
     project: draft.project === prevServer.project ? nextServer.project : draft.project,
     live_model: draft.live_model === prevServer.live_model ? nextServer.live_model : draft.live_model,
     planner_model:
@@ -201,6 +213,14 @@ export function buildStagedSettingsPatch(
 
   if (draft.background_ax !== committedDraft.background_ax) {
     patch.background_ax = draft.background_ax;
+  }
+
+  if (draft.proactive_watch_act !== committedDraft.proactive_watch_act) {
+    patch.proactive_watch_act = draft.proactive_watch_act;
+  }
+
+  if (draft.demo_observe !== committedDraft.demo_observe) {
+    patch.demo_observe = draft.demo_observe;
   }
 
   const cleanProject = draft.project.trim();

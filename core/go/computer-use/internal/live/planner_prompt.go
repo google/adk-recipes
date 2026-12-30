@@ -488,6 +488,13 @@ var reNestedDocID = regexp.MustCompile(`"doc_id":"([^"\\]+)"`)
 // run_js block when history is flattened for another model, since
 // summarizeJSBlock drops result payloads.
 func hostToolOutputForHandoff(resp map[string]any) string {
+	return hostToolOutputForHandoffWithScrub(resp, nil)
+}
+
+// hostToolOutputForHandoffWithScrub applies scrub (when non-nil) to each raw
+// host-tool field before head+tail clipping so split credentials or PEM blocks
+// are redacted before truncation can remove their delimiters.
+func hostToolOutputForHandoffWithScrub(resp map[string]any, scrub func(string) string) string {
 	if hostOut, _ := resp["host_tool_output"].(bool); !hostOut {
 		return ""
 	}
@@ -502,8 +509,11 @@ func hostToolOutputForHandoff(resp map[string]any) string {
 		} else if raw, err := json.Marshal(v); err == nil {
 			text = string(raw)
 		}
+		if scrub != nil && text != "" {
+			text = scrub(text)
+		}
 		if len(text) > maxBytes {
-			text = truncateUTF8Bytes(text, maxBytes) + "…[truncated]"
+			text = truncateHeadTailUTF8Bytes(text, maxBytes)
 		}
 		return text
 	}

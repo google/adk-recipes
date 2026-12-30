@@ -989,6 +989,42 @@
                 'adkcu-bg-ax-toggle',
               )}
             </div>
+
+            <div class="setting-row">
+              <div class="setting-copy">
+                <div class="body-medium-emphasized">Active standing watches</div>
+                <div class="body-small muted">
+                  Allow explicit <code>[watch=..., mode=act]</code> plans to act when your pointer is idle (all safety
+                  checks still apply).
+                </div>
+              </div>
+              {@render pillSwitch(
+                draft.proactive_watch_act,
+                'Active standing watches',
+                'adkcu-watch-act-off',
+                'adkcu-watch-act-on',
+                (next) => (draft.proactive_watch_act = next),
+                'adkcu-watch-act-toggle',
+              )}
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-copy">
+                <div class="body-medium-emphasized">Observe manual demonstrations</div>
+                <div class="body-small muted">
+                  Record sanitized manual clicks and screen diffs so you can say &quot;finish the rest&quot; (never
+                  captures keystrokes or password fields).
+                </div>
+              </div>
+              {@render pillSwitch(
+                draft.demo_observe,
+                'Observe manual demonstrations',
+                'adkcu-demo-observe-off',
+                'adkcu-demo-observe-on',
+                (next) => (draft.demo_observe = next),
+                'adkcu-demo-observe-toggle',
+              )}
+            </div>
           </div>
 
           <div class="advanced-divider"></div>

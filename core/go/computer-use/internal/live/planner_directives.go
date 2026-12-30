@@ -120,6 +120,24 @@ func (r *Planner) AppendDirectivePendingShadowWithGen(text string, deepReasoning
 	return gen, true
 }
 
+// AppendObservationWithGen enqueues a structured non-goal observation into the
+// active turn's TurnInbox when the current Planner generation matches gen
+// (or any active turn when gen == 0).
+func (r *Planner) AppendObservationWithGen(gen uint64, promptText string) bool {
+	inbox, _ := r.activeInboxForAppend(gen)
+	return inbox.AppendObservation(promptText)
+}
+
+// ActiveTurnForSoftYield reports whether Planner currently has a committed,
+// user-initiated turn whose TurnInbox can accept a resume observation.
+func (r *Planner) ActiveTurnForSoftYield() (uint64, bool) {
+	inbox, gen := r.activeInboxForAppend(0)
+	if inbox == nil || gen == 0 || !inbox.AcceptsAppend() {
+		return 0, false
+	}
+	return gen, true
+}
+
 // PatchActiveDirectiveForGen injects a structured live ASR correction into an
 // active turn (optionally pinned to expectedGen and promoting deep reasoning).
 func (r *Planner) PatchActiveDirectiveForGen(expectedGen uint64, original, corrected string, promoteDeep bool) bool {
@@ -249,6 +267,10 @@ func applyLiveActorHandoffDirectives(
 			}
 			if !replaced {
 				revisions = append(revisions, corr)
+			}
+		case DirectiveObservation:
+			if pt != "" {
+				notes = append(notes, pt)
 			}
 		default:
 			goalText := strings.TrimSpace(dir.CleanGoalText)

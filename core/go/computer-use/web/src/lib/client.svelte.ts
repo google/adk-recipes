@@ -939,6 +939,8 @@ class ComputerUseClient {
           typeof settings.wake_word === "string" && settings.wake_word.trim()
             ? settings.wake_word.trim()
             : DEFAULT_SETTINGS.wake_word,
+        proactive_watch_act: settings.proactive_watch_act === true,
+        demo_observe: settings.demo_observe === true,
       };
       const backendInfo = normalizeBackendInfo(
         "backend_info" in raw ? raw.backend_info : undefined,
@@ -986,6 +988,8 @@ class ComputerUseClient {
           typeof settings.wake_word === "string" && settings.wake_word.trim()
             ? settings.wake_word.trim()
             : DEFAULT_SETTINGS.wake_word,
+        proactive_watch_act: settings.proactive_watch_act === true,
+        demo_observe: settings.demo_observe === true,
       };
       const backendInfo = normalizeBackendInfo(
         "backend_info" in raw ? raw.backend_info : undefined,

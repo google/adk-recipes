@@ -287,6 +287,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     private var voiceUnmuteInitiatedByPTT = false
     private var voiceOutputEnabled = false
+    private var demoObserveEnabled = false
     private var isStartingMic = false
     private var currentActionSpeed: ActionSpeed = .fast
     private var confirmedActionSpeed: ActionSpeed = .fast
@@ -312,6 +313,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
     }
+    private var serverSoftYieldActive = false
     private var serverWakeAwake = false
     private var activeActionCount = 0
     private var screenObserver: NSObjectProtocol?
@@ -820,6 +822,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.screenCaptureEngine.setActingBurst(false)
             self.screenCaptureEngine.stopBurst()
             self.serverMode = "idle"
+            self.serverSoftYieldActive = false
             self.audioEngine.flush()
             self.dispatchMicState(muted: true, starting: false)
             self.pushHudJSON([
@@ -1166,6 +1169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func updateStatusBar() {
         let isActing = activeActionCount > 0 || serverMode == "acting"
+        safetyMonitor.setTurnPausedForYield(serverSoftYieldActive)
         safetyMonitor.setAgentActing(isActing)
         safetyMonitor.setAgentExecutingOSInput(activeActionCount > 0)
 
@@ -1202,6 +1206,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // as the single source of truth for isSessionActive and isVoiceMuted.
         if msgType == "state" {
             var changed = false
+            let softYield = (dict["soft_yield_active"] as? Bool) ?? false
+            if serverSoftYieldActive != softYield {
+                serverSoftYieldActive = softYield
+                changed = true
+            }
             if let mode = dict["mode"] as? String {
                 serverMode = mode
                 screenCaptureEngine.setActingBurst(mode == "acting")
@@ -1227,6 +1236,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else if msgType == "emergency_stop" {
             BackgroundAXExecutor.clearBackgroundTargetPid()
             serverMode = "idle"
+            serverSoftYieldActive = false
             serverWakeAwake = false
             screenCaptureEngine.setActingBurst(false)
             updateStatusBar()
@@ -1341,6 +1351,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         isSessionActive = false
         isVoiceMuted = true
         serverMode = "idle"
+        serverSoftYieldActive = false
         screenCaptureEngine.setActingBurst(false)
         lastServerPushToTalkSetting = nil
         lastServerBackgroundAXSetting = nil
@@ -1558,6 +1569,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.screenCaptureEngine.setActingBurst(false)
             self.screenCaptureEngine.stopBurst()
             self.serverMode = "idle"
+            self.serverSoftYieldActive = false
             self.serverWakeAwake = false
             self.audioEngine.flush()
             self.dispatchMicState(muted: true, starting: false)
@@ -1601,6 +1613,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         safetyMonitor.onPhysicalMouseDown = { [weak self] cgPoint, ts in
             self?.hudPanel?.recordPhysicalMouseDown(cgPoint: cgPoint, timestamp: ts)
+            self?.maybeEmitDemoClickTarget(at: cgPoint, timestamp: ts)
         }
         safetyMonitor.onPhysicalMouseUp = { [weak self] cgPoint, ts in
             self?.hudPanel?.recordPhysicalMouseUp(cgPoint: cgPoint, timestamp: ts)
@@ -2121,6 +2134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.screenCaptureEngine.setActingBurst(false)
                 self.screenCaptureEngine.stopBurst()
                 self.serverMode = "idle"
+                self.serverSoftYieldActive = false
                 self.serverWakeAwake = false
                 self.audioEngine.flush()
                 self.dispatchMicState(muted: true, starting: false)
@@ -2200,6 +2214,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.screenCaptureEngine.stopBurst()
                 self.syncAXSnapshotMonitor()
                 self.serverMode = "idle"
+                self.serverSoftYieldActive = false
                 self.serverWakeAwake = false
                 self.dispatchMicState(muted: true, starting: false)
                 self.updateStatusBar()
@@ -2209,6 +2224,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         client.onOverlayMessage = { [weak self] jsonStr in
             self?.overlayManager?.sendOverlayEvent(jsonString: jsonStr)
+        }
+        client.onSoftYieldActiveChanged = { [weak self] active in
+            guard let self else { return }
+            if self.serverSoftYieldActive != active {
+                self.serverSoftYieldActive = active
+                self.updateStatusBar()
+            }
         }
         client.onServerModeChanged = { [weak self] mode in
             guard let self else { return }
@@ -2459,6 +2481,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     BackgroundAXExecutor.setEnabled(backgroundAX, persist: true)
                 }
             }
+            if let demoObserve = settings["demo_observe"] as? Bool {
+                self.demoObserveEnabled = demoObserve
+            }
         }
         client.onListeningModeUpdated = { [weak self] listeningSettings in
             guard let self else { return }
@@ -2575,6 +2600,184 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             payload: payload,
             allowWhenLocked: true
         )
+    }
+
+    private nonisolated static let demoClickAXTimeoutSeconds: Float = 0.04
+
+    private nonisolated static func isSensitiveDemoClickText(_ raw: String?) -> Bool {
+        guard let raw, !raw.isEmpty else { return false }
+        let low = raw.lowercased()
+        let substrings = [
+            "password", "passwd", "passcode", "passphrase", "one-time",
+            "verification code", "recovery key", "credit card", "card number",
+            "cardnumber", "api key", "apikey", "private key",
+        ]
+        if substrings.contains(where: { low.contains($0) }) {
+            return true
+        }
+        let tokens = low.split { !($0.isASCII && ($0.isLetter || $0.isNumber)) }
+        let sensitiveTokens: Set<Substring> = [
+            "secret", "secrets", "cvv", "cvc", "ssn", "2fa", "otp", "totp", "pin", "mfa",
+        ]
+        return tokens.contains { sensitiveTokens.contains($0) }
+    }
+
+    private nonisolated static func copyDemoClickString(_ element: AXUIElement, _ attr: CFString) -> String? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, attr, &value) == .success,
+              let str = value as? String
+        else {
+            return nil
+        }
+        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// Inspects ONLY the single clicked AXUIElement with a 0.04s element-scoped
+    /// timeout (never calling AXUIElementSetMessagingTimeout on SystemWide) and
+    /// emits a sanitized `os:user_click_target` event when `demo_observe` is on.
+    private func maybeEmitDemoClickTarget(at cgPoint: CGPoint, timestamp: TimeInterval) {
+        guard demoObserveEnabled,
+              case .connected = hostClient?.connectionState,
+              !safetyMonitor.isSecureInputEnabled,
+              !safetyMonitor.isScreenLocked,
+              !cachedUIState.isBlockedTargetPoint(cgPoint)
+        else {
+            return
+        }
+        let selfPid = ProcessInfo.processInfo.processIdentifier
+        if let frontApp = NSWorkspace.shared.frontmostApplication {
+            if frontApp.processIdentifier == selfPid {
+                return
+            }
+            if let bid = frontApp.bundleIdentifier, InputInjector.denylistedBundleIds.contains(bid) {
+                return
+            }
+        }
+        guard let norm = DisplayGeometry.cgPointToNormalized1000(
+            cgPoint,
+            displayID: screenCaptureEngine.currentDisplayID,
+            captureRegion: screenCaptureEngine.activeCaptureRegion
+        ) else {
+            return
+        }
+
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let pid = AXControlScanner.resolveTopmostWindowPid(at: cgPoint),
+                  pid > 0,
+                  pid != selfPid
+            else {
+                return
+            }
+            let targetApp = NSRunningApplication(processIdentifier: pid)
+            let bundleId = targetApp?.bundleIdentifier
+            if let bundleId, InputInjector.denylistedBundleIds.contains(bundleId) {
+                return
+            }
+
+            let appElement = AXUIElementCreateApplication(pid)
+            guard AXUIElementSetMessagingTimeout(appElement, Self.demoClickAXTimeoutSeconds) == .success else {
+                return
+            }
+            var elementRef: AXUIElement?
+            guard AXUIElementCopyElementAtPosition(
+                appElement,
+                Float(cgPoint.x),
+                Float(cgPoint.y),
+                &elementRef
+            ) == .success,
+                  let element = elementRef
+            else {
+                return
+            }
+            guard AXUIElementSetMessagingTimeout(element, Self.demoClickAXTimeoutSeconds) == .success else {
+                return
+            }
+
+            let role = Self.copyDemoClickString(element, kAXRoleAttribute as CFString) ?? ""
+            let subrole = Self.copyDemoClickString(element, kAXSubroleAttribute as CFString) ?? ""
+            let lowRole = role.lowercased()
+            let lowSubrole = subrole.lowercased()
+            if role == "AXSecureTextField" || subrole == "AXSecureTextField"
+                || lowRole.contains("secure") || lowRole.contains("password")
+                || lowSubrole.contains("secure") || lowSubrole.contains("password")
+            {
+                return
+            }
+
+            let label = Self.copyDemoClickString(element, kAXTitleAttribute as CFString)
+                ?? Self.copyDemoClickString(element, kAXDescriptionAttribute as CFString)
+                ?? Self.copyDemoClickString(element, kAXHelpAttribute as CFString)
+                ?? ""
+            if Self.isSensitiveDemoClickText(role) || Self.isSensitiveDemoClickText(label) {
+                return
+            }
+
+            var windowTitle = ""
+            var winRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(element, kAXWindowAttribute as CFString, &winRef) == .success,
+               let rawWin = winRef,
+               CFGetTypeID(rawWin) == AXUIElementGetTypeID()
+            {
+                let winEl = unsafeBitCast(rawWin, to: AXUIElement.self)
+                if AXUIElementSetMessagingTimeout(winEl, Self.demoClickAXTimeoutSeconds) == .success {
+                    windowTitle = Self.copyDemoClickString(winEl, kAXTitleAttribute as CFString) ?? ""
+                }
+            }
+            if Self.isSensitiveDemoClickText(windowTitle) {
+                return
+            }
+
+            let appName = targetApp?.localizedName ?? ""
+            let summary = AXElementInfo(
+                role: role.isEmpty ? nil : role,
+                subrole: subrole.isEmpty ? nil : subrole,
+                title: label.isEmpty ? nil : label,
+                appName: appName.isEmpty ? nil : appName,
+                appBundleId: bundleId,
+                windowTitle: windowTitle.isEmpty ? nil : windowTitle,
+                isSecureField: false
+            )
+            if InputInjector.denylistedReason(for: summary) != nil {
+                return
+            }
+
+            var payload: [String: Any] = [
+                "x": norm.x,
+                "y": norm.y,
+            ]
+            if !appName.isEmpty {
+                payload["app"] = String(appName.prefix(48))
+            }
+            if !windowTitle.isEmpty {
+                payload["window"] = String(windowTitle.prefix(64))
+            }
+            if !role.isEmpty {
+                payload["ax_role"] = String(role.prefix(40))
+            }
+            if !label.isEmpty {
+                payload["target_label"] = String(label.prefix(96))
+            }
+            let finalPayload = payload
+            let dedupeKey = "uct:\(norm.x),\(norm.y):\(Int64(timestamp * 1000))"
+
+            Task { @MainActor [weak self] in
+                guard let self,
+                      self.demoObserveEnabled,
+                      !self.safetyMonitor.isSecureInputEnabled,
+                      !self.safetyMonitor.isScreenLocked
+                else {
+                    return
+                }
+                self.emitOSReactiveEvent(
+                    source: "os:user_click_target",
+                    kind: "os:user_click_target",
+                    priority: 50,
+                    dedupeKey: dedupeKey,
+                    payload: finalPayload
+                )
+            }
+        }
     }
 
     private func scheduleWorkspaceLifecycleEvent(spaceChanged: Bool) {

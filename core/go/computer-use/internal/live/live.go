@@ -549,6 +549,7 @@ type FrameMailbox struct {
 	lastSentBytes    atomic.Int64
 	lastSentFrameID  atomic.Int64
 	hasSent          atomic.Bool
+	inFlightActions  atomic.Int32
 	lastActionNs     atomic.Int64
 	autoMotionCount  atomic.Int32
 	lastAutoMotionNs atomic.Int64
@@ -602,11 +603,9 @@ func (m *FrameMailbox) UpdateWithMeta(
 	prev := m.latest.Load()
 	if prev != nil && len(jpeg) > 0 && bytes.Equal(jpeg, prev.JPEG) {
 		changed := m.isPostActionForced(frameID)
-		if !changed {
-			lastMotion := m.lastAutoMotionNs.Load()
-			if lastMotion == 0 || time.Now().UnixNano()-lastMotion > int64(3*time.Second) {
-				m.autoMotionCount.Store(0)
-			}
+		lastMotion := m.lastAutoMotionNs.Load()
+		if lastMotion == 0 || time.Now().UnixNano()-lastMotion > int64(3*time.Second) {
+			m.autoMotionCount.Store(0)
 		}
 		next := &LatestFrame{
 			FrameID:       frameID,
@@ -648,13 +647,13 @@ func (m *FrameMailbox) UpdateWithMeta(
 		}
 	}
 
-	changed := prev == nil ||
+	visualChanged := prev == nil ||
 		bits.OnesCount64(prev.Hash^hash) >= staticDiffThreshold ||
-		len(buf) != len(prev.JPEG) ||
-		m.isPostActionForced(frameID)
+		len(buf) != len(prev.JPEG)
+	changed := visualChanged || m.isPostActionForced(frameID)
 
 	now := time.Now()
-	if prev != nil && changed && !m.isPostActionForced(frameID) {
+	if prev != nil && visualChanged && m.inFlightActions.Load() <= 0 {
 		lastAct := m.lastActionNs.Load()
 		if lastAct == 0 || now.UnixNano()-lastAct > int64(500*time.Millisecond) {
 			prevMotion := m.lastAutoMotionNs.Load()
@@ -670,7 +669,7 @@ func (m *FrameMailbox) UpdateWithMeta(
 					// progress bars/animations never starve autoMotionCount at 1.
 					prevCopy := append([]byte(nil), prev.JPEG...)
 					m.prevAutoJPEG.Store(&prevCopy)
-					if dtMs <= 3000 {
+					if dtMs <= 3000 && !(lastAct > prevMotion && dtMs > 1200) {
 						m.autoMotionCount.Add(1)
 						if prevEst := m.estTickMs.Load(); prevEst > 0 {
 							m.estTickMs.Store((prevEst*2 + dtMs) / 3)
@@ -684,7 +683,7 @@ func (m *FrameMailbox) UpdateWithMeta(
 				}
 			}
 		}
-	} else if prev != nil && !changed {
+	} else if prev != nil && !visualChanged {
 		lastMotion := m.lastAutoMotionNs.Load()
 		if lastMotion == 0 || now.UnixNano()-lastMotion > int64(3*time.Second) {
 			m.autoMotionCount.Store(0)
@@ -797,18 +796,53 @@ func (m *FrameMailbox) Latest() *LatestFrame {
 }
 
 // HasAutonomousMotion reports whether the screen has changed autonomously
-// (at least 1 distinct autonomous frame transition without an in-flight action)
+// (distinct autonomous frame transitions without an in-flight GUI action)
 // in the last 4 seconds — identifying live dashboards, video players, tickers,
 // and real-time ticking canvases without any app-specific rules.
 func (m *FrameMailbox) HasAutonomousMotion() bool {
 	if m == nil {
 		return false
 	}
+	now := time.Now().UnixNano()
 	last := m.lastAutoMotionNs.Load()
-	if last == 0 || time.Now().UnixNano()-last > int64(4*time.Second) {
+	if last == 0 || now-last > int64(4*time.Second) {
 		return false
 	}
-	return m.autoMotionCount.Load() >= 2
+	minTransitions := int32(2)
+	// Compare last motion time (not now) against lastAct so one-off post-click
+	// repaints never flip to true once 3s elapse after the click.
+	if lastAct := m.lastActionNs.Load(); lastAct > 0 && last-lastAct <= int64(3*time.Second) {
+		minTransitions = 4
+	}
+	return m.autoMotionCount.Load() >= minTransitions
+}
+
+// BeginAction marks a visual GUI action as in flight and stamps lastActionNs
+// before the host executes it, so post-action frames pushed before action_ack
+// are never miscounted as autonomous motion.
+func (m *FrameMailbox) BeginAction() {
+	if m == nil {
+		return
+	}
+	m.inFlightActions.Add(1)
+	m.lastActionNs.Store(time.Now().UnixNano())
+}
+
+// EndAction clears one in-flight visual GUI action and refreshes lastActionNs.
+func (m *FrameMailbox) EndAction() {
+	if m == nil {
+		return
+	}
+	for {
+		cur := m.inFlightActions.Load()
+		if cur <= 0 {
+			break
+		}
+		if m.inFlightActions.CompareAndSwap(cur, cur-1) {
+			break
+		}
+	}
+	m.lastActionNs.Store(time.Now().UnixNano())
 }
 
 // EstimatedTickMs returns the smoothed autonomous transition interval in ms
@@ -1010,6 +1044,7 @@ func (m *FrameMailbox) Clear() {
 	m.autoMotionCount.Store(0)
 	m.lastAutoMotionNs.Store(0)
 	m.estTickMs.Store(0)
+	m.inFlightActions.Store(0)
 	m.lastActionNs.Store(0)
 	m.hasSent.Store(false)
 	m.lastSentHash.Store(0)

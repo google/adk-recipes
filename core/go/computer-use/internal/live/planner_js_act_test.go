@@ -15,10 +15,15 @@
 package live
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
 	"io"
 	"iter"
 	"net/http"
@@ -4518,4 +4523,144 @@ func TestCodeModeBlockOutlivesInitialTurnBudget(t *testing.T) {
 			)
 		}
 	})
+}
+
+func TestPlannerPromptProactiveWatchActAddendumGating(t *testing.T) {
+	t.Setenv("ADK_COMPUTER_USE_PROACTIVE_WATCH_ACT", "")
+
+	// Guard invariant: computerUseInstruction stays strictly < 450 chars.
+	if len(computerUseInstruction) >= 450 {
+		t.Fatalf("computerUseInstruction len=%d, want < 450", len(computerUseInstruction))
+	}
+
+	buildSys := func(proactiveAct, pointOnly, questionOnly bool) string {
+		mb := NewFrameMailbox()
+		_, _ = mb.Update(1, 160, 90, makeTestJPEG(t, 160, 90, 0))
+		p := NewPlanner(Config{
+			Mailbox: mb,
+			Settings: func() protocol.Settings {
+				st := protocol.DefaultSettings()
+				st.ProactiveWatchAct = proactiveAct
+				return st
+			},
+		})
+		eng := newTurnEngine(p, context.Background(), "watch the queue", TurnOptions{
+			PointOnly:    pointOnly,
+			QuestionOnly: questionOnly,
+		})
+		eng.prepareContext(StepRunRequest{Ctx: context.Background()})
+		return configSystemInstructionText(eng.genCfg)
+	}
+
+	// 1. Disabled by default: system instruction MUST omit mode=act.
+	sysOff := buildSys(false, false, false)
+	if strings.Contains(sysOff, "mode=act") {
+		t.Fatalf("expected system instruction to omit mode=act when ProactiveWatchAct=false")
+	}
+
+	// 2. Enabled via Settings: system instruction MUST teach [watch=on_change, mode=act] and [watch=Ns, mode=act].
+	sysOn := buildSys(true, false, false)
+	for _, want := range []string{"[watch=on_change, mode=act]", "[watch=Ns, mode=act]"} {
+		if !strings.Contains(sysOn, want) {
+			t.Fatalf("expected system instruction to contain %q when ProactiveWatchAct=true", want)
+		}
+	}
+
+	// 3. PointOnly and QuestionOnly turns MUST omit mode=act even when ProactiveWatchAct=true.
+	if strings.Contains(buildSys(true, true, false), "mode=act") {
+		t.Fatal("expected PointOnly prompt to omit mode=act")
+	}
+	if strings.Contains(buildSys(true, false, true), "mode=act") {
+		t.Fatal("expected QuestionOnly prompt to omit mode=act")
+	}
+
+	// 4. Env override ADK_COMPUTER_USE_PROACTIVE_WATCH_ACT=1 enables the addendum even when setting is false.
+	t.Setenv("ADK_COMPUTER_USE_PROACTIVE_WATCH_ACT", "1")
+	if !strings.Contains(buildSys(false, false, false), "[watch=on_change, mode=act]") {
+		t.Fatal("expected env override ADK_COMPUTER_USE_PROACTIVE_WATCH_ACT=1 to include mode=act addendum")
+	}
+}
+
+func TestClassifyCanvasScreenROICrop(t *testing.T) {
+	t.Parallel()
+	// Build a 1000x500 test JPEG where x=200..400, y=100..300 is red and the rest is blue.
+	img := image.NewRGBA(image.Rect(0, 0, 1000, 500))
+	for y := 0; y < 500; y++ {
+		for x := 0; x < 1000; x++ {
+			if x >= 200 && x < 400 && y >= 100 && y < 300 {
+				img.SetRGBA(x, y, color.RGBA{R: 220, G: 30, B: 30, A: 255})
+			} else {
+				img.SetRGBA(x, y, color.RGBA{R: 20, G: 30, B: 220, A: 255})
+			}
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90}); err != nil {
+		t.Fatalf("encode JPEG: %v", err)
+	}
+
+	var gotImgW, gotImgH int
+	var gotText string
+	decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Input []struct {
+				Type string `json:"type"`
+				Data string `json:"data"`
+				Text string `json:"text"`
+			} `json:"input"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		for _, b := range body.Input {
+			if b.Type == "image" && b.Data != "" {
+				raw, err := base64.StdEncoding.DecodeString(b.Data)
+				if err == nil {
+					if dec, err := jpeg.Decode(bytes.NewReader(raw)); err == nil {
+						gotImgW = dec.Bounds().Dx()
+						gotImgH = dec.Bounds().Dy()
+					}
+				}
+			}
+			if b.Type == "text" {
+				gotText += b.Text
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"answers": map[string]any{
+				"badge": map[string]any{"noul": 0.94},
+			},
+		})
+	}))
+	defer decSrv.Close()
+
+	mb := NewFrameMailbox()
+	if _, err := mb.Put(1, 1000, 500, buf.Bytes()); err != nil {
+		t.Fatalf("put frame: %v", err)
+	}
+	p := NewPlanner(Config{
+		Mailbox:         mb,
+		DecisionsClient: decisions.NewClient(decisions.Config{APIKey: "test-key", Endpoint: decSrv.URL}),
+	})
+
+	roi := [4]int{200, 200, 400, 600}
+	ans, err := p.classifyCanvasScreen(context.Background(), jscanvas.ClassifyRequest{
+		Questions:         map[string]jscanvas.ClassifyQuestion{"badge": {Type: "noul", Instructions: "red?"}},
+		IncludeScreenshot: true,
+		Resolution:        "low",
+		ROI:               &roi,
+	})
+	if err != nil {
+		t.Fatalf("classifyCanvasScreen ROI: %v", err)
+	}
+	if ans["badge"].Choice != "yes" {
+		t.Fatalf("expected badge='yes', got %+v", ans["badge"])
+	}
+	if gotImgW != 200 || gotImgH != 200 {
+		t.Fatalf("expected 200x200 cropped ROI image sent to Decisions, got %dx%d", gotImgW, gotImgH)
+	}
+	if !strings.Contains(gotText, "Image cropped to ROI x=200..400, y=200..600") {
+		t.Fatalf("expected ROI note in Decisions text block, got %q", gotText)
+	}
 }

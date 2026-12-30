@@ -236,7 +236,7 @@ func (c *Canvas) execRunShellRPC(
 			out["doc_id"] = docID
 		}
 	}
-	if !res.OK && res.Status != "" {
+	if (!res.OK && res.Status != "") || res.Status == "previewed" || res.Status == "dry_run" {
 		out["status"] = res.Status
 	}
 	if res.Error != "" {

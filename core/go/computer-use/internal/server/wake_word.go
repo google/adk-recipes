@@ -209,13 +209,13 @@ func MatchWakeWord(utterance, wakeWord string) (matched bool, remainder string) 
 
 func (h *Hub) currentSettings() protocol.Settings {
 	if h == nil || h.store == nil {
-		return protocol.DefaultSettings()
+		return applySettingsEnvOverrides(protocol.DefaultSettings())
 	}
 	st, err := h.store.GetSettings()
 	if err != nil {
-		return protocol.DefaultSettings()
+		return applySettingsEnvOverrides(protocol.DefaultSettings())
 	}
-	return st
+	return applySettingsEnvOverrides(st)
 }
 
 func (h *Hub) wakeWindowLocked() time.Duration {

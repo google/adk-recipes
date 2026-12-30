@@ -580,6 +580,9 @@ func (r *Planner) applyExplicitCacheIfEligible(
 		return cfg, false
 	}
 	sysText := configSystemInstructionText(cfg)
+	if strings.Contains(sysText, plannerJSProactiveWatchActAddendum) {
+		return cfg, false
+	}
 	osworldLongHorizon := strings.HasPrefix(sysText, plannerJSOnlyOSWorldSystemInstruction)
 	isStandard := strings.HasPrefix(sysText, plannerJSOnlySystemInstruction)
 	if !isStandard && !osworldLongHorizon {
