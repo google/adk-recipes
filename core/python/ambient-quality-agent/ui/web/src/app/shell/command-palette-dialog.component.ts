@@ -45,6 +45,7 @@ import {
   type InvestigationsPage,
 } from "../lib/aqua-types";
 import { formatWindow } from "../lib/formatters";
+import { isImeComposing } from "../lib/ime";
 import {
   isIdQuery,
   listMatchingInsights,
@@ -773,6 +774,8 @@ export class CommandPaletteDialogComponent {
 
   @HostListener("keydown", ["$event"])
   onKeydown(event: KeyboardEvent): void {
+    // The arrows pick a candidate of the IME, and Enter commits it.
+    if (isImeComposing(event)) return;
     const list = this.items();
     if (event.key === "ArrowDown") {
       event.preventDefault();

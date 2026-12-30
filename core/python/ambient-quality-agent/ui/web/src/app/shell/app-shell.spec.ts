@@ -31,6 +31,7 @@ import { AgentContext } from "../data/agent-context";
 import { QueryCache } from "../data/query-cache";
 import { buildInvestigation } from "../lib/__fixtures__/investigations";
 import { buildAgentScope } from "../lib/aqua-types";
+import { IME_KEY_CODE } from "../lib/ime";
 import { SETTLED_INVESTIGATION_KEYS } from "../lib/investigation-state";
 import { provideAquaIcons } from "../shared/icon-registry";
 import {
@@ -508,6 +509,23 @@ describe("AppShellComponent", () => {
     expect(rail?.hasAttribute("inert")).toBe(true);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     expect(window.localStorage.getItem("aqua.rail.expanded")).toBe("1");
+
+    // The Escape that cancels an IME composition in the drawer's search field
+    // leaves the drawer open, on its way through the drawer and the window.
+    document.body.appendChild(host);
+    for (const init of [{ isComposing: true }, { keyCode: IME_KEY_CODE }]) {
+      drawer?.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          bubbles: true,
+          ...init,
+        }),
+      );
+      fixture.detectChanges();
+      expect(
+        host.querySelector('.mobile-drawer[role="dialog"]'),
+      ).not.toBeNull();
+    }
 
     fixture.componentInstance.onWindowKeydown(
       new KeyboardEvent("keydown", { key: "Escape" }),

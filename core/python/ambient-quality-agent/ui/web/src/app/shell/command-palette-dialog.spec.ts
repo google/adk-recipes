@@ -28,6 +28,7 @@ import {
   buildInvestigationsPageKey,
   buildMetricTrendKey,
 } from "../data/query-keys";
+import { IME_KEY_CODE } from "../lib/ime";
 import { provideAquaIcons } from "../shared/icon-registry";
 import { AppShellComponent } from "./app-shell.component";
 import { CommandPaletteDialogComponent } from "./command-palette-dialog.component";
@@ -256,6 +257,41 @@ describe("CommandPaletteDialogComponent", () => {
         WelcomeDialogComponent,
     ).toBe(true);
     dialog.closeAll();
+  });
+
+  it("leaves the arrows and Enter to an IME that is composing", () => {
+    const fixture = TestBed.createComponent(CommandPaletteDialogComponent);
+    fixture.detectChanges();
+    const navigate = vi
+      .spyOn(TestBed.inject(Router), "navigateByUrl")
+      .mockResolvedValue(true);
+    const host = fixture.nativeElement as HTMLElement;
+    const input = host.querySelector(
+      'input[role="combobox"]',
+    ) as HTMLInputElement;
+    const press = (init: KeyboardEventInit) => {
+      const event = new KeyboardEvent("keydown", {
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      });
+      input.dispatchEvent(event);
+      fixture.detectChanges();
+      return event;
+    };
+
+    for (const init of [{ isComposing: true }, { keyCode: IME_KEY_CODE }]) {
+      for (const key of ["ArrowDown", "Enter"]) {
+        expect(press({ key, ...init }).defaultPrevented).toBe(false);
+      }
+      expect(input.getAttribute("aria-activedescendant")).toBe(
+        "aqua-palette-option-0",
+      );
+    }
+    expect(navigate).not.toHaveBeenCalled();
+
+    expect(press({ key: "Enter" }).defaultPrevented).toBe(true);
+    expect(navigate).toHaveBeenCalledOnce();
   });
 
   it("scrolls active option into view on ArrowDown and omits empty listbox when nothing matches", async () => {

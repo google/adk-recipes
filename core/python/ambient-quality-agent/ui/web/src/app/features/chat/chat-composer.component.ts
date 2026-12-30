@@ -38,6 +38,7 @@ import { MatIconModule } from "@angular/material/icon";
 import { MatTooltipModule } from "@angular/material/tooltip";
 import { AlertLineComponent } from "../../design/alert-line.component";
 import { resolveFileIcon } from "../../lib/file-icon";
+import { isImeComposing } from "../../lib/ime";
 import { formatBytes } from "../../lib/utils";
 import type { InputAttachment } from "./chat-models";
 
@@ -489,7 +490,7 @@ export class ChatComposerComponent {
   }
 
   onKeyDown(event: KeyboardEvent): void {
-    const isComposing = event.isComposing || this.composing;
+    const isComposing = isImeComposing(event) || this.composing;
     if (event.key === "Enter" && !event.shiftKey && !isComposing) {
       event.preventDefault();
       this.submit();

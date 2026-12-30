@@ -42,6 +42,7 @@ import {
   rememberTask,
   resetConversationsForTest,
 } from "../../lib/aqua-conversations";
+import { IME_KEY_CODE } from "../../lib/ime";
 import type { StoredContext } from "../../lib/lha-contexts";
 import { _resetTaskHistoryCache } from "../../lib/task-history-cache";
 import { provideAquaIcons } from "../../shared/icon-registry";
@@ -864,6 +865,53 @@ describe("ChatPageComponent", () => {
     expect(comp.attachments().length).toBe(0);
     expect(comp.renaming()).toBe(false);
     expect(comp.findOpen()).toBe(false);
+  });
+
+  it("leaves Enter and Escape to an IME composing in the rename field, the find bar, and the composer", async () => {
+    rememberConversation("ctx-a", "First chat");
+    setupTestBed();
+    queryParamMap$.next(convertToParamMap({ id: "ctx-a" }));
+    const fixture = TestBed.createComponent(ChatPageComponent);
+    const el = fixture.nativeElement as HTMLElement;
+    document.body.appendChild(el);
+    fixture.detectChanges();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    const comp = fixture.componentInstance;
+    comp.startRename("First chat");
+    comp.openFind();
+    fixture.detectChanges();
+    const press = (selector: string, init: KeyboardEventInit) => {
+      const event = new KeyboardEvent("keydown", {
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      });
+      el.querySelector(selector)?.dispatchEvent(event);
+      fixture.detectChanges();
+      return event;
+    };
+
+    for (const init of [{ isComposing: true }, { keyCode: IME_KEY_CODE }]) {
+      press(".rename-input", { key: "Escape", ...init });
+      press(".find-input", { key: "Escape", ...init });
+      expect(comp.renaming()).toBe(true);
+      expect(comp.findOpen()).toBe(true);
+      for (const field of [".find-input", "aqua-chat-composer textarea"]) {
+        const enter = press(field, { key: "Enter", ...init });
+        expect(enter.defaultPrevented).toBe(false);
+      }
+    }
+
+    expect(
+      press("aqua-chat-composer textarea", { key: "Enter" }).defaultPrevented,
+    ).toBe(true);
+    press(".find-input", { key: "Escape" });
+    expect(comp.findOpen()).toBe(false);
+    press(".rename-input", { key: "Escape" });
+    expect(comp.renaming()).toBe(false);
+    el.remove();
   });
 
   it("does not loop resubscribe when a stuck WORKING task returns inactive -32001", async () => {

@@ -16,6 +16,7 @@ import { TestBed } from "@angular/core/testing";
 import { MatIconRegistry } from "@angular/material/icon";
 import { firstValueFrom } from "rxjs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { IME_KEY_CODE } from "../lib/ime";
 import { HitlCardComponent } from "./hitl-card.component";
 import { AQUA_ICON_NAMES, provideAquaIcons } from "./icon-registry";
 
@@ -68,5 +69,22 @@ describe("Shared components & icons", () => {
     fixture.componentRef.setInput("answer", { confirmed: true, text: null });
     fixture.detectChanges();
     expect(el.textContent).toContain("Approved");
+  });
+
+  it("does not send the HitlCard answer on the Enter that commits an IME composition", () => {
+    const fixture = TestBed.createComponent(HitlCardComponent);
+    const submit = vi
+      .spyOn(fixture.componentInstance, "submitFreeform")
+      .mockImplementation(() => {});
+    const press = (init: KeyboardEventInit) =>
+      fixture.componentInstance.onTextareaKeydown(
+        new KeyboardEvent("keydown", { key: "Enter", ...init }),
+      );
+
+    press({ isComposing: true });
+    press({ keyCode: IME_KEY_CODE });
+    expect(submit).not.toHaveBeenCalled();
+    press({});
+    expect(submit).toHaveBeenCalledOnce();
   });
 });

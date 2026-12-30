@@ -57,6 +57,7 @@ import {
   type EffectiveConfigResponse,
   type InvestigationListItem,
 } from "../lib/aqua-types";
+import { isImeComposing } from "../lib/ime";
 import {
   hasSettledInvestigation,
   listInFlightInvestigations,
@@ -340,7 +341,7 @@ function extractChatIdFromUrl(url: string): string | null {
           aria-label="Navigation"
           cdkTrapFocus
           [cdkTrapFocusAutoCapture]="true"
-          (keydown.escape)="closeDrawer()"
+          (keydown.escape)="onDrawerEscape($event)"
         >
           <nav class="drawer-rail" aria-label="Primary navigation">
             <ng-container
@@ -1344,7 +1345,7 @@ export class AppShellComponent {
 
   @HostListener("window:keydown", ["$event"])
   onWindowKeydown(event: KeyboardEvent): void {
-    if (event.key === "Escape" && this.drawerOpen()) {
+    if (event.key === "Escape" && this.drawerOpen() && !isImeComposing(event)) {
       event.preventDefault();
       this.closeDrawer();
       return;
@@ -1353,6 +1354,10 @@ export class AppShellComponent {
       event.preventDefault();
       this.openCommandPalette();
     }
+  }
+
+  onDrawerEscape(event: Event): void {
+    if (!isImeComposing(event)) this.closeDrawer();
   }
 
   focusMain(event: Event): void {

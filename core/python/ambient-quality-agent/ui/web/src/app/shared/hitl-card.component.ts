@@ -29,6 +29,7 @@ import { MatFormFieldModule } from "@angular/material/form-field";
 import { MatIconModule } from "@angular/material/icon";
 import { MatInputModule } from "@angular/material/input";
 import { findToolLabel } from "../lib/chat-segments";
+import { isImeComposing } from "../lib/ime";
 
 export type HitlCardKind = "goal-confirmation" | "confirmation" | "clarify";
 
@@ -418,7 +419,7 @@ export class HitlCardComponent {
   }
 
   onTextareaKeydown(event: KeyboardEvent): void {
-    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    if (event.key === "Enter" && !event.shiftKey && !isImeComposing(event)) {
       event.preventDefault();
       this.submitFreeform();
     }

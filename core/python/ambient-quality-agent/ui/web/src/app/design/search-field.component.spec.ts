@@ -15,6 +15,7 @@
 import { Component, signal } from "@angular/core";
 import { TestBed } from "@angular/core/testing";
 import { describe, expect, it } from "vitest";
+import { IME_KEY_CODE } from "../lib/ime";
 import { provideAquaIcons } from "../shared/icon-registry";
 import { SearchFieldComponent } from "./search-field.component";
 
@@ -69,5 +70,22 @@ describe("SearchFieldComponent", () => {
     fixture.detectChanges();
     expect(input.value).toBe("from the address");
     host.remove();
+  });
+
+  it("keeps the text on the Escape that cancels an IME composition", () => {
+    TestBed.configureTestingModule({ providers: [provideAquaIcons()] });
+    const fixture = TestBed.createComponent(SearchFieldHostComponent);
+    fixture.componentInstance.query.set("검색");
+    fixture.detectChanges();
+    const input = (fixture.nativeElement as HTMLElement).querySelector(
+      "input",
+    ) as HTMLInputElement;
+
+    for (const init of [{ isComposing: true }, { keyCode: IME_KEY_CODE }]) {
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", ...init }),
+      );
+      expect(fixture.componentInstance.query()).toBe("검색");
+    }
   });
 });

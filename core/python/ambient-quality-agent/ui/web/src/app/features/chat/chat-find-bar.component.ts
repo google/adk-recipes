@@ -28,6 +28,7 @@ import { MatIconModule } from "@angular/material/icon";
 import { MatTooltipModule } from "@angular/material/tooltip";
 import type { ChatMessage } from "../../lib/chat-types";
 import { findMatches } from "../../lib/find-in-conversation";
+import { isImeComposing } from "../../lib/ime";
 
 /**
  * In-chat find bar using up/down navigation arrows, `aria-live` match
@@ -238,6 +239,7 @@ export class ChatFindBarComponent {
   }
 
   onKeyDown(event: KeyboardEvent): void {
+    if (isImeComposing(event)) return;
     if (event.key === "Escape") {
       event.preventDefault();
       this.closed.emit();
