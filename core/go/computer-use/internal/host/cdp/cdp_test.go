@@ -4662,6 +4662,7 @@ func TestBrowserActSensitiveFieldGuardsAndPressRejection(t *testing.T) {
 	}{
 		{"replace_text", "if (op.op === 'replace_text' || op.op === 'replace_verify') {", "if (op.op === 'focus') {"},
 		{"focus", "if (op.op === 'focus') {", "if (op.op === 'click') {"},
+		{"click", "if (op.op === 'click') {", "if (op.op === 'fill') {"},
 		{"fill", "if (op.op === 'fill') {", "if (op.op === 'select') {"},
 		{"select", "if (op.op === 'select') {", "return JSON.stringify({ ok: false, error: 'unknown op:"},
 	} {
