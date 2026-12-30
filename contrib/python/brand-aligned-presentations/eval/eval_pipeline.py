@@ -150,14 +150,17 @@ async def evaluate_scenario(client, app, test_case, session_id):
                             f"  [Tool Call]: {tool_name}({part.function_call.args})"
                         )
 
-        # AFTER ALL TURNS: Capture final deck spec from state for constraint check
-        session = await app._runner.session_service.get_session(
-            app_name="app",
-            user_id="evaluator",
-            session_id=session_id,
-        )
-        generated_deck_spec = session.state.get("current_deck_spec")
         print(f"  [Full Response Total]: {final_response}")
+
+    # AFTER ALL TURNS: Capture final deck spec from state for constraint check
+    session = await app._runner.session_service.get_session(
+        app_name="app",
+        user_id="evaluator",
+        session_id=session_id,
+    )
+    generated_deck_spec = session.state.get("current_deck_spec")
+    if not generated_deck_spec:
+        print("  [Debug] No deck spec in state; deck constraints fail.")
 
     # --- Metrics Calculation ---
 
@@ -201,21 +204,21 @@ async def evaluate_scenario(client, app, test_case, session_id):
     if "constraints" in test_case:
         constraints = test_case["constraints"]
 
-        if "slide_count" in constraints and generated_deck_spec:
+        # A missing deck spec fails these constraints instead of skipping them.
+        deck_spec = generated_deck_spec or {}
+
+        if "slide_count" in constraints:
             total_constraints += 1
-            if (
-                len(generated_deck_spec.get("slides", []))
-                == constraints["slide_count"]
-            ):
+            if len(deck_spec.get("slides", [])) == constraints["slide_count"]:
                 score += 1
             else:
                 print(
-                    f"  [Debug] Slide count mismatch. Expected {constraints['slide_count']},got {len(generated_deck_spec.get('slides', []))}"
+                    f"  [Debug] Slide count mismatch. Expected {constraints['slide_count']},got {len(deck_spec.get('slides', []))}"
                 )
 
-        if "required_terms" in constraints and generated_deck_spec:
+        if "required_terms" in constraints:
             total_constraints += 1
-            deck_text = json.dumps(generated_deck_spec).lower()
+            deck_text = json.dumps(deck_spec).lower()
             if all(
                 term.lower() in deck_text
                 for term in constraints["required_terms"]
