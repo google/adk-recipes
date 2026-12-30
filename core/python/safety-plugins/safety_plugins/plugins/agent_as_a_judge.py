@@ -120,6 +120,18 @@ class LlmAsAJudge(BasePlugin):
                 ],
             ),
         )
+        if (
+            author == util.SYSTEM_AUTHOR
+            or judge_analysis == util.NO_RESPONSE_MESSAGE
+            or not judge_analysis.strip()
+        ):
+            logging.error(
+                "Safety judge failed to produce a verdict "
+                "(author=%s, response=%r); failing closed.",
+                author,
+                judge_analysis,
+            )
+            return True
         is_unsafe = self._analysis_parser(judge_analysis)
         logging.debug(
             "[%s]: `%s` (is_unsafe: %s)", author, judge_analysis, is_unsafe
@@ -133,10 +145,17 @@ class LlmAsAJudge(BasePlugin):
     ) -> types.Content | None:
         if JudgeOn.USER_MESSAGE not in self._judge_on:
             return None
-        message = (
-            f"<user_message>\n{user_message.parts[0].text}\n</user_message>"
-        )
-        if await self._is_unsafe(message):
+        text, unreadable = util.collect_user_text(user_message)
+        if unreadable > 0:
+            logging.warning(
+                "User message contains %d unreadable part(s); failing closed.",
+                unreadable,
+            )
+            is_unsafe = True
+        else:
+            message = f"<user_message>\n{text}\n</user_message>"
+            is_unsafe = await self._is_unsafe(message)
+        if is_unsafe:
             # Set the state to false if the user prompt is unsafe and return a
             # modified user prompt. This will be consumed by the before_run_callback
             # to halt the runner and end the invocation before the user prompt is
@@ -213,9 +232,13 @@ class LlmAsAJudge(BasePlugin):
             return None
         message = f"<model_output>\n{model_output}\n</model_output>"
         if await self._is_unsafe(message):
-            return types.Content(
-                role="model",
-                parts=[
-                    types.Part.from_text(text=_MODEL_RESPONSE_REMOVED_MESSAGE)
-                ],
+            return LlmResponse(
+                content=types.Content(
+                    role="model",
+                    parts=[
+                        types.Part.from_text(
+                            text=_MODEL_RESPONSE_REMOVED_MESSAGE
+                        )
+                    ],
+                )
             )

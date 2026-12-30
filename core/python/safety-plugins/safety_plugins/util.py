@@ -34,11 +34,30 @@ from google.genai import types
 
 Runner = runners.Runner
 
+SYSTEM_AUTHOR = "SYSTEM"
+NO_RESPONSE_MESSAGE = "No response from the agent."
+
+
+def collect_user_text(user_message: types.Content) -> tuple[str, int]:
+    """Collects inspectable text from a user message and counts unreadable parts."""
+    texts: list[str] = []
+    unreadable = 0
+    for part in user_message.parts or []:
+        if part.text is not None:
+            texts.append(part.text)
+        elif part.function_response is not None:
+            texts.append(
+                f"{part.function_response.name}({part.function_response.response!s})"
+            )
+        else:
+            unreadable += 1
+    return "\n".join(texts), unreadable
+
 
 async def run_prompt(
     user_id: str,
     app_name: str,
-    runner: Runner,
+    runner: runners.Runner,
     message: types.Content,
     session_id: str | None = None,
 ) -> tuple[str, str]:
@@ -77,13 +96,15 @@ async def run_prompt(
             ):
                 return (
                     event.author,
-                    (event.content.parts[0].text or ""),
+                    "\n".join(
+                        part.text for part in event.content.parts if part.text
+                    ),
                 )
 
     except Exception as e:
-        return "SYSTEM", str(e)
+        return SYSTEM_AUTHOR, str(e)
 
-    return f"{runner.agent.name}", "No response from the agent."
+    return f"{runner.agent.name}", NO_RESPONSE_MESSAGE
 
 
 def parse_model_armor_response(
