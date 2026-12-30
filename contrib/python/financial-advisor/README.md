@@ -102,16 +102,16 @@ ADK provides convenient ways to bring up agents locally and interact with them.
 You may talk to the agent using the CLI:
 
 ```bash
-adk run app
+uv run adk run app
 ```
 
 Or on a web interface:
 
 ```bash
- adk web
+uv run adk web
 ```
 
-The command `adk web` will start a web server on your machine and print the URL.
+The command `uv run adk web` will start a web server on your machine and print the URL.
 You may open the URL, select "app" in the top-left drop-down menu, and
 a chatbot interface will appear on the right. The conversation is initially
 blank. Here are some example requests you may ask the Financial Advisor to verify:
