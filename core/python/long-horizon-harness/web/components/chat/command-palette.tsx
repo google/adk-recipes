@@ -13,13 +13,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { useNavigate } from "@tanstack/react-router";
-import { MessageSquarePlus, Pencil, Search, Folder, Download } from "lucide-react";
+import {
+  MessageSquarePlus,
+  Pencil,
+  Search,
+  Folder,
+  Download,
+} from "lucide-react";
 import { cn } from "@/lib/utils";
 import { focusComposer } from "@/lib/composer-focus";
+import { isImeComposing } from "@/lib/ime";
 import type { HorizonSessionSummary } from "@/lib/horizon-sessions";
 
 interface CommandPaletteProps {
@@ -61,7 +67,7 @@ export function CommandPalette({
     }
   }, [open]);
 
-  const close = () => onOpenChange(false);
+  const close = useCallback(() => onOpenChange(false), [onOpenChange]);
 
   const items = useMemo<Item[]>(() => {
     const q = query.trim().toLowerCase();
@@ -123,13 +129,24 @@ export function CommandPalette({
     const all = [...actions, ...sessionItems];
     if (!q) return all;
     return all.filter((it) => it.label.toLowerCase().includes(q));
-  }, [query, sessions, activeContextId, onNewChat, navigate, canExport, onExport]);
+  }, [
+    query,
+    sessions,
+    activeContextId,
+    onNewChat,
+    navigate,
+    canExport,
+    onExport,
+    close,
+  ]);
 
   useEffect(() => {
-    if (activeIndex >= items.length) setActiveIndex(Math.max(0, items.length - 1));
+    if (activeIndex >= items.length)
+      setActiveIndex(Math.max(0, items.length - 1));
   }, [items.length, activeIndex]);
 
   const onKeyDown = (e: React.KeyboardEvent) => {
+    if (isImeComposing(e)) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
       setActiveIndex((i) => Math.min(items.length - 1, i + 1));
@@ -154,17 +171,23 @@ export function CommandPalette({
         <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=open]:fade-in-0 data-[state=closed]:fade-out-0" />
         <DialogPrimitive.Content
           onKeyDown={onKeyDown}
+          // Escape that cancels IME composition should not close the palette.
+          onEscapeKeyDown={(e) => {
+            if (isImeComposing(e)) e.preventDefault();
+          }}
           className="fixed left-1/2 top-[20%] z-50 w-[92vw] max-w-xl -translate-x-1/2 overflow-hidden rounded-lg border bg-background shadow-2xl data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=open]:fade-in-0 data-[state=closed]:fade-out-0 data-[state=open]:zoom-in-95 data-[state=closed]:zoom-out-95"
         >
           <DialogPrimitive.Title className="sr-only">
             Command palette
           </DialogPrimitive.Title>
           <DialogPrimitive.Description className="sr-only">
-            Search sessions and run actions. Arrow keys to navigate, Enter to select, Escape to close.
+            Search sessions and run actions. Arrow keys to navigate, Enter to
+            select, Escape to close.
           </DialogPrimitive.Description>
           <div className="flex items-center gap-2 border-b px-3">
             <Search className="h-4 w-4 shrink-0 text-muted-foreground" />
             <input
+              // biome-ignore lint/a11y/noAutofocus: the user opened the palette to type in it.
               autoFocus
               type="text"
               value={query}
