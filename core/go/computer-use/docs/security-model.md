@@ -102,7 +102,7 @@ Any future tool that sends commands or code through base64 or another wrapper mu
 | Browser password vaults | Blocks mutations on `chrome://password-manager`, `chrome://settings/passwords`, `edge://settings/passwords`, `edge://wallet/passwords`, `brave://settings/passwords`, and `about:logins`. |
 | Per-op safety checks | Runs `safety.EvaluateHardDenyFloor` and (when enabled) `safetyEng.Evaluate` on every mutating op (`fill`, `replace_text`, `select`, `press`, `click`), refusing the batch on `TierBlock` or `TierConfirmRequired`. |
 | Host pause fence | Aborts mutating batches right away when the host safety state is yielded or paused. |
-| DOM sensitive fields | Inside the page (`isSensitiveField`), refuses edits and key presses on `input[type="password"]` and elements with `autocomplete` tokens `cc-*`, `one-time-code`, `current-password`, or `new-password`, including shadow DOM and active-element focus. |
+| DOM sensitive fields | Inside the page (`isSensitiveField` and `activatesSensitiveControl`), refuses edits, focus, clicks, selects, and key presses on `input[type="password"]`, elements with `autocomplete` tokens `cc-*`, `one-time-code`, `current-password`, or `new-password`, and cross-origin `iframe`/`frame` elements, including shadow DOM (`delegatesFocus` hosts and shadow-hosted children), bound `<label>` elements on `click`/`select`, and active-element focus. |
 | Scope limits | Disables `browser_act` on point-only turns, question-only turns, dynamic screens, and goals that forbid CDP or browser devtools. The decision gate never calls `browser_act` directly. |
 
 ## The JS Canvas sandbox

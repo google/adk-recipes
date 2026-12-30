@@ -431,3 +431,111 @@ text</textarea>
 		t.Fatalf("replace_text must not click a non-editor target, __clicked=%v", got)
 	}
 }
+
+func TestBrowserActRealChromeClickBlocksSensitiveFields(t *testing.T) {
+	ctx, h, ai := startChromeOnPage(t, `<!doctype html><html><body>
+		<label id="pw-lbl" for="pw">
+			<span id="pw-lbl-txt">Password</span>
+			<x-lbl id="sh-lbl-host"></x-lbl>
+			<a id="forgot" href="#reset"
+				onclick="event.preventDefault();window.__forgot=(window.__forgot||0)+1">Forgot?</a>
+			<input id="rem" type="checkbox" onclick="window.__rem=(window.__rem||0)+1">
+		</label>
+		<input id="pw" type="password"
+			onclick="window.__pw=(window.__pw||0)+1"
+			onfocus="window.__pwFocus=(window.__pwFocus||0)+1">
+		<label id="pin-wrap">
+			<span id="pin-txt">PIN</span>
+			<input id="pin" type="password"
+				onclick="window.__pin=(window.__pin||0)+1"
+				onfocus="window.__pinFocus=(window.__pinFocus||0)+1">
+			<button id="show-pw" type="button"
+				onclick="window.__show=(window.__show||0)+1">Show</button>
+		</label>
+		<div id="pw-host" style="width:180px;height:32px"></div>
+		<input id="cc" type="text" autocomplete="section-pay cc-number"
+			onclick="window.__cc=(window.__cc||0)+1">
+		<input id="otp" type="text" autocomplete="one-time-code"
+			onclick="window.__otp=(window.__otp||0)+1">
+		<iframe id="xpay" sandbox srcdoc='<input id="xpw" type="password">'
+			width="220" height="60"
+			onclick="window.__xpay=(window.__xpay||0)+1"></iframe>
+		<button id="save" onclick="window.__save=(window.__save||0)+1">Save</button>
+		<label id="cb-lbl" for="cb">Agree</label>
+		<input id="cb" type="checkbox" onclick="window.__cb=(window.__cb||0)+1">
+		<div style="cursor:pointer" onclick="window.__card=(window.__card||0)+1">Choose Seat</div>
+		<script>
+			document.getElementById('sh-lbl-host').attachShadow({ mode: 'open' }).innerHTML =
+				'<span id="sh-lbl-txt">Shadow Password</span>';
+			document.getElementById('pw-host').attachShadow({
+				mode: 'open',
+				delegatesFocus: true,
+			}).innerHTML =
+				'<input id="sh-pw" type="password" ' +
+				'onclick="window.__shPw=(window.__shPw||0)+1" ' +
+				'onfocus="window.__shPwFocus=(window.__shPwFocus||0)+1">';
+		</script>
+	</body></html>`)
+
+	// Direct sensitive targets, bound labels (including child spans and shadow
+	// descendants), delegatesFocus shadow hosts, and select-on-label fallbacks
+	// must all be rejected before focus or click events fire.
+	blocked := []BrowserActOp{
+		{Op: "click", Selector: "#pw"},
+		{Op: "click", Selector: "#cc"},
+		{Op: "click", Selector: "#otp"},
+		{Op: "click", Selector: "#xpay"},
+		{Op: "click", Selector: "#pw-lbl"},
+		{Op: "click", Selector: "#pw-lbl-txt"},
+		{Op: "click", Selector: "#pin-wrap"},
+		{Op: "click", Selector: "#pin-txt"},
+		{Op: "click", Selector: "#sh-lbl-txt"},
+		{Op: "click", Selector: "#pw-host"},
+		{Op: "select", Selector: "#pw-lbl", Value: "x"},
+		{Op: "select", Selector: "#pw-lbl-txt", Value: "x"},
+	}
+	for _, op := range blocked {
+		res, err := ai.ExecuteDOMBatch(ctx, -1, []BrowserActOp{op})
+		if err != nil {
+			t.Fatalf("ExecuteDOMBatch(%+v): %v", op, err)
+		}
+		if res.OK || len(res.Steps) != 1 ||
+			!strings.Contains(res.Steps[0].Error, "protected password or payment field") {
+			t.Fatalf(
+				"action on sensitive target %+v must be blocked, got ok=%v steps=%+v",
+				op, res.OK, res.Steps,
+			)
+		}
+	}
+	const sensExpr = `String(window.__pw||0)+'|'+String(window.__pwFocus||0)+'|'+` +
+		`String(window.__pin||0)+'|'+String(window.__pinFocus||0)+'|'+` +
+		`String(window.__shPw||0)+'|'+String(window.__shPwFocus||0)+'|'+` +
+		`String(window.__cc||0)+'|'+String(window.__otp||0)+'|'+String(window.__xpay||0)`
+	if got, _ := h.Eval(ctx, sensExpr); got != "0|0|0|0|0|0|0|0|0" {
+		t.Fatalf("blocked actions must not focus or click sensitive elements, got %v", got)
+	}
+
+	// Normal controls and interactive descendants inside sensitive labels
+	// (<a href>, <button>, non-sensitive <input>) must remain clickable.
+	res, err := ai.ExecuteDOMBatch(ctx, -1, []BrowserActOp{
+		{Op: "click", Selector: "#save"},
+		{Op: "click", Selector: "#cb-lbl"},
+		{Op: "click", Text: "Choose Seat"},
+		{Op: "click", Selector: "#forgot"},
+		{Op: "click", Selector: "#show-pw"},
+		{Op: "click", Selector: "#rem"},
+	})
+	if err != nil || !res.OK || res.Completed != 6 {
+		t.Fatalf("normal clicks regressed: err=%v res=%+v", err, res.Steps)
+	}
+	const okExpr = `String(window.__save||0)+'|'+String(window.__cb||0)+'|'+` +
+		`String(document.getElementById('cb').checked)+'|'+String(window.__card||0)+'|'+` +
+		`String(window.__forgot||0)+'|'+String(window.__show||0)+'|'+` +
+		`String(window.__rem||0)+'|'+String(document.getElementById('rem').checked)`
+	if got, _ := h.Eval(ctx, okExpr); got != "1|1|true|1|1|1|1|true" {
+		t.Fatalf("normal clicks did not fire cleanly, got %v", got)
+	}
+	if got, _ := h.Eval(ctx, sensExpr); got != "0|0|0|0|0|0|0|0|0" {
+		t.Fatalf("allowed interactive controls inside labels must not activate sensitive fields, got %v", got)
+	}
+}

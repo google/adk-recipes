@@ -772,6 +772,36 @@ func (a *AttachedInspector) evalDOMActionJS(ctx context.Context, sid string, op 
 			}
 			return false;
 		}
+		function isInteractiveContent(n) {
+			if (!n || !n.tagName) return false;
+			const t = n.tagName.toLowerCase();
+			if (t === 'button' || t === 'select' || t === 'textarea' || t === 'details' || t === 'summary') return true;
+			if (t === 'a' && typeof n.hasAttribute === 'function' && n.hasAttribute('href')) return true;
+			if (t === 'input' && String(n.type || '').toLowerCase() !== 'hidden') return true;
+			if ((t === 'audio' || t === 'video') && typeof n.hasAttribute === 'function' && n.hasAttribute('controls')) return true;
+			return false;
+		}
+		function hasSensitiveShadowDelegate(n) {
+			if (!n || !n.shadowRoot || !n.shadowRoot.delegatesFocus) return false;
+			for (const child of n.shadowRoot.querySelectorAll('*')) {
+				if (isSensitiveField(child) || hasSensitiveShadowDelegate(child)) return true;
+			}
+			return false;
+		}
+		function activatesSensitiveControl(el) {
+			if (!el) return false;
+			if (isSensitiveField(el) || hasSensitiveShadowDelegate(el)) return true;
+			for (let cur = el, depth = 0; cur && depth < 64; depth++) {
+				if (cur.tagName) {
+					if (cur.tagName.toLowerCase() === 'label') {
+						return !!(cur.control && isSensitiveField(cur.control));
+					}
+					if (isInteractiveContent(cur)) return false;
+				}
+				cur = cur.parentElement || (typeof cur.getRootNode === 'function' && cur.getRootNode().host) || null;
+			}
+			return false;
+		}
 		function setReactNativeValue(el, val) {
 			const proto = el.tagName === 'TEXTAREA'
 				? window.HTMLTextAreaElement.prototype
@@ -915,7 +945,14 @@ func (a *AttachedInspector) evalDOMActionJS(ctx context.Context, sid string, op 
 			return JSON.stringify({ ok: true, target: targetDesc });
 		}
 		if (op.op === 'click') {
+			if (isSensitiveField(el) || activatesSensitiveControl(el)) {
+				return JSON.stringify({ ok: false, error: 'protected password or payment field cannot be clicked automatically: ' + targetDesc });
+			}
 			if (typeof el.focus === 'function') el.focus();
+			if (isSensitiveField(deepActive())) {
+				try { const a = deepActive(); if (a && typeof a.blur === 'function') a.blur(); } catch (_) {}
+				return JSON.stringify({ ok: false, error: 'protected password or payment field cannot be clicked automatically: ' + targetDesc });
+			}
 			for (const evType of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
 				el.dispatchEvent(new MouseEvent(evType, { bubbles: true, cancelable: true, view: win }));
 			}
@@ -954,7 +991,7 @@ func (a *AttachedInspector) evalDOMActionJS(ctx context.Context, sid string, op 
 			return JSON.stringify({ ok: true, target: targetDesc });
 		}
 		if (op.op === 'select') {
-			if (isSensitiveField(el)) {
+			if (isSensitiveField(el) || activatesSensitiveControl(el)) {
 				return JSON.stringify({ ok: false, error: 'protected password or payment field cannot be selected automatically: ' + targetDesc });
 			}
 			const want = String(op.value || '').trim();
@@ -998,6 +1035,9 @@ func (a *AttachedInspector) evalDOMActionJS(ctx context.Context, sid string, op 
 				if (rank < bestRank) { best = o; bestRank = rank; bestText = ot; }
 			}
 			if (best) {
+				if (isSensitiveField(best) || activatesSensitiveControl(best)) {
+					return JSON.stringify({ ok: false, error: 'protected password or payment field cannot be selected automatically: ' + descEl(best, doc) });
+				}
 				best.click();
 				return JSON.stringify({ ok: true, target: targetDesc + '=' + bestText.slice(0, 40) });
 			}
