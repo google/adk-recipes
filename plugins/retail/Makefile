@@ -28,14 +28,32 @@ surface-product-search:
 surface-virtual-tryon:
 	@$(MAKE) -C skills/virtual-tryon surface
 
+# Install only for Rovo CLI, without changing the shared agent directories.
+install-rovo-skills: skills/product-search/SKILL.md skills/virtual-tryon/SKILL.md
+	@set -e; \
+	dest="$${HOME:?HOME is required}/.rovo/skills"; \
+	mkdir -p "$$dest"; \
+	for skill in product-search virtual-tryon; do \
+		target="$$dest/retail-$$skill"; \
+		if [[ -e "$$target" || -L "$$target" ]]; then \
+			echo "Skipping existing $$target"; \
+			continue; \
+		fi; \
+		ln -s "$$PWD/skills/$$skill" "$$target"; \
+		echo "Linked $$target"; \
+	done
+
 setup-product-search:
 	@$(MAKE) -C skills/product-search setup
 
 setup-virtual-tryon:
 	@$(MAKE) -C skills/virtual-tryon setup
 
-test:
+test-rovo-skills:
+	bash test-rovo-skills.sh
+
+test: test-rovo-skills
 	cd skills/product-search && uv run pytest
 	cd skills/virtual-tryon && uv run pytest
 
-.PHONY: surface surface-product-search surface-virtual-tryon setup-product-search setup-virtual-tryon test
+.PHONY: install-rovo-skills test-rovo-skills surface surface-product-search surface-virtual-tryon setup-product-search setup-virtual-tryon test
