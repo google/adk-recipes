@@ -86,8 +86,8 @@ sampling measures beside a transcript ("Picked for", the slowest turn,
 the most calls to one tool in a turn, the tokens) are measured on its turns.
 
 ```
-tools/mock_aqa_data.py --days 60 --runs-per-day 8 --seed 3   # a bigger deployment
-tools/mock_aqa_data.py --incident-days-ago 10                # move the regression
+uv run --frozen python tools/mock_aqa_data.py --days 60 --runs-per-day 8 --seed 3   # a bigger deployment
+uv run --frozen python tools/mock_aqa_data.py --incident-days-ago 10                # move the regression
 MOCK_KEEP=1 tools/mock_ui.sh                                 # reuse the last file
 ```
 
@@ -97,8 +97,8 @@ month always has plenty, and a view that only works against the busy one breaks
 where nobody is watching.
 
 ```
-tools/mock_aqa_data.py --failure-rate 0    # nothing fails: no findings, no insights
-tools/mock_aqa_data.py --drop-rate 1       # nothing survives ingestion
+uv run --frozen python tools/mock_aqa_data.py --failure-rate 0    # nothing fails: no findings, no insights
+uv run --frozen python tools/mock_aqa_data.py --drop-rate 1       # nothing survives ingestion
 MOCK_FAILURE_RATE=0 tools/mock_ui.sh       # the same two, through the dashboard
 MOCK_DROP_RATE=1    tools/mock_ui.sh
 ```
@@ -112,7 +112,7 @@ week of more than a million trajectories). The generator prints the page of
 each.
 
 ```
-tools/mock_aqa_data.py --ui-states         # every state of an investigation
+uv run --frozen python tools/mock_aqa_data.py --ui-states         # every state of an investigation
 MOCK_UI_STATES=1 tools/mock_ui.sh          # the same, through the dashboard
 ```
 
@@ -122,7 +122,7 @@ server seeds them with `--seed-chats`, which `mock_ui.sh` passes unless
 `MOCK_SEED_CHATS` is `0` or `false`.
 
 ```
-tools/mock_aqa_server.py --dataset scratch/mock_aqa.json --seed-chats
+uv run --frozen python tools/mock_aqa_server.py --dataset scratch/mock_aqa.json --seed-chats
 MOCK_SEED_CHATS=0 tools/mock_ui.sh         # start with an empty chat history
 ```
 
@@ -183,7 +183,7 @@ deployment stays one. What follows:
 
 ## Inspecting what an investigation fed the clustering model
 
-`tools/local_run.py --dump-dir scratch/<label>` runs the investigation graph and
+`uv run python tools/local_run.py --dump-dir scratch/<label>` runs the investigation graph and
 writes `finding_sets.json` (one set per fetched page, before merging),
 `findings.json` (the merged findings, in the order clustering indexes them), and
 every session-review prompt and its findings under `reviews/`. Diffing two
