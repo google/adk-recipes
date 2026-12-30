@@ -572,12 +572,22 @@ def make_ancestor_check(default_branch: str) -> Callable[[Branch], bool]:
 
     def check(branch: Branch) -> bool:
         if branch.name not in cache:
-            ahead = gh(
-                "api",
-                f"repos/{REPO}/compare/{default_branch}...{branch.sha}",
-                "--jq",
-                ".ahead_by",
-            )
+            try:
+                ahead = gh(
+                    "api",
+                    f"repos/{REPO}/compare/{default_branch}...{branch.sha}",
+                    "--jq",
+                    ".ahead_by",
+                )
+            except GhError as exc:
+                # Orphan branches share no common ancestor with default_branch,
+                # so GitHub's compare API returns HTTP 404. They cannot already
+                # be ancestors of default_branch, so treat them as unmerged
+                # rather than crashing the whole sweep.
+                if "No common ancestor" in str(exc):
+                    cache[branch.name] = False
+                    return False
+                raise
             cache[branch.name] = ahead == "0"
         return cache[branch.name]
 

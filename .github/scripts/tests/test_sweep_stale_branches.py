@@ -507,8 +507,10 @@ def test_real_policy_file_declares_the_branch_thresholds():
         assert key in cfg, f"stale_policy.branches.{key} is missing"
     assert cfg["orphan_after_days"] >= cfg["closed_pr_after_days"]
     assert cfg["closed_pr_after_days"] >= cfg["merged_after_days"]
-    # `assets` is a live content branch; losing this entry deletes it.
+    # `assets` and `adk-tokenomics` are live content/extension branches;
+    # losing either entry risks deleting them.
     assert "assets" in cfg["protected"]
+    assert "adk-tokenomics" in cfg["protected"]
     assert "main" in cfg["protected"]
 
 
@@ -672,3 +674,54 @@ def test_lookup_is_cached_per_branch(monkeypatch):
     lookup("b")
     lookup("b")
     assert n["count"] == 2, "expected one --head and one --base, then cache"
+
+
+# ---------------------------------------------------------------------------
+# make_ancestor_check
+# ---------------------------------------------------------------------------
+
+
+def test_ancestor_check_handles_orphan_branch_no_common_ancestor(monkeypatch):
+    """Orphan branches have no common ancestor with main (GitHub returns 404).
+
+    The sweep must treat them as not merged into main rather than crashing the
+    entire weekly run, and still cache the negative result per branch.
+    """
+    calls = {"count": 0}
+
+    def fake_gh(*_args: str) -> str:
+        calls["count"] += 1
+        raise s.GhError(
+            "gh api repos/google/adk-recipes/compare/main...bf4c219 failed (1): "
+            "gh: No common ancestor between main and bf4c219. (HTTP 404)"
+        )
+
+    monkeypatch.setattr(s, "gh", fake_gh)
+    check = s.make_ancestor_check("main")
+    orphan = branch("orphan-ext", days_since_commit=10)
+
+    assert check(orphan) is False
+    assert check(orphan) is False
+    assert calls["count"] == 1
+
+
+def test_ancestor_check_reraises_unexpected_gh_errors(monkeypatch):
+    """Transient API failures (5xx, auth, rate limits) must still fail loud."""
+
+    def fake_gh(*_args: str) -> str:
+        raise s.GhError("gh api failed (1): HTTP 500 Internal Server Error")
+
+    monkeypatch.setattr(s, "gh", fake_gh)
+    check = s.make_ancestor_check("main")
+
+    with pytest.raises(s.GhError, match="HTTP 500"):
+        check(branch("feature/x", days_since_commit=10))
+
+
+def test_ancestor_check_compares_ahead_by_zero(monkeypatch):
+    responses = iter(["0", "3"])
+    monkeypatch.setattr(s, "gh", lambda *_a: next(responses))
+    check = s.make_ancestor_check("main")
+
+    assert check(branch("merged-branch", days_since_commit=10)) is True
+    assert check(branch("unmerged-branch", days_since_commit=10)) is False
