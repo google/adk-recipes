@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{PAGE_TITLE}}</title>
+<style>
+  :root {
+    color-scheme: light;
+    --bg: #f6f7f9; --card: #ffffff; --text: #1d2430; --muted: #5b6575; --border: #d9dee6;
+    --accent: #1a73e8; --good: #137333; --bad: #c5221f; --warn: #b06000; --good-bg: #e6f4ea;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.5 -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+  main { max-width: 1100px; margin: 0 auto; padding: 24px 20px 48px; }
+  h1 { font-size: 26px; margin: 0 0 4px; }
+  h2 { font-size: 19px; margin: 0 0 10px; }
+  h3 { font-size: 15px; margin: 14px 0 6px; }
+  p { margin: 6px 0; }
+  .muted { color: var(--muted); }
+  .small { font-size: 13px; }
+  section { background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+            padding: 16px 18px; margin: 16px 0; }
+  .meta-row { display: flex; flex-wrap: wrap; gap: 6px 22px; margin-top: 8px; font-size: 14px; }
+  .meta-row b { font-weight: 600; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  th, td { border-bottom: 1px solid var(--border); padding: 5px 8px; text-align: right; vertical-align: top; }
+  th { background: var(--bg); font-weight: 600; }
+  th:first-child, td:first-child { text-align: left; }
+  td.text, th.text { text-align: left; }
+  td.win { background: var(--good-bg); font-weight: 600; }
+  tr.summary td { font-weight: 600; border-top: 2px solid var(--border); }
+  .chart { margin: 8px 0; }
+  .chart svg { width: 100%; height: auto; display: block; }
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 4px 24px; }
+  dl.meta { margin: 0; }
+  dl.meta dt { font-weight: 600; margin-top: 6px; font-size: 14px; }
+  dl.meta dd { margin: 0 0 2px 0; word-break: break-word; font-size: 14px; }
+  .exec-lead { font-size: 17px; line-height: 1.45; margin: 4px 0 10px; font-weight: 500; }
+  .exec-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 6px 24px; align-items: start; }
+  table.pct th, table.pct td { padding: 2px 8px; font-size: 13.5px; }
+  ul.facts { margin: 4px 0 6px; padding-left: 18px; }
+  ul.facts li { margin: 3px 0; }
+  ul.facts b { font-size: 16px; }
+  .exec h3 { margin: 6px 0 4px; }
+  .verdict { font-weight: 600; padding: 6px 10px; margin: 8px 0; background: var(--bg); border-left: 5px solid var(--muted); }
+  .verdict.win { border-left-color: var(--good); }
+  .verdict.tie { border-left-color: var(--warn); }
+  .verdict.loss { border-left-color: var(--bad); color: var(--bad); }
+  .interp p { margin: 4px 0; }
+  @media screen and (max-width: 760px) { .exec-grid { grid-template-columns: 1fr; } }
+  footer { font-size: 12px; color: var(--muted); text-align: center; margin-top: 24px; }
+  footer .licence { color: var(--bad); font-weight: 600; font-size: 13px; }
+  @page { size: A4; margin: 12mm; }
+  @media print {
+    body { background: #ffffff; font-size: 12px; }
+    main { max-width: none; padding: 0; }
+    section { border: none; padding: 0; margin: 0 0 14px; break-inside: avoid; page-break-inside: avoid; }
+    .chart, tr { break-inside: avoid; page-break-inside: avoid; }
+    h2, h3 { break-after: avoid; page-break-after: avoid; }
+    #comparison > p { break-after: avoid; page-break-after: avoid; }
+    th { background: #f1f3f4; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    td.win { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .exec-lead { font-size: 14px; margin: 2px 0 6px; }
+    table.pct th, table.pct td { font-size: 11px; padding: 1px 6px; }
+    ul.facts b { font-size: 13px; }
+    .verdict { break-inside: avoid; page-break-inside: avoid; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    footer { margin-top: 4px; break-before: avoid; page-break-before: avoid; }
+  }
+</style>
+</head>
+<body>
+<main>
+{{HEADER}}
+{{EXECUTIVE}}
+{{TRACK_RECORD}}
+{{CARDS}}
+{{SERIES}}
+{{FORECAST}}
+{{METADATA}}
+<footer>{{FOOTER}}</footer>
+</main>
+</body>
+</html>

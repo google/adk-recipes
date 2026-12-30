@@ -1,0 +1,32 @@
+type: "standalone"
+status: "active"
+language: "python"
+deployable: true
+description: "Forecasts business time series with TimesFM from BigQuery and checks the forecast against seasonal naive, moving average and ARIMA with a rolling backtest."
+architecture:
+  agent: "multi"
+  stateful: true
+  datasources:
+    - "external"
+dependencies:
+  libraries:
+    - "ADK"
+    - "TimesFM"
+    - "PyTorch"
+    - "statsmodels"
+  services:
+    - "Cloud Run"
+    - "BigQuery"
+    - "Cloud Storage"
+    - "Vertex AI"
+    - "Artifact Registry"
+    - "IAM"
+ownership:
+  team: "FDE@Google-Cloud"
+  poc: "yelshater"
+tags:
+  - "forecasting"
+  - "timesfm"
+  - "bigquery"
+  - "human-in-the-loop"
+license: "Apache-2.0"

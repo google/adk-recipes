@@ -1,0 +1,70 @@
+[project]
+name = "timesfm-forecast-agent"
+version = "0.1.0"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "google-adk[gcp,otel-gcp]>=2.6.0,<3.0.0",
+    "python-dotenv>=1.0.0,<2.0.0",
+    # Numerical core.
+    "numpy>=2.2,<3.0",
+    "pandas>=3.0,<4.0",
+    "pyarrow>=20.0",
+    "statsmodels>=0.15,<0.16",
+    "matplotlib>=3.9,<4.0",
+    # Application Default Credentials; snapshots and runs in GCS.
+    "google-auth>=2.29",
+    "google-cloud-storage>=2.18",
+    # TimesFM runs in the agent's own process on CPU. Installed as its README
+    # says (https://github.com/google-research/timesfm#from-pypi); PyTorch
+    # itself is CPU-only and comes from the PyTorch index, see [tool.uv].
+    "timesfm[torch]>=3.0.2,<4.0",
+    # TimesFM 2.5 covariates (XReg) on CPU. Listed here rather than through
+    # the timesfm[xreg] extra, which installs jax[cuda].
+    "jax>=0.9",
+    "scikit-learn>=1.9,<2.0",
+    # BigQuery sources; db-dtypes is needed by QueryJob.to_dataframe().
+    "google-cloud-bigquery>=3.25,<4.0",
+    "db-dtypes>=1.2",
+    "a2a-sdk[http-server]>=1.0,<2",
+    "aiohttp>=3.13.4",
+    "gcsfs>=2024.11.0",
+    "pydantic>=2.10.0,<3.0.0",
+    "google-genai>=1.0.0,<3.0.0",
+    "google-api-core>=2.11.0,<3.0.0",
+    "huggingface-hub>=2.0.0,<3.0.0",
+    "opentelemetry-resourcedetector-gcp<=1.12.0",
+    "google-cloud-aiplatform[agent-engines]>=1.156.0,<3.0.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.5",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+# Use public PyPI as the default index for this recipe.
+[[tool.uv.index]]
+url = "https://pypi.org/simple/"
+default = true
+
+# CPU-only PyTorch. On Linux, PyPI has only the CUDA build of torch (it pulls
+# the nvidia-* packages), and uv.lock may reference PyPI alone
+# (.github/workflows/python-dependency-policy.yml). So torch stays out of
+# uv.lock and is installed after `uv sync` from the PyTorch CPU index:
+#   uv pip install --torch-backend cpu torch==2.15.0
+# The Dockerfile does this. A later `uv sync` removes torch again; `uv run`
+# keeps it. exclude-dependencies needs uv 0.9.8 or later: an older uv ignores
+# the whole [tool.uv] table and resolves the CUDA build.
+[tool.uv]
+exclude-dependencies = ["torch"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
+
+[tool.pytest.ini_options]
+pythonpath = "."
+# Integration tests need live credentials and are excluded from CI.
+addopts = "--ignore=tests/integration"
