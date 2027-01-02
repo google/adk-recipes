@@ -1,0 +1,17 @@
+type: "standalone"
+status: "active"
+language: "python"
+deployable: true
+description: "Triages dead-letter queue webhook failures using a deterministic pre-gate and a propose-only ADK investigator agent."
+
+architecture:
+  agent: "single"
+  stateful: false
+  datasources:
+    - "hardcoded"
+
+ownership:
+  team: "platform-ops"
+  poc: "learn360ops"
+
+license: "Apache-2.0"
