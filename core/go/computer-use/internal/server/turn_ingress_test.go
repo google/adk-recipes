@@ -98,7 +98,6 @@ type fakeCanvasPort struct {
 	mu            sync.Mutex
 	manifest      jscanvas.Manifest
 	frameID       int64
-	buildOpFunc   func(manifest jscanvas.Manifest, frameID int64, pred clickdriver.ClickPrediction, isPartial bool) *jscanvas.DecisionCanvasOp
 	retiredReason []string
 }
 
@@ -112,21 +111,6 @@ func (f *fakeCanvasPort) LatestFrameID() int64 {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.frameID
-}
-
-func (f *fakeCanvasPort) BuildCanvasOp(
-	manifest jscanvas.Manifest,
-	frameID int64,
-	pred clickdriver.ClickPrediction,
-	isPartial bool,
-) *jscanvas.DecisionCanvasOp {
-	f.mu.Lock()
-	fn := f.buildOpFunc
-	f.mu.Unlock()
-	if fn != nil {
-		return fn(manifest, frameID, pred, isPartial)
-	}
-	return nil
 }
 
 func (f *fakeCanvasPort) RetireActivePlan(reason string) {
@@ -361,16 +345,9 @@ func newStandaloneTurnIngress(t *testing.T) (*TurnIngress, *fakeChokepointPort, 
 func TestTurnIngressRunSync_ChokepointFieldsAndDryRun(t *testing.T) {
 	t.Parallel()
 
-	t.Run("deep_score_question_only_and_canvas_op", func(t *testing.T) {
+	t.Run("deep_score_and_question_only", func(t *testing.T) {
 		t.Parallel()
-		ti, cp, canvas, runner := newStandaloneTurnIngress(t)
-		wantOp := &jscanvas.DecisionCanvasOp{Do: jscanvas.OpClick, FrameID: 99, Label: "Save"}
-		canvas.buildOpFunc = func(_ jscanvas.Manifest, frameID int64, pred clickdriver.ClickPrediction, isPartial bool) *jscanvas.DecisionCanvasOp {
-			if frameID != 99 || isPartial || pred.Action != "click" {
-				t.Errorf("unexpected BuildCanvasOp args: frameID=%d isPartial=%v pred=%+v", frameID, isPartial, pred)
-			}
-			return wantOp
-		}
+		ti, cp, _, runner := newStandaloneTurnIngress(t)
 		cp.evaluateFunc = func(_ context.Context, req clickdriver.ChokepointRequest) clickdriver.ChokepointDecision {
 			if req.ActiveTurnRunning || req.FilterAmbient || req.IsPartial {
 				t.Errorf("RunSync chokepoint flags must be false: active=%v filterAmbient=%v partial=%v",
@@ -401,39 +378,8 @@ func TestTurnIngressRunSync_ChokepointFieldsAndDryRun(t *testing.T) {
 		if spec.QuestionOnly {
 			t.Fatal("QuestionOnly should be false for click action")
 		}
-		if spec.PrecomputedDecision == nil || spec.PrecomputedDecision.Action != "click" ||
-			spec.PrecomputedDOMHash != "dom-hash-42" {
-			t.Fatalf("PrecomputedDecision=%+v DOMHash=%q", spec.PrecomputedDecision, spec.PrecomputedDOMHash)
-		}
-		if spec.CanvasOp != wantOp {
-			t.Fatalf("CanvasOp = %+v, want %+v", spec.CanvasOp, wantOp)
-		}
-	})
-
-	t.Run("nil_canvas_op_clears_slot_prediction", func(t *testing.T) {
-		t.Parallel()
-		ti, cp, _, runner := newStandaloneTurnIngress(t)
-		cp.evaluateFunc = func(_ context.Context, _ clickdriver.ChokepointRequest) clickdriver.ChokepointDecision {
-			return clickdriver.ChokepointDecision{
-				Status:             clickdriver.ChunkActNow,
-				NeedsDeepReasoning: 0.30,
-				Prediction: clickdriver.ClickPrediction{
-					Action:     "run_slot",
-					PickedSlot: "slot-1",
-					Confidence: 0.95,
-				},
-			}
-		}
-		if _, err := ti.RunSync(context.Background(), "Run slot 1", RunCommandOptions{}); err != nil {
-			t.Fatalf("RunSync: %v", err)
-		}
-		spec := runner.syncSpecs[0]
-		if spec.PrecomputedDecision != nil || spec.CanvasOp != nil {
-			t.Fatalf("expected nil PrecomputedDecision & CanvasOp when BuildCanvasOp returns nil, got pred=%+v op=%+v",
-				spec.PrecomputedDecision, spec.CanvasOp)
-		}
-		if spec.DeepReasoning {
-			t.Fatal("DeepReasoning should be false for DeepScore 0.30")
+		if spec.PrecomputedDecision == nil || spec.PrecomputedDecision.Action != "click" {
+			t.Fatalf("PrecomputedDecision = %+v", spec.PrecomputedDecision)
 		}
 	})
 
@@ -705,6 +651,41 @@ func TestTurnIngressOnFinal_ChokepointDecisionsAndMemoryHooks(t *testing.T) {
 				runner.interrupts,
 				len(runner.dispatched),
 			)
+		}
+	})
+
+	t.Run("only_sure_words_replace_the_running_turn", func(t *testing.T) {
+		t.Parallel()
+		const held = "Save draft, do NOT deploy now."
+		for name, tc := range map[string]struct {
+			words  string
+			status clickdriver.ChokepointStatus
+			conf   float64
+			risky  float64
+			closed bool // the running turn takes no more words
+			added  bool
+		}{
+			"not sure":                 {words: "Actually change replicas to 6.", status: clickdriver.ChunkReplaceActive, conf: 0.77, added: true},
+			"not sure, many words":     {words: "Actually write six short lines about Security and make the first two red", status: clickdriver.ChunkReplaceActive, conf: 0.50, added: true},
+			"not sure, held back":      {words: held, status: clickdriver.ChunkReplaceActive, conf: 0.56, added: true},
+			"held back, called risky":  {words: held, status: clickdriver.ChunkReplaceActive, conf: 0.56, risky: 0.79, added: true},
+			"sure":                     {words: "Wait, do the Security guidelines instead.", status: clickdriver.ChunkReplaceActive, conf: 0.78},
+			"not sure, turn is ending": {words: "Actually change replicas to 6.", status: clickdriver.ChunkReplaceActive, conf: 0.50, closed: true},
+			"stop, hardly sure":        {words: "Okay leave it", status: clickdriver.ChunkCancelStop, conf: 0.40},
+		} {
+			ti, cp, _, runner := newStandaloneTurnIngress(t)
+			runner.state.ActiveTurn, runner.state.FastHandsActive, runner.appendAccept = true, true, !tc.closed
+			runner.state.ActiveGoal = "Set the environment to Production, set replicas to 4 and enable Canary"
+			cp.evaluateFunc = func(context.Context, clickdriver.ChokepointRequest) clickdriver.ChokepointDecision {
+				return clickdriver.ChokepointDecision{
+					Status: tc.status, StatusConf: tc.conf,
+					Prediction: clickdriver.ClickPrediction{Action: "need_planner", Confidence: 0.90, RiskyProb: tc.risky},
+				}
+			}
+			ti.OnFinal(ctx, FinalInput{Text: tc.words, Source: routing.SourceVoiceSTT, FilterAmbient: true})
+			if added := slices.Equal(runner.appended, []string{tc.words}); added != tc.added || (len(runner.interrupts) == 0) != tc.added {
+				t.Errorf("%s: added %v, interrupts %v, new turns %d; want added %v", name, runner.appended, runner.interrupts, len(runner.dispatched), tc.added)
+			}
 		}
 	})
 

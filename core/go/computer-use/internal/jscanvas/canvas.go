@@ -23,7 +23,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -189,6 +191,9 @@ type BlockSpec struct {
 	CmdOverrides          *ActionCmdOverrides
 	ExpectedUserEditEpoch *uint64
 	Context               context.Context
+	Seen                  []SeenControl                                 // the numbered controls its author was shown; nil means the list at the start of the block
+	StopFor               func(ctx context.Context, done []string) bool // asked before an action; done is what the block did so far
+	SeenScreen            *ScreenMark                                   // the screen its author was shown: a first waitForChange returns at once when it is already gone
 }
 
 // BlockResult is the immutable outcome of one executed JS block.
@@ -210,6 +215,7 @@ type BlockResult struct {
 	AwaitingActionID       string        `json:"awaiting_action_id,omitempty"`
 	ActionsExecuted        int           `json:"actions_executed"`
 	ActionTraces           []ActionTrace `json:"action_traces,omitempty"`
+	RefShifts              []RefShift    `json:"-"`
 	PendingCommentLines    int           `json:"pending_comment_lines,omitempty"`
 	Steps                  []StepTrace   `json:"steps,omitempty"`
 	Logs                   []string      `json:"logs,omitempty"`
@@ -225,6 +231,7 @@ type BlockResult struct {
 	LastPointerX            int      `json:"last_pointer_x,omitempty"`
 	LastPointerY            int      `json:"last_pointer_y,omitempty"`
 	HasPointer              bool     `json:"has_pointer,omitempty"`
+	Clicks                  []Click  `json:"-"` // every left click of the block, in order
 	VisualChanged           bool     `json:"visual_changed,omitempty"`
 	HasVisualNoChange       bool     `json:"has_visual_no_change,omitempty"`
 	AXChanged               bool     `json:"ax_changed,omitempty"`
@@ -258,6 +265,67 @@ type BlockResult struct {
 	ModelSteps       []StepTrace      `json:"-"`
 	HostToolFailure  *HostToolFailure `json:"-"`
 	LastActionResult *actions.Result  `json:"-"`
+	Outline          ActionOutline    `json:"-"`
+
+	MenuOpen *MenuOpen `json:"menu_open,omitempty"` // set when the block stopped at a popup it had opened
+}
+
+const maxOutlineSteps = 12
+
+// findWait is how long the first find() after an action waits for a control. It asks the host for a new list, which takes up to 125 ms.
+const findWait = 150 * time.Millisecond
+
+// ActionOutline is what a block did to the screen.
+type ActionOutline struct {
+	First    string // op of the first OS action that is not a wait
+	X, Y     int
+	HasPoint bool
+	Clicks   int
+	Others   int
+	Recorded bool     // the block kept a fact with store() or a NOTE line
+	Steps    []string // each action with the control's label instead of its #N ref
+	Missed   []string // what find() did not find; scripts go on with a guess
+	Deeds    []Deed   // what the user can be told about it
+	Typed    []Typed
+}
+
+// Deed is one action with the name of what it was done to: a control or an app. Label is empty when that has no name.
+type Deed struct {
+	Kind  protocol.ActionKind
+	Label string
+}
+
+func (o *ActionOutline) add(op, target, label string, cmd protocol.ActionCommand) {
+	if cmd.Kind == protocol.ActionWait {
+		return
+	}
+	if o.First == "" {
+		o.First = op
+		x, okX := intArgOK(cmd.Args, "x")
+		y, okY := intArgOK(cmd.Args, "y")
+		o.X, o.Y, o.HasPoint = x, y, okX && okY
+	}
+	if cmd.Kind == protocol.ActionClick {
+		o.Clicks++
+	} else {
+		o.Others++
+	}
+	deed := Deed{cmd.Kind, label}
+	switch cmd.Kind {
+	case protocol.ActionOpenApp:
+		deed.Label = strArg(cmd.Args, "app")
+	case protocol.ActionOpenURL:
+		if u, err := url.Parse(strArg(cmd.Args, "url")); err == nil {
+			deed.Label = u.Hostname() // the rest may hold a key
+		}
+	}
+	o.Deeds = append(o.Deeds, deed)
+	if len(o.Steps) < maxOutlineSteps {
+		if label != "" {
+			target = strconv.Quote(truncateRunes(recorder.ScrubSecrets(label), 60))
+		}
+		o.Steps = append(o.Steps, strings.TrimSpace(op+" "+target))
+	}
 }
 
 // HostToolFailure describes the most recent failed host-tool call in a block.
@@ -294,6 +362,7 @@ type Config struct {
 	Desktop       *desktop.State
 	FrameSnapshot func() FrameSnapshot
 	RequestFrame  func(ctx context.Context) error
+	OpenPopups    PopupProbe // optional; without it the controls in Desktop tell which popups are open
 	Classify      func(ctx context.Context, req ClassifyRequest) (map[string]ClassifyAnswer, error)
 	OnSay         func(ctx context.Context, text string) error
 	OnAsk         func(ctx context.Context, question string) error
@@ -335,6 +404,7 @@ type Canvas struct {
 	episodeID            string
 	lastCommittedFrameID int64
 	head                 canvasHead
+	planned              int // PLAN lines and checklist items so far, never reset
 	sessionSeq           int64
 	sessionID            string
 	openedWorkerGen      uint64
@@ -346,6 +416,7 @@ type Canvas struct {
 	running              *blockEntry
 	activeExec           *blockEntry
 	store                map[string]any
+	guard                menuGuard // each block starts from the last one's memory
 
 	wakeCh chan struct{}
 	stopCh chan struct{}
@@ -482,6 +553,7 @@ func (c *Canvas) resetAndCancel(reason string, setEpisode bool, episodeID string
 	c.blocks = nil
 	c.byID = make(map[string]*blockEntry)
 	c.store = make(map[string]any)
+	c.guard = menuGuard{}
 	c.totalActions = 0
 	asyncClose := wasOpen && !c.closed
 	if asyncClose {
@@ -982,6 +1054,7 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 	spec := entry.spec
 	rev := entry.revision
 	storeSnap := cloneStoreLocked(c.store)
+	guard := c.guard.next(spec.Seen != nil && !spec.DryRun, spec.Producer == ProducerPlanner)
 	c.mu.Unlock()
 
 	c.emit(Event{Kind: "started", BlockID: spec.ID, Producer: spec.Producer, Status: StatusRunning, Timestamp: t0})
@@ -1001,7 +1074,7 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 	var (
 		actionsCount           atomic.Int32
 		safetyStopMu           sync.Mutex
-		terminalKind           string // "" | "safety" | "ask" | "infeasible"
+		terminalKind           string // "" | "safety" | "ask" | "infeasible" | "menu"
 		safetyStatus           BlockStatus
 		safetyErr              string
 		awaitingActionID       string
@@ -1034,9 +1107,14 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 		spoken             []string
 		clearedCanvas      bool
 		actionTraces       []ActionTrace
+		outline            ActionOutline
+		acted              bool     // since the last find()
+		found              []string // what find() was asked for and found
 		mutatedSinceFrame  bool
 		prevOpKind         protocol.ActionKind
 		startState         = c.currentScreenState()
+		refs               = c.newBlockRefs(spec)
+		seenScreen         *ScreenMark
 		startDialog        string
 		startLayer         string
 		observedDialog     string
@@ -1046,6 +1124,7 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 		lastPointerX            int
 		lastPointerY            int
 		hasPointer              bool
+		clicks                  []Click
 		visualChanged           bool
 		hasVisualNoChange       bool
 		axChanged               bool
@@ -1073,6 +1152,11 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 		lastHostToolOut         map[string]any
 		lastActionResult        *actions.Result
 	)
+	if spec.SeenScreen != nil {
+		m := *spec.SeenScreen
+		seenScreen = &m
+	}
+
 	noteHostTool := func(op string, ok bool, out map[string]any, errMsg string) {
 		hostToolFailed = !ok
 		if ok {
@@ -1216,6 +1300,9 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 		tKind := terminalKind
 		stoppedMsg := safetyErr
 		safetyStopMu.Unlock()
+		if tKind == "menu" {
+			return nil, &rpcError{msg: "block already stopped: a menu opened", status: "menu_open", retryable: false}
+		}
 		if tKind == "ask" || tKind == "infeasible" {
 			return nil, &rpcError{msg: "block halted by " + tKind + "()", status: tKind, retryable: false}
 		}
@@ -1234,16 +1321,33 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 			hadSensing = true
 			refreshFrameForSensing(callCtx)
 			noteObservedModal()
-			return c.listControls(strArg(args, "filter")), nil
+			ctrls := refs.returned(c.listControls(strArg(args, "filter"))...)
+			guard.sense(strArg(args, "filter") != "", ctrls...)
+			return ctrls, nil
 		case "find":
 			hadSensing = true
+			var until time.Time
+			if acted {
+				acted, until = false, time.Now().Add(findWait)
+			}
 			refreshFrameForSensing(callCtx)
 			noteObservedModal()
-			ctrl, ok := c.findControl(strArg(args, "query"))
-			if !ok {
+			query := strArg(args, "query")
+			ctrl, err := refs.find(query)
+			for err != nil && time.Now().Before(until) && callCtx.Err() == nil {
+				time.Sleep(20 * time.Millisecond)
+				ctrl, err = refs.find(query)
+			}
+			if err != nil {
+				if len(c.listControls("")) > 0 && !slices.Contains(found, query) && !slices.Contains(outline.Missed, query) {
+					outline.Missed = append(outline.Missed, query)
+				}
 				return nil, nil
 			}
-			return ctrl, nil
+			found = append(found, query)
+			outline.Missed = slices.DeleteFunc(outline.Missed, func(q string) bool { return q == query })
+			guard.sense(true, ctrl)
+			return refs.returned(ctrl)[0], nil
 		case "classify":
 			hadSensing = true
 			if c.isPrivacyPaused() {
@@ -1269,6 +1373,9 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 			req, err := parseClassifyRequest(args)
 			if err != nil {
 				return nil, err
+			}
+			if req.ROI != nil {
+				guard.rebase() // the script is looking for a spot itself
 			}
 			return c.cfg.Classify(callCtx, req)
 		case "sleep_local":
@@ -1309,7 +1416,17 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 				requestFreshFrame(callCtx)
 				mutatedSinceFrame = false
 			}
-			wres, werr := c.waitForScreenChange(callCtx, intArg(args, "timeout_ms"), shouldWakeLongWait)
+			base := c.MarkScreen()
+			if op == "wait_for_change" && outline.First == "" && seenScreen != nil {
+				if base.controls == "" { // the list expired, which is no change
+					seenScreen.controls = ""
+				}
+				base = *seenScreen
+			}
+			wres, werr := c.waitForScreenChange(callCtx, base, intArg(args, "timeout_ms"), shouldWakeLongWait)
+			if op == "wait_for_change" {
+				seenScreen = nil
+			}
 			if errors.Is(werr, errCanvasDirectiveInterrupt) {
 				gateCancelled.Store(true)
 				interruptedByDirective.Store(true)
@@ -1408,6 +1525,7 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 			hadNonWaitOp = true
 			usedBrowserTools = true
 			out := spec.HostTools.BrowserInspect(callCtx, args)
+			guard.rebase()
 			lastHostToolOut = out
 			okB, _ := out["ok"].(bool)
 			if okB {
@@ -1623,6 +1741,13 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 		// Mid-block directive retraction guard (additive continuations never
 		// tear an in-flight drawing block; semantic stops cancel turnCtx).
 		if c.cfg.Interrupted != nil && c.cfg.Interrupted() {
+			gateCancelled.Store(true)
+			interruptedByDirective.Store(true)
+			return nil, context.Canceled
+		}
+
+		// Words that came while the block runs may hold back a step that it still has ahead.
+		if spec.StopFor != nil && isMutatingOp(op) && op != "wait" && spec.StopFor(callCtx, outline.Steps) {
 			gateCancelled.Store(true)
 			interruptedByDirective.Store(true)
 			return nil, context.Canceled
@@ -1912,7 +2037,14 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 			}
 			tCall := time.Now()
 			target := summarizeActionTarget(op, args, protocol.ActionCommand{})
+			ops, _ := args["ops"].([]any)
+			for _, o := range ops {
+				if m, ok := o.(map[string]any); ok {
+					outline.typedInPage(m)
+				}
+			}
 			out, mutated := spec.HostTools.BrowserAct(callCtx, args)
+			guard.rebase()
 			callElapsedMs := float64(time.Since(tCall).Microseconds()) / 1000.0
 			usedBrowserTools = true
 			hadNonWaitOp = true
@@ -2006,6 +2138,17 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 		}
 		hadNonWaitOp = true
 
+		// These coordinates were written before the popup under them was open.
+		if op != "wait" {
+			if guard.check(callCtx, c, op, args, spec.Goal) {
+				safetyStopMu.Lock()
+				terminalKind = "menu"
+				safetyStopMu.Unlock()
+				outline.Steps = append(outline.Steps, "stopped before "+guard.stopped+" because a "+guard.open.Kind+" is now open there")
+				return nil, &rpcError{msg: "a " + guard.open.Kind + " opened at that point", status: "menu_open", retryable: false}
+			}
+		}
+
 		// Surprise Modal Guard: if an unexpected modal appeared after action 1
 		// and the script hasn't sensed it yet, stop blind loops before typing into it.
 		// Ignore empty-text generic "dialog" layers (e.g. toolbar color pickers/popovers).
@@ -2081,7 +2224,7 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 		}
 
 		tCall := time.Now()
-		cmd, err := c.buildActionCommand(op, args)
+		cmd, err := c.buildActionCommand(op, args, refs)
 		if err != nil {
 			target := summarizeActionTarget(op, args, protocol.ActionCommand{})
 			actionTraces = append(actionTraces, ActionTrace{
@@ -2135,6 +2278,10 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 				return nil, &rpcError{msg: err.Error(), status: "pre_action_blocked", retryable: false}
 			}
 		}
+		clickLabel, ctrl := c.labelBeforeClick(cmd), c.controlAt(cmd) // the control may be gone or renamed once the click has run
+		label := ctrl.Label
+		outline.typed(cmd, guard.field, c.secureFocus()) // also when it fails halfway
+		guard.field = fieldAfter(guard.field, cmd, label, ctrl.Role)
 		cmd.SkipRunawayActionCount = n > 1
 		if !boolArg(args, "verify") {
 			cmd.SkipVisualVerify = true
@@ -2397,6 +2544,12 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 			}
 		}
 
+		outline.add(op, target, label, cmd)
+		acted = acted || cmd.Kind != protocol.ActionWait
+		if n := len(outline.Steps); guard.on && n > 0 {
+			guard.lastOp = outline.Steps[n-1]
+		}
+
 		// Record structured per-block telemetry.
 		switch cmd.Kind {
 		case protocol.ActionClick, protocol.ActionDoubleClick, protocol.ActionTripleClick,
@@ -2404,10 +2557,15 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 			if x, okX := intArgOK(cmd.Args, "x"); okX {
 				if y, okY := intArgOK(cmd.Args, "y"); okY {
 					lastPointerX, lastPointerY, hasPointer = x, y, true
+					guard.x, guard.y, guard.pointed = x, y, true
 				}
 			}
 			if cmd.Kind == protocol.ActionTripleClick {
 				tripleClicks++
+			}
+			switch cmd.Kind {
+			case protocol.ActionClick, protocol.ActionDoubleClick, protocol.ActionTripleClick:
+				clicks = append(clicks, Click{X: lastPointerX, Y: lastPointerY, Label: clickLabel})
 			}
 		case protocol.ActionDrag:
 			drags++
@@ -2424,6 +2582,9 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 			}
 		case protocol.ActionTypeText:
 			txt := strArg(cmd.Args, "text")
+			if c.secureFocus() { // the host may have noticed the new focus only now
+				outline.Typed[len(outline.Typed)-1].Secure = true
+			}
 			if strings.TrimSpace(txt) != "" {
 				hadTypeOrPaste = true
 			}
@@ -2598,6 +2759,10 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 		errorKind = ""
 		errMsg = ""
 		resInfeasible = true
+	case tKind == "menu" && spec.Producer == ProducerPlanner:
+		// Not a failure: the actions so far worked and the planner continues from the open menu.
+		ok = true
+		errMsg = ""
 	case resp.TimedOut:
 		status = StatusTimeout
 		ok = false
@@ -2686,6 +2851,13 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 		modelSteps = append([]StepTrace(nil), resp.Steps...)
 	}
 
+	menuOpen := guard.menuOpen(c)
+	c.mu.Lock()
+	if c.sessionID == sid {
+		c.guard = guard
+	}
+	c.mu.Unlock()
+	outline.Recorded = hasNoteLine(spec.Code) || (resp.StoreWrites != nil && len(resp.StoreWrites.Set) > 0)
 	br := BlockResult{
 		ID:                     spec.ID,
 		Producer:               spec.Producer,
@@ -2694,7 +2866,7 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 		Revision:               rev,
 		Status:                 status,
 		OK:                     ok,
-		Done:                   resp.Done,
+		Done:                   resp.Done && menuOpen == nil,
 		InterruptedByDirective: interruptedByDirective.Load(),
 		Summary:                recorder.ScrubSecrets(resp.Summary),
 		Blocked:                blocked,
@@ -2705,6 +2877,7 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 		ActionsExecuted:        acts,
 		ActionTraces:           scrubActionTraces(actionTraces),
 		PendingCommentLines:    countCommentLines(spec.Code),
+		RefShifts:              refs.shifts,
 		Steps:                  scrubSteps(resp.Steps),
 		Logs:                   scrubLogs(resp.Logs),
 		Spoken:                 scrubLogs(spoken),
@@ -2719,6 +2892,7 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 		LastPointerX:            lastPointerX,
 		LastPointerY:            lastPointerY,
 		HasPointer:              hasPointer,
+		Clicks:                  clicks,
 		VisualChanged:           visualChanged,
 		HasVisualNoChange:       hasVisualNoChange,
 		AXChanged:               axChanged,
@@ -2750,6 +2924,8 @@ func (c *Canvas) executeBlock(entry *blockEntry, blockCtx context.Context, cance
 		ModelLogs:          modelLogs,
 		ModelSteps:         modelSteps,
 		LastActionResult:   lastActionResult,
+		Outline:            outline,
+		MenuOpen:           menuOpen,
 	}
 	c.finishBlock(entry, sid, startHeadEpoch, clearedCanvas, privacyPaused, br)
 }
@@ -2850,7 +3026,11 @@ func (c *Canvas) finishBlock(
 			priorGoal := c.head.goal
 			wrotePlan := false
 			if res.OK && res.Status == StatusDone && !privacyPaused && isHeadAuthor(entry.spec) {
-				wrotePlan = c.applyHeadGrammarLocked(entry.spec, clearedCanvas)
+				headSpec := entry.spec
+				if res.MenuOpen != nil {
+					headSpec.Code = dropHeadProgress(headSpec.Code)
+				}
+				wrotePlan = c.applyHeadGrammarLocked(headSpec, clearedCanvas)
 			}
 			// Retire finished plans once all checklist items are checked off, or
 			// when the block called done() with no unchecked checklist items, no
@@ -2971,7 +3151,10 @@ func (c *Canvas) listControls(filter string) []ControlView {
 	if c.cfg.Desktop == nil {
 		return []ControlView{}
 	}
-	raw := c.cfg.Desktop.Controls()
+	return controlViews(c.cfg.Desktop.Controls(), filter)
+}
+
+func controlViews(raw []desktop.Control, filter string) []ControlView {
 	want := strings.ToLower(strings.TrimSpace(filter))
 	out := make([]ControlView, 0, len(raw))
 	for i, ctrl := range raw {
@@ -3041,8 +3224,31 @@ func toControlView(ctrl desktop.Control) ControlView {
 	}
 }
 
+// ScreenMark is what waitForChange compares.
+type ScreenMark struct {
+	frameID                             int64
+	hash, window, app, dialog, controls string
+}
+
+// MarkScreen returns the screen as it is now.
+func (c *Canvas) MarkScreen() ScreenMark {
+	st := c.currentScreenState()
+	m := ScreenMark{frameID: st.FrameID, hash: st.Hash, window: st.Window, app: st.App, dialog: st.DialogText}
+	if c.cfg.Desktop != nil {
+		m.controls = c.cfg.Desktop.DecisionControlsSummary()
+	}
+	return m
+}
+
+func (m ScreenMark) differs(base ScreenMark) bool {
+	return (m.hash != "" && m.hash != base.hash) ||
+		(m.frameID > base.frameID && m.hash == "") ||
+		m.window != base.window || m.app != base.app || m.dialog != base.dialog || m.controls != base.controls
+}
+
 func (c *Canvas) waitForScreenChange(
 	ctx context.Context,
+	base ScreenMark,
 	timeoutMs int,
 	shouldWake func() bool,
 ) (map[string]any, error) {
@@ -3054,39 +3260,24 @@ func (c *Canvas) waitForScreenChange(
 	}
 	canWake := timeoutMs >= 1000 && shouldWake != nil
 	t0 := time.Now()
-	base := c.currentScreenState()
-	baseControls := ""
-	if c.cfg.Desktop != nil {
-		baseControls = c.cfg.Desktop.DecisionControlsSummary()
-	}
 	deadline := t0.Add(time.Duration(timeoutMs) * time.Millisecond)
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		cur := c.currentScreenState()
-		curControls := ""
-		if c.cfg.Desktop != nil {
-			curControls = c.cfg.Desktop.DecisionControlsSummary()
-		}
-		changed := (cur.Hash != "" && cur.Hash != base.Hash) ||
-			(cur.FrameID > base.FrameID && cur.Hash == "") ||
-			cur.Window != base.Window ||
-			cur.App != base.App ||
-			cur.DialogText != base.DialogText ||
-			curControls != baseControls
-		if changed {
+		cur := c.MarkScreen()
+		if cur.differs(base) {
 			return map[string]any{
 				"changed":    true,
-				"frame_id":   cur.FrameID,
-				"hash":       cur.Hash,
+				"frame_id":   cur.frameID,
+				"hash":       cur.hash,
 				"elapsed_ms": float64(time.Since(t0).Microseconds()) / 1000.0,
 			}, nil
 		}
 		if time.Now().After(deadline) {
 			return map[string]any{
 				"changed":    false,
-				"frame_id":   cur.FrameID,
-				"hash":       cur.Hash,
+				"frame_id":   cur.frameID,
+				"hash":       cur.hash,
 				"elapsed_ms": float64(time.Since(t0).Microseconds()) / 1000.0,
 			}, nil
 		}
@@ -3097,8 +3288,8 @@ func (c *Canvas) waitForScreenChange(
 			return map[string]any{
 				"changed":            false,
 				"woke_for_directive": true,
-				"frame_id":           cur.FrameID,
-				"hash":               cur.Hash,
+				"frame_id":           cur.frameID,
+				"hash":               cur.hash,
 				"elapsed_ms":         float64(time.Since(t0).Microseconds()) / 1000.0,
 			}, nil
 		}
@@ -3110,16 +3301,16 @@ func (c *Canvas) waitForScreenChange(
 	}
 }
 
-func (c *Canvas) buildActionCommand(op string, args map[string]any) (protocol.ActionCommand, error) {
+func (c *Canvas) buildActionCommand(op string, args map[string]any, refs *blockRefs) (protocol.ActionCommand, error) {
 	var frameID int64
 	if c.cfg.FrameSnapshot != nil {
 		frameID = c.cfg.FrameSnapshot().FrameID
 	}
 	resolvePoint := func(m map[string]any) (int, int, string, error) {
 		if target := strArg(m, "target"); target != "" {
-			ctrl, ok := c.findControl(target)
-			if !ok {
-				return 0, 0, "", fmt.Errorf("control %q not found in live AX snapshot", target)
+			ctrl, err := refs.find(target)
+			if err != nil {
+				return 0, 0, "", err
 			}
 			return ctrl.X, ctrl.Y, ctrl.Label, nil
 		}

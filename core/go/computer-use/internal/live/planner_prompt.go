@@ -42,30 +42,7 @@ const plannerDirectAudioTurn0Prompt = "Listen to the attached user voice command
 
 const plannerTopicReplacedDirective = "[TOPIC REPLACED: Dismiss any modal, then your VERY FIRST editing step MUST click the document/editor, modHotkey(\"a\"), press(\"BackSpace\"), and type(...) the brand-new lines (explicitly including the requested topic keyword) BEFORE applying any formatting!]"
 
-const plannerDecisionsVerifyMissedDirective = "[DECISIONS VERIFY: The last action did not visibly achieve the user's goal on screen — inspect the fresh screenshot carefully, aim directly at the clickable link/button text itself (not plain surrounding text or empty margins), or try a different approach. Act on the target directly in run_js or use openUrl(...); do NOT just wait.]"
-
-const plannerDecisionsDriftAlertDirective = "[DECISIONS DRIFT ALERT: The screen appears stuck, obscured, or on the wrong window/tab — switch back to the target window/tab or recover before clicking further]"
-
 const plannerRepeatReturnWarning = "[REPEAT RETURN WARNING: Pressing Return alone had no effect — the input/terminal likely only shows faint placeholder text or is empty. Click the input, call type(\"...\") inside run_js with the exact command/value, AND THEN press(\"Return\")!]"
-
-const plannerAdviceOnlyVetoDirective = "[ACTION REQUIRED: Do NOT just give instructions or advice — execute the requested change directly on the desktop right now via run_js(...), or call infeasible(reason) inside run_js if the task is genuinely impossible.]"
-
-func buildChecklistBounceDirective(openItems []string) string {
-	var b strings.Builder
-	fmt.Fprintf(
-		&b,
-		"[CHECKLIST STILL OPEN — DO NOT STOP: Your Canvas still has %d unchecked // [ ] item(s):",
-		len(openItems),
-	)
-	for _, it := range openItems {
-		b.WriteString("\n- // [ ] ")
-		b.WriteString(it)
-	}
-	b.WriteString(
-		"\nDo NOT stop mid-task to write a progress update or ask the user to finish manually. Keep acting via run_js right now until every remaining item is visually verified and ticked // [x] #id. If a shortcut or click did not work, try an alternate UI gesture (context menu, toolbar, drag or Alt/Ctrl-drag, handle resize, or scroll/zoom).]",
-	)
-	return b.String()
-}
 
 const plannerRepeatPivotNote = "[STUCK LOOP: Repeated identical action had no effect. Switch strategy immediately — use keyboard navigation, menu bar, different control, or terminal/CLI equivalent.]"
 
@@ -556,30 +533,6 @@ func isBlankScreenInfeasibleReason(reason string) bool {
 	return false
 }
 
-func isAtomicShortcutOrSimpleAction(goal string) bool {
-	low := strings.ToLower(strings.TrimSpace(goal))
-	if low == "" || len(low) > 160 || strings.Contains(low, " and ") || strings.Contains(low, " then ") {
-		return false
-	}
-	hasReopenVerb := strings.Contains(low, "reopen") || strings.Contains(low, "re-open") ||
-		strings.Contains(low, "restore")
-	if hasReopenVerb && (strings.Contains(low, "closed tab") ||
-		(strings.Contains(low, "tab") && strings.Contains(low, "closed")) ||
-		(strings.Contains(low, "page") && strings.Contains(low, "closed"))) {
-		return true
-	}
-	for _, phrase := range []string{
-		"undo the last",
-		"close this tab",
-		"close the current tab",
-	} {
-		if strings.Contains(low, phrase) {
-			return true
-		}
-	}
-	return false
-}
-
 func isUnverifiedAppConfigRefusal(goal, reason string) bool {
 	lowGoal := strings.ToLower(goal)
 	lowReason := strings.ToLower(reason)
@@ -802,49 +755,6 @@ func isLineFormattingPrompt(low string) bool {
 	for _, kw := range []string{"bigger", "larger", "smaller", "bold", "italic", "underline"} {
 		if strings.Contains(low, kw) {
 			return true
-		}
-	}
-	return false
-}
-
-func isTypingOrTextEditPrompt(low string) bool {
-	if isCopyOrCutIntent(low) {
-		return false
-	}
-	for _, kw := range []string{
-		"write", "type", "extend", "add", "continue", "insert", "append",
-		"compose", "longer", "more lines", "more rows", "poem", "paragraph",
-		"rename", "title", "update", "change", "replace", "edit", "tweak",
-		"modify", "set",
-	} {
-		if strings.Contains(low, kw) {
-			return true
-		}
-	}
-	return false
-}
-
-func isFormOrMultiPhasePrompt(low string) bool {
-	if isCopyOrCutIntent(low) {
-		return false
-	}
-	for _, kw := range []string{
-		"dropdown", "switch", "tab", "reply", "submit", "save",
-		"send ", "add a ", "add an ", "create a ", "create an ",
-		"execute", "run ", "terminal", "script",
-	} {
-		if strings.Contains(low, kw) {
-			return true
-		}
-	}
-	if strings.Contains(low, "from ") && strings.Contains(low, " to ") {
-		return true
-	}
-	if strings.Contains(low, "new ") {
-		for _, noun := range []string{"task", "issue", "event", "ticket", "note", "item", "card", "message", "email"} {
-			if strings.Contains(low, noun) {
-				return true
-			}
 		}
 	}
 	return false
@@ -1450,18 +1360,6 @@ func collapseSingleLineRunes(s string, maxRunes int) string {
 	return strings.TrimSpace(string(r[:maxRunes-1])) + "…"
 }
 
-func appendSpokenReplyNote(base, spoken string) string {
-	clean := collapseSingleLineRunes(recorder.ScrubSecrets(spoken), 220)
-	if clean == "" {
-		return base
-	}
-	note := fmt.Sprintf("Assistant said: %q", clean)
-	if strings.TrimSpace(base) == "" {
-		return note
-	}
-	return base + "; " + note
-}
-
 func extractAnyStringSlice(v any) []string {
 	switch s := v.(type) {
 	case []string:
@@ -1622,6 +1520,11 @@ func summarizeJSBlock(name string, args, out map[string]any, maxBytes int) strin
 			64,
 		); errStr != "" {
 			tokens = append(tokens, fmt.Sprintf("err=%q", errStr))
+		}
+
+		if m, _ := out["menu_open"].(*jscanvas.MenuOpen); m != nil {
+			tokens = append(tokens, fmt.Sprintf("stopped_before=%q open_%s=[%s]", m.Stopped, m.Kind,
+				recorder.ScrubSecrets(strings.Join(m.Options, ", "))))
 		}
 
 		// Place said= before steps/logs so 220-char StepSummary caps never drop speech.

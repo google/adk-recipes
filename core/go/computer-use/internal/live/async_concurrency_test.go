@@ -21,11 +21,8 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
-	"io"
 	"iter"
 	"math/bits"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,7 +32,6 @@ import (
 	"google.golang.org/genai"
 
 	"github.com/google/adk-recipes/core/go/computer-use/internal/actions"
-	"github.com/google/adk-recipes/core/go/computer-use/internal/decisions"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/protocol"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/safety"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/vision"
@@ -106,311 +102,6 @@ func flattenContentsText(contents []*genai.Content) string {
 		}
 	}
 	return b.String()
-}
-
-func TestPlannerPatchActiveDirectiveCancelsAuditAndInjectsCorrection(t *testing.T) {
-	t.Parallel()
-
-	mb := NewFrameMailbox()
-	frame1 := makeAsyncTestPatternJPEG(t, 0)
-	frame2 := makeAsyncTestPatternJPEG(t, 1)
-	if _, err := mb.Update(1, 160, 100, frame1); err != nil {
-		t.Fatalf("mb.Update(1): %v", err)
-	}
-
-	bridge := &fakePlannerBridge{}
-	bridge.onSend = func(cmd protocol.ActionCommand) {
-		_, _ = mb.Update(2, 160, 100, frame2)
-	}
-	exec := actions.NewExecutor(actions.Config{
-		Bridge: bridge,
-		Safety: safety.NewEngine(safety.EngineConfig{ProbeEnabled: false}),
-	})
-	runner := NewPlanner(Config{
-		Mailbox:    mb,
-		HostBridge: bridge,
-		Executor:   exec,
-	})
-
-	auditStarted := make(chan struct{}, 1)
-	auditCanceled := make(chan struct{}, 1)
-	var auditCalls atomic.Int32
-	runner.supervisorFn = func(ctx context.Context, mode, goal string, frameBytes []byte, contextBlock string) (string, error) {
-		if mode != "audit" {
-			return "OK", nil
-		}
-		if auditCalls.Add(1) == 1 {
-			select {
-			case auditStarted <- struct{}{}:
-			default:
-			}
-			<-ctx.Done()
-			select {
-			case auditCanceled <- struct{}{}:
-			default:
-			}
-			return "", ctx.Err()
-		}
-		return "COMPLETE", nil
-	}
-
-	var (
-		mu            sync.Mutex
-		step3Contents []*genai.Content
-		callNum       atomic.Int32
-	)
-	runner.generateStreamFn = func(ctx context.Context, model string, contents []*genai.Content, cfg *genai.GenerateContentConfig) iter.Seq2[*genai.GenerateContentResponse, error] {
-		c := callNum.Add(1)
-		switch c {
-		case 1:
-			return makeStreamYieldFunc(&genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{
-					Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{{
-							FunctionCall: &genai.FunctionCall{
-								ID:   "c1",
-								Name: "click",
-								Args: map[string]any{"x": 200, "y": 200},
-							},
-						}},
-					},
-				}},
-			})
-		case 2:
-			// Trigger pre-exit audit on DeepReasoning turn.
-			return makeStreamYieldFunc(&genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{
-					Content: &genai.Content{
-						Role:  genai.RoleModel,
-						Parts: []*genai.Part{genai.NewPartFromText("Opened bills.")},
-					},
-				}},
-			})
-		default:
-			mu.Lock()
-			step3Contents = cloneContentsForLane(contents)
-			mu.Unlock()
-			return makeStreamYieldFunc(&genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{
-					Content: &genai.Content{
-						Role:  genai.RoleModel,
-						Parts: []*genai.Part{genai.NewPartFromText("Opened build instead.")},
-					},
-				}},
-			})
-		}
-	}
-
-	doneCh := make(chan struct{})
-	var (
-		res TurnResult
-		err error
-	)
-	go func() {
-		defer close(doneCh)
-		res, err = runner.RunTurnWithOptions(context.Background(), "open bills", TurnOptions{
-			DeepReasoning: true,
-		})
-	}()
-
-	select {
-	case <-auditStarted:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for pre-exit audit to start")
-	}
-
-	patchAt := time.Now()
-	if ok := runner.PatchActiveDirective("open bills", "open build"); !ok {
-		t.Fatal("expected PatchActiveDirective to return true while audit is active")
-	}
-
-	select {
-	case <-auditCanceled:
-		if elapsed := time.Since(patchAt); elapsed > 200*time.Millisecond {
-			t.Fatalf("expected audit canceled immediately by PatchActiveDirective, took %v", elapsed)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for PatchActiveDirective to cancel active audit")
-	}
-
-	select {
-	case <-doneCh:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for turn completion after PatchActiveDirective")
-	}
-	if err != nil {
-		t.Fatalf("RunTurnWithOptions: %v", err)
-	}
-	if res.Text != "Opened build instead." {
-		t.Fatalf("expected final response after correction, got res=%+v", res)
-	}
-
-	mu.Lock()
-	step3Text := flattenContentsText(step3Contents)
-	mu.Unlock()
-	wantCorrection := `[LIVE ASR CORRECTION] The user actually said "open build" (earlier transcript "open bills" was misheard). Adjust your next step immediately to follow the corrected instruction.`
-	if !strings.Contains(step3Text, wantCorrection) {
-		t.Fatalf("expected Step 3 prompt to contain %q, got:\n%s", wantCorrection, step3Text)
-	}
-}
-
-func TestPlannerStepDoneCancelledImmediatelyOnToolDispatch(t *testing.T) {
-	t.Parallel()
-
-	stepDoneEntered := make(chan struct{}, 1)
-	stepDoneCanceledCh := make(chan time.Time, 1)
-	decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Drain POST body so net/http starts backgroundRead and surfaces client cancellation via r.Context().Done().
-		body, _ := io.ReadAll(r.Body)
-		if !strings.Contains(string(body), `"step_done"`) {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"answers":{"on_track":{"noul":0.95},"wrong_window_or_stuck":{"noul":0.05}}}`))
-			return
-		}
-		select {
-		case stepDoneEntered <- struct{}{}:
-		default:
-		}
-		select {
-		case <-r.Context().Done():
-			select {
-			case stepDoneCanceledCh <- time.Now():
-			default:
-			}
-			return
-		case <-time.After(3 * time.Second):
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"answers":{"step_done":{"choice":"no","probabilities":{"yes":0.1,"no":0.9}}}}`))
-	}))
-	defer decSrv.Close()
-
-	mb := NewFrameMailbox()
-	frame1 := makeAsyncTestPatternJPEG(t, 0)
-	frame2 := makeAsyncTestPatternJPEG(t, 1)
-	frame3 := makeAsyncTestPatternJPEG(t, 2)
-	if _, err := mb.Update(1, 160, 100, frame1); err != nil {
-		t.Fatalf("mb.Update(1): %v", err)
-	}
-
-	var (
-		clickNum       atomic.Int32
-		toolFinishedCh = make(chan time.Time, 1)
-	)
-	bridge := &fakePlannerBridge{}
-	bridge.onSend = func(cmd protocol.ActionCommand) {
-		if cmd.Kind != protocol.ActionClick {
-			return
-		}
-		n := clickNum.Add(1)
-		if n == 1 {
-			_, _ = mb.Update(2, 160, 100, frame2)
-			return
-		}
-		// Slow Step 2 tool: step_done MUST be canceled before this finishes.
-		time.Sleep(260 * time.Millisecond)
-		select {
-		case toolFinishedCh <- time.Now():
-		default:
-		}
-		_, _ = mb.Update(3, 160, 100, frame3)
-	}
-
-	exec := actions.NewExecutor(actions.Config{
-		Bridge: bridge,
-		Safety: safety.NewEngine(safety.EngineConfig{ProbeEnabled: false}),
-	})
-	runner := NewPlanner(Config{
-		Mailbox:    mb,
-		HostBridge: bridge,
-		Executor:   exec,
-		DecisionsClient: decisions.NewClient(decisions.Config{
-			APIKey:   "test-key",
-			Endpoint: decSrv.URL,
-		}),
-	})
-	runner.skipFastCleanAuditInTest = true
-
-	var stepCall atomic.Int32
-	runner.generateStreamFn = func(ctx context.Context, model string, contents []*genai.Content, cfg *genai.GenerateContentConfig) iter.Seq2[*genai.GenerateContentResponse, error] {
-		c := stepCall.Add(1)
-		switch c {
-		case 1:
-			return makeStreamYieldFunc(&genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{
-					Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{{
-							FunctionCall: &genai.FunctionCall{
-								ID:   "s1",
-								Name: "run_js",
-								Args: map[string]any{"code": "await click(150, 150);"},
-							},
-						}},
-					},
-				}},
-			})
-		case 2:
-			// Ensure parallel step_done HTTP request is in-flight before emitting tool call.
-			select {
-			case <-stepDoneEntered:
-			case <-time.After(2 * time.Second):
-				t.Errorf("timed out waiting for parallel step_done request to start")
-			}
-			return makeStreamYieldFunc(&genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{
-					Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{{
-							FunctionCall: &genai.FunctionCall{
-								ID:   "s2",
-								Name: "run_js",
-								Args: map[string]any{"code": "await click(350, 350);"},
-							},
-						}},
-					},
-				}},
-			})
-		default:
-			return makeStreamYieldFunc(&genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{
-					Content: &genai.Content{
-						Role:  genai.RoleModel,
-						Parts: []*genai.Part{genai.NewPartFromText("Done.")},
-					},
-				}},
-			})
-		}
-	}
-
-	res, err := runner.RunTurnWithOptions(context.Background(), "Click first then second target", TurnOptions{})
-	if err != nil {
-		t.Fatalf("RunTurnWithOptions: %v", err)
-	}
-	if !res.CompletedNormally {
-		t.Fatalf("expected CompletedNormally=true, got %+v", res)
-	}
-
-	var canceledAt, finishedAt time.Time
-	select {
-	case canceledAt = <-stepDoneCanceledCh:
-	case <-time.After(2 * time.Second):
-		t.Fatal("expected parallel step_done HTTP request to be canceled")
-	}
-	select {
-	case finishedAt = <-toolFinishedCh:
-	case <-time.After(2 * time.Second):
-		t.Fatal("expected Step 2 tool execution timestamp")
-	}
-
-	lead := finishedAt.Sub(canceledAt)
-	if lead < 120*time.Millisecond {
-		t.Fatalf(
-			"expected step_done canceled immediately on tool dispatch (well before 260ms tool finished), lead=%v",
-			lead,
-		)
-	}
 }
 
 func TestPlannerSettleDelayWakesEarlyOnVisualChangeOrDirective(t *testing.T) {
@@ -612,7 +303,6 @@ func TestPlannerInternalWaitFinishesBeforeNextStep(t *testing.T) {
 			HostBridge: bridge,
 			Executor:   exec,
 		})
-		runner.skipFastCleanAuditInTest = true
 
 		runner.generateStreamFn = func(ctx context.Context, model string, contents []*genai.Content, cfg *genai.GenerateContentConfig) iter.Seq2[*genai.GenerateContentResponse, error] {
 			if strings.Contains(flattenContentsText(contents), "speculative_prefetch:true") {
@@ -650,7 +340,7 @@ func TestPlannerInternalWaitFinishesBeforeNextStep(t *testing.T) {
 			})
 		}
 
-		res, err := runner.RunTurnWithOptions(
+		res, err := checksPass(runner).RunTurnWithOptions(
 			context.Background(),
 			"Click first, wait, then click second",
 			TurnOptions{},
@@ -729,25 +419,13 @@ func TestPlannerDirectiveGenMutationPatchRetractAndPerTurnWake(t *testing.T) {
 		t.Fatal("expected queued directive removed and pending=false")
 	}
 
-	// If directive was already drained, RetractDirectiveForGen injects structured retraction & cancels audit.
-	auditCanceled := make(chan struct{}, 1)
-	runner.currentInbox().SetAuditCancel(func() {
-		select {
-		case auditCanceled <- struct{}{}:
-		default:
-		}
-	})
+	// If directive was already drained, RetractDirectiveForGen injects a structured retraction.
 	if rm, ret := runner.RetractDirectiveForGen(1, "already consumed noise"); rm || !ret {
 		t.Fatalf(
 			"expected RetractDirectiveForGen on already-drained fragment to return (false, true), got (%v, %v)",
 			rm,
 			ret,
 		)
-	}
-	select {
-	case <-auditCanceled:
-	default:
-		t.Fatal("expected RetractDirectiveForGen to cancel active audit")
 	}
 	retractedDirs := runner.drainPendingDirectives(1)
 	if len(retractedDirs) != 1 || retractedDirs[0].Kind != DirectiveRetraction ||
@@ -1007,7 +685,7 @@ func TestPlannerRunJSActsConcurrentlyUnderContinuousMonologue(t *testing.T) {
 	})
 
 	var (
-		step         atomic.Int32
+		spoken       atomic.Int32 // clauses said so far
 		sawClause1   atomic.Bool
 		sawClause2   atomic.Bool
 		sawClause3   atomic.Bool
@@ -1028,7 +706,8 @@ func TestPlannerRunJSActsConcurrentlyUnderContinuousMonologue(t *testing.T) {
 
 	inbox := NewTurnInbox(true)
 	runner.generateFn = func(ctx context.Context, _ string, contents []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-		n := step.Add(1)
+		n := clickCount.Load() + 1 // new words make the loop draft the same step again
+		first := spoken.CompareAndSwap(n-1, n)
 		for _, c := range contents {
 			for _, p := range c.Parts {
 				if p == nil {
@@ -1051,11 +730,10 @@ func TestPlannerRunJSActsConcurrentlyUnderContinuousMonologue(t *testing.T) {
 			// continuation arrives with SkipPreTTFTCancel=false: must NOT cancel
 			// this maturing step, and run_js must execute immediately afterwards.
 			time.Sleep(500 * time.Millisecond)
-			if _, ok := inbox.Append(
-				"add branch for API Gateway",
-				AppendDirectiveOptions{SkipPreTTFTCancel: false},
-			); !ok {
-				t.Errorf("step 1 inbox.Append failed")
+			if first {
+				if _, ok := inbox.Append("add branch for API Gateway", AppendDirectiveOptions{}); !ok {
+					t.Errorf("step 1 inbox.Append failed")
+				}
 			}
 			if ctx.Err() != nil {
 				lateCanceled.Store(true)
@@ -1076,8 +754,10 @@ func TestPlannerRunJSActsConcurrentlyUnderContinuousMonologue(t *testing.T) {
 			}, nil
 		case 2:
 			// Queue another additive continuation right before run_js starts.
-			if _, ok := inbox.Append("add worker pool details", AppendDirectiveOptions{SkipPreTTFTCancel: true}); !ok {
-				t.Errorf("step 2 inbox.Append failed")
+			if first {
+				if _, ok := inbox.Append("add worker pool details", AppendDirectiveOptions{SkipPreTTFTCancel: true}); !ok {
+					t.Errorf("step 2 inbox.Append failed")
+				}
 			}
 			return &genai.GenerateContentResponse{
 				Candidates: []*genai.Candidate{{
@@ -1093,8 +773,10 @@ func TestPlannerRunJSActsConcurrentlyUnderContinuousMonologue(t *testing.T) {
 				}},
 			}, nil
 		case 3:
-			if _, ok := inbox.Append("like okay go", AppendDirectiveOptions{SkipPreTTFTCancel: true}); !ok {
-				t.Errorf("step 3 inbox.Append failed")
+			if first {
+				if _, ok := inbox.Append("like okay go", AppendDirectiveOptions{SkipPreTTFTCancel: true}); !ok {
+					t.Errorf("step 3 inbox.Append failed")
+				}
 			}
 			return &genai.GenerateContentResponse{
 				Candidates: []*genai.Candidate{{
@@ -1185,42 +867,6 @@ func TestIsMalformedInterimTranscript(t *testing.T) {
 		if IsMalformedInterimTranscript(s) {
 			t.Fatalf("expected IsMalformedInterimTranscript(%q) == false", s)
 		}
-	}
-}
-
-func TestFlashLitePureSayHonestyGate(t *testing.T) {
-	t.Parallel()
-	// Action prompt (even phrased as a "?" question!) where Flash-Lite emits
-	// pure-say() run_js (0 OS actions) MUST require outcome verification and
-	// escalate to gemini-helium when verify misses.
-	actionIn := stepExitInput{
-		Goal:                  "Can you draw an architecture diagram for me?",
-		FlashLiteMiddleActive: true,
-		StepModel:             FlashLiteMiddleModel,
-		UsedRunJS:             true,
-		AllOK:                 true,
-		StepMutateCalls:       0,
-		StepTools:             []string{"run_js"},
-		StepDeclaredDone:      true,
-		StepSpokeReply:        true,
-		Verify: stepVerifyOutcome{
-			Status:       stepVerifyEvaluated,
-			AchievedProb: 0.15,
-			MissedProb:   0.82,
-		},
-	}
-	dec := decideStepExit(actionIn)
-	if !dec.NeedsOutcomeVerify || dec.CanEarlyExit || !dec.EscalateComplex {
-		t.Fatalf("expected Flash-Lite pure-say() on action '?' prompt to require verify & escalate, got %+v", dec)
-	}
-
-	// When no DecisionsClient is configured (stepVerifyNoClient), pure-say() exits cleanly.
-	noClientIn := actionIn
-	noClientIn.Goal = "Say hello"
-	noClientIn.Verify = stepVerifyOutcome{Status: stepVerifyNoClient}
-	ncDec := decideStepExit(noClientIn)
-	if !ncDec.CanEarlyExit || ncDec.EscalateComplex {
-		t.Fatalf("expected pure-say() with no DecisionsClient to exit cleanly, got %+v", ncDec)
 	}
 }
 

@@ -18,11 +18,9 @@ import (
 	"context"
 	"log"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/google/adk-recipes/core/go/computer-use/internal/decisions/clickdriver"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/jscanvas"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/live"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/protocol"
@@ -394,13 +392,12 @@ type speculativeTurnHandle struct {
 	cancel           context.CancelFunc
 	promoteCh        chan *turnRun
 	resultCh         chan speculativeTurnResult
-	actionReadyCh    chan struct{}
-	doneCh           chan struct{}
 	exited           *atomic.Bool
 	resolved         bool
 	directMode       bool
 	supportsRunShell bool
 	startedAt        time.Time
+	check            live.StartCheck // set before the gate is approved
 }
 
 func (s *speculativeTurnHandle) commitGate() *live.TurnCommitGate {
@@ -429,7 +426,7 @@ func (h *Hub) launchSpeculativeTurn(
 	ctx context.Context,
 	hc *hostConn,
 	text string,
-	directMode, skipDecisionGate bool,
+	directMode bool,
 ) *speculativeTurnHandle {
 	gate := live.NewTurnCommitGate()
 	specInbox := live.NewTurnInbox(false)
@@ -437,6 +434,7 @@ func (h *Hub) launchSpeculativeTurn(
 	if directMode && ctx != nil {
 		parentCtx = ctx
 	}
+	parentCtx = withHostBinding(parentCtx, hc) // as in beginTurn: no other host gets this turn's actions
 	sCtx, sCancel := context.WithTimeout(parentCtx, h.fastHandsTurnTimeout())
 	if !h.tryRegisterSpeculative(gate, sCancel, specInbox) {
 		sCancel()
@@ -444,7 +442,6 @@ func (h *Hub) launchSpeculativeTurn(
 	}
 	s := &speculativeTurnHandle{
 		gate: gate, ctx: sCtx, cancel: sCancel,
-		actionReadyCh: make(chan struct{}), doneCh: make(chan struct{}),
 		exited: &atomic.Bool{}, directMode: directMode,
 		supportsRunShell: h.hostSupportsRunShell(hc), startedAt: time.Now(),
 	}
@@ -453,18 +450,14 @@ func (h *Hub) launchSpeculativeTurn(
 	} else {
 		s.promoteCh = make(chan *turnRun, 1)
 	}
-	var actionReadyOnce, doneOnce sync.Once
-	markActionReady := func() { actionReadyOnce.Do(func() { close(s.actionReadyCh) }) }
-	markDone := func() { doneOnce.Do(func() { close(s.doneCh) }) }
 	specOpts := h.buildTurnOptions(hc, turnSpec{
 		Origin: originUserFastHands, CommitGate: gate, Inbox: specInbox,
-		OnSpeculativeActionReady: markActionReady, SkipDecisionGate: skipDecisionGate,
 	}, false, false, nil)
+	specOpts.StartCheck = &s.check
 	ta := h.planner
 	go func() {
 		defer func() {
 			s.exited.Store(true)
-			markDone()
 			sCancel()
 		}()
 		res, err := ta.RunTurnWithOptions(sCtx, text, specOpts)
@@ -523,12 +516,14 @@ func (h *Hub) activeTurnPriorIntent() string {
 }
 
 func (h *Hub) appendActiveVoiceTurn(u utterance, effectiveTurnSeq uint64, deepReasoning bool) bool {
+	// Live STT already broadcasts user transcript frames via OnTranscript.
+	broadcastUser := u.Session == nil
 	if u.Session != nil && u.Phase == phaseFinal && len(u.EarlySTTWav) > 0 && h.sttShadowEnabled() {
 		// Read the committed active goal / lastUserIntent BEFORE Live's input
 		// transcription overwrote sess.UserIntent() with u.Text itself.
 		priorIntent := h.activeTurnPriorIntent()
 		capturedTurnGen := h.CurrentGen()
-		if inbox, entryID, ok := h.tryAppendLiveVoiceDirectiveWithInbox(u.Text, deepReasoning, false); ok {
+		if inbox, entryID, ok := h.appendLiveVoiceDirective(u.Text, deepReasoning, false, broadcastUser); ok {
 			u.Session.SuppressTurn(effectiveTurnSeq, "fast_hands_append")
 			h.launchAsyncAppendSTTShadow(
 				effectiveTurnSeq,
@@ -545,7 +540,7 @@ func (h *Hub) appendActiveVoiceTurn(u utterance, effectiveTurnSeq uint64, deepRe
 		}
 		return false
 	}
-	if h.tryAppendLiveVoiceDirectiveWithDeep(u.Text, deepReasoning) {
+	if _, _, ok := h.appendLiveVoiceDirective(u.Text, deepReasoning, true, broadcastUser); ok {
 		if u.Session != nil && u.Phase == phaseFinal {
 			u.Session.SuppressTurn(effectiveTurnSeq, "fast_hands_append")
 		}
@@ -556,46 +551,6 @@ func (h *Hub) appendActiveVoiceTurn(u utterance, effectiveTurnSeq uint64, deepRe
 
 func (h *Hub) routeUtterance(ctx context.Context, u utterance) routeOutcome {
 	return h.TurnIngress.routeUtterance(ctx, u)
-}
-
-func waitBitmapOrSpec(
-	ctx context.Context,
-	bitmapDoneCh <-chan clickdriver.BitmapGridPrediction,
-	spec *speculativeTurnHandle,
-) (clickdriver.BitmapGridPrediction, bool) {
-	select {
-	case bm := <-bitmapDoneCh:
-		return bm, true
-	default:
-	}
-	bmTimer := time.NewTimer(1200 * time.Millisecond)
-	defer bmTimer.Stop()
-	if spec != nil {
-		select {
-		case bm := <-bitmapDoneCh:
-			return bm, true
-		case <-spec.actionReadyCh:
-			return clickdriver.BitmapGridPrediction{}, false
-		case <-spec.doneCh:
-			select {
-			case bm := <-bitmapDoneCh:
-				return bm, true
-			case <-bmTimer.C:
-			case <-ctx.Done():
-			}
-			return clickdriver.BitmapGridPrediction{}, false
-		case <-bmTimer.C:
-		case <-ctx.Done():
-		}
-		return clickdriver.BitmapGridPrediction{}, false
-	}
-	select {
-	case bm := <-bitmapDoneCh:
-		return bm, true
-	case <-bmTimer.C:
-	case <-ctx.Done():
-	}
-	return clickdriver.BitmapGridPrediction{}, false
 }
 
 func (h *Hub) promoteSpeculativeFlash(
@@ -617,7 +572,6 @@ func (h *Hub) promoteSpeculativeFlash(
 	}
 	h.maybeAutoResumeYieldedHost()
 	h.ensureRecorder()
-	_ = h.lastAXRoutedFrameID.Swap(0)
 	lease, promoted := h.tryPromoteSpeculativeWithIngress(
 		promoTurnSeq,
 		u.IngressSeq,
@@ -666,25 +620,6 @@ func (h *Hub) promoteSpeculativeFlash(
 	}
 	spec.promoteCh <- tr
 	return routeOutcome{Status: routeHandled, CommittedGen: committedGen}, true
-}
-
-func (h *Hub) buildCanvasOpFromPrediction(
-	manifest jscanvas.Manifest,
-	frameID int64,
-	pred clickdriver.ClickPrediction,
-	isPartial bool,
-) *jscanvas.DecisionCanvasOp {
-	if manifest.Epoch == 0 && h.planner != nil &&
-		(pred.Action == "click" || pred.Action == "scroll_down" || pred.Action == "scroll_up") {
-		if c := h.planner.JSCanvas(); c != nil {
-			manifest.Epoch = c.DecisionManifest().Epoch
-		}
-	}
-	op, _ := live.GateDecision(live.DecisionGateInput{
-		Mode: live.DecisionGateIngress, Manifest: manifest, FrameID: frameID,
-		Prediction: pred, FromPartial: isPartial,
-	})
-	return op
 }
 
 func (h *Hub) forwardUserTextToLive(ctx context.Context, hc *hostConn, text string, pointOnly bool) {
@@ -954,13 +889,20 @@ func (h *Hub) tryAppendLiveVoiceDirective(text string) bool {
 }
 
 func (h *Hub) tryAppendLiveVoiceDirectiveWithDeep(text string, deepReasoning bool) bool {
-	_, _, ok := h.tryAppendLiveVoiceDirectiveWithInbox(text, deepReasoning, true)
+	_, _, ok := h.appendLiveVoiceDirective(text, deepReasoning, true, true)
 	return ok
 }
 
 func (h *Hub) tryAppendLiveVoiceDirectiveWithInbox(
 	text string,
 	deepReasoning, cancelPreTTFT bool,
+) (*live.TurnInbox, live.InboxEntryID, bool) {
+	return h.appendLiveVoiceDirective(text, deepReasoning, cancelPreTTFT, true)
+}
+
+func (h *Hub) appendLiveVoiceDirective(
+	text string,
+	deepReasoning, cancelPreTTFT, broadcastTranscript bool,
 ) (*live.TurnInbox, live.InboxEntryID, bool) {
 	if h == nil || h.planner == nil {
 		return nil, 0, false
@@ -998,7 +940,9 @@ func (h *Hub) tryAppendLiveVoiceDirectiveWithInbox(
 			c.AppendNote(jscanvas.ProducerUserAppend, "user", clean)
 		}
 	}
-	h.broadcastAll(map[string]any{"type": "transcript", "role": "user", "text": clean, "final": true})
+	if broadcastTranscript {
+		h.broadcastAll(map[string]any{"type": "transcript", "role": "user", "text": clean, "final": true})
+	}
 	log.Printf("[adk-computer-use] live_voice_append -> injected into active Planner: %q", truncateLog(clean, 90))
 	h.recordEvent("live_voice_append", map[string]any{"text": clean})
 	return inbox, entryID, true

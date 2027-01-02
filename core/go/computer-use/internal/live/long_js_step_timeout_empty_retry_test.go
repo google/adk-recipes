@@ -393,9 +393,6 @@ func TestStep0HighThinkingLongShellOutlivingAttemptCtxHasZeroRecoveries(t *testi
 		SessionContext: NewSessionContext(),
 	})
 	r.skipSettleDelayInTest = true
-	r.supervisorFn = func(_ context.Context, _, _ string, _ []byte, _ string) (string, error) {
-		return "COMPLETE", nil
-	}
 	var stepCall atomic.Int32
 	r.generateStreamLaneFn = func(_ context.Context, _ int, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) iter.Seq2[*genai.GenerateContentResponse, error] {
 		n := stepCall.Add(1)
@@ -427,12 +424,11 @@ func TestStep0HighThinkingLongShellOutlivingAttemptCtxHasZeroRecoveries(t *testi
 	}
 
 	// DeepScore >= 0.90 forces HIGH thinking on Step 0 -> runOneOnLane.
-	res, err := r.RunTurnWithOptions(context.Background(), "Run long shell build", TurnOptions{
-		DeepReasoning:    true,
-		DeepScore:        0.95,
-		EnableRunShell:   true,
-		StartComplex:     true,
-		SkipDecisionGate: true,
+	res, err := checksPass(r).RunTurnWithOptions(context.Background(), "Run long shell build", TurnOptions{
+		DeepReasoning:  true,
+		DeepScore:      0.95,
+		EnableRunShell: true,
+		StartComplex:   true,
 	})
 	if err != nil {
 		t.Fatalf("RunTurnWithOptions: %v", err)
@@ -971,9 +967,6 @@ func TestHandleEmptyPartsStepNudgesPreservesKVPrefixAndRecoversOrReturnsError(t 
 			OnTranscript:   onTranscript,
 		})
 		r.skipSettleDelayInTest = true
-		r.supervisorFn = func(_ context.Context, _, _ string, _ []byte, _ string) (string, error) {
-			return "COMPLETE", nil
-		}
 		return r
 	}
 
@@ -1079,11 +1072,10 @@ func TestHandleEmptyPartsStepNudgesPreservesKVPrefixAndRecoversOrReturnsError(t 
 			}
 		}
 
-		res, err := r.RunTurnWithOptions(context.Background(), "Build the report", TurnOptions{
-			DeepReasoning:    true,
-			EnableRunShell:   true,
-			StartComplex:     true,
-			SkipDecisionGate: true,
+		res, err := checksPass(r).RunTurnWithOptions(context.Background(), "Build the report", TurnOptions{
+			DeepReasoning:  true,
+			EnableRunShell: true,
+			StartComplex:   true,
 		})
 		if err != nil {
 			t.Fatalf("RunTurnWithOptions: %v", err)
@@ -1137,11 +1129,10 @@ func TestHandleEmptyPartsStepNudgesPreservesKVPrefixAndRecoversOrReturnsError(t 
 			}
 		}
 
-		res, err := r.RunTurnWithOptions(context.Background(), "Build the report", TurnOptions{
-			DeepReasoning:    true,
-			EnableRunShell:   true,
-			StartComplex:     true,
-			SkipDecisionGate: true,
+		res, err := checksPass(r).RunTurnWithOptions(context.Background(), "Build the report", TurnOptions{
+			DeepReasoning:  true,
+			EnableRunShell: true,
+			StartComplex:   true,
 		})
 		if !errors.Is(err, errEmptyModelStream) {
 			t.Fatalf("err = %v, want errEmptyModelStream after exhausted MAX_TOKENS retries", err)
@@ -1203,11 +1194,10 @@ func TestHandleEmptyPartsStepNudgesPreservesKVPrefixAndRecoversOrReturnsError(t 
 						}, nil)
 					}
 				}
-				res, err := r.RunTurnWithOptions(context.Background(), "Build the report", TurnOptions{
-					DeepReasoning:    true,
-					EnableRunShell:   true,
-					StartComplex:     true,
-					SkipDecisionGate: true,
+				res, err := checksPass(r).RunTurnWithOptions(context.Background(), "Build the report", TurnOptions{
+					DeepReasoning:  true,
+					EnableRunShell: true,
+					StartComplex:   true,
 				})
 				if !errors.Is(err, errEmptyModelStream) {
 					t.Fatalf("fr=%s: err=%v, want errEmptyModelStream", fr, err)
@@ -1248,17 +1238,16 @@ func TestHandleEmptyPartsStepNudgesPreservesKVPrefixAndRecoversOrReturnsError(t 
 			}
 		}
 
-		res, err := r.RunTurnWithOptions(context.Background(), "Build the report", TurnOptions{
-			DeepReasoning:    true,
-			EnableRunShell:   true,
-			StartComplex:     true,
-			SkipDecisionGate: true,
+		res, err := checksPass(r).RunTurnWithOptions(context.Background(), "Build the report", TurnOptions{
+			DeepReasoning:  true,
+			EnableRunShell: true,
+			StartComplex:   true,
 		})
 		if err != nil {
 			t.Fatalf("expected soft completion on STOP with completed tools and 0 open plan items, got err=%v", err)
 		}
-		if !res.CompletedNormally || res.ExitPath != "empty_retry_done" {
-			t.Fatalf("res = %+v, want CompletedNormally=true ExitPath=empty_retry_done", res)
+		if !res.CompletedNormally || res.ExitPath != "deep_check_ok" {
+			t.Fatalf("res = %+v, want CompletedNormally=true ExitPath=deep_check_ok", res)
 		}
 	})
 
@@ -1306,11 +1295,10 @@ func TestHandleEmptyPartsStepNudgesPreservesKVPrefixAndRecoversOrReturnsError(t 
 					}
 				}
 
-				res, err := r.RunTurnWithOptions(context.Background(), "Build the report", TurnOptions{
-					DeepReasoning:    true,
-					EnableRunShell:   true,
-					StartComplex:     true,
-					SkipDecisionGate: true,
+				res, err := checksPass(r).RunTurnWithOptions(context.Background(), "Build the report", TurnOptions{
+					DeepReasoning:  true,
+					EnableRunShell: true,
+					StartComplex:   true,
 				})
 				if !errors.Is(err, errEmptyModelStream) {
 					t.Fatalf("%s: err = %v, want errEmptyModelStream", name, err)
@@ -1441,11 +1429,10 @@ func TestHandleEmptyPartsStepNudgesPreservesKVPrefixAndRecoversOrReturnsError(t 
 			}
 		}
 
-		res, err := r.RunTurnWithOptions(context.Background(), "Build the report", TurnOptions{
-			DeepReasoning:    true,
-			EnableRunShell:   true,
-			StartComplex:     true,
-			SkipDecisionGate: true,
+		res, err := checksPass(r).RunTurnWithOptions(context.Background(), "Build the report", TurnOptions{
+			DeepReasoning:  true,
+			EnableRunShell: true,
+			StartComplex:   true,
 		})
 		if err != nil {
 			t.Fatalf("RunTurnWithOptions: %v", err)
@@ -1501,10 +1488,9 @@ func TestHandleEmptyPartsStepNudgesPreservesKVPrefixAndRecoversOrReturnsError(t 
 						}, nil)
 					}
 				}
-				res, err := r.RunTurnWithOptions(context.Background(), "", TurnOptions{
-					AudioWAV:         []byte("RIFFfakewavdata"),
-					StartComplex:     true,
-					SkipDecisionGate: true,
+				res, err := checksPass(r).RunTurnWithOptions(context.Background(), "", TurnOptions{
+					AudioWAV:     []byte("RIFFfakewavdata"),
+					StartComplex: true,
 				})
 				if err != nil {
 					t.Fatalf("%s: err = %v, want nil", tc.name, err)
@@ -1562,12 +1548,11 @@ func TestHandleEmptyPartsStepNudgesPreservesKVPrefixAndRecoversOrReturnsError(t 
 				}
 			}
 		}
-		res, err := r.RunTurnWithOptions(context.Background(), "Deep shell task", TurnOptions{
-			DeepReasoning:    true,
-			DeepScore:        0.95,
-			EnableRunShell:   true,
-			StartComplex:     true,
-			SkipDecisionGate: true,
+		res, err := checksPass(r).RunTurnWithOptions(context.Background(), "Deep shell task", TurnOptions{
+			DeepReasoning:  true,
+			DeepScore:      0.95,
+			EnableRunShell: true,
+			StartComplex:   true,
 		})
 		if err != nil {
 			t.Fatalf("RunTurnWithOptions: %v", err)
@@ -1598,11 +1583,10 @@ func TestHandleEmptyPartsStepNudgesPreservesKVPrefixAndRecoversOrReturnsError(t 
 			}
 		}
 
-		res, err := r.RunTurnWithOptions(context.Background(), "Dead backend test", TurnOptions{
-			DeepReasoning:    true,
-			EnableRunShell:   true,
-			StartComplex:     true,
-			SkipDecisionGate: true,
+		res, err := checksPass(r).RunTurnWithOptions(context.Background(), "Dead backend test", TurnOptions{
+			DeepReasoning:  true,
+			EnableRunShell: true,
+			StartComplex:   true,
 		})
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("err = %v, want context.DeadlineExceeded", err)
@@ -1736,11 +1720,10 @@ func TestHandleEmptyPartsStepNudgesPreservesKVPrefixAndRecoversOrReturnsError(t 
 			}
 		}
 
-		res, err := r.RunTurnWithOptions(context.Background(), "Build the report", TurnOptions{
-			DeepReasoning:    true,
-			EnableRunShell:   true,
-			StartComplex:     true,
-			SkipDecisionGate: true,
+		res, err := checksPass(r).RunTurnWithOptions(context.Background(), "Build the report", TurnOptions{
+			DeepReasoning:  true,
+			EnableRunShell: true,
+			StartComplex:   true,
 		})
 		if err != nil {
 			t.Fatalf("RunTurnWithOptions: %v", err)

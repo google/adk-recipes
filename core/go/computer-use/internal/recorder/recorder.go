@@ -1303,15 +1303,13 @@ func formatTimelineLine(rec EventRecord) string {
 				parts = append(parts, "args="+s)
 			}
 		}
-	case "supervisor_audit":
-		addVal("mode")
-		addVal("model")
-		addSec("latency_s")
-		addVal("verdict")
-		addVal("veto_count")
+	case "gate":
+		addVal("round")
+		addVal("trigger")
+		addVal("pick")
+		addVal("why")
+		addStr("target")
 		addStr("detail")
-		addStr("error")
-		addStr("screenshot")
 	case "model_failover":
 		addVal("event")
 		addVal("step")
@@ -1421,7 +1419,7 @@ func buildReplayHTML(meta Meta, frames []FrameRecord, events []EventRecord) ([]b
   .ev-top { display: flex; justify-content: space-between; gap: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
   .ev-kind { color: var(--accent); font-weight: 600; }
   .ev-kind.err { color: var(--err); }
-  .ev-kind.sup { color: var(--warn); }
+  .ev-kind.gate { color: var(--warn); }
   .ev-kind.ok { color: var(--ok); }
   .ev-time { color: var(--muted); }
   .ev-detail { color: var(--muted); white-space: pre-wrap; word-break: break-word; font-size: 11px; }
@@ -1510,7 +1508,7 @@ func buildReplayHTML(meta Meta, frames []FrameRecord, events []EventRecord) ([]b
     { id: "transcript", label: "Transcripts", match: function (k) { return k === "transcript" || k === "transcript_filtered"; } },
     { id: "steps", label: "Steps", match: function (k) { return k === "planner_start" || k === "planner_step" || k === "planner_end" || k === "fast_hands"; } },
     { id: "tools", label: "Tools", match: function (k) { return k === "planner_tool" || k === "action_committed" || k === "planner_fastpath"; } },
-    { id: "supervisor", label: "Supervisor", match: function (k) { return k === "supervisor_audit" || k === "advisor_thought"; } },
+    { id: "gate", label: "Rounds", match: function (k) { return k === "gate"; } },
     { id: "errors", label: "Errors/Failover", match: function (k) { return k === "model_failover" || k === "error" || k === "safety" || k === "interrupted"; } },
     { id: "decisions", label: "Decisions", match: function (k) { return k === "voice_decisions" || k === "fastpath" || k === "ambient_ignored"; } }
   ];
@@ -1574,8 +1572,8 @@ func buildReplayHTML(meta Meta, frames []FrameRecord, events []EventRecord) ([]b
       kindSpan.className = "ev-kind";
       if (kind === "error" || kind === "model_failover") {
         kindSpan.classList.add("err");
-      } else if (kind === "supervisor_audit") {
-        kindSpan.classList.add("sup");
+      } else if (kind === "gate") {
+        kindSpan.classList.add("gate");
       } else if (kind === "transcript" || kind === "planner_end") {
         kindSpan.classList.add("ok");
       }

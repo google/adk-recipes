@@ -29,7 +29,7 @@ const DefaultLiveModel = DefaultTranscribeLiveModel
 //   - Ears:        gemini-transcribe-live-1 (real-time voice / VAD / barge-in)
 //   - RouterGate:  gemini-decision-2        (sub-200ms routing, click chokepoint, safety, step_done)
 //   - MiddleActor: gemini-3.5-flash-lite    (0-thought fast middle actor before sticky Helium escalation)
-//   - Planner:     gemini-helium            (Planner HTTP streaming, supervisor, deep reasoning)
+//   - Planner:     gemini-helium            (Planner HTTP streaming, deep check, deep reasoning)
 //
 // In addition, gemini-4-neon (DefaultRescueModel) is enabled by default as the
 // once-per-turn rescue actor (ResolveEscalationModel), failing over to gemini-helium.

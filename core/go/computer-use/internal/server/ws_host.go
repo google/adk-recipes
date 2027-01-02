@@ -1215,6 +1215,10 @@ func (h *Hub) handleHostControlJSON(ctx context.Context, hc *hostConn, raw []byt
 			if hasMuted {
 				nextMuted = muted
 			}
+			if !nextMuted {
+				// Explicit user unmute resumes from emergency_stop, matching session_start and user_text.
+				h.clearHostSafetyStopped()
+			}
 			h.desiredMuted.Store(nextMuted)
 			var flushUtterance []byte
 			h.vadMu.Lock()
@@ -1259,6 +1263,8 @@ func (h *Hub) handleHostControlJSON(ctx context.Context, hc *hostConn, raw []byt
 		}
 		if sess == nil {
 			if !hasMuted || !muted {
+				// Explicit user unmute starts a fresh session and clears emergency_stop, matching session_start.
+				h.clearHostSafetyStopped()
 				h.desiredMuted.Store(false)
 				muteGen := h.desiredMutedGen.Add(1)
 				startStopEpoch := h.stopEpoch.Load()
@@ -1353,6 +1359,7 @@ func (h *Hub) handleHostControlJSON(ctx context.Context, hc *hostConn, raw []byt
 			}(sess, wakeReset)
 			return
 		}
+		h.clearHostSafetyStopped()
 		sess.SetMuted(false)
 		stateMsg := map[string]any{"type": "mic_state", "muted": false}
 		_ = hc.sendJSON(ctx, stateMsg)
@@ -1911,6 +1918,9 @@ func (h *Hub) handleFramesWS(w http.ResponseWriter, r *http.Request) {
 	if latest := h.mailbox.Latest(); latest != nil {
 		lastFID = latest.FrameID
 	}
+	// The mailbox is empty after another host or connection took over, but the mark of the last action is still there. A number
+	// below it would make every action and every picture look old.
+	lastFID = max(lastFID, h.lastFrameNumber.Load())
 	for {
 		msgType, data, err := conn.Read(r.Context())
 		if err != nil {
@@ -1958,6 +1968,7 @@ func (h *Hub) handleFramesWS(w http.ResponseWriter, r *http.Request) {
 			h.frameMetaSyncMu.Unlock()
 			return
 		}
+		h.lastFrameNumber.Store(fid)
 		_, _ = h.mailbox.UpdateWithMeta(fid, w, ht, jpegBytes, meta)
 		// Reconcile metadata that arrived on /host while this JPEG was decoding.
 		postSnap := h.desktop.Snapshot()

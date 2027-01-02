@@ -377,6 +377,7 @@ type Host struct {
 	mu                sync.Mutex
 	cred              *Credential
 	pointerWakeCh     chan struct{}
+	scanNow           chan struct{} // the server asks for the controls
 	frameCapturer     func(ctx context.Context) (image.Image, error)
 	waitPollInterval  time.Duration
 	overlayCmd        *exec.Cmd
@@ -444,6 +445,7 @@ func New(cfg Config) *Host {
 		lastW:        defaultMaxFrameWidth,
 		lastH:        720,
 		yieldTracker: hostcore.NewYieldTracker(PointerToleranceStandard),
+		scanNow:      make(chan struct{}, 1),
 	}
 	h.rt = hostcore.NewHostRuntime((*linuxDriver)(h), hostcore.RuntimeConfig{
 		ServerURL:     cfg.ServerURL,
@@ -888,39 +890,9 @@ func (h *Host) onSessionStart(sessionCtx context.Context) (func(), error) {
 	// Optional AT-SPI2 periodic control scanner (strictly skips denylisted apps).
 	if h.tools.CaptureTool == "gdbus" || h.tools.WindowTool == "gdbus" {
 		if _, isDefault := h.runner.(execRunner); isDefault {
-			go func() {
-				ticker := time.NewTicker(1500 * time.Millisecond)
-				defer ticker.Stop()
-				for {
-					select {
-					case <-sessionCtx.Done():
-						return
-					case <-ticker.C:
-						app, title, winErr := h.focusedWindow(sessionCtx)
-						if winErr != nil {
-							continue
-						}
-						if denied, _ := IsDenylistedWindow(app, title); denied {
-							continue
-						}
-						nw, nh := h.NativeSize()
-						if nw <= 0 || nh <= 0 {
-							continue
-						}
-						scanCtx, scanCancel := context.WithTimeout(sessionCtx, 300*time.Millisecond)
-						controls, scanErr := ScanATSPIControls(scanCtx, h.runner, nw, nh)
-						scanCancel()
-						if scanErr != nil || len(controls) == 0 {
-							continue
-						}
-						_ = h.rt.WriteHostJSON(sessionCtx, map[string]any{
-							"type":     "ax_controls_snapshot",
-							"app":      app,
-							"controls": controls,
-						})
-					}
-				}
-			}()
+			go h.scanControls(sessionCtx, 1500*time.Millisecond, func(ctx context.Context, w, hgt int) ([]LinuxControl, error) {
+				return ScanATSPIControls(ctx, h.runner, w, hgt)
+			})
 		}
 	}
 
@@ -940,6 +912,43 @@ func (h *Host) onSessionStart(sessionCtx context.Context) (func(), error) {
 	}, nil
 }
 
+// scanControls sends the control list on every tick and whenever the server asks for it, also when nothing changed: that is
+// how the server knows that the list is newer than the last action.
+func (h *Host) scanControls(ctx context.Context, every time.Duration, scan func(ctx context.Context, w, h int) ([]LinuxControl, error)) {
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-h.scanNow:
+		case <-ticker.C:
+		}
+		app, title, winErr := h.focusedWindow(ctx)
+		if winErr != nil {
+			continue
+		}
+		if denied, _ := IsDenylistedWindow(app, title); denied {
+			continue
+		}
+		nw, nh := h.NativeSize()
+		if nw <= 0 || nh <= 0 {
+			continue
+		}
+		scanCtx, scanCancel := context.WithTimeout(ctx, 300*time.Millisecond)
+		controls, scanErr := scan(scanCtx, nw, nh)
+		scanCancel()
+		if scanErr != nil || len(controls) == 0 {
+			continue
+		}
+		_ = h.rt.WriteHostJSON(ctx, map[string]any{
+			"type":     "ax_controls_snapshot",
+			"app":      app,
+			"controls": controls,
+		})
+	}
+}
+
 func (h *Host) handleControlMessage(ctx context.Context, raw []byte) {
 	h.rt.HandleControl(ctx, raw)
 }
@@ -948,6 +957,12 @@ func (h *Host) handleCustomControl(ctx context.Context, msgType string, env map[
 	switch msgType {
 	case "safety":
 		h.handleSafetyEnvelope(ctx, env)
+
+	case "request_controls":
+		select {
+		case h.scanNow <- struct{}{}:
+		default:
+		}
 
 	case "overlay":
 		if snap, ok := overlayrender.ParseOverlaySnapshot(raw); ok {

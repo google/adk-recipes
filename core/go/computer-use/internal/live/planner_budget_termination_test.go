@@ -62,7 +62,6 @@ func textResp(s string) *genai.GenerateContentResponse {
 func TestStepFeedbackCarriesOneRecoveryDirective(t *testing.T) {
 	for _, startComplex := range []bool{true, false} {
 		t.Run(fmt.Sprintf("startComplex=%v", startComplex), func(t *testing.T) {
-			t.Setenv("ADK_COMPUTER_USE_SUPERVISOR", "off")
 			img := makeTestPatternJPEG(t, 160, 100, 1)
 			mb := NewFrameMailbox()
 			_, _ = mb.Update(1, 160, 100, img)
@@ -253,7 +252,6 @@ func TestCompactionReplacesPriorContextRefresh(t *testing.T) {
 }
 
 func TestMeasuredTokensTriggerCompactionOnce(t *testing.T) {
-	t.Setenv("ADK_COMPUTER_USE_SUPERVISOR", "off")
 	mb := NewFrameMailbox()
 	_, _ = mb.Update(1, 160, 100, makeTestPatternJPEG(t, 160, 100, 1))
 	var fid atomic.Int64

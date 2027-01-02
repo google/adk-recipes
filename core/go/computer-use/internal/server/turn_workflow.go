@@ -80,9 +80,9 @@ func (h *Hub) prepareExternalWorkflowTurn(ctx context.Context, userText string) 
 	}
 
 	origFinalize := pt.Finalize
-	pt.Finalize = func(res live.TurnResult, winner string, err error) (live.TurnResult, error) {
+	pt.Finalize = func(res live.TurnResult, err error) (live.TurnResult, error) {
 		if origFinalize != nil {
-			res, err = origFinalize(res, winner, err)
+			res, err = origFinalize(res, err)
 		}
 		res = tr.finish(res, err)
 		return res, err

@@ -15,24 +15,14 @@
 package live
 
 import (
-	"bytes"
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"image"
-	"image/color"
-	"image/jpeg"
-	"net/http"
-	"net/http/httptest"
 	"slices"
 	"testing"
 	"time"
 
 	"google.golang.org/genai"
-
-	"github.com/google/adk-recipes/core/go/computer-use/internal/decisions"
 )
 
 func TestInvalidateCacheOnlyOnCacheErrors(t *testing.T) {
@@ -207,95 +197,5 @@ func TestEvictionAlignsWithCompaction(t *testing.T) {
 	}
 	if !slices.Equal(allInvalidationSteps, []int{24, 33}) {
 		t.Fatalf("allInvalidationSteps = %v, want [24 33]", allInvalidationSteps)
-	}
-}
-
-func makeLargeTestJPEG(t *testing.T, w, h int) []byte {
-	t.Helper()
-	img := image.NewRGBA(image.Rect(0, 0, w, h))
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			img.SetRGBA(x, y, color.RGBA{
-				R: uint8((x * 255) / max(w, 1)),
-				G: uint8((y * 255) / max(h, 1)),
-				B: uint8(((x + y) * 127) / max(w+h, 1)),
-				A: 255,
-			})
-		}
-	}
-	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90}); err != nil {
-		t.Fatalf("jpeg.Encode: %v", err)
-	}
-	return buf.Bytes()
-}
-
-func TestQuickCheckDownscales(t *testing.T) {
-	t.Parallel()
-
-	var sentImages [][]byte
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			Input []struct {
-				Type string `json:"type"`
-				Data string `json:"data"`
-			} `json:"input"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Errorf("decode request: %v", err)
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		for _, blk := range body.Input {
-			if blk.Type == "image" {
-				raw, err := base64.StdEncoding.DecodeString(blk.Data)
-				if err != nil {
-					t.Errorf("base64 decode: %v", err)
-				} else {
-					sentImages = append(sentImages, raw)
-				}
-			}
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"answers": map[string]any{
-				"moves_ok":            map[string]any{"noul": 0.95},
-				"finished":            map[string]any{"noul": 0.96},
-				"kind":                map[string]any{"choice": "other"},
-				"awaiting_user_input": map[string]any{"noul": 0.01},
-			},
-		})
-	}))
-	defer srv.Close()
-
-	decClient := decisions.NewClient(decisions.Config{Endpoint: srv.URL, APIKey: "test-key"})
-	p := NewPlanner(Config{DecisionsClient: decClient})
-
-	largeJPEG := makeLargeTestJPEG(t, 1600, 1000)
-	res, ok := p.quickCheckLastMoves(context.Background(), largeJPEG, "Click Save", "click(100,200)")
-	if !ok || res.MovesOKProb < 0.9 {
-		t.Fatalf("quickCheckLastMoves(largeJPEG) = (%+v, %v), want ok with moves_ok>=0.9", res, ok)
-	}
-	if len(sentImages) != 1 {
-		t.Fatalf("expected 1 sent image, got %d", len(sentImages))
-	}
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(sentImages[0]))
-	if err != nil {
-		t.Fatalf("DecodeConfig(downscaled): %v", err)
-	}
-	if cfg.Width > 512 || cfg.Height > 320 {
-		t.Fatalf("downscaled dimensions = %dx%d, want <= 512x320", cfg.Width, cfg.Height)
-	}
-	if len(sentImages[0]) >= len(largeJPEG) {
-		t.Fatalf("expected downscaled JPEG (%d bytes) < original (%d bytes)", len(sentImages[0]), len(largeJPEG))
-	}
-
-	// Non-JPEG input falls back to sending the original bytes without failing.
-	rawFallback := []byte("synthetic-non-jpeg-frame")
-	if _, ok := p.quickCheckLastMoves(context.Background(), rawFallback, "Click Save", "click(100,200)"); !ok {
-		t.Fatal("expected quickCheckLastMoves fallback to succeed on non-JPEG bytes")
-	}
-	if len(sentImages) != 2 || !bytes.Equal(sentImages[1], rawFallback) {
-		t.Fatalf("fallback sent bytes = %q, want %q", sentImages[1], rawFallback)
 	}
 }

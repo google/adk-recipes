@@ -357,7 +357,7 @@ func ResolveLiveConfig(settings protocol.Settings) (string, *genai.ClientConfig,
 }
 
 // ResolvePlannerClientConfig builds a genai.ClientConfig for Planner,
-// Supervisor, BackgroundAdvisor, and precision_locate.
+// BackgroundAdvisor, and precision_locate.
 // Vertex AI generation models (gemini-helium, gemini-4-neon, gemini-3.5-flash-lite)
 // serve on "global" (NOT Live/Transcribe multi-regions "us"/"eu") unless
 // ADK_COMPUTER_USE_PLANNER_LOCATION is explicitly overridden.
@@ -1248,11 +1248,11 @@ type Config struct {
 	// OnSessionState receives live transport state transitions such as
 	// "reconnecting" and "connected" so the HUD can inform the user.
 	OnSessionState func(state string)
-	// OnDebugEvent receives rich per-turn/step/tool/supervisor/failover debug
+	// OnDebugEvent receives rich per-turn/step/tool/gate/failover debug
 	// events (with optional raw JPEG bytes of the exact screenshot seen/produced
 	// at that moment) when session recording is enabled. Zero overhead when nil.
 	OnDebugEvent func(kind string, detail map[string]any, screenshot []byte, frameID int64)
-	// OnUsage receives non-nil UsageMetadata emitted by streaming lanes and supervisor calls.
+	// OnUsage receives non-nil UsageMetadata emitted by the model calls.
 	OnUsage  func(model string, u *genai.GenerateContentResponseUsageMetadata)
 	OnClosed func(err error)
 	OnError  func(err error)

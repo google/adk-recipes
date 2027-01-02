@@ -52,6 +52,43 @@ type Control struct {
 	DialogText string
 }
 
+// Popup is one open menu, list, dialog or other overlay. X and Y are its center.
+type Popup struct {
+	Kind       string
+	X, Y, W, H int
+	Controls   []Control
+}
+
+// PopupOf returns the popup that spans controls.
+func PopupOf(kind string, controls []Control) Popup {
+	x1, y1, x2, y2 := 1000, 1000, 0, 0
+	for _, c := range controls {
+		x1, y1 = min(x1, c.X-c.W/2), min(y1, c.Y-c.H/2)
+		x2, y2 = max(x2, c.X+c.W/2), max(y2, c.Y+c.H/2)
+	}
+	return Popup{Kind: kind, X: (x1 + x2) / 2, Y: (y1 + y2) / 2, W: x2 - x1, H: y2 - y1, Controls: controls}
+}
+
+// PopupsOf groups the controls that the host marked as part of an overlay layer.
+func PopupsOf(controls []Control) []Popup {
+	var kinds []string
+	byKind := map[string][]Control{}
+	for _, c := range controls {
+		if c.Layer == "" {
+			continue
+		}
+		if _, seen := byKind[c.Layer]; !seen {
+			kinds = append(kinds, c.Layer)
+		}
+		byKind[c.Layer] = append(byKind[c.Layer], c)
+	}
+	out := make([]Popup, 0, len(kinds))
+	for _, k := range kinds {
+		out = append(out, PopupOf(k, byKind[k]))
+	}
+	return out
+}
+
 // RouterControl is a sanitized, click-eligible control reference for fast-path routing.
 type RouterControl struct {
 	Ref   int
@@ -167,6 +204,7 @@ type State struct {
 	axDecisionSummary string
 	axCursorSummary   string
 	axCapturedAt      time.Time
+	axArrived         chan struct{} // closed when the next list arrives
 }
 
 // NewState constructs a State with default wall clock and 15s controls TTL.
@@ -400,6 +438,10 @@ func (s *State) ApplyControlsSnapshot(
 	s.axDecisionSummary = decisionSummary
 	s.axCursorSummary = cursorSummary
 	s.axCapturedAt = s.clock()
+	if s.axArrived != nil {
+		close(s.axArrived)
+		s.axArrived = nil
+	}
 
 	modalCleared := hadModal && s.focus.DialogText == "" && s.focus.Layer == ""
 	snap := s.snapshotLocked()
@@ -415,6 +457,16 @@ func (s *State) ApplyControlsSnapshot(
 		RouterControls: cloneRouterControls(routerControls),
 		Snapshot:       snap,
 	}
+}
+
+// ControlsArrival reports when the last control list arrived and a channel that closes with the next one.
+func (s *State) ControlsArrival() (time.Time, <-chan struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.axArrived == nil {
+		s.axArrived = make(chan struct{})
+	}
+	return s.axCapturedAt, s.axArrived
 }
 
 // Snapshot returns a point-in-time copy of focus, modal, safety, and frame state.
@@ -573,6 +625,13 @@ func (s *State) Controls() []Control {
 	if !s.controlsFreshLocked() {
 		return nil
 	}
+	return cloneControls(s.axControls)
+}
+
+// LastControls returns the last control list whatever its age. It is empty once the list was cleared.
+func (s *State) LastControls() []Control {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return cloneControls(s.axControls)
 }
 

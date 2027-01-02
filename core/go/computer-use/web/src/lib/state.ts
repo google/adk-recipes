@@ -1342,6 +1342,32 @@ export function reduceComputerUseFrame(
         }
       }
 
+      // If an assistant reply arrives while the user is mid-speech, keep the streaming user
+      // bubble at the tail so later partials update it instead of splitting with a stuck caret.
+      const assistantBehindStreamingUser =
+        frame.role === "computer_use" &&
+        last?.role === "user" &&
+        !last.final &&
+        !last.optimistic;
+
+      // Fallback: if an unfinished user bubble was stranded behind non-user entries, move and update it.
+      let strandedUserIdx = -1;
+      if (
+        frame.role === "user" &&
+        optimisticMatchIdx < 0 &&
+        !(last && !last.final && last.role === "user")
+      ) {
+        const startIdx = Math.max(0, prev.length - 4);
+        for (let i = prev.length - 1; i >= startIdx; i--) {
+          const item = prev[i];
+          if (item.role !== "user") continue;
+          if (!item.final && !item.optimistic) {
+            strandedUserIdx = i;
+          }
+          break;
+        }
+      }
+
       if (optimisticMatchIdx >= 0) {
         next = prev.map((item, idx) =>
           idx === optimisticMatchIdx
@@ -1360,6 +1386,46 @@ export function reduceComputerUseFrame(
             ? { ...item, text: frame.text, final: frame.final, ts: now }
             : item,
         );
+      } else if (assistantBehindStreamingUser) {
+        const prevEntry = prev[prev.length - 2];
+        const canUpdatePrev =
+          prevEntry &&
+          prevEntry.role === "computer_use" &&
+          (!prevEntry.final ||
+            (frame.final &&
+              normalizeTranscriptText(prevEntry.text) === incomingNorm &&
+              Math.abs(now - prevEntry.ts) <= 5_000));
+        if (canUpdatePrev) {
+          const idx = prev.length - 2;
+          next = prev.map((item, i) =>
+            i === idx
+              ? { ...item, text: frame.text, final: frame.final, ts: now }
+              : item,
+          );
+        } else {
+          const entry: TranscriptEntry = {
+            id: `t-${now}-${nextTranscriptSeq++}`,
+            role: frame.role,
+            text: frame.text,
+            final: frame.final,
+            ts: now,
+          };
+          const head = prev.slice(0, -1);
+          next = [...head.slice(-98), entry, last];
+        }
+      } else if (strandedUserIdx >= 0) {
+        const stranded = prev[strandedUserIdx];
+        const without = prev.filter((_, idx) => idx !== strandedUserIdx);
+        next = [
+          ...without.slice(-99),
+          {
+            ...stranded,
+            text: frame.text,
+            final: frame.final,
+            ts: now,
+            optimistic: false,
+          },
+        ];
       } else if (last && !last.final && last.role === frame.role) {
         next = [
           ...prev.slice(0, -1),

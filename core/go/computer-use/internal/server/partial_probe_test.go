@@ -41,7 +41,6 @@ import (
 
 func newProbeTestHub(t *testing.T, decHandler http.HandlerFunc) (*Hub, *evalRecordingBridge, *live.Session) {
 	t.Helper()
-	t.Setenv("ADK_COMPUTER_USE_SUPERVISOR", "off")
 	decSrv := httptest.NewServer(decHandler)
 	t.Cleanup(decSrv.Close)
 
@@ -115,6 +114,8 @@ func TestIdleRollingProbe_ShortUnpunctuatedClickFiresOnceAndFinalAddsNothing(t *
 						"confidence":    0.95,
 						"probabilities": map[string]float64{"click_item": 0.95},
 					},
+					"one_clear":   map[string]any{"noul": 0.95},
+					"must_record": map[string]any{"noul": 0.05},
 					"target_item": map[string]any{
 						"choice":        "00",
 						"confidence":    0.96,
@@ -313,6 +314,430 @@ func TestIdleRollingProbe_RiskyAndNeedPlannerDoNothing(t *testing.T) {
 	hub.partialMu.Unlock()
 	if wmRaw != "" {
 		t.Fatalf("probe miss MUST NOT arm decStreamLastWaitMoreRaw, got %q", wmRaw)
+	}
+}
+
+func TestIdleRollingProbe_ResumesAfter8WordWaitMoreBeforeWord17(t *testing.T) {
+	var (
+		mu         sync.Mutex
+		seenChunks []string
+	)
+	hub, bridge, sess := newProbeTestHub(t, func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Input []struct {
+				Text string `json:"text"`
+			} `json:"input"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		txt := ""
+		for _, b := range body.Input {
+			txt += b.Text
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if !strings.Contains(txt, "Chunk (LIVE PARTIAL):") && !strings.Contains(txt, "Utterance:") {
+			// DecisionHands Step 2: done.
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"answers": map[string]any{
+					"kind": map[string]any{
+						"choice":        "done",
+						"confidence":    0.95,
+						"probabilities": map[string]float64{"done": 0.95},
+					},
+					"is_risky": map[string]any{"noul": 0.01},
+				},
+			})
+			return
+		}
+		trimmed := strings.TrimRight(txt, "\n")
+		lastLine := trimmed
+		if idx := strings.LastIndex(trimmed, "\n"); idx >= 0 {
+			lastLine = trimmed[idx+1:]
+		}
+		mu.Lock()
+		seenChunks = append(seenChunks, lastLine)
+		mu.Unlock()
+		if !strings.Contains(lastLine, "Docs") {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"answers": map[string]any{
+					"chunk_status": map[string]any{
+						"choice":        "wait_more",
+						"confidence":    0.96,
+						"probabilities": map[string]float64{"wait_more": 0.96},
+					},
+					"action_kind": map[string]any{
+						"choice":        "escalate_helium",
+						"confidence":    0.55,
+						"probabilities": map[string]float64{"escalate_helium": 0.55},
+					},
+					"is_risky": map[string]any{"noul": 0.02},
+				},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"answers": map[string]any{
+				"chunk_status": map[string]any{
+					"choice":        "act_now",
+					"confidence":    0.94,
+					"probabilities": map[string]float64{"act_now": 0.94},
+				},
+				"action_kind": map[string]any{
+					"choice":        "click_item",
+					"confidence":    0.95,
+					"probabilities": map[string]float64{"click_item": 0.95},
+				},
+				"one_clear":   map[string]any{"noul": 0.95},
+				"must_record": map[string]any{"noul": 0.05},
+				"target_item": map[string]any{
+					"choice":        "00",
+					"confidence":    0.96,
+					"probabilities": map[string]float64{"00": 0.96},
+				},
+				"is_risky": map[string]any{"noul": 0.02},
+			},
+		})
+	})
+
+	tSeq := sess.AdvanceVoiceTurnForTest()
+	// 9 words triggers the 8-word non-probe chunk "Okay I want you to know go to" -> wait_more.
+	hub.handlePartialVoiceTranscript(sess, tSeq, "Okay I want you to know go to the")
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		hub.partialMu.Lock()
+		wm := hub.partialSpec.decStreamLastWaitMoreRaw
+		hub.partialMu.Unlock()
+		if wm == "Okay I want you to know go to" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	hub.partialMu.Lock()
+	gotWM := hub.partialSpec.decStreamLastWaitMoreRaw
+	hub.partialMu.Unlock()
+	if gotWM != "Okay I want you to know go to" {
+		t.Fatalf("expected 8-word wait_more to arm decStreamLastWaitMoreRaw, got %q", gotWM)
+	}
+
+	// Now grow to 10 words (well before the 17-word next 8-word boundary) without punctuation.
+	hub.handlePartialVoiceTranscript(sess, tSeq, "Okay I want you to know go to the Docs")
+	deadline = time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		bridge.mu.Lock()
+		n := len(bridge.actions)
+		bridge.mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	bridge.mu.Lock()
+	clicksBeforeFinal := len(bridge.actions)
+	bridge.mu.Unlock()
+	if clicksBeforeFinal != 1 {
+		mu.Lock()
+		chunksCopy := append([]string(nil), seenChunks...)
+		mu.Unlock()
+		t.Fatalf("expected rolling probe after wait_more to fire 1 click before word 17, got %d (calls=%d)",
+			clicksBeforeFinal, len(chunksCopy))
+	}
+
+	// Final transcript matching the probed partial must not double-click.
+	hub.routeVoiceTranscript(sess, tSeq, "Okay I want you to know go to the Docs")
+	time.Sleep(80 * time.Millisecond)
+	bridge.mu.Lock()
+	clicksAfterFinal := len(bridge.actions)
+	bridge.mu.Unlock()
+	if clicksAfterFinal != 1 {
+		t.Fatalf("expected final transcript not to double-click, got %d total actions", clicksAfterFinal)
+	}
+}
+
+func TestIdleRollingProbe_PunctuationOnlyAfterWaitMoreDoesNotReprobe(t *testing.T) {
+	var decCalls atomic.Int32
+	hub, _, sess := newProbeTestHub(t, func(w http.ResponseWriter, r *http.Request) {
+		decCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"answers": map[string]any{
+				"chunk_status": map[string]any{
+					"choice":        "wait_more",
+					"confidence":    0.94,
+					"probabilities": map[string]float64{"wait_more": 0.94},
+				},
+				"action_kind": map[string]any{
+					"choice":        "escalate_helium",
+					"confidence":    0.55,
+					"probabilities": map[string]float64{"escalate_helium": 0.55},
+				},
+				"is_risky": map[string]any{"noul": 0.02},
+			},
+		})
+	})
+
+	tSeq := sess.AdvanceVoiceTurnForTest()
+	// Comma clause (>=5 words, comma at >=4 words) triggers a non-probe chunk -> wait_more.
+	hub.handlePartialVoiceTranscript(sess, tSeq, "Okay I want you to know,")
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		hub.partialMu.Lock()
+		wm := hub.partialSpec.decStreamLastWaitMoreRaw
+		hub.partialMu.Unlock()
+		if wm == "Okay I want you to know," {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := decCalls.Load(); got != 1 {
+		t.Fatalf("expected 1 wait_more call, got %d", got)
+	}
+
+	// Unchanged text and interior punctuation-only revisions that lengthen past minChars
+	// without adding new word tokens (and without triggering a new comma/sentence boundary)
+	// must not trigger a wasted probe.
+	hub.handlePartialVoiceTranscript(sess, tSeq, "Okay I want you to know,")
+	time.Sleep(60 * time.Millisecond)
+	hub.handlePartialVoiceTranscript(sess, tSeq, "Okay, I, want you to know")
+	time.Sleep(60 * time.Millisecond)
+	if got := decCalls.Load(); got != 1 {
+		t.Fatalf("expected unchanged/punctuation-only revisions after wait_more to make 0 extra calls, got %d total", got)
+	}
+}
+
+func TestIdleRollingProbe_PunctuatedWaitMoreGrowthAndRetractionStillSettlesOnce(t *testing.T) {
+	var (
+		mu          sync.Mutex
+		seenPartial int
+		seenFinal   int
+	)
+	hub, _, sess := newProbeTestHub(t, func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Input []struct {
+				Text string `json:"text"`
+			} `json:"input"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		txt := ""
+		for _, b := range body.Input {
+			txt += b.Text
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if !strings.Contains(txt, "Chunk (LIVE PARTIAL):") && !strings.Contains(txt, "Utterance:") {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"answers": map[string]any{
+					"kind": map[string]any{
+						"choice":        "done",
+						"confidence":    0.95,
+						"probabilities": map[string]float64{"done": 0.95},
+					},
+					"is_risky": map[string]any{"noul": 0.01},
+				},
+			})
+			return
+		}
+		trimmed := strings.TrimRight(txt, "\n")
+		lastLine := trimmed
+		if idx := strings.LastIndex(trimmed, "\n"); idx >= 0 {
+			lastLine = trimmed[idx+1:]
+		}
+		st := "act_now"
+		mu.Lock()
+		if strings.HasPrefix(lastLine, "Chunk (LIVE PARTIAL):") {
+			seenPartial++
+			st = "wait_more"
+		} else {
+			seenFinal++
+		}
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"answers": map[string]any{
+				"chunk_status": map[string]any{
+					"choice":        st,
+					"confidence":    0.85,
+					"probabilities": map[string]float64{st: 0.85},
+				},
+				"action_kind": map[string]any{
+					"choice":        "click_item",
+					"confidence":    0.95,
+					"probabilities": map[string]float64{"click_item": 0.95},
+				},
+				"target_item": map[string]any{
+					"choice":        "00",
+					"confidence":    0.95,
+					"probabilities": map[string]float64{"00": 0.95},
+				},
+				"is_risky": map[string]any{"noul": 0.02},
+			},
+		})
+	})
+
+	tSeq := sess.AdvanceVoiceTurnForTest()
+	hub.handlePartialVoiceTranscript(sess, tSeq, "I said Excalidraw, not Excalibur.")
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		hub.partialMu.Lock()
+		wm := hub.partialSpec.decStreamLastWaitMoreRaw
+		hub.partialMu.Unlock()
+		if wm != "" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// Grow by one trailing word (arms probe), then retract back to the punctuated sentence.
+	hub.handlePartialVoiceTranscript(sess, tSeq, "I said Excalidraw, not Excalibur. And")
+	time.Sleep(10 * time.Millisecond)
+	hub.handlePartialVoiceTranscript(sess, tSeq, "I said Excalidraw, not Excalibur.")
+
+	deadline = time.Now().Add(1500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		f := seenFinal
+		mu.Unlock()
+		if f > 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	time.Sleep(120 * time.Millisecond)
+	mu.Lock()
+	gotP, gotF := seenPartial, seenFinal
+	mu.Unlock()
+	if gotP == 0 || gotF != 1 {
+		t.Fatalf("expected >=1 partial wait_more and exactly 1 settle promotion after retraction, got partial=%d final=%d",
+			gotP, gotF)
+	}
+}
+
+func TestIdleRollingProbe_AbortedProbeDoesNotPoisonMidTurnAppend(t *testing.T) {
+	var (
+		mu         sync.Mutex
+		seenChunks []string
+	)
+	hub, _, sess := newProbeTestHub(t, func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Input []struct {
+				Text string `json:"text"`
+			} `json:"input"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		txt := ""
+		for _, b := range body.Input {
+			txt += b.Text
+		}
+		trimmed := strings.TrimRight(txt, "\n")
+		lastLine := trimmed
+		if idx := strings.LastIndex(trimmed, "\n"); idx >= 0 {
+			lastLine = trimmed[idx+1:]
+		}
+		mu.Lock()
+		seenChunks = append(seenChunks, lastLine)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"answers": map[string]any{
+				"chunk_status": map[string]any{
+					"choice":        "append_active",
+					"confidence":    0.92,
+					"probabilities": map[string]float64{"append_active": 0.92},
+				},
+				"action_kind": map[string]any{
+					"choice":        "escalate_helium",
+					"confidence":    0.90,
+					"probabilities": map[string]float64{"escalate_helium": 0.90},
+				},
+				"is_risky": map[string]any{"noul": 0.02},
+			},
+		})
+	})
+
+	tSeq := sess.AdvanceVoiceTurnForTest()
+	// Arm an idle probe timer on a prefix, then start an active turn before it fires.
+	hub.handlePartialVoiceTranscript(sess, tSeq, "Open the Guardian news")
+	lease, _ := hub.BeginTurn(1, "active typed task", context.Background(), time.Minute, true, nil)
+	defer lease.Release()
+
+	// Wait for the probe timer to fire and abort on (isProbe && rt.FastHandsActive).
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		hub.partialMu.Lock()
+		cleared := hub.partialSpec.decStreamTimer == nil && hub.partialSpec.decStreamPending == ""
+		hub.partialMu.Unlock()
+		if cleared {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	hub.partialMu.Lock()
+	stillArmed := hub.partialSpec.decStreamTimer != nil || hub.partialSpec.decStreamPending != ""
+	hub.partialMu.Unlock()
+	if stillArmed {
+		t.Fatalf("expected aborted probe timer to clear decStreamTimer and decStreamPending")
+	}
+
+	// A subsequent mid-turn partial sharing the prefix must dispatch instead of being blocked.
+	hub.handlePartialVoiceTranscript(sess, tSeq, "Open the Guardian news of the day.")
+	deadline = time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(seenChunks)
+		mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	got := append([]string(nil), seenChunks...)
+	mu.Unlock()
+	if len(got) == 0 || !strings.Contains(got[len(got)-1], "Open the Guardian news of the day.") {
+		t.Fatalf("expected mid-turn append chunk to dispatch after aborted probe, got %v", got)
+	}
+}
+
+func TestIdleRollingProbe_RetractedPeriodCancelsNonProbeTimer(t *testing.T) {
+	var decCalls atomic.Int32
+	hub, _, sess := newProbeTestHub(t, func(w http.ResponseWriter, r *http.Request) {
+		decCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		// Low action confidence (0.68) => PartialSafeFire=false.
+		// A non-probe partial WOULD start a turn; a probe MUST NOT.
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"answers": map[string]any{
+				"chunk_status": map[string]any{
+					"choice":        "act_now",
+					"confidence":    0.90,
+					"probabilities": map[string]float64{"act_now": 0.90},
+				},
+				"action_kind": map[string]any{
+					"choice":        "escalate_helium",
+					"confidence":    0.68,
+					"probabilities": map[string]float64{"escalate_helium": 0.68},
+				},
+				"is_risky": map[string]any{"noul": 0.02},
+			},
+		})
+	})
+
+	tSeq := sess.AdvanceVoiceTurnForTest()
+	// Provisional sentence arms a non-probe timer, then retracts its trailing period immediately.
+	hub.handlePartialVoiceTranscript(sess, tSeq, "Open the Guardian news.")
+	hub.handlePartialVoiceTranscript(sess, tSeq, "Open the Guardian news")
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if decCalls.Load() > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(60 * time.Millisecond)
+	if hub.FastHandsActive() {
+		t.Fatalf("retracted period kept non-probe timer and bypassed PartialSafeFire")
+	}
+	hub.partialMu.Lock()
+	consumed := hub.partialSpec.decStreamConsumed
+	hub.partialMu.Unlock()
+	if consumed != "" {
+		t.Fatalf("expected probe miss after period retraction not to consume text, got %q", consumed)
 	}
 }
 

@@ -2748,3 +2748,31 @@ func TestXI2TakeoverJitterToleranceAndSingleTransitionResume(t *testing.T) {
 		t.Fatalf("expected in-flight act-click-1 cancelled, got %v", canceledIDs)
 	}
 }
+
+// The server can ask for the control list. A plain frame request, which is all that it sends without the one-gate loop, scans nothing.
+func TestRequestControlsScansControls(t *testing.T) {
+	h := New(Config{DataDir: t.TempDir(), Runner: &fakeRunner{activeApp: "Files", activeTitle: "Home"}})
+	h.SetTools(ToolSet{DisplayServer: DisplayX11, InputTool: "xdotool", WindowTool: "xdotool"})
+	h.nativeW, h.nativeH = 1280, 800
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	scans := make(chan struct{}, 8)
+	go h.scanControls(ctx, time.Hour, func(context.Context, int, int) ([]LinuxControl, error) {
+		scans <- struct{}{}
+		return nil, nil
+	})
+	h.rt.HandleControl(ctx, []byte(`{"type":"request_frame"}`))
+	select {
+	case <-scans:
+		t.Fatal("a frame request started a scan")
+	case <-time.After(50 * time.Millisecond):
+	}
+	for i := range 2 {
+		h.rt.HandleControl(ctx, []byte(`{"type":"request_controls"}`))
+		select {
+		case <-scans:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("no scan after request %d", i+1)
+		}
+	}
+}

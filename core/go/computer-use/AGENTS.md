@@ -48,14 +48,15 @@ Unites fast single-step decision-gate actions with multi-step planner code execu
 - `internal/live/turn_workflow.go` -> `NewTurnWorkflow`, `runTurnWorkflow`
 - `internal/server/turn_workflow.go` -> `Hub.TurnWorkflowAgent`
 - `internal/live/turn_engine.go` -> `TurnEngine`
-- `internal/live/planner_decision_hands.go` -> `runDecisionHub`
+- `internal/live/one_gate.go` -> `race` (one round), `one_gate_decide.go` -> `accept`, `one_gate_check.go` -> `finishDeepCheck`, `script_check.go` -> `refuseScript` (no final step that the user did not ask for)
 - `internal/jscanvas/canvas.go` -> `Canvas`
 - `internal/jscanvas/decision.go` -> `ApplyDecision`
 
 **Copy this**
-- ADK Go v2 `workflowagent` outer turn graph (`decision_gate` -> `helium_canvas`).
+- One loop per turn: fresh screen, one look by the decision gate while the planner already drafts, one action, fresh screen.
+- ADK Go v2 `workflowagent` with that loop as its one node (`turn_loop`).
 - Fast decision-gate ops (`ApplyDecision`) paired with planner code synthesis (`run_js`, `uncomment_stage`) on a warm `--permission` Node.js 22.13+ VM (`internal/jscanvas/worker_proc.go`).
-- Zero-thought middle actor (`gemini-3.5-flash-lite`) escalating stickily to the planner (`gemini-helium`) and Vision Supervisor.
+- Zero-thought middle actor (`gemini-3.5-flash-lite`) escalating stickily to the planner (`gemini-helium`), which also takes a last look at results the gate is not sure about.
 
 **Specific to this recipe**
 - 0..1000 Screen-JS DSL.
@@ -92,7 +93,7 @@ Decouples safety-checked desktop execution from OS-specific host adapters over a
 **Start here**
 - `internal/actions/actions.go` -> `Executor`, `HoldMutations`, `HostBridge`, `Execute`, `ExecuteContinuation`
 - `internal/host/hostcore/runtime.go` -> `HostRuntime`, `HostDriver`
-- `internal/vision/change_detector.go` -> `ChangeDetector`
+- `internal/vision/change_detector.go` -> `Changed`
 - `internal/overlays/catalog.json`
 
 **Copy this**
@@ -102,7 +103,7 @@ Decouples safety-checked desktop execution from OS-specific host adapters over a
 - HMAC `/host` transport.
 
 **Specific to this recipe**
-- Unified `vision.ChangeDetector` (dHash, RGB delta, ROI pixel hash).
+- Unified `vision.Changed` (dHash, RGB delta, ROI pixel hash).
 - `240x108` confirm crops.
 - Shared overlay primitive catalog (`internal/overlays/catalog.json`).
 

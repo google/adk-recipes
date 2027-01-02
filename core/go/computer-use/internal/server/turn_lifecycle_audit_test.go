@@ -37,7 +37,6 @@ import (
 	"github.com/google/adk-recipes/core/go/computer-use/internal/fastpath"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/jscanvas"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/live"
-	"github.com/google/adk-recipes/core/go/computer-use/internal/protocol"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/safety"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/store"
 )
@@ -514,265 +513,6 @@ func TestWave2BSlice1I3MidFlightYieldAbortsAndSetsStateBeforeCancel(t *testing.T
 		hub.mu.RUnlock()
 		if safetySt != "yielded" {
 			t.Fatalf("expected hostSafetyState to remain \"yielded\" (no auto-resume), got %q", safetySt)
-		}
-	})
-}
-
-func TestWave2BSlice1I4SpecExitWaitsForBitmapAndChokepointRiskMax(t *testing.T) {
-	t.Parallel()
-
-	t.Run("spec_empty_exit_keeps_waiting_for_bitmap_and_sets_frame_hash", func(t *testing.T) {
-		var bitmapDelay atomic.Bool
-		bitmapDelay.Store(true)
-		decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			raw, _ := io.ReadAll(r.Body)
-			body := string(raw)
-			w.Header().Set("Content-Type", "application/json")
-			if strings.Contains(body, `"chunk_status"`) {
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"answers": map[string]any{
-						"chunk_status": map[string]any{
-							"choice":        "act_now",
-							"confidence":    0.97,
-							"probabilities": map[string]float64{"act_now": 0.97},
-						},
-						"action_kind": map[string]any{
-							"choice":        "escalate_helium",
-							"confidence":    0.93,
-							"probabilities": map[string]float64{"escalate_helium": 0.93},
-						},
-						"is_risky":             map[string]any{"noul": 0.01},
-						"needs_deep_reasoning": map[string]any{"noul": 0.02},
-						"needs_verbal_answer":  map[string]any{"noul": 0.01},
-					},
-				})
-				return
-			}
-			// Bitmap 32x20 prediction takes 120ms (longer than fast failing specFlash).
-			if bitmapDelay.Load() {
-				time.Sleep(120 * time.Millisecond)
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"answers": map[string]any{
-					"kind": map[string]any{
-						"choice":        "click_target",
-						"probabilities": map[string]float64{"click_target": 0.96},
-					},
-					"is_risky": map[string]any{"noul": 0.01},
-					"col":      map[string]any{"choice": "16", "probabilities": map[string]float64{"16": 0.93}},
-					"row":      map[string]any{"choice": "10", "probabilities": map[string]float64{"10": 0.92}},
-				},
-			})
-		}))
-		defer decSrv.Close()
-
-		// Fake LLM server returns immediate 500 error so specFlash exits immediately!
-		errLLMSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			http.Error(w, "simulated spec error", http.StatusInternalServerError)
-		}))
-		defer errLLMSrv.Close()
-
-		st, err := store.Open(filepath.Join(t.TempDir(), "i4-bitmap.db"))
-		if err != nil {
-			t.Fatalf("store.Open: %v", err)
-		}
-		defer func() { _ = st.Close() }()
-
-		const localID = "host-i4-bm"
-		const localSecret = "host-i4-bm-secret-0123456789abcdef"
-		decClient := decisions.NewClient(decisions.Config{Endpoint: decSrv.URL, APIKey: "k"})
-		router := fastpath.NewDecisionsRouter(fastpath.DecisionsRouterConfig{Client: decClient})
-		hub, err := NewHub(HubConfig{
-			Store:             st,
-			Safety:            safety.NewEngine(safety.EngineConfig{ChecksDisabled: true}),
-			DecisionsRouter:   router,
-			LocalHostID:       localID,
-			LocalHostSecret:   localSecret,
-			FastHandsOverride: optStr("1"),
-			STTShadowOverride: optStr("0"),
-		})
-		if err != nil {
-			t.Fatalf("NewHub: %v", err)
-		}
-		defer func() { _ = hub.Close() }()
-
-		ts := httptest.NewServer(hub.Handler())
-		defer ts.Close()
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		hostWS, err := dialAndAuth(t, ctx, wsURL(ts.URL, "/host"), localID, localSecret)
-		if err != nil {
-			t.Fatalf("dialAndAuth: %v", err)
-		}
-		defer func() { _ = hostWS.CloseNow() }()
-
-		var clicks atomic.Int32
-		go func() {
-			for {
-				_, raw, err := hostWS.Read(ctx)
-				if err != nil {
-					return
-				}
-				var msg map[string]any
-				if json.Unmarshal(raw, &msg) != nil || msg["type"] != "action" {
-					continue
-				}
-				cmd, _ := msg["command"].(map[string]any)
-				id, _ := cmd["id"].(string)
-				if cmd["kind"] == string(protocol.ActionClick) {
-					clicks.Add(1)
-				}
-				ack, _ := json.Marshal(
-					map[string]any{"type": "action_ack", "action_id": id, "ok": true, "latency_ms": 1.0},
-				)
-				_ = hostWS.Write(ctx, websocket.MessageText, ack)
-			}
-		}()
-
-		if _, err := hub.mailbox.Update(1, 1280, 800, makeDistinctPatternJPEG(t, 0)); err != nil {
-			t.Fatalf("mailbox.Update: %v", err)
-		}
-		waitForCondition(t, 2*time.Second, "host connected", func() bool {
-			hub.mu.RLock()
-			defer hub.mu.RUnlock()
-			return hub.host != nil
-		})
-		hub.mu.RLock()
-		hc := hub.host
-		hub.mu.RUnlock()
-
-		// Even though specFlash exits immediately with error (no valid API key/backend),
-		// chokepoint MUST keep waiting for bitmapDoneCh and execute the bitmap click!
-		routed, stale, gen := hub.routeViaSingleDecisionChokepointWithPartialGen(
-			ctx, hc, nil, 0, hub.stopEpoch.Load(),
-			"Click the blue circle.", true, "voice_stt", time.Now(),
-			false, false, false, nil,
-		)
-		if !routed || stale || gen == 0 {
-			t.Fatalf("expected routed=true stale=false gen>0, got routed=%v stale=%v gen=%d", routed, stale, gen)
-		}
-		if got := clicks.Load(); got != 1 {
-			t.Fatalf("expected bitmap click to win despite fast specFlash exit, got %d click(s)", got)
-		}
-	})
-
-	t.Run("chokepoint_risk_0.25_blocks_bitmapWon_even_if_bitmap_risk_low", func(t *testing.T) {
-		decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			raw, _ := io.ReadAll(r.Body)
-			body := string(raw)
-			w.Header().Set("Content-Type", "application/json")
-			if strings.Contains(body, `"chunk_status"`) {
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"answers": map[string]any{
-						"chunk_status": map[string]any{
-							"choice":        "act_now",
-							"confidence":    0.97,
-							"probabilities": map[string]float64{"act_now": 0.97},
-						},
-						"action_kind": map[string]any{
-							"choice":        "escalate_helium",
-							"confidence":    0.93,
-							"probabilities": map[string]float64{"escalate_helium": 0.93},
-						},
-						"is_risky":             map[string]any{"noul": 0.25}, // >= BitmapClickMaxRiskProb (0.12)
-						"needs_deep_reasoning": map[string]any{"noul": 0.02},
-						"needs_verbal_answer":  map[string]any{"noul": 0.01},
-					},
-				})
-				return
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"answers": map[string]any{
-					"kind": map[string]any{
-						"choice":        "click_target",
-						"probabilities": map[string]float64{"click_target": 0.96},
-					},
-					"is_risky": map[string]any{
-						"noul": 0.01,
-					}, // low bitmap risk alone must NOT override chokepoint risk=0.25!
-					"col": map[string]any{"choice": "16", "probabilities": map[string]float64{"16": 0.95}},
-					"row": map[string]any{"choice": "10", "probabilities": map[string]float64{"10": 0.95}},
-				},
-			})
-		}))
-		defer decSrv.Close()
-
-		st, err := store.Open(filepath.Join(t.TempDir(), "c1-riskmax.db"))
-		if err != nil {
-			t.Fatalf("store.Open: %v", err)
-		}
-		defer func() { _ = st.Close() }()
-
-		const localID = "host-riskmax"
-		const localSecret = "host-riskmax-secret-0123456789ab"
-		decClient := decisions.NewClient(decisions.Config{Endpoint: decSrv.URL, APIKey: "k"})
-		router := fastpath.NewDecisionsRouter(fastpath.DecisionsRouterConfig{Client: decClient})
-		hub, err := NewHub(HubConfig{
-			Store:             st,
-			Safety:            safety.NewEngine(safety.EngineConfig{ChecksDisabled: true}),
-			DecisionsRouter:   router,
-			LocalHostID:       localID,
-			LocalHostSecret:   localSecret,
-			FastHandsOverride: optStr("1"),
-			STTShadowOverride: optStr("0"),
-		})
-		if err != nil {
-			t.Fatalf("NewHub: %v", err)
-		}
-		defer func() { _ = hub.Close() }()
-
-		ts := httptest.NewServer(hub.Handler())
-		defer ts.Close()
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		hostWS, err := dialAndAuth(t, ctx, wsURL(ts.URL, "/host"), localID, localSecret)
-		if err != nil {
-			t.Fatalf("dialAndAuth: %v", err)
-		}
-		defer func() { _ = hostWS.CloseNow() }()
-
-		var clicks atomic.Int32
-		go func() {
-			for {
-				_, raw, err := hostWS.Read(ctx)
-				if err != nil {
-					return
-				}
-				var msg map[string]any
-				if json.Unmarshal(raw, &msg) != nil || msg["type"] != "action" {
-					continue
-				}
-				cmd, _ := msg["command"].(map[string]any)
-				id, _ := cmd["id"].(string)
-				if cmd["kind"] == string(protocol.ActionClick) {
-					clicks.Add(1)
-				}
-				ack, _ := json.Marshal(
-					map[string]any{"type": "action_ack", "action_id": id, "ok": true, "latency_ms": 1.0},
-				)
-				_ = hostWS.Write(ctx, websocket.MessageText, ack)
-			}
-		}()
-
-		if _, err := hub.mailbox.Update(1, 1280, 800, makeDistinctPatternJPEG(t, 0)); err != nil {
-			t.Fatalf("mailbox.Update: %v", err)
-		}
-		waitForCondition(t, 2*time.Second, "host connected", func() bool {
-			hub.mu.RLock()
-			defer hub.mu.RUnlock()
-			return hub.host != nil
-		})
-		hub.mu.RLock()
-		hc := hub.host
-		hub.mu.RUnlock()
-
-		_, _, _ = hub.routeViaSingleDecisionChokepointWithPartialGen(
-			ctx, hc, nil, 0, hub.stopEpoch.Load(),
-			"Click delete button", true, "voice_stt", time.Now(),
-			false, false, false, nil,
-		)
-		if got := clicks.Load(); got != 0 {
-			t.Fatalf("chokepoint RiskyProb=0.25 must block bitmapWon click, got %d click(s)", got)
 		}
 	})
 }
@@ -1494,6 +1234,26 @@ func TestWave2BPolishR1EmergencyStopDoesNotLockOutSecondCommand(t *testing.T) {
 	if hub.isHostSafetyStopped() {
 		t.Fatal("expected RunTextCommand to clear hostSafetyState -> active")
 	}
+
+	// 6. mic_toggle(muted=true) keeps "stopped", while explicit unmute mic_toggle(muted=false) clears it.
+	hub.mu.Lock()
+	hub.hostSafetyState = "stopped"
+	hub.mu.Unlock()
+	if err := hostWS.Write(ctx, websocket.MessageText, []byte(`{"type":"mic_toggle","muted":true}`)); err != nil {
+		t.Fatalf("write mic_toggle muted=true: %v", err)
+	}
+	waitForCondition(t, 2*time.Second, "mic_toggle muted=true processed", func() bool {
+		return hub.desiredMuted.Load()
+	})
+	if !hub.isHostSafetyStopped() {
+		t.Fatal("expected mic_toggle(muted=true) to preserve hostSafetyState=stopped")
+	}
+	if err := hostWS.Write(ctx, websocket.MessageText, []byte(`{"type":"mic_toggle","muted":false}`)); err != nil {
+		t.Fatalf("write mic_toggle muted=false: %v", err)
+	}
+	waitForCondition(t, 2*time.Second, "mic_toggle(muted=false) cleared stopped state", func() bool {
+		return !hub.isHostSafetyStopped()
+	})
 }
 
 func TestWave2BPolishR2ShortFragmentsDoNotCancelActiveTurn(t *testing.T) {

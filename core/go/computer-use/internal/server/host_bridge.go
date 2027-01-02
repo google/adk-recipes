@@ -345,6 +345,10 @@ func (h *Hub) RequestFrame(ctx context.Context) error {
 	if hc == nil || !hostMatchesContext(ctx, hc) {
 		return nil
 	}
+	// The loop needs the controls that go with the frame. Hosts that send both anyway ignore this.
+	if err := hc.sendJSON(ctx, map[string]any{"type": "request_controls"}); err != nil {
+		return err
+	}
 	return hc.sendJSON(ctx, map[string]any{"type": "request_frame"})
 }
 

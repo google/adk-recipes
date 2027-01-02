@@ -131,9 +131,8 @@ func TestDeepScoreBracketsAndDeepThinkingEnvLever(t *testing.T) {
 			}
 
 			if _, err := r.RunTurnWithOptions(context.Background(), tc.prompt, TurnOptions{
-				DeepReasoning:    tc.deepFlag,
-				DeepScore:        tc.deepScore,
-				SkipDecisionGate: true,
+				DeepReasoning: tc.deepFlag,
+				DeepScore:     tc.deepScore,
 			}); err != nil {
 				t.Fatalf("RunTurnWithOptions: %v", err)
 			}

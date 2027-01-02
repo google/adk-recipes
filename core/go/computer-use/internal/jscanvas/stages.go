@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -78,6 +79,8 @@ type CommentedStage struct {
 	Uncommented       bool     `json:"uncommented"`
 	UncommentedBy     Producer `json:"uncommented_by,omitempty"`
 	ExecBlockID       string   `json:"exec_block_id,omitempty"`
+
+	Seen []SeenControl `json:"-"` // the numbered controls its author was shown
 }
 
 // StageRef identifies a specific commented stage on the Canvas head,
@@ -90,6 +93,7 @@ type StageRef struct {
 
 // UncommentOpts configures stage uncommenting and Decision canvas operations.
 type UncommentOpts struct {
+	StopFor               func(ctx context.Context, done []string) bool
 	Producer              Producer
 	CommitGate            CommitWaiter
 	PointOnly             bool
@@ -109,6 +113,7 @@ type checklistItem struct {
 	Text       string
 	Done       bool
 	AutoTicked bool
+	key        int // unlike ID, never used again
 }
 
 // canvasHead holds the persistent standing plan, checklist, ignores, user
@@ -120,6 +125,9 @@ type canvasHead struct {
 	planGoal  string
 	goal      string
 	items     []checklistItem
+	closed    []checklistItem // of the last plan that ended, until a new one starts
+	lastPlan  string          // the last PLAN line, also after that plan has ended
+	planKey   int
 	ignores   []string
 	userNotes []string
 	notes     []string
@@ -145,6 +153,9 @@ func (h *canvasHead) clearPlan() {
 }
 
 func (c *Canvas) clearPlanLocked() {
+	if len(c.head.items) > 0 {
+		c.head.closed = c.head.items
+	}
 	c.head.clearPlan()
 	if slotIDEnd-c.head.nextSlot+1 < 32 {
 		c.epoch++
@@ -198,6 +209,17 @@ func sanitizeIgnoreLabel(raw string) string {
 		}
 	}
 	return scrubSingleLine(s, maxIgnoreRunes)
+}
+
+// hasNoteLine reports whether code has a whole-line NOTE grammar comment.
+func hasNoteLine(code string) bool {
+	for line := range strings.Lines(code) {
+		if note, ok := strings.CutPrefix(strings.TrimSpace(line), "//"); ok &&
+			strings.HasPrefix(strings.ToUpper(strings.TrimSpace(note)), "NOTE:") {
+			return true
+		}
+	}
+	return false
 }
 
 func escapeStageDirective(s string) string {
@@ -795,7 +817,9 @@ func (c *Canvas) applyHeadGrammarLocked(spec BlockSpec, clearedCanvas bool) bool
 						}
 					}
 				}
-				c.head.plan = plan
+				c.head.plan, c.head.closed = plan, nil
+				c.planned++
+				c.head.lastPlan, c.head.planKey = plan, c.planned
 				if g != "" {
 					c.head.planGoal = g
 				}
@@ -838,7 +862,9 @@ func (c *Canvas) applyHeadGrammarLocked(spec BlockSpec, clearedCanvas bool) bool
 				continue
 			}
 			id := c.head.allocSlotID()
+			c.planned++
 			c.head.items = append(c.head.items, checklistItem{
+				key:  c.planned,
 				ID:   id,
 				Hash: itemSlotHash(text),
 				Text: text,
@@ -890,6 +916,7 @@ func (c *Canvas) applyHeadGrammarLocked(spec BlockSpec, clearedCanvas bool) bool
 			i = endIdx
 			if ok {
 				st.PointOnly = spec.PointOnly
+				st.Seen = spec.Seen
 				st.Goal = firstNonEmpty(strings.TrimSpace(spec.Goal), c.head.goal)
 				st.EpisodeID = firstNonEmpty(strings.TrimSpace(spec.EpisodeID), c.episodeID)
 				st.SlotID = c.head.allocSlotID()
@@ -1006,6 +1033,67 @@ func (c *Canvas) ActivePlanHeader() string {
 	return c.head.plan
 }
 
+var reStageTarget = regexp.MustCompile("[\"'`]([^\"'`\\n]{2,})[\"'`]|\\(\\s*(\\d{1,4})\\s*,\\s*(\\d{1,4})|x:\\s*(\\d{1,4})\\s*,\\s*y:\\s*(\\d{1,4})")
+
+// WithholdStage keeps Decision from running a stage. The planner still can.
+func (c *Canvas) WithholdStage(slotID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i := range c.head.stages {
+		if c.head.stages[i].SlotID == slotID {
+			c.head.stages[i].Withheld = true
+		}
+	}
+}
+
+// ReservedForPlanner reports whether a pending stage that is not [risk=low] aims at the control label at (x, y).
+// Its author kept that action back until a condition holds, so nobody else may take it.
+func (c *Canvas) ReservedForPlanner(label string, x, y int) bool {
+	c.mu.Lock()
+	stages := c.commentedStagesLocked()
+	c.mu.Unlock()
+	near := func(px, py int) bool { return max(px-x, x-px) <= 16 && max(py-y, y-py) <= 16 }
+	low := strings.ToLower(label)
+	for _, st := range stages {
+		if st.Risk == "low" || st.Uncommented {
+			continue
+		}
+		refs := c.newBlockRefs(BlockSpec{Code: st.Code, Seen: st.Seen})
+		for _, m := range reStageTarget.FindAllStringSubmatch(st.Code, -1) {
+			if name := strings.ToLower(strings.TrimSpace(m[1])); name != "" {
+				if len(name) > 2 && strings.Contains(low, name) {
+					return true
+				}
+				if ctrl, err := refs.find(m[1]); err == nil && near(ctrl.X, ctrl.Y) {
+					return true
+				}
+				continue
+			}
+			px, _ := strconv.Atoi(m[2] + m[4])
+			py, _ := strconv.Atoi(m[3] + m[5])
+			if near(px, py) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Notes returns the newest maxNotes facts kept with NOTE lines, oldest first.
+func (c *Canvas) Notes(maxNotes int) []string {
+	if c == nil || c.isPrivacyPaused() {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	notes := c.head.notes[max(0, len(c.head.notes)-maxNotes):]
+	out := make([]string, len(notes))
+	for i, n := range notes {
+		out[i] = scrubSingleLine(n, 160)
+	}
+	return out
+}
+
 // OpenItemCountForGoal returns the count of unchecked checklist items on the
 // persistent head scoped to goal (or all open items when goal is empty),
 // returning 0 when privacy is paused, no plan is active, or the active plan
@@ -1039,6 +1127,39 @@ func (c *Canvas) OpenItemCountForGoal(goal string) int {
 		}
 	}
 	return n
+}
+
+// LastPlan returns the last PLAN line, also when that plan has ended, and a key that is new for every one.
+func (c *Canvas) LastPlan() (plan string, key int) {
+	if c == nil || c.isPrivacyPaused() {
+		return "", 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, _, plan = ParsePlanWatchSpec(c.head.lastPlan)
+	return plan, c.head.planKey
+}
+
+// TickedItem is a ticked checklist item. Its key is never used again for another one.
+type TickedItem struct {
+	Key  int
+	Text string
+}
+
+// TickedItems returns the ticked items of the plan, or of the last one when it has ended.
+func (c *Canvas) TickedItems() []TickedItem {
+	if c == nil || c.isPrivacyPaused() {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []TickedItem
+	for _, it := range slices.Concat(c.head.closed, c.head.items) {
+		if it.Done {
+			out = append(out, TickedItem{it.key, it.Text})
+		}
+	}
+	return out
 }
 
 // OpenChecklistItems returns up to maxItems unchecked `#id text` checklist
@@ -1198,7 +1319,9 @@ func (c *Canvas) UncommentStage(ref StageRef, opts UncommentOpts) (string, error
 		EpisodeID:             firstNonEmpty(found.EpisodeID, opts.EpisodeID),
 		HostTools:             stageHostTools,
 		ExpectedUserEditEpoch: opts.ExpectedUserEditEpoch,
+		StopFor:               opts.StopFor,
 		Context:               opts.Context,
+		Seen:                  found.Seen,
 	}
 	id := c.enqueueLocked(spec, opts.Preempt)
 	c.mu.Unlock()

@@ -16,12 +16,8 @@ package live
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"iter"
-	"net/http"
-	"net/http/httptest"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -30,7 +26,6 @@ import (
 	"google.golang.org/genai"
 
 	"github.com/google/adk-recipes/core/go/computer-use/internal/actions"
-	"github.com/google/adk-recipes/core/go/computer-use/internal/decisions"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/overlays"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/protocol"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/safety"
@@ -239,7 +234,7 @@ func TestPlannerHTTPLoopCommitGateFailClosedAndOverlap(t *testing.T) {
 		resCh := make(chan TurnResult, 1)
 		errCh := make(chan error, 1)
 		go func() {
-			res, err := ta.RunTurnWithOptions(context.Background(), "Click the button", TurnOptions{
+			res, err := checksPass(ta).RunTurnWithOptions(context.Background(), "Click the button", TurnOptions{
 				CommitGate: gate,
 			})
 			resCh <- res
@@ -318,7 +313,7 @@ func TestPlannerHTTPLoopCommitGateFailClosedAndOverlap(t *testing.T) {
 
 		resCh := make(chan TurnResult, 1)
 		go func() {
-			res, _ := ta.RunTurnWithOptions(context.Background(), "What is on screen?", TurnOptions{
+			res, _ := checksPass(ta).RunTurnWithOptions(context.Background(), "What is on screen?", TurnOptions{
 				CommitGate: gate,
 			})
 			resCh <- res
@@ -396,7 +391,7 @@ func TestPlannerHTTPLoopCommitGateFailClosedAndOverlap(t *testing.T) {
 		resCh := make(chan TurnResult, 1)
 		errCh := make(chan error, 1)
 		go func() {
-			res, err := ta.RunTurnWithOptions(context.Background(), "Click it", TurnOptions{
+			res, err := checksPass(ta).RunTurnWithOptions(context.Background(), "Click it", TurnOptions{
 				CommitGate: gate,
 			})
 			resCh <- res
@@ -473,8 +468,6 @@ func TestPlannerHTTPLoopCommitGateFailClosedAndOverlap(t *testing.T) {
 			return func(yield func(*genai.GenerateContentResponse, error) bool) {
 				if n == 1 {
 					close(streamStarted)
-					// Emit a run_js with done=true; if deepReasoning were NOT flipped on
-					// commit, Planner would early-exit on Step 0 without running Step 1!
 					yield(&genai.GenerateContentResponse{
 						Candidates: []*genai.Candidate{{
 							Content: &genai.Content{
@@ -482,7 +475,7 @@ func TestPlannerHTTPLoopCommitGateFailClosedAndOverlap(t *testing.T) {
 								Parts: []*genai.Part{
 									genai.NewPartFromFunctionCall(
 										"run_js",
-										map[string]any{"code": "await click(400, 300);", "done": true},
+										map[string]any{"code": "await click(400, 300);"},
 									),
 								},
 							},
@@ -504,7 +497,7 @@ func TestPlannerHTTPLoopCommitGateFailClosedAndOverlap(t *testing.T) {
 		resCh := make(chan TurnResult, 1)
 		errCh := make(chan error, 1)
 		go func() {
-			res, err := ta.RunTurnWithOptions(context.Background(), "Click and verify the multi-row state", TurnOptions{
+			res, err := checksPass(ta).RunTurnWithOptions(context.Background(), "Click and verify the multi-row state", TurnOptions{
 				DeepReasoning: false,
 				CommitGate:    gate,
 			})
@@ -531,7 +524,7 @@ func TestPlannerHTTPLoopCommitGateFailClosedAndOverlap(t *testing.T) {
 		}
 		if got := totalCalls.Load(); got != 2 {
 			t.Fatalf(
-				"totalCalls = %d, want 2 (deepReasoning=true must prevent Step-0 done=true early-exit and proceed to Step 1 verification)",
+				"totalCalls = %d, want 2",
 				got,
 			)
 		}
@@ -566,7 +559,7 @@ func TestPlannerSkipInitialFrameRefreshAndStaleThreshold(t *testing.T) {
 	}
 	setFrameAge(400 * time.Millisecond)
 
-	var reqCount atomic.Int32
+	var reqCount, atStart atomic.Int32 // a later round may ask for a frame of its own
 	bridge := &fakePlannerBridge{
 		onRequestFrame: func() {
 			reqCount.Add(1)
@@ -578,6 +571,7 @@ func TestPlannerSkipInitialFrameRefreshAndStaleThreshold(t *testing.T) {
 		HostBridge: bridge,
 	})
 	ta.generateStreamFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) iter.Seq2[*genai.GenerateContentResponse, error] {
+		atStart.Store(reqCount.Load())
 		return func(yield func(*genai.GenerateContentResponse, error) bool) {
 			yield(&genai.GenerateContentResponse{
 				Candidates: []*genai.Candidate{{
@@ -590,138 +584,33 @@ func TestPlannerSkipInitialFrameRefreshAndStaleThreshold(t *testing.T) {
 		}
 	}
 
-	if _, err := ta.RunTurnWithOptions(context.Background(), "Look", TurnOptions{
+	if _, err := deepCheckPasses(ta).RunTurnWithOptions(context.Background(), "Look", TurnOptions{
 		SkipInitialFrameRefresh: true,
 	}); err != nil {
 		t.Fatalf("RunTurnWithOptions(SkipInitialFrameRefresh=true): %v", err)
 	}
-	if reqCount.Load() != 0 {
-		t.Fatalf("expected 0 RequestFrame calls with SkipInitialFrameRefresh=true, got %d", reqCount.Load())
+	if atStart.Load() != 0 {
+		t.Fatalf("expected 0 RequestFrame calls with SkipInitialFrameRefresh=true, got %d", atStart.Load())
 	}
 
 	// With SkipInitialFrameRefresh=false and age 250ms (<300ms threshold), still 0 refreshes.
+	reqCount.Store(0)
 	setFrameAge(250 * time.Millisecond)
-	if _, err := ta.RunTurnWithOptions(context.Background(), "Look", TurnOptions{}); err != nil {
+	if _, err := deepCheckPasses(ta).RunTurnWithOptions(context.Background(), "Look", TurnOptions{}); err != nil {
 		t.Fatalf("RunTurnWithOptions(250ms): %v", err)
 	}
-	if reqCount.Load() != 0 {
-		t.Fatalf("expected 0 RequestFrame calls at 250ms (<300ms threshold), got %d", reqCount.Load())
+	if atStart.Load() != 0 {
+		t.Fatalf("expected 0 RequestFrame calls at 250ms (<300ms threshold), got %d", atStart.Load())
 	}
 
+	reqCount.Store(0)
 	// At age 400ms (>300ms threshold) with SkipInitialFrameRefresh=false, triggers refresh.
 	setFrameAge(400 * time.Millisecond)
-	if _, err := ta.RunTurnWithOptions(context.Background(), "Look", TurnOptions{}); err != nil {
+	if _, err := deepCheckPasses(ta).RunTurnWithOptions(context.Background(), "Look", TurnOptions{}); err != nil {
 		t.Fatalf("RunTurnWithOptions(400ms): %v", err)
 	}
-	if reqCount.Load() != 1 {
-		t.Fatalf("expected 1 RequestFrame call at 400ms (>300ms threshold), got %d", reqCount.Load())
-	}
-}
-
-func TestPlannerMidTurnDriftCanceledOnFastStepCompletion(t *testing.T) {
-	// Mock a slow Decisions API that blocks for 1200ms on mid_turn_drift unless ctx is canceled.
-	var (
-		driftSeen     atomic.Int32
-		driftCanceled atomic.Int32
-		mu            sync.Mutex
-	)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		raw, _ := json.Marshal(body)
-		low := strings.ToLower(string(raw))
-		isDrift := strings.Contains(low, "wrong window") || strings.Contains(low, "on track") ||
-			strings.Contains(low, "stuck")
-		if isDrift {
-			driftSeen.Add(1)
-			select {
-			case <-r.Context().Done():
-				driftCanceled.Add(1)
-				return
-			case <-time.After(1200 * time.Millisecond):
-			}
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"answers":[{"probability":0.1},{"probability":0.9}]}`))
-	}))
-	defer srv.Close()
-
-	dc := decisions.NewClient(decisions.Config{
-		APIKey:   "test-key",
-		Endpoint: srv.URL,
-	})
-	bridge := &fakePlannerBridge{}
-	exec := actions.NewExecutor(actions.Config{
-		Bridge:       bridge,
-		Safety:       safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
-		DedupeWindow: time.Nanosecond,
-	})
-	mb := NewFrameMailbox()
-	_, _ = mb.Update(1, 160, 100, makeTestPatternJPEG(t, 160, 100, 1))
-
-	ta := NewPlanner(Config{
-		Mailbox:         mb,
-		Executor:        exec,
-		DecisionsClient: dc,
-	})
-
-	var step atomic.Int32
-	ta.generateStreamFn = func(ctx context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) iter.Seq2[*genai.GenerateContentResponse, error] {
-		n := step.Add(1)
-		return func(yield func(*genai.GenerateContentResponse, error) bool) {
-			if n <= 2 {
-				_, _ = mb.Update(int64(n+1), 160, 100, makeTestPatternJPEG(t, 160, 100, int(n+1)))
-				yield(&genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{
-						Content: &genai.Content{
-							Role: genai.RoleModel,
-							Parts: []*genai.Part{
-								genai.NewPartFromFunctionCall("click", map[string]any{"x": int(100 + n*50), "y": 200}),
-							},
-						},
-					}},
-				}, nil)
-				return
-			}
-			// Step index 2 (stepNum=3, even step==2) completes fast with text -> must cancel slow mid_turn_drift!
-			yield(&genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{
-					Content: &genai.Content{
-						Role:  genai.RoleModel,
-						Parts: []*genai.Part{genai.NewPartFromText("All done.")},
-					},
-				}},
-			}, nil)
-		}
-	}
-
-	start := time.Now()
-	res, err := ta.RunTurnWithOptions(context.Background(), "Click twice and finish", TurnOptions{
-		DeepReasoning: true, // disables step_done so only mid_turn_drift fires on step==2
-	})
-	elapsed := time.Since(start)
-	if err != nil {
-		t.Fatalf("RunTurnWithOptions err=%v", err)
-	}
-	if res.Steps != 3 {
-		t.Fatalf("steps = %d, want 3", res.Steps)
-	}
-	if elapsed >= 900*time.Millisecond {
-		t.Fatalf("fast even step stalled %s waiting on slow mid_turn_drift (want <900ms)", elapsed)
-	}
-	// Give the HTTP server handler a brief moment to observe context cancellation.
-	deadline := time.Now().Add(200 * time.Millisecond)
-	for driftSeen.Load() > 0 && driftCanceled.Load() == 0 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if driftSeen.Load() > 0 && driftCanceled.Load() == 0 {
-		t.Fatalf(
-			"expected slow mid_turn_drift request to be canceled when step finished (seen=%d canceled=%d)",
-			driftSeen.Load(),
-			driftCanceled.Load(),
-		)
+	if atStart.Load() != 1 {
+		t.Fatalf("expected 1 RequestFrame call at 400ms (>300ms threshold), got %d", atStart.Load())
 	}
 }
 
@@ -750,7 +639,8 @@ func TestPlannerCommitGateSuppressesHiccupOverlayAndTranscript(t *testing.T) {
 	}
 
 	gate := NewTurnCommitGate()
-	_, _ = ta.RunTurnWithOptions(context.Background(), "Click the save button", TurnOptions{
+	time.AfterFunc(200*time.Millisecond, func() { gate.Reject("not_a_request") })
+	_, _ = checksPass(ta).RunTurnWithOptions(context.Background(), "Click the save button", TurnOptions{
 		CommitGate: gate,
 	})
 	if overlayChanges.Load() != 0 {
@@ -797,7 +687,7 @@ func TestPlannerSpeculativeCommitGateDoesNotCancelActiveRealTurn(t *testing.T) {
 	realResCh := make(chan TurnResult, 1)
 	realErrCh := make(chan error, 1)
 	go func() {
-		res, err := ta.RunTurnWithOptions(context.Background(), "Real committed command", TurnOptions{})
+		res, err := checksPass(ta).RunTurnWithOptions(context.Background(), "Real committed command", TurnOptions{})
 		realResCh <- res
 		realErrCh <- err
 	}()

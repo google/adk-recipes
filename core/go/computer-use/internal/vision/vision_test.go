@@ -959,11 +959,6 @@ func TestBlockLumaSignatureDetectsInlineErrorAndToastIgnoresCaret(t *testing.T) 
 	if err != nil {
 		t.Fatalf("base BlockLumaSignature: %v", err)
 	}
-	baseSigFromJPEG, err := BlockLumaSignatureFromJPEG(baseJPEG)
-	if err != nil || baseSigFromJPEG != baseSig {
-		t.Fatalf("BlockLumaSignatureFromJPEG mismatch: err=%v", err)
-	}
-
 	// Run JPEG encode/decode variants in parallel inside a scoped group that completes before AllocsPerRun.
 	t.Run("variants", func(t *testing.T) {
 		// 1. 1-pixel and 2-pixel blinking carets must be ignored (adjacentChanged == false).
@@ -972,9 +967,9 @@ func TestBlockLumaSignatureDetectsInlineErrorAndToastIgnoresCaret(t *testing.T) 
 				t.Parallel()
 				caretImg := cloneRGBA(baseRGBA)
 				paintSolidRect(caretImg, 412, 310, caretW, 20, color.RGBA{R: 15, G: 15, B: 15, A: 255})
-				caretSig, err := BlockLumaSignatureFromJPEG(encodeRGBAJPEG(t, caretImg, 80))
+				caretSig, err := NewDecodedFrame(encodeRGBAJPEG(t, caretImg, 80)).BlockLumaSignature()
 				if err != nil {
-					t.Fatalf("caret BlockLumaSignatureFromJPEG: %v", err)
+					t.Fatalf("caret BlockLumaSignature: %v", err)
 				}
 				if cells, adj := BlockLumaChanged(baseSig, caretSig); adj {
 					t.Fatalf("expected %dx20 caret blink ignored, got cells=%d adjacent=%v", caretW, cells, adj)
@@ -995,9 +990,9 @@ func TestBlockLumaSignatureDetectsInlineErrorAndToastIgnoresCaret(t *testing.T) 
 				t.Parallel()
 				errImg := cloneRGBA(baseRGBA)
 				paintSolidRect(errImg, pt[0], pt[1], 260, 40, color.RGBA{R: 205, G: 45, B: 45, A: 255})
-				errSig, err := BlockLumaSignatureFromJPEG(encodeRGBAJPEG(t, errImg, 80))
+				errSig, err := NewDecodedFrame(encodeRGBAJPEG(t, errImg, 80)).BlockLumaSignature()
 				if err != nil {
-					t.Fatalf("inline error BlockLumaSignatureFromJPEG: %v", err)
+					t.Fatalf("inline error BlockLumaSignature: %v", err)
 				}
 				cells, adj := BlockLumaChanged(baseSig, errSig)
 				if !adj || cells < 3 {
@@ -1018,9 +1013,9 @@ func TestBlockLumaSignatureDetectsInlineErrorAndToastIgnoresCaret(t *testing.T) 
 				t.Parallel()
 				toastImg := cloneRGBA(baseRGBA)
 				paintSolidRect(toastImg, pt[0], pt[1], 320, 72, color.RGBA{R: 35, G: 42, B: 56, A: 255})
-				toastSig, err := BlockLumaSignatureFromJPEG(encodeRGBAJPEG(t, toastImg, 80))
+				toastSig, err := NewDecodedFrame(encodeRGBAJPEG(t, toastImg, 80)).BlockLumaSignature()
 				if err != nil {
-					t.Fatalf("toast BlockLumaSignatureFromJPEG: %v", err)
+					t.Fatalf("toast BlockLumaSignature: %v", err)
 				}
 				cells, adj := BlockLumaChanged(baseSig, toastSig)
 				if !adj || cells < 3 {
@@ -1068,9 +1063,6 @@ func TestBlockLumaSignatureDetectsInlineErrorAndToastIgnoresCaret(t *testing.T) 
 	_ = sink
 
 	// 6. Empty/nil safety.
-	if _, err := BlockLumaSignatureFromJPEG(nil); err == nil {
-		t.Fatal("expected error for empty JPEG")
-	}
 	if sig := BlockLumaSignatureFromImage(nil); sig != (BlockLumaSignature{}) {
 		t.Fatal("expected zero signature for nil image")
 	}

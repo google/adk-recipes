@@ -23,22 +23,6 @@ import (
 	"github.com/google/adk-recipes/core/go/computer-use/internal/vision"
 )
 
-const preAuditStaleFrameThreshold = 15 * time.Second
-
-func (r *Planner) latestFrameAge() time.Duration {
-	if r == nil || r.cfg.Mailbox == nil {
-		return 0
-	}
-	f := r.cfg.Mailbox.Latest()
-	if f == nil || f.TS.IsZero() {
-		return 0
-	}
-	if age := r.now().Sub(f.TS); age > 0 {
-		return age
-	}
-	return 0
-}
-
 func (r *Planner) currentFrameAgeMs() float64 {
 	if r.cfg.Mailbox == nil {
 		return 0
@@ -124,7 +108,7 @@ func (r *Planner) capturePostActionFrameBytes(deepReasoning bool) []byte {
 	return r.captureCompactPostActionFrameBytes()
 }
 
-func (r *Planner) captureSupervisorFrameBytes() []byte {
+func (r *Planner) captureCheckFrameBytes() []byte {
 	return r.captureCrispDeepFrameBytes()
 }
 
@@ -526,43 +510,4 @@ func exactFrameHash(jpegBytes []byte) uint64 {
 	h := fnv.New64a()
 	_, _ = h.Write(jpegBytes)
 	return h.Sum64()
-}
-
-func staticPrefetchFrameChanged(
-	pfFrameID int64,
-	pfHash uint64,
-	hasPFHash bool,
-	pfExactHash uint64,
-	live *LatestFrame,
-) (int, bool) {
-	if live == nil || len(live.JPEG) == 0 {
-		return 0, true
-	}
-	if !hasPFHash || pfFrameID == 0 {
-		return 0, true
-	}
-	if live.FrameID == pfFrameID {
-		return 0, false
-	}
-	liveHash, ok := latestFrameDiffHash(live)
-	if !ok {
-		return 0, true
-	}
-	if drift := vision.HammingDistance64(pfHash, liveHash); drift > 0 {
-		return drift, true
-	}
-	if exactFrameHash(live.JPEG) != pfExactHash {
-		return 0, true
-	}
-	return 0, false
-}
-
-func isFreshStrategicGuidance(guidanceAt time.Time, guidanceStep, currentStep int, now time.Time) bool {
-	if guidanceAt.IsZero() {
-		return false
-	}
-	if now.Sub(guidanceAt) > 2500*time.Millisecond {
-		return false
-	}
-	return currentStep-guidanceStep <= 2
 }

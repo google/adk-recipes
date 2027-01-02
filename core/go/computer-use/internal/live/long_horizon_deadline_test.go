@@ -17,7 +17,6 @@ package live
 import (
 	"context"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -115,7 +114,6 @@ func TestLongHorizonDeadlineCleanPauseInsteadOf504(t *testing.T) {
 				}
 			},
 		})
-		r.skipFastCleanAuditInTest = true
 		r.skipSettleDelayInTest = true
 		t.Cleanup(r.CloseJSCanvas)
 
@@ -142,7 +140,7 @@ func TestLongHorizonDeadlineCleanPauseInsteadOf504(t *testing.T) {
 		parentCtx, cancel := context.WithTimeout(context.Background(), 220*time.Millisecond)
 		defer cancel()
 
-		res, err := r.RunTurnWithOptions(parentCtx, "Long build", TurnOptions{DeepReasoning: true})
+		res, err := checksPass(r).RunTurnWithOptions(parentCtx, "Long build", TurnOptions{DeepReasoning: true})
 		if err != nil {
 			t.Fatalf("RunTurnWithOptions returned error %v, want clean TurnResult (nil err)", err)
 		}
@@ -160,7 +158,7 @@ func TestLongHorizonDeadlineCleanPauseInsteadOf504(t *testing.T) {
 		}
 	})
 
-	t.Run("stream_error_clamped_turn_deadline_preserves_progress_text", func(t *testing.T) {
+	t.Run("stream_error_clamped_turn_deadline_pauses", func(t *testing.T) {
 		t.Parallel()
 
 		mb := NewFrameMailbox()
@@ -180,7 +178,6 @@ func TestLongHorizonDeadlineCleanPauseInsteadOf504(t *testing.T) {
 			HostBridge: bridge,
 			Executor:   exec,
 		})
-		r.skipFastCleanAuditInTest = true
 		r.skipSettleDelayInTest = true
 		r.turnTimeoutOverride = 160 * time.Millisecond
 		t.Cleanup(r.CloseJSCanvas)
@@ -209,7 +206,7 @@ func TestLongHorizonDeadlineCleanPauseInsteadOf504(t *testing.T) {
 		parentCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 
-		res, err := r.RunTurnWithOptions(parentCtx, "Build multi-part doc", TurnOptions{})
+		res, err := checksPass(r).RunTurnWithOptions(parentCtx, "Build multi-part doc", TurnOptions{})
 		if err != nil {
 			t.Fatalf("RunTurnWithOptions returned error %v, want clean TurnResult (nil err)", err)
 		}
@@ -219,353 +216,14 @@ func TestLongHorizonDeadlineCleanPauseInsteadOf504(t *testing.T) {
 		if res.CompletedNormally {
 			t.Fatalf("expected CompletedNormally=false, got %+v", res)
 		}
-		if !strings.Contains(res.Text, "Completed part 1.") || !strings.HasSuffix(res.Text, wantPauseSuffix) {
-			t.Fatalf("res.Text = %q, want preserved progress + suffix %q", res.Text, wantPauseSuffix)
+		if !strings.HasSuffix(res.Text, wantPauseSuffix) {
+			t.Fatalf("res.Text = %q, want the suffix %q", res.Text, wantPauseSuffix)
 		}
 	})
 
-	t.Run("supervisor_veto_extension_clamped_to_parent_deadline", func(t *testing.T) {
-		t.Parallel()
-
-		mb := NewFrameMailbox()
-		_, _ = mb.Update(1, 160, 100, makeTestPatternJPEG(t, 160, 100, 5))
-		bridge := &fakePlannerBridge{
-			onSend: func(_ protocol.ActionCommand) {
-				_, _ = mb.Update(2, 160, 100, makeTestPatternJPEG(t, 160, 100, 6))
-			},
-		}
-		exec := actions.NewExecutor(actions.Config{
-			Bridge:       bridge,
-			Safety:       safety.NewEngine(safety.EngineConfig{ChecksDisabled: true}),
-			DedupeWindow: time.Nanosecond,
-		})
-		r := NewPlanner(Config{
-			Mailbox:    mb,
-			HostBridge: bridge,
-			Executor:   exec,
-		})
-		r.skipFastCleanAuditInTest = false
-		r.skipSettleDelayInTest = true
-		r.turnTimeoutOverride = 160 * time.Millisecond
-		t.Cleanup(r.CloseJSCanvas)
-
-		var auditCalls atomic.Int32
-		r.supervisorFn = func(_ context.Context, mode, _ string, _ []byte, _ string) (string, error) {
-			if mode == "audit" {
-				if auditCalls.Add(1) == 1 {
-					return "CONTINUE: Finish the save button.", nil
-				}
-				return "COMPLETE", nil
-			}
-			return "OK", nil
-		}
-
-		parentDL := time.Now().Add(16 * time.Second)
-		parentCtx, cancel := context.WithDeadline(context.Background(), parentDL)
-		defer cancel()
-
-		var (
-			step          atomic.Int32
-			step3Deadline time.Time
-		)
-		r.generateFn = func(ctx context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			switch step.Add(1) {
-			case 1:
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-							Name: "run_js",
-							Args: map[string]any{
-								"code": "// PLAN: Save changes\n// [ ] Click Save\nawait click(140, 140);",
-							},
-						}}},
-					}}},
-				}, nil
-			case 2:
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role:  genai.RoleModel,
-						Parts: []*genai.Part{genai.NewPartFromText("Almost done.")},
-					}}},
-				}, nil
-			case 3:
-				if dl, ok := ctx.Deadline(); ok {
-					step3Deadline = dl
-				}
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-							Name: "run_js",
-							Args: map[string]any{"code": "// [x] #a0\nawait click(200, 140);"},
-						}}},
-					}}},
-				}, nil
-			default:
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role:  genai.RoleModel,
-						Parts: []*genai.Part{genai.NewPartFromText("Saved.")},
-					}}},
-				}, nil
-			}
-		}
-
-		res, err := r.RunTurnWithOptions(parentCtx, "Save changes", TurnOptions{StartComplex: true})
-		if err != nil {
-			t.Fatalf("RunTurnWithOptions: %v", err)
-		}
-		if !res.CompletedNormally {
-			t.Fatalf("expected CompletedNormally=true, got %+v", res)
-		}
-		maxAllowed := parentDL.Add(-parentDeadlineWindDown + 250*time.Millisecond)
-		if step3Deadline.IsZero() || step3Deadline.After(maxAllowed) {
-			t.Fatalf(
-				"step 3 deadline = %v, want <= %v (parentDL=%v minus wind-down)",
-				step3Deadline,
-				maxAllowed,
-				parentDL,
-			)
-		}
-	})
 }
 
-func TestChecklistBounceStopsPrematureProgressReportExits(t *testing.T) {
-	t.Parallel()
-
-	newPlanner := func(t *testing.T) *Planner {
-		t.Helper()
-		mb := NewFrameMailbox()
-		_, _ = mb.Update(1, 160, 100, makeTestPatternJPEG(t, 160, 100, 7))
-		bridge := &fakePlannerBridge{
-			onSend: func(_ protocol.ActionCommand) {
-				cur := mb.Latest()
-				nextID := int64(2)
-				if cur != nil {
-					nextID = cur.FrameID + 1
-				}
-				_, _ = mb.Update(nextID, 160, 100, makeTestPatternJPEG(t, 160, 100, int(nextID)))
-			},
-		}
-		exec := actions.NewExecutor(actions.Config{
-			Bridge:       bridge,
-			Safety:       safety.NewEngine(safety.EngineConfig{ChecksDisabled: true}),
-			DedupeWindow: time.Nanosecond,
-		})
-		r := NewPlanner(Config{
-			Mailbox:    mb,
-			HostBridge: bridge,
-			Executor:   exec,
-		})
-		r.skipSettleDelayInTest = true
-		t.Cleanup(r.CloseJSCanvas)
-		return r
-	}
-
-	t.Run("bounces_progress_report_while_open_items_remain", func(t *testing.T) {
-		t.Parallel()
-		r := newPlanner(t)
-
-		var auditCalls atomic.Int32
-		r.supervisorFn = func(_ context.Context, mode, _ string, _ []byte, _ string) (string, error) {
-			if mode == "audit" {
-				auditCalls.Add(1)
-				return "COMPLETE", nil
-			}
-			return "OK", nil
-		}
-
-		var (
-			step            atomic.Int32
-			mu              sync.Mutex
-			bouncePromptTxt string
-		)
-		r.generateFn = func(_ context.Context, _ string, contents []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			switch step.Add(1) {
-			case 1:
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-							Name: "run_js",
-							Args: map[string]any{
-								"code": "// PLAN: Build diagram\n// [ ] Draw box\n// [ ] Connect arrow\nawait click(120, 120);\nreturn true;",
-							},
-						}}},
-					}}},
-				}, nil
-			case 2:
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{
-							genai.NewPartFromText("Progress update: started box; you can finish the rest manually."),
-						},
-					}}},
-				}, nil
-			case 3:
-				last := contents[len(contents)-1]
-				var sb strings.Builder
-				for _, p := range last.Parts {
-					sb.WriteString(p.Text)
-				}
-				mu.Lock()
-				bouncePromptTxt = sb.String()
-				mu.Unlock()
-				if auditCalls.Load() != 0 {
-					t.Errorf("expected 0 supervisor audit calls during checklist bounce, got %d", auditCalls.Load())
-				}
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-							Name: "run_js",
-							Args: map[string]any{
-								"code": "// [x] #a0\n// [x] #a1\nawait click(240, 140);\nreturn true;",
-							},
-						}}},
-					}}},
-				}, nil
-			default:
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role:  genai.RoleModel,
-						Parts: []*genai.Part{genai.NewPartFromText("All done.")},
-					}}},
-				}, nil
-			}
-		}
-
-		res, err := r.RunTurnWithOptions(context.Background(), "Build diagram", TurnOptions{DeepReasoning: true})
-		if err != nil {
-			t.Fatalf("RunTurnWithOptions: %v", err)
-		}
-		if !res.CompletedNormally || res.Text != "All done." {
-			t.Fatalf("res = %+v, want CompletedNormally=true Text=%q", res, "All done.")
-		}
-		mu.Lock()
-		gotPrompt := bouncePromptTxt
-		mu.Unlock()
-		for _, want := range []string{"[CHECKLIST STILL OPEN", "#a0 Draw box", "#a1 Connect arrow", "context menu"} {
-			if !strings.Contains(gotPrompt, want) {
-				t.Fatalf("bounce prompt missing %q:\n%s", want, gotPrompt)
-			}
-		}
-	})
-
-	t.Run("caps_at_2_bounces_then_falls_through_to_supervisor", func(t *testing.T) {
-		t.Parallel()
-		r := newPlanner(t)
-
-		var auditCalls atomic.Int32
-		r.supervisorFn = func(_ context.Context, mode, _ string, _ []byte, _ string) (string, error) {
-			if mode == "audit" {
-				auditCalls.Add(1)
-				return "COMPLETE", nil
-			}
-			return "OK", nil
-		}
-
-		var step atomic.Int32
-		r.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			if step.Add(1) == 1 {
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-							Name: "run_js",
-							Args: map[string]any{
-								"code": "// PLAN: Two parts\n// [ ] Part A\n// [ ] Part B\nawait click(120, 120);\nreturn true;",
-							},
-						}}},
-					}}},
-				}, nil
-			}
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{Content: &genai.Content{
-					Role:  genai.RoleModel,
-					Parts: []*genai.Part{genai.NewPartFromText("Status update: partially complete.")},
-				}}},
-			}, nil
-		}
-
-		res, err := r.RunTurnWithOptions(context.Background(), "Two parts", TurnOptions{DeepReasoning: true})
-		if err != nil {
-			t.Fatalf("RunTurnWithOptions: %v", err)
-		}
-		if !res.CompletedNormally {
-			t.Fatalf("expected CompletedNormally=true after supervisor fallback, got %+v", res)
-		}
-		// Step 1: run_js, Step 2: bounce 1/2, Step 3: bounce 2/2, Step 4: falls through to supervisor -> COMPLETE.
-		if gotSteps := step.Load(); gotSteps != 4 {
-			t.Fatalf("generateFn calls = %d, want 4 (1 action + 2 bounces + 1 fallthrough)", gotSteps)
-		}
-		if gotAudits := auditCalls.Load(); gotAudits != 1 {
-			t.Fatalf("supervisor audit calls = %d, want 1", gotAudits)
-		}
-	})
-
-	t.Run("does_not_bounce_genuine_question", func(t *testing.T) {
-		t.Parallel()
-		r := newPlanner(t)
-
-		var auditCalls atomic.Int32
-		r.supervisorFn = func(_ context.Context, mode, _ string, _ []byte, _ string) (string, error) {
-			if mode == "audit" {
-				auditCalls.Add(1)
-				return "COMPLETE", nil
-			}
-			return "OK", nil
-		}
-
-		var step atomic.Int32
-		r.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			if step.Add(1) == 1 {
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-							Name: "run_js",
-							Args: map[string]any{
-								"code": "// PLAN: Update draft\n// [ ] Edit section 1\n// [ ] Edit section 2\nawait click(120, 120);\nreturn true;",
-							},
-						}}},
-					}}},
-				}, nil
-			}
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{Content: &genai.Content{
-					Role:  genai.RoleModel,
-					Parts: []*genai.Part{genai.NewPartFromText("Should I overwrite the existing draft?")},
-				}}},
-			}, nil
-		}
-
-		res, err := r.RunTurnWithOptions(context.Background(), "Update draft", TurnOptions{DeepReasoning: true})
-		if err != nil {
-			t.Fatalf("RunTurnWithOptions: %v", err)
-		}
-		if gotSteps := step.Load(); gotSteps != 2 {
-			t.Fatalf("generateFn calls = %d, want 2 (no checklist bounce on question ending with '?')", gotSteps)
-		}
-		if res.Text != "Should I overwrite the existing draft?" {
-			t.Fatalf("res.Text = %q, want question preserved", res.Text)
-		}
-	})
-}
-
-func TestSupervisorMaxOutputTokensPreventTruncation(t *testing.T) {
-	t.Parallel()
-
-	for _, mode := range []string{"audit", "monitor"} {
-		if got := supervisorMaxOutputTokens(mode); got < 2048 {
-			t.Fatalf("supervisorMaxOutputTokens(%q) = %d, want >= 2048", mode, got)
-		}
-	}
-}
-
-func TestRunJSDoneAuditsDirectlyWithoutExtraToolsEmptyTurn(t *testing.T) {
+func TestRunJSDoneIsCheckedWithoutAnotherPlannerStep(t *testing.T) {
 	t.Parallel()
 
 	newPlanner := func(t *testing.T) *Planner {
@@ -601,15 +259,6 @@ func TestRunJSDoneAuditsDirectlyWithoutExtraToolsEmptyTurn(t *testing.T) {
 		t.Parallel()
 		r := newPlanner(t)
 
-		var auditCalls atomic.Int32
-		r.supervisorFn = func(_ context.Context, mode, _ string, _ []byte, _ string) (string, error) {
-			if mode == "audit" {
-				auditCalls.Add(1)
-				return "COMPLETE", nil
-			}
-			return "OK", nil
-		}
-
 		var llmSteps atomic.Int32
 		r.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
 			n := llmSteps.Add(1)
@@ -634,33 +283,21 @@ func TestRunJSDoneAuditsDirectlyWithoutExtraToolsEmptyTurn(t *testing.T) {
 			}, nil
 		}
 
-		res, err := r.RunTurnWithOptions(context.Background(), "Update form", TurnOptions{DeepReasoning: true})
+		res, err := checksPass(r).RunTurnWithOptions(context.Background(), "Update form", TurnOptions{DeepReasoning: true})
 		if err != nil {
 			t.Fatalf("RunTurnWithOptions: %v", err)
 		}
-		if !res.CompletedNormally || res.Text != "All done" || res.ExitPath != "js_done_audit" {
-			t.Fatalf("res = %+v, want CompletedNormally=true Text=%q ExitPath=%q", res, "All done", "js_done_audit")
+		if !res.CompletedNormally || res.Text != "All done" || res.ExitPath != "deep_check_ok" {
+			t.Fatalf("res = %+v, want CompletedNormally=true Text=%q ExitPath=%q", res, "All done", "deep_check_ok")
 		}
 		if got := llmSteps.Load(); got != 1 {
 			t.Fatalf("llmSteps = %d, want 1 (no wasted extra tools=[] roundtrip)", got)
-		}
-		if got := auditCalls.Load(); got != 1 {
-			t.Fatalf("supervisor audit calls = %d, want 1", got)
 		}
 	})
 
 	t.Run("deep_reasoning_zero_mutation_done_complete", func(t *testing.T) {
 		t.Parallel()
 		r := newPlanner(t)
-
-		var auditCalls atomic.Int32
-		r.supervisorFn = func(_ context.Context, mode, _ string, _ []byte, _ string) (string, error) {
-			if mode == "audit" {
-				auditCalls.Add(1)
-				return "COMPLETE", nil
-			}
-			return "OK", nil
-		}
 
 		var llmSteps atomic.Int32
 		r.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
@@ -699,112 +336,18 @@ func TestRunJSDoneAuditsDirectlyWithoutExtraToolsEmptyTurn(t *testing.T) {
 			}
 		}
 
-		res, err := r.RunTurnWithOptions(context.Background(), "Finish task", TurnOptions{DeepReasoning: true})
+		res, err := checksPass(r).RunTurnWithOptions(context.Background(), "Finish task", TurnOptions{DeepReasoning: true})
 		if err != nil {
 			t.Fatalf("RunTurnWithOptions: %v", err)
 		}
-		if !res.CompletedNormally || res.Text != "All done" || res.ExitPath != "js_done_audit" {
-			t.Fatalf("res = %+v, want CompletedNormally=true Text=%q ExitPath=%q", res, "All done", "js_done_audit")
+		if !res.CompletedNormally || res.Text != "All done" || res.ExitPath != "deep_check_ok" {
+			t.Fatalf("res = %+v, want CompletedNormally=true Text=%q ExitPath=%q", res, "All done", "deep_check_ok")
 		}
 		if got := llmSteps.Load(); got != 2 {
-			t.Fatalf("llmSteps = %d, want 2 (0-mutation done block audits directly without Step 3 tools=[] turn)", got)
-		}
-		if got := auditCalls.Load(); got != 1 {
-			t.Fatalf("supervisor audit calls = %d, want 1", got)
+			t.Fatalf("llmSteps = %d, want 2 (the done block goes straight to the deep check)", got)
 		}
 	})
 
-	t.Run("deep_reasoning_done_supervisor_veto_injects_continue_same_step", func(t *testing.T) {
-		t.Parallel()
-		r := newPlanner(t)
-
-		var auditCalls atomic.Int32
-		r.supervisorFn = func(_ context.Context, mode, _ string, _ []byte, _ string) (string, error) {
-			if mode == "audit" {
-				if auditCalls.Add(1) == 1 {
-					return "CONTINUE: Align the right boundary before finishing.", nil
-				}
-				return "COMPLETE", nil
-			}
-			return "OK", nil
-		}
-
-		var (
-			llmSteps    atomic.Int32
-			mu          sync.Mutex
-			step2Prompt string
-		)
-		r.generateFn = func(_ context.Context, _ string, contents []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			switch llmSteps.Add(1) {
-			case 1:
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-							Name: "run_js",
-							Args: map[string]any{
-								"code": "// PLAN: Align item\n// [ ] Place item\n// [x] #a0\nawait click(120, 120);\nawait say('All done');\ndone();",
-							},
-						}}},
-					}}},
-				}, nil
-			case 2:
-				var sb strings.Builder
-				if len(contents) > 0 {
-					for _, p := range contents[len(contents)-1].Parts {
-						sb.WriteString(p.Text)
-					}
-				}
-				mu.Lock()
-				step2Prompt = sb.String()
-				mu.Unlock()
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-							Name: "run_js",
-							Args: map[string]any{
-								"code": "await click(240, 140);\nawait say('Boundary aligned.');\ndone();",
-							},
-						}}},
-					}}},
-				}, nil
-			default:
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role:  genai.RoleModel,
-						Parts: []*genai.Part{genai.NewPartFromText("Unexpected extra tools=[] turn.")},
-					}}},
-				}, nil
-			}
-		}
-
-		res, err := r.RunTurnWithOptions(context.Background(), "Align item", TurnOptions{DeepReasoning: true})
-		if err != nil {
-			t.Fatalf("RunTurnWithOptions: %v", err)
-		}
-		if !res.CompletedNormally || res.Text != "Boundary aligned." || res.ExitPath != "js_done_audit" {
-			t.Fatalf(
-				"res = %+v, want CompletedNormally=true Text=%q ExitPath=%q",
-				res,
-				"Boundary aligned.",
-				"js_done_audit",
-			)
-		}
-		if got := llmSteps.Load(); got != 2 {
-			t.Fatalf("llmSteps = %d, want 2 (veto on step 1, audit complete on step 2)", got)
-		}
-		if got := auditCalls.Load(); got != 2 {
-			t.Fatalf("supervisor audit calls = %d, want 2", got)
-		}
-		mu.Lock()
-		gotPrompt := step2Prompt
-		mu.Unlock()
-		const wantVeto = "[SUPERVISOR AUDIT VETO]: Align the right boundary before finishing."
-		if !strings.Contains(gotPrompt, wantVeto) {
-			t.Fatalf("step 2 prompt missing %q:\n%s", wantVeto, gotPrompt)
-		}
-	})
 }
 
 func TestCoordLoopTrackerDoesNotStaleFireAfterPivot(t *testing.T) {

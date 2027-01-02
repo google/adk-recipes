@@ -2028,13 +2028,22 @@ func TestTypedUserTextRoutesToFastHandsMode(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 
-	// Decisions server handles both RouterQuestionsJSON (returns needs_full_agent)
-	// and Planner's AX candidate selector (returns choice "1").
+	// The router finds no shortcut, and the check on the words wants a click on the only control.
 	decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		w.Header().Set("Content-Type", "application/json")
 		if qs, ok := body["questions"].(map[string]any); ok {
+			if _, words := qs["action_kind"]; words {
+				_, _ = w.Write([]byte(`{"answers":{
+					"chunk_status":{"choice":"act_now","probabilities":{"act_now":0.97}},
+					"action_kind":{"choice":"click_item","probabilities":{"click_item":0.97}},
+					"target_item":{"choice":"00","probabilities":{"00":0.98}},
+					"is_risky":{"noul":0.01},"one_clear":{"noul":0.95},"must_record":{"noul":0.05},
+					"needs_deep_reasoning":{"noul":0.05},"needs_verbal_answer":{"noul":0.02}
+				}}`))
+				return
+			}
 			if _, isRouter := qs["quick_action"]; isRouter {
 				_, _ = w.Write([]byte(`{"answers":{
 					"quick_action":{"choice":"needs_full_agent","probabilities":{"needs_full_agent":0.99}},
@@ -2090,7 +2099,7 @@ func TestTypedUserTextRoutesToFastHandsMode(t *testing.T) {
 	}
 	defer func() { _ = hostWS.CloseNow() }()
 
-	// Seed a fresh frame and AX control so Fast Hands executes a deterministic click via AX fastpath.
+	// Seed a fresh frame and AX control so Fast Hands clicks it.
 	jpg := makePatternJPEG(t, 640, 400, 0)
 	_, _ = hub.mailbox.Update(1, 640, 400, jpg)
 	hub.applyDesktopMeta(map[string]any{

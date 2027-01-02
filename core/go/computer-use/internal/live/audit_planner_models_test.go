@@ -26,90 +26,6 @@ import (
 	"google.golang.org/genai"
 )
 
-func TestEvaluateLocalStepDoneAuditS21(t *testing.T) {
-	t.Parallel()
-
-	t.Run("pure_open_app_goal_still_exits_in_0ms", func(t *testing.T) {
-		t.Parallel()
-		sc := NewSessionContext()
-		sc.UpdateWorkspace("Slack", "com.tinyspeck.slackmacgap", "Slack - general", false)
-		r := NewPlanner(Config{SessionContext: sc})
-
-		chk, ok := r.evaluateLocalStepDone("Open Slack", []string{"open_app"}, localStepDoneState{
-			LastStepTool:      "open_app",
-			LastStepTargetApp: "Slack",
-		})
-		if !ok || chk.DoneProb != 1.0 {
-			t.Fatalf("expected pure 'Open Slack' to exit locally, got ok=%v chk=%+v", ok, chk)
-		}
-
-		sc.UpdateWorkspace("Spotify", "com.spotify.client", "Spotify", false)
-		chk, ok = r.evaluateLocalStepDone("Open Spotify", []string{"open_app"}, localStepDoneState{
-			LastStepTool:      "open_app",
-			LastStepTargetApp: "Spotify",
-		})
-		if !ok || chk.DoneProb != 1.0 {
-			t.Fatalf("expected pure 'Open Spotify' to exit locally, got ok=%v chk=%+v", ok, chk)
-		}
-	})
-
-	t.Run("multi_step_goal_does_not_exit_after_open_app", func(t *testing.T) {
-		t.Parallel()
-		sc := NewSessionContext()
-		sc.UpdateWorkspace("Spotify", "com.spotify.client", "Spotify", false)
-		r := NewPlanner(Config{SessionContext: sc})
-
-		if chk, ok := r.evaluateLocalStepDone("Play lo-fi jazz on Spotify", []string{"open_app"}, localStepDoneState{
-			LastStepTool:      "open_app",
-			LastStepTargetApp: "Spotify",
-		}); ok {
-			t.Fatalf("expected 'Play lo-fi jazz on Spotify' NOT to exit after open_app, got chk=%+v", chk)
-		}
-
-		sc.UpdateWorkspace("Google Chrome", "com.google.Chrome", "New Tab", false)
-		if chk, ok := r.evaluateLocalStepDone(
-			"Open Chrome to check my flight",
-			[]string{"open_app"},
-			localStepDoneState{
-				LastStepTool:      "open_app",
-				LastStepTargetApp: "Chrome",
-			},
-		); ok {
-			t.Fatalf("expected 'Open Chrome to check my flight' NOT to exit after open_app, got chk=%+v", chk)
-		}
-	})
-
-	t.Run("single_click_ax_state_changed_does_not_short_circuit", func(t *testing.T) {
-		t.Parallel()
-		sc := NewSessionContext()
-		sc.UpdateWorkspace("Google Chrome", "com.google.Chrome", "Flights", false)
-		sc.RecordAction(ContextAction{
-			Kind:           "click",
-			Summary:        "click tab",
-			OK:             true,
-			AXStateChanged: true,
-		})
-		r := NewPlanner(Config{SessionContext: sc})
-
-		if chk, ok := r.evaluateLocalStepDone("Find the cheapest flight to Rome", []string{"click"}, localStepDoneState{
-			LastStepTool:           "click",
-			LastStepSingleClick:    true,
-			LastStepAXStateChanged: true,
-		}); ok {
-			t.Fatalf("expected single click ax_state_changed NOT to shortcut, got chk=%+v", chk)
-		}
-
-		// Also verify the SessionContext.Actions fallback path does not shortcut.
-		if chk, ok := r.evaluateLocalStepDone(
-			"Find the cheapest flight to Rome",
-			[]string{"click"},
-			localStepDoneState{},
-		); ok {
-			t.Fatalf("expected empty-state ax_state_changed fallback NOT to shortcut, got chk=%+v", chk)
-		}
-	})
-}
-
 func TestAuditPlannerModelsS25HedgeGraceAndKeepPrimary(t *testing.T) {
 	t.Parallel()
 
@@ -480,36 +396,6 @@ func TestAuditPlannerModelsS29Step10ThinkingPinned(t *testing.T) {
 	); got != genai.ThinkingLevelMinimal {
 		t.Fatalf("default step 12 deep complex-tier = %v, want MINIMAL (pinned)", got)
 	}
-
-	// OSWorld 2.1 tiered shell thinking remains unaffected.
-	if got := thinkingLevelForShellDeepReasoningStep(
-		DefaultComplexModel,
-		true,
-		true,
-		false,
-		false,
-		false,
-		false,
-		false,
-		false,
-		0,
-	); got != genai.ThinkingLevelHigh {
-		t.Fatalf("OSWorld shell step 0 = %v, want HIGH", got)
-	}
-	if got := thinkingLevelForShellDeepReasoningStep(
-		DefaultComplexModel,
-		true,
-		true,
-		false,
-		false,
-		false,
-		false,
-		false,
-		false,
-		3,
-	); got != genai.ThinkingLevelLow {
-		t.Fatalf("OSWorld shell step 3 = %v, want LOW", got)
-	}
 }
 
 func TestAuditPlannerModelsS211AndS48(t *testing.T) {
@@ -538,5 +424,28 @@ func TestAuditPlannerModelsS211AndS48(t *testing.T) {
 	}
 	if !decoded.StillWatching {
 		t.Fatalf("expected StillWatching=true after JSON round-trip, raw=%s", string(raw))
+	}
+}
+
+func TestComplexOverloadCooldown(t *testing.T) {
+	t.Parallel()
+
+	r := NewPlanner(Config{})
+	// Complex overload cooldown: 503 triggers cooldown, fast healthy win clears it.
+	if r.isComplexOverloaded() {
+		t.Fatal("fresh planner should not be overloaded")
+	}
+	if !isBackendOverload503Error(
+		errors.New("Error 503 UNAVAILABLE: This model is currently experiencing high demand"),
+	) {
+		t.Fatal("expected 503 high demand error to be detected")
+	}
+	r.noteComplexOverload("planner_503")
+	if !r.isComplexOverloaded() {
+		t.Fatal("expected complex overload cooldown to be active after 503")
+	}
+	r.clearComplexOverloadIfHealthy(DefaultComplexModel, 1400)
+	if r.isComplexOverloaded() {
+		t.Fatal("expected fast healthy complex win to clear overload cooldown")
 	}
 }

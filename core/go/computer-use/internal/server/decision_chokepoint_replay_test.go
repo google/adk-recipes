@@ -28,7 +28,6 @@ import (
 
 	"github.com/google/adk-recipes/core/go/computer-use/internal/actions"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/decisions"
-	"github.com/google/adk-recipes/core/go/computer-use/internal/decisions/clickdriver"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/desktop"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/fastpath"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/jscanvas"
@@ -751,35 +750,7 @@ return true;
 		t.Fatalf("expected 1 runnable stage, got %+v", man)
 	}
 
-	// 1. buildCanvasOpFromPrediction enforces §5 >= 0.80 & risky < 0.30 for run_slot,
-	// >= 0.72 for scroll, and >= 0.48 for ignore_item.
-	if op := hub.buildCanvasOpFromPrediction(man, 1, clickdriver.ClickPrediction{
-		Action: "run_slot", PickedSlot: man.Runs[0].ID, Confidence: 0.79, RiskyProb: 0.02,
-	}, false); op != nil {
-		t.Fatalf("expected run_slot at 0.79 rejected, got %+v", op)
-	}
-	if op := hub.buildCanvasOpFromPrediction(man, 1, clickdriver.ClickPrediction{
-		Action: "run_slot", PickedSlot: man.Runs[0].ID, Confidence: 0.90, RiskyProb: 0.30,
-	}, false); op != nil {
-		t.Fatalf("expected risky run_slot at 0.30 rejected, got %+v", op)
-	}
-	if op := hub.buildCanvasOpFromPrediction(man, 1, clickdriver.ClickPrediction{
-		Action: "run_slot", PickedSlot: man.Runs[0].ID, Confidence: 0.80, RiskyProb: 0.05,
-	}, false); op == nil || op.Do != jscanvas.OpRun {
-		t.Fatalf("expected run_slot at 0.80 accepted, got %+v", op)
-	}
-	if op := hub.buildCanvasOpFromPrediction(man, 1, clickdriver.ClickPrediction{
-		Action: "scroll_down", Confidence: 0.71, RiskyProb: 0.01,
-	}, false); op != nil {
-		t.Fatalf("expected scroll_down at 0.71 rejected, got %+v", op)
-	}
-	if op := hub.buildCanvasOpFromPrediction(man, 1, clickdriver.ClickPrediction{
-		Action: "ignore_item", PickedLabel: "Upgrade now", Confidence: 0.47,
-	}, false); op != nil {
-		t.Fatalf("expected ignore_item at 0.47 rejected, got %+v", op)
-	}
-
-	// 2. Partial transcript MUST omit SlotIDs (no run_slot offered) and MUST return (false, false)
+	// Partial transcript MUST omit SlotIDs (no run_slot offered) and MUST return (false, false)
 	// on ignore_item so it waits for final=true without firing or leaking PrecomputedDecision.
 	routed, stale := hub.routeViaSingleDecisionChokepointWithPartial(
 		context.Background(), hc, nil, 1, hub.stopEpoch.Load(), "ignore upgrade", true, "voice_live", time.Now(),
@@ -1048,17 +1019,8 @@ func TestChokepointAmbientCalibrationAndActionReadbackKeepsRunJS(t *testing.T) {
 	}
 }
 
-func TestChokepointReplaceActiveNeedPlannerBypassesDuplicateDecisionHandsCall(t *testing.T) {
-	var (
-		mu       sync.Mutex
-		decCalls []string
-	)
+func TestRequestThatReplacesATurnReachesThePlanner(t *testing.T) {
 	decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var raw json.RawMessage
-		_ = json.NewDecoder(r.Body).Decode(&raw)
-		mu.Lock()
-		decCalls = append(decCalls, string(raw))
-		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"answers": map[string]any{
@@ -1153,20 +1115,6 @@ func TestChokepointReplaceActiveNeedPlannerBypassesDuplicateDecisionHandsCall(t 
 	case <-plannerDispatched:
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for replacement turn to reach Planner")
-	}
-	deadline := time.Now().Add(2 * time.Second)
-	for hub.fastHandsActive.Load() > 1 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-
-	mu.Lock()
-	gotCalls := len(decCalls)
-	mu.Unlock()
-	if gotCalls != 1 {
-		t.Fatalf(
-			"expected strictly 1 gemini-decision-2 call (chokepoint only, 0 duplicate decision_hands step=1 calls), got %d",
-			gotCalls,
-		)
 	}
 }
 

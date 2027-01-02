@@ -1766,19 +1766,6 @@ func blockLumaRGBX(
 	}
 }
 
-// BlockLumaSignatureFromJPEG decodes jpegBytes and returns its 32x20
-// block-mean luma signature.
-func BlockLumaSignatureFromJPEG(jpegBytes []byte) (BlockLumaSignature, error) {
-	if len(jpegBytes) == 0 {
-		return BlockLumaSignature{}, errors.New("empty frame JPEG")
-	}
-	img, err := decodeJPEGChecked(jpegBytes)
-	if err != nil {
-		return BlockLumaSignature{}, fmt.Errorf("decode frame jpeg: %w", err)
-	}
-	return BlockLumaSignatureFromImage(img), nil
-}
-
 // BlockLumaChanged counts 32x20 cells whose mean luma shifted by >= 14 and
 // reports adjacentChanged=true when >= 3 changed cells include at least one
 // 4-neighbor adjacent pair (filtering 1-cell cursor/caret blinks).

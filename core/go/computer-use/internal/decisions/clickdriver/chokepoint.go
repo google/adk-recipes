@@ -263,7 +263,7 @@ func appendCanvasTail(b *strings.Builder, raw string, maxRunes int) {
 }
 
 // EvaluateChunkChokepoint collapses DecisionsRouter + voice_reflex +
-// DecisionHands Step-1 into ONE zero-output-token gemini-decision-2 HTTP/2 call
+// the first move of the turn into ONE zero-output-token gemini-decision-2 HTTP/2 call
 // (with 300ms tail hedging, compact 2-char hex keys + empty "" criteria, no
 // item=none mass leakage, and explicit affirmative noul criteria).
 func EvaluateChunkChokepoint(
@@ -401,6 +401,12 @@ func EvaluateChunkChokepoint(
 				"false_description": "Tab/app switching, scrolling, search, single-form/note/email/booking drafts, checklists, direct screen Q&A, or drawing/labeling shapes, nodes, and arrows on a visible canvas",
 			},
 		},
+	}
+
+	if len(boxes) > 0 { // the answer is also round 1 of the turn
+		// "The open checklist" would be the one of the last request here.
+		questions["one_clear"] = map[string]any{"type": "noul", "instructions": "Does the utterance leave exactly one sensible control to click first on this screen?"}
+		questions["must_record"] = map[string]any{"type": "noul", "instructions": "Does this screen show facts (amounts, dates, names, limits, totals, instructions) that the utterance needs in a later step and that are not yet in Memory?"}
 	}
 
 	// Only offer chunk_status when >=2 choices exist; Vertex gemini-decision-2 rejects 1-option choice questions with HTTP 400.
@@ -590,6 +596,8 @@ func EvaluateChunkChokepoint(
 		Action:      action,
 		Confidence:  predConf,
 		KindProb:    predConf,
+		ClearP:      noulOr(resp.Answers["one_clear"], 0),
+		FactsP:      noulOr(resp.Answers["must_record"], 1),
 		RiskyProb:   riskyP,
 		NeedsReplyP: needsReplyP,
 		LatencyMs:   latMs,

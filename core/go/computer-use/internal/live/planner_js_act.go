@@ -39,11 +39,10 @@ import (
 )
 
 const (
-	jsCanvasMaxClassifyCalls     = 48
-	jsCanvasClassifyTimeout      = 2500 * time.Millisecond
-	jsCanvasClassifyHedgeAfter   = 70 * time.Millisecond
-	maxChainedDecisionUncomments = 4
-	maxCanvasDeltaBytes          = 160
+	jsCanvasMaxClassifyCalls   = 48
+	jsCanvasClassifyTimeout    = 2500 * time.Millisecond
+	jsCanvasClassifyHedgeAfter = 70 * time.Millisecond
+	maxCanvasDeltaBytes        = 160
 
 	// run_js response budgets: these bytes are replayed on every later step.
 	maxJSLogBytes        = 4096 // same as jscanvas maxResultJSONBytes
@@ -529,17 +528,6 @@ func (r *Planner) PeekJSCanvas() *jscanvas.Canvas {
 	return c
 }
 
-// hasActiveCanvasPlan reports whether the persistent Canvas currently holds an
-// active // PLAN: header, open checklist item, or runnable stage so background
-// supervisor monitor checks never prematurely cancel multi-step work.
-func (r *Planner) hasActiveCanvasPlan() bool {
-	c := r.PeekJSCanvas()
-	if c == nil {
-		return false
-	}
-	return strings.TrimSpace(c.ActivePlanHeader()) != "" || c.DecisionManifest().Active
-}
-
 // canvasOpenItemCount returns the count of unchecked Canvas checklist items
 // scoped to the current turn's goal without eagerly allocating the Canvas.
 func (r *Planner) canvasOpenItemCount(goal string, questionOnly bool) int {
@@ -551,16 +539,6 @@ func (r *Planner) canvasOpenItemCount(goal string, questionOnly bool) int {
 		return 0
 	}
 	return c.OpenItemCountForGoal(goal)
-}
-
-// hasActiveCanvasSlots reports whether the persistent Canvas holds runnable
-// [risk=low] manifest stages for post_js_chokepoint dispatch.
-func (r *Planner) hasActiveCanvasSlots() bool {
-	c := r.PeekJSCanvas()
-	if c == nil {
-		return false
-	}
-	return c.HasRunnableStages()
 }
 
 // JSCanvas returns the Planner's persistent Executable JS Fast Canvas, lazily
@@ -603,25 +581,25 @@ func (r *Planner) JSCanvas() *jscanvas.Canvas {
 			}
 			return r.cfg.HostBridge.RequestFrame(ctx)
 		},
+		OpenPopups:       r.openBrowserPopups,
 		Classify:         r.classifyCanvasScreen,
 		MaxClassifyCalls: jsCanvasMaxClassifyCalls,
 		OnSay: func(_ context.Context, text string) error {
 			text = strings.TrimSpace(text)
-			if text == "" {
+			if held := r.speechHold.Load(); held != nil && text != "" {
+				held.add(text)
 				return nil
 			}
-			if r.cfg.Overlays != nil {
-				r.cfg.Overlays.ShowText(text, "#ffffff", "rgba(15, 23, 42, 0.92)", r.bannerOverlayTTL())
-				if r.cfg.OnOverlayChanged != nil {
-					r.cfg.OnOverlayChanged()
-				}
-			}
+			r.showSpeech(text)
 			return nil
 		},
 		OnAsk: func(_ context.Context, question string) error {
 			question = strings.TrimSpace(question)
 			if question == "" {
 				return nil
+			}
+			if held := r.speechHold.Load(); held != nil {
+				r.tellHeld(held) // the question may refer to it
 			}
 			if r.cfg.Overlays != nil {
 				r.cfg.Overlays.ShowText(question, "#fef3c7", "rgba(30, 41, 59, 0.92)", r.bannerOverlayTTL())
@@ -982,6 +960,13 @@ func formatJSBlockToolResponse(res jscanvas.BlockResult, externalCanvasDelta str
 	if res.AwaitingActionID != "" {
 		out["awaiting_action_id"] = res.AwaitingActionID
 	}
+	if m := res.MenuOpen; m != nil {
+		out["truncated_for_dropdown"] = true
+		out["menu_open"] = m
+		out["hint"] = fmt.Sprintf(
+			"This block opened a %s and stopped before %s, because that point was picked before the %s was on screen. Nothing after it ran. Pick the option from menu_open.options by its #ref or label, then finish the rest.",
+			m.Kind, m.Stopped, m.Kind)
+	}
 	if (!res.OK || res.Blocked || res.HadHostToolFailure) && len(res.ActionTraces) > 0 {
 		calls := res.ActionTraces
 		if n := len(calls) - maxJSCallTraces; n > 0 {
@@ -1020,6 +1005,9 @@ type jsToolExecOpts struct {
 	EpisodeID             string
 	HostTools             *jscanvas.HostTools
 	ExpectedUserEditEpoch *uint64
+	Seen                  []jscanvas.SeenControl
+	SeenScreen            *jscanvas.ScreenMark
+	StopFor               func(ctx context.Context, done []string) bool
 }
 
 func (r *Planner) handleRunJSToolWithOptions(
@@ -1069,6 +1057,9 @@ func (r *Planner) handleRunJSToolWithOptions(
 		EpisodeID:             strings.TrimSpace(opts.EpisodeID),
 		HostTools:             opts.HostTools,
 		ExpectedUserEditEpoch: opts.ExpectedUserEditEpoch,
+		Seen:                  opts.Seen,
+		SeenScreen:            opts.SeenScreen,
+		StopFor:               opts.StopFor,
 	})
 	if err != nil && res.Error == "" {
 		res.Error = err.Error()
@@ -1114,6 +1105,7 @@ func (r *Planner) handleUncommentStageToolWithOptions(
 		EpisodeID:             strings.TrimSpace(opts.EpisodeID),
 		HostTools:             opts.HostTools,
 		ExpectedUserEditEpoch: opts.ExpectedUserEditEpoch,
+		StopFor:               opts.StopFor,
 		Context:               ctx,
 	})
 	if err != nil {
@@ -1189,7 +1181,6 @@ type DecisionsStagePick struct {
 	Stage        string
 	SlotID       string
 	CheckedItem  string
-	Delta        string
 	Confidence   float64
 	SlotAppliesP float64
 	PlanAppliesP float64
@@ -1262,9 +1253,7 @@ func (r *Planner) evalAndApplyCanvasTick(
 	frameID int64,
 	frameJPEG []byte,
 	boxes []clickdriver.Box,
-	proactive bool,
 	allowClick bool,
-	cacheNoOpKey string,
 	stillIdle func() bool,
 	disableHedge bool,
 	onBeforeExecute func() func(),
@@ -1274,7 +1263,7 @@ func (r *Planner) evalAndApplyCanvasTick(
 		slotIDs = append(slotIDs, ref.ID)
 	}
 
-	watchPlan := proactive && manifest.WatchMode != ""
+	watchPlan := manifest.WatchMode != ""
 	var lastOutcome string
 	if watchPlan && r.cfg.SessionContext != nil {
 		for _, ent := range r.cfg.SessionContext.Snapshot().Scratchpad {
@@ -1293,7 +1282,7 @@ func (r *Planner) evalAndApplyCanvasTick(
 		FrameJPEG:     frameJPEG,
 		Boxes:         boxes,
 		DisableHedge:  disableHedge,
-		WatchMode:     proactive && (len(slotIDs) > 0 || watchPlan),
+		WatchMode:     len(slotIDs) > 0 || watchPlan,
 		WatchPlan:     watchPlan,
 		DisallowClick: !allowClick,
 	}
@@ -1342,28 +1331,22 @@ func (r *Planner) evalAndApplyCanvasTick(
 		conf = tick.ClickConf
 	}
 	gatedOp, _ := GateDecision(DecisionGateInput{
-		Mode:       DecisionGateCanvasTick,
+		Watching:   true,
 		Manifest:   manifest,
 		FrameID:    frameID,
 		Prediction: pred,
-		BoxCount:   len(boxes),
 		TickItem:   tick.TickItem,
 	})
 	if gatedOp == nil && tick.TickItem && manifest.Item.ID != "" {
 		// Checklist item tick applies independently when an action was absent or unavailable.
 		gatedOp, _ = GateDecision(DecisionGateInput{
-			Mode:     DecisionGateCanvasTick,
+			Watching: true,
 			Manifest: manifest,
 			FrameID:  frameID,
 			TickItem: true,
 		})
 	}
 	if gatedOp == nil {
-		if cacheNoOpKey != "" {
-			r.lastCanvasTickMu.Lock()
-			r.lastCanvasTick = cacheNoOpKey
-			r.lastCanvasTickMu.Unlock()
-		}
 		noopOp := jscanvas.DecisionCanvasOp{
 			Epoch:   manifest.Epoch,
 			FrameID: frameID,
@@ -1381,6 +1364,12 @@ func (r *Planner) evalAndApplyCanvasTick(
 		return noopOp, jscanvas.BlockResult{}, pick, false, nil
 	}
 	op := *gatedOp
+	if op.Do == jscanvas.OpRun && (stillIdle == nil || stillIdle()) {
+		if stage := r.refuseStage(ctx, r.lastRequest(goal), op.Slot.ID); stage != "" {
+			r.askAbout(stage)
+			return op, jscanvas.BlockResult{}, DecisionsStagePick{LatencyMs: tick.LatencyMs}, false, nil
+		}
+	}
 
 	if stillIdle != nil && !stillIdle() {
 		return op, jscanvas.BlockResult{}, DecisionsStagePick{
@@ -1413,11 +1402,6 @@ func (r *Planner) evalAndApplyCanvasTick(
 		}, false, err
 	}
 
-	// Clear unchanged-screen cache after any successful Canvas mutation.
-	r.lastCanvasTickMu.Lock()
-	r.lastCanvasTick = ""
-	r.lastCanvasTickMu.Unlock()
-
 	stageName := ""
 	switch op.Do {
 	case jscanvas.OpRun:
@@ -1440,87 +1424,6 @@ func (r *Planner) evalAndApplyCanvasTick(
 		Executed:     true,
 		Result:       res,
 	}, true, nil
-}
-
-// TryDecisionsUncommentStage executes one Decision-to-Canvas compound tick:
-// DecisionManifest() -> clickdriver.EvaluateCanvasTick(...) -> ApplyDecision(...).
-// Returns (pick, true) when a [risk=low] stage ran and/or a checklist item was
-// ticked. Makes zero Decisions calls when PrivacyPaused, when the manifest has
-// no runnable stages and no tickable item, or when the screen and manifest are
-// unchanged since the last no-op tick.
-func (r *Planner) TryDecisionsUncommentStage(
-	ctx context.Context,
-	goal string,
-	frameJPEG []byte,
-) (DecisionsStagePick, bool) {
-	canvas, manifest, ok := r.readyCanvasForTick()
-	if !ok || (len(manifest.Runs) == 0 && manifest.Item.ID == "") {
-		return DecisionsStagePick{}, false
-	}
-
-	var frameID int64
-	var frameHash uint64
-	if r.cfg.Mailbox != nil {
-		if f := r.cfg.Mailbox.Latest(); f != nil {
-			frameID = f.FrameID
-			frameHash = f.Hash
-		}
-	}
-	tickKey := ""
-	if frameID > 0 {
-		tickKey = fmt.Sprintf("%d|%d|%d|%s", manifest.Epoch, frameID, frameHash, manifest.Text)
-		r.lastCanvasTickMu.Lock()
-		sameAsLast := tickKey == r.lastCanvasTick
-		r.lastCanvasTickMu.Unlock()
-		if sameAsLast {
-			return DecisionsStagePick{}, false
-		}
-	}
-
-	op, res, pick, applied, _ := r.evalAndApplyCanvasTick(
-		ctx,
-		canvas,
-		manifest,
-		goal,
-		frameID,
-		frameJPEG,
-		nil,
-		false,
-		false,
-		tickKey,
-		nil,
-		false,
-		nil,
-	)
-	if !applied {
-		return pick, false
-	}
-
-	var deltaParts []string
-	if op.Check.ID != "" {
-		deltaParts = append(deltaParts, fmt.Sprintf("[x] #%s (auto)", op.Check.ID))
-	}
-	if pick.Stage != "" {
-		st := "ok"
-		if !res.OK {
-			st = "failed"
-		}
-		deltaParts = append(deltaParts, pick.Stage+" "+st)
-	}
-	pick.Delta = truncateUTF8Bytes(strings.Join(deltaParts, "; "), maxCanvasDeltaBytes)
-
-	log.Printf(
-		"[adk-computer-use] jscanvas decisions tick (slot=%s stage=%s check=%s conf=%.2f dec=%.0fms exec=%.0fms ok=%v done=%v)",
-		op.Slot.ID,
-		pick.Stage,
-		op.Check.ID,
-		pick.Confidence,
-		pick.LatencyMs,
-		res.ElapsedMs,
-		res.OK,
-		res.Done,
-	)
-	return pick, true
 }
 
 func filterIgnoredBoxes(boxes []clickdriver.Box, ignores []string) []clickdriver.Box {
@@ -1625,9 +1528,7 @@ func (r *Planner) TryProactiveCanvasTickWithHooks(
 		opts.FrameID,
 		opts.FrameJPEG,
 		filteredBoxes,
-		true,
 		!opts.DisableDirectClick,
-		"",
 		opts.StillIdle,
 		opts.DisableHedge,
 		opts.OnBeforeExecute,

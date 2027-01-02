@@ -305,14 +305,8 @@ func TestHubTurnWorkflowAgentEndToEndAndNoRecursion(t *testing.T) {
 		}
 	}
 
-	if len(summaries) != 2 {
-		t.Fatalf("expected 2 node summaries (decision_gate + helium_canvas), got %+v", summaries)
-	}
-	if summaries[0].Node != live.NodeDecisionGate || summaries[0].Route != live.RouteEscalateHelium {
-		t.Fatalf("unexpected first summary: %+v", summaries[0])
-	}
-	if summaries[1].Node != live.NodeHeliumCanvas || summaries[1].Source != "planner" {
-		t.Fatalf("unexpected second summary: %+v", summaries[1])
+	if len(summaries) != 1 || summaries[0].Node != live.NodeTurnLoop || summaries[0].Source != "planner" {
+		t.Fatalf("summaries = %+v, want one of %s", summaries, live.NodeTurnLoop)
 	}
 	if !strings.Contains(finalText, "Done with key") {
 		t.Fatalf("expected final scrubbed text content, got %q", finalText)
@@ -328,24 +322,12 @@ func TestHubTurnWorkflowAgentEndToEndAndNoRecursion(t *testing.T) {
 
 	// Verify ZERO nested invoke_workflow recursion.
 	spans := rec.names()
-	wfCount := 0
-	var hasDecision, hasHelium bool
+	count := map[string]int{}
 	for _, s := range spans {
-		if s == "invoke_workflow "+live.TurnWorkflowName {
-			wfCount++
-		}
-		if s == "invoke_node "+live.NodeDecisionGate {
-			hasDecision = true
-		}
-		if s == "invoke_node "+live.NodeHeliumCanvas {
-			hasHelium = true
-		}
+		count[s]++
 	}
-	if wfCount != 1 {
-		t.Fatalf("expected exactly 1 invoke_workflow span (zero recursion), got %d in %v", wfCount, spans)
-	}
-	if !hasDecision || !hasHelium {
-		t.Fatalf("expected both decision_gate and helium_canvas spans, got %v", spans)
+	if count["invoke_workflow "+live.TurnWorkflowName] != 1 || count["invoke_node "+live.NodeTurnLoop] != 1 {
+		t.Fatalf("expected exactly one workflow and one node span, got %v", spans)
 	}
 }
 
@@ -479,7 +461,7 @@ func TestHubTurnWorkflowPanicSafetyReleasesLeaseAndRecovers(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = hub.Close() })
 
-	geminiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	geminiSrv := httptest.NewServer(lastCheckPasses(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = w.Write(
 			[]byte(
@@ -509,7 +491,7 @@ func TestHubTurnWorkflowPanicSafetyReleasesLeaseAndRecovers(t *testing.T) {
 		APIKey:   "test-key",
 	})
 
-	var panicSetup, panicDecision, panicHelium atomic.Bool
+	var panicSetup, panicTurn atomic.Bool
 	hub.planner = live.NewPlanner(live.Config{
 		GenAIClient:     gClient,
 		DecisionsClient: decClient,
@@ -531,21 +513,14 @@ func TestHubTurnWorkflowPanicSafetyReleasesLeaseAndRecovers(t *testing.T) {
 			}
 			return ""
 		},
-		DecisionAXControlsProvider: func() string {
-			if panicDecision.Load() {
-				panic("decision_gate boom")
-			}
-			return ""
-		},
 		OnDebugEvent: func(kind string, detail map[string]any, frame []byte, frameID int64) {
-			if kind == "planner_start" && panicHelium.Load() {
-				panic("helium_canvas boom")
+			if kind == "planner_start" && panicTurn.Load() {
+				panic("boom")
 			}
 		},
 	})
 	_, _ = hub.mailbox.Update(1, 160, 100, makeValidJPEG(t))
 
-	// Connect host WITHOUT run_shell so decision_gate is enabled on normal turns.
 	ts := httptest.NewServer(hub.Handler())
 	t.Cleanup(ts.Close)
 	dialCtx, dialCancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -612,40 +587,26 @@ func TestHubTurnWorkflowPanicSafetyReleasesLeaseAndRecovers(t *testing.T) {
 		}
 	}
 	panicSetup.Store(false)
-	if setupErr == nil || setupErr.Error() != "workflow node decision_gate panicked" {
-		t.Fatalf("setup panic err=%v, want generic decision_gate panicked", setupErr)
+	if setupErr == nil || !strings.HasSuffix(setupErr.Error(), "panicked") {
+		t.Fatalf("setup panic err=%v, want one that names the node only", setupErr)
 	}
 	assertIdleLeaseFree(t, "after setup panic")
 
-	// 2. Panic inside decision_gate node.
-	panicDecision.Store(true)
-	var decErr error
-	for _, runErr := range rn.Run(context.Background(), "u1", "s-dec-panic", genai.NewContentFromText("click save", genai.RoleUser), agent.RunConfig{}) {
-		if runErr != nil {
-			decErr = runErr
-		}
-	}
-	panicDecision.Store(false)
-	if decErr == nil || decErr.Error() != "workflow node decision_gate panicked" {
-		t.Fatalf("decision_gate panic err=%v, want generic decision_gate panicked", decErr)
-	}
-	assertIdleLeaseFree(t, "after decision_gate panic")
-
-	// 3. Panic inside helium_canvas node.
-	panicHelium.Store(true)
+	// 2. Panic inside the turn.
+	panicTurn.Store(true)
 	var helErr error
 	for _, runErr := range rn.Run(context.Background(), "u1", "s-hel-panic", genai.NewContentFromText("summarize the screen", genai.RoleUser), agent.RunConfig{}) {
 		if runErr != nil {
 			helErr = runErr
 		}
 	}
-	panicHelium.Store(false)
-	if helErr == nil || helErr.Error() != "workflow node helium_canvas panicked" {
-		t.Fatalf("helium_canvas panic err=%v, want generic helium_canvas panicked", helErr)
+	panicTurn.Store(false)
+	if helErr == nil || helErr.Error() != "workflow node turn_loop panicked" {
+		t.Fatalf("panic in the turn: err=%v, want one that names the node only", helErr)
 	}
-	assertIdleLeaseFree(t, "after helium_canvas panic")
+	assertIdleLeaseFree(t, "after a panic in the turn")
 
-	// 4. Subsequent healthy turn succeeds cleanly.
+	// 3. Subsequent healthy turn succeeds cleanly.
 	var finalText string
 	for ev, runErr := range rn.Run(context.Background(), "u1", "s-healthy", genai.NewContentFromText("summarize the screen", genai.RoleUser), agent.RunConfig{}) {
 		if runErr != nil {

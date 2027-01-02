@@ -56,7 +56,7 @@ Requests default to Priority billing for lower latency; set `ADK_COMPUTER_USE_SE
 **macOS** (builds app + server + CLI; prompts for your key if unset; toggle with `Option+Space`):
 
 ```bash
-git clone --depth 1 --filter=blob:none --sparse https://github.com/google/adk-recipes.git && cd adk-recipes && git sparse-checkout set core/go/computer-use && ./core/go/computer-use/macos/build-app.sh
+git clone --depth 1 --filter=blob:none --sparse https://github.com/google/adk-recipes.git; cd adk-recipes && git sparse-checkout set core/go/computer-use && git pull && ./core/go/computer-use/macos/build-app.sh
 ```
 
 **Linux or Chrome sandbox** (UI at `http://127.0.0.1:4848/`, pair at `:4848/#setup`):
@@ -89,7 +89,7 @@ Shortcuts and offline tests: [docs/quickstart.md](docs/quickstart.md).
 
 ## How it works
 
-Four Gemini models run concurrently inside an **ADK for Go workflow** (`RunLive` for streaming voice and a `workflowagent` graph routing `decision_gate` -> `helium_canvas`). Together they form a **code mode engine** around one persistent script called the **JavaScript Canvas** (JS Canvas).
+Four Gemini models run concurrently inside an **ADK for Go workflow** (`RunLive` for streaming voice and a `workflowagent` that runs each turn as one loop: fresh screen, one look by the decision gate, one action). Together they form a **code mode engine** around one persistent script called the **JavaScript Canvas** (JS Canvas).
 
 <div align="center">
   <img src="https://raw.githubusercontent.com/google/adk-recipes/assets/computer-use/how-it-works.gif" alt="Someone asks to log three expenses. The planner writes one script, which does 15 clicks and keystrokes. They then ask to export, and the fast model adds one line of code for that single click." width="860" />
@@ -101,7 +101,7 @@ Four Gemini models run concurrently inside an **ADK for Go workflow** (`RunLive`
 | Decision gate | `gemini-decision-2` | None | Routes in ~150 ms and runs clicks, scrolls, or `@stage` rules without writing code. |
 | Fast actor | `gemini-3.5-flash-lite` | Minimal (0-thought) | Drafts Step 1 in parallel behind `TurnCommitGate`. |
 | Planner | `gemini-helium` | Minimal / low | Writes multi-step loops, session state, and `@stage` rules; checks completion. |
-| Rescue | `gemini-4-neon` | Low / medium | Takes over for up to 20 steps when the planner's work is rejected twice or it gives up too early. |
+| Rescue | `gemini-4-neon` | Low / medium | Takes over for up to 20 steps when the last check finds a mistake twice or the planner gives up too early. |
 
 **1. Loop (multi-step planning).** "Log taxi 42.10, hotel 310 and lunch 18.50." `gemini-helium` writes one loop onto the JS Canvas, turning 15 clicks and keystrokes into a single model call:
 

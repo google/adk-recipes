@@ -174,7 +174,7 @@ func TestSessionSmokeRepro(t *testing.T) {
 			}, nil
 		}
 
-		res, err := r.RunTurnWithOptions(
+		res, err := checksPass(r).RunTurnWithOptions(
 			context.Background(),
 			"Click on North America.",
 			TurnOptions{DeepReasoning: false},
@@ -262,7 +262,7 @@ func TestSessionSmokeRepro(t *testing.T) {
 			}, nil
 		}
 
-		res, err := r.RunTurnWithOptions(
+		res, err := deepCheckPasses(r).RunTurnWithOptions(
 			context.Background(),
 			"Fill all 10 slides about Canada.",
 			TurnOptions{DeepReasoning: true},
@@ -357,7 +357,7 @@ func TestSessionSmokeRepro(t *testing.T) {
 			}, nil
 		}
 
-		if _, err := r.RunTurnWithOptions(
+		if _, err := checksPass(r).RunTurnWithOptions(
 			context.Background(),
 			"Click on Canada.",
 			TurnOptions{PointOnly: false},
@@ -367,127 +367,6 @@ func TestSessionSmokeRepro(t *testing.T) {
 		if len(overlaysDuringTurn2.Annotations) != 0 || len(overlaysDuringTurn2.Cards) != 0 {
 			t.Fatalf("expected stale overlays cleared at start of new action turn, still had annotations=%d cards=%d",
 				len(overlaysDuringTurn2.Annotations), len(overlaysDuringTurn2.Cards))
-		}
-	})
-
-	// Bug 6: Compound request ("Open something in Google Chrome, like open
-	// Wikipedia.") calling open_app("Google Chrome") on Step 1 must run
-	// verifyStepOutcomeWithDecisions and continue to Step 2 when the verifier
-	// reports goal_visibly_achieved=0.12 (Chrome opened, Wikipedia not yet open).
-	t.Run("bug6_open_app_compound_goal_runs_outcome_verifier", func(t *testing.T) {
-		t.Parallel()
-
-		var verifyCalls atomic.Int32
-		decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			var req struct {
-				Questions map[string]any `json:"questions"`
-			}
-			_ = json.NewDecoder(r.Body).Decode(&req)
-			w.Header().Set("Content-Type", "application/json")
-			if _, ok := req.Questions["goal_visibly_achieved"]; ok {
-				if verifyCalls.Add(1) == 1 {
-					_, _ = w.Write(
-						[]byte(
-							`{"answers":{"goal_visibly_achieved":{"noul":0.12},"action_missed_or_no_effect":{"noul":0.10},"needs_stronger_model":{"noul":0.15}}}`,
-						),
-					)
-					return
-				}
-				_, _ = w.Write(
-					[]byte(
-						`{"answers":{"goal_visibly_achieved":{"noul":0.95},"action_missed_or_no_effect":{"noul":0.02},"needs_stronger_model":{"noul":0.05}}}`,
-					),
-				)
-				return
-			}
-			_, _ = w.Write([]byte(`{"answers":{}}`))
-		}))
-		defer decSrv.Close()
-
-		mb := NewFrameMailbox()
-		_, _ = mb.Update(1, 640, 400, makeTestPatternJPEG(t, 160, 100, 10))
-		var fseq atomic.Int64
-		fseq.Store(1)
-		bridge := &fakePlannerBridge{
-			onSend: func(_ protocol.ActionCommand) {
-				n := fseq.Add(1)
-				_, _ = mb.Update(n, 640, 400, makeTestPatternJPEG(t, 160, 100, 10+int(n%20)))
-			},
-		}
-		exec := actions.NewExecutor(actions.Config{
-			Bridge:       bridge,
-			Safety:       safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
-			DedupeWindow: time.Nanosecond,
-		})
-		r := NewPlanner(Config{
-			Mailbox:  mb,
-			Executor: exec,
-			DecisionsClient: decisions.NewClient(decisions.Config{
-				APIKey:   "test-key",
-				Endpoint: decSrv.URL,
-			}),
-		})
-
-		var stepCalls atomic.Int32
-		r.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			if stepCalls.Add(1) == 1 {
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{
-						Content: &genai.Content{
-							Role: genai.RoleModel,
-							Parts: []*genai.Part{
-								{
-									FunctionCall: &genai.FunctionCall{
-										Name: "run_js",
-										Args: map[string]any{"code": `await openApp("Google Chrome");`, "done": true},
-									},
-								},
-							},
-						},
-					}},
-				}, nil
-			}
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{
-					Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{
-							{
-								FunctionCall: &genai.FunctionCall{
-									Name: "run_js",
-									Args: map[string]any{
-										"code": `await openUrl("https://en.wikipedia.org");`,
-										"done": true,
-									},
-								},
-							},
-						},
-					},
-				}},
-			}, nil
-		}
-
-		res, err := r.RunTurnWithOptions(
-			context.Background(),
-			"Open something in Google Chrome, like open Wikipedia.",
-			TurnOptions{},
-		)
-		if err != nil {
-			t.Fatalf("RunTurnWithOptions: %v", err)
-		}
-		if verifyCalls.Load() == 0 {
-			t.Fatalf(
-				"expected open_app on compound goal to invoke verifyStepOutcomeWithDecisions before early exit, got verifyCalls=0 steps=%d res=%+v",
-				stepCalls.Load(),
-				res,
-			)
-		}
-		if stepCalls.Load() < 2 {
-			t.Fatalf(
-				"expected open_app on compound goal to verify outcome and continue to Step 2 (open Wikipedia), got %d step(s) res=%+v",
-				stepCalls.Load(),
-				res,
-			)
 		}
 	})
 
@@ -548,7 +427,7 @@ func TestSessionSmokeRepro(t *testing.T) {
 			}, nil
 		}
 
-		res, _ := r.RunTurnWithOptions(turnCtx, "Open Google Slides", TurnOptions{})
+		res, _ := checksPass(r).RunTurnWithOptions(turnCtx, "Open Google Slides", TurnOptions{})
 		if strings.Contains(res.Text, "took control of the mouse") {
 			t.Fatalf("expected voice preemption cancel NOT to say mouse takeover, got res.Text=%q", res.Text)
 		}
@@ -564,9 +443,8 @@ func TestSessionSmokeRepro(t *testing.T) {
 
 	// Bug 9: Repeat-click warnings and shadow-correction notes must be 100%
 	// generic (zero hardcoded Google Docs toolbar examples like "U Underline" /
-	// "A Text Color"), and supervisor prompts must warn against suggesting
-	// macOS window-minimizing Cmd+M.
-	t.Run("bug9_generic_repeat_warning_and_supervisor_macos_hotkey_guard", func(t *testing.T) {
+	// "A Text Color").
+	t.Run("bug9_generic_repeat_warning", func(t *testing.T) {
 		t.Parallel()
 
 		warn := (repeatActionSig{
@@ -577,152 +455,8 @@ func TestSessionSmokeRepro(t *testing.T) {
 			t.Fatalf("expected generic repeat-click warning with zero hardcoded Docs toolbar examples, got %q", warn)
 		}
 
-		monPrompt := buildSupervisorPrompt("monitor", "Make 10 slides about Canada", "")
-		if !strings.Contains(monPrompt, "Cmd+M") {
-			t.Fatalf(
-				"expected monitor supervisor prompt to explicitly forbid suggesting macOS Cmd+M (minimizes window)",
-			)
-		}
 	})
 
-	// Live voice-while-drawing continuation queue: AppendDirective injects an
-	// additive spoken clause into an active Planner turn without canceling the
-	// in-flight step, and cancels an obsolete in-flight completion audit immediately.
-	t.Run("live_voice_append_absorbs_continuation_and_cancels_obsolete_audit", func(t *testing.T) {
-		t.Parallel()
-
-		mb := NewFrameMailbox()
-		_, _ = mb.Update(1, 640, 400, makeTestJPEG(t, 640, 400, 1))
-		exec := actions.NewExecutor(actions.Config{
-			Bridge:       &fakePlannerBridge{},
-			Safety:       safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
-			DedupeWindow: time.Nanosecond,
-		})
-
-		var (
-			stepCalls       atomic.Int32
-			sawContinuation atomic.Bool
-			auditStarted    = make(chan struct{}, 1)
-			auditCanceled   atomic.Bool
-			finalAuditGoal  atomic.Value
-		)
-		r := NewPlanner(Config{
-			Mailbox:  mb,
-			Executor: exec,
-		})
-		r.supervisorFn = func(ctx context.Context, mode, goal string, _ []byte, _ string) (string, error) {
-			if mode == "monitor" {
-				return "OK", nil
-			}
-			if mode == "audit" && stepCalls.Load() == 2 {
-				select {
-				case auditStarted <- struct{}{}:
-				default:
-				}
-				<-ctx.Done()
-				auditCanceled.Store(true)
-				return "", ctx.Err()
-			}
-			if mode == "audit" {
-				finalAuditGoal.Store(goal)
-			}
-			return "COMPLETE", nil
-		}
-		r.generateFn = func(_ context.Context, _ string, contents []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			n := stepCalls.Add(1)
-			for _, c := range contents {
-				for _, p := range c.Parts {
-					if p != nil && strings.Contains(p.Text, "[LIVE USER CONTINUATION") &&
-						strings.Contains(p.Text, "Database box") {
-						sawContinuation.Store(true)
-					}
-				}
-			}
-			switch n {
-			case 1:
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{
-						Content: &genai.Content{
-							Role: genai.RoleModel,
-							Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-								Name: "act_batch",
-								Args: map[string]any{
-									"steps": []any{
-										map[string]any{"kind": "drag", "x": 100, "y": 200, "to_x": 260, "to_y": 300},
-									},
-								},
-							}}},
-						},
-					}},
-				}, nil
-			case 2:
-				go func() {
-					select {
-					case <-auditStarted:
-						if !r.AppendDirective("Add a Database box on the right.") {
-							t.Errorf("expected AppendDirective to succeed while turn+audit active")
-						}
-					case <-time.After(2 * time.Second):
-					}
-				}()
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{
-						Content: &genai.Content{
-							Role:  genai.RoleModel,
-							Parts: []*genai.Part{genai.NewPartFromText("Drew Client box.")},
-						},
-					}},
-				}, nil
-			case 3:
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{
-						Content: &genai.Content{
-							Role: genai.RoleModel,
-							Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-								Name: "act_batch",
-								Args: map[string]any{
-									"steps": []any{
-										map[string]any{"kind": "drag", "x": 600, "y": 200, "to_x": 760, "to_y": 300},
-									},
-								},
-							}}},
-						},
-					}},
-				}, nil
-			default:
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{
-						Content: &genai.Content{
-							Role:  genai.RoleModel,
-							Parts: []*genai.Part{genai.NewPartFromText("Added Database box too.")},
-						},
-					}},
-				}, nil
-			}
-		}
-
-		res, err := r.RunTurnWithOptions(
-			context.Background(),
-			"Draw a Client box on the left.",
-			TurnOptions{DeepReasoning: true},
-		)
-		if err != nil {
-			t.Fatalf("RunTurnWithOptions: %v", err)
-		}
-		if !auditCanceled.Load() {
-			t.Fatal("expected AppendDirective to immediately cancel obsolete in-flight completion audit")
-		}
-		if !sawContinuation.Load() {
-			t.Fatal("expected Step 3 to receive [LIVE USER CONTINUATION] with Database box clause")
-		}
-		if gotGoal, _ := finalAuditGoal.Load().(string); !strings.Contains(gotGoal, "Client box") ||
-			!strings.Contains(gotGoal, "Database box") {
-			t.Fatalf("expected final completion audit to grade cumulative goal, got %q", gotGoal)
-		}
-		if !res.CompletedNormally || res.Steps != 4 {
-			t.Fatalf("expected completedNormally=true in 4 steps, got %+v", res)
-		}
-	})
 }
 
 type concurrentTestBridge struct {

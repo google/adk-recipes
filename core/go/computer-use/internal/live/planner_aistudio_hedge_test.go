@@ -165,7 +165,7 @@ func TestPlannerAIStudioVsVertexLiveRaceLanes(t *testing.T) {
 				}
 			}
 
-			res, err := r.RunTurnWithOptions(context.Background(), "Summarize screen", TurnOptions{StartComplex: true})
+			res, err := checksPass(r).RunTurnWithOptions(context.Background(), "Summarize screen", TurnOptions{StartComplex: true})
 			if err != nil {
 				t.Fatalf("RunTurnWithOptions: %v", err)
 			}
@@ -274,12 +274,12 @@ func TestPlannerKVCacheLongRunHysteresisCadence(t *testing.T) {
 		}, nil
 	}
 
-	res, err := ta.RunTurnWithOptions(context.Background(), "Play 32-move board game", TurnOptions{DeepReasoning: true})
+	res, err := deepCheckPasses(ta).RunTurnWithOptions(context.Background(), "Play 32-move board game", TurnOptions{DeepReasoning: true})
 	if err != nil {
 		t.Fatalf("RunTurnWithOptions: %v", err)
 	}
-	if res.Steps != 33 {
-		t.Fatalf("expected 33 steps, got %d", res.Steps)
+	if res.Steps != 34 {
+		t.Fatalf("expected 33 steps and the deep check, got %d", res.Steps)
 	}
 	// Strictly bounded image and content counts.
 	if maxRetainedImgs > 1+plannerLongMaxRetainedFrames {

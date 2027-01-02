@@ -17,10 +17,7 @@ package live
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -29,118 +26,9 @@ import (
 	"google.golang.org/genai"
 
 	"github.com/google/adk-recipes/core/go/computer-use/internal/actions"
-	"github.com/google/adk-recipes/core/go/computer-use/internal/decisions"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/protocol"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/safety"
 )
-
-func TestPlannerSlowMidTurnDriftCanceledImmediatelyOnStepComplete(t *testing.T) {
-	t.Parallel()
-	driftHitCh := make(chan struct{}, 1)
-	driftDoneCh := make(chan bool, 1)
-	decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Questions map[string]any `json:"questions"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		if _, isDrift := req.Questions["wrong_window_or_stuck"]; isDrift {
-			select {
-			case driftHitCh <- struct{}{}:
-			default:
-			}
-			select {
-			case <-time.After(3 * time.Second):
-				driftDoneCh <- false
-			case <-r.Context().Done():
-				driftDoneCh <- true
-				return
-			}
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"answers":{}}`))
-	}))
-	defer decSrv.Close()
-
-	mb := NewFrameMailbox()
-	_, _ = mb.Update(1, 320, 200, makeTestPatternJPEG(t, 320, 200, 1))
-	var fseq atomic.Int64
-	fseq.Store(1)
-	bridge := &fakePlannerBridge{
-		onSend: func(_ protocol.ActionCommand) {
-			n := fseq.Add(1)
-			_, _ = mb.Update(n, 320, 200, makeTestPatternJPEG(t, 320, 200, int(n+20)))
-		},
-	}
-	exec := actions.NewExecutor(actions.Config{
-		Bridge:       bridge,
-		Safety:       safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
-		DedupeWindow: time.Nanosecond,
-	})
-	ta := NewPlanner(Config{
-		Mailbox:  mb,
-		Executor: exec,
-		DecisionsClient: decisions.NewClient(decisions.Config{
-			APIKey:   "test-key",
-			Endpoint: decSrv.URL,
-		}),
-	})
-	ta.disableStartComplex = true
-	var stepCalls atomic.Int32
-	ta.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-		s := stepCalls.Add(1)
-		if s == 3 {
-			// Wait for mid_turn_drift to enter the slow server handler, then return immediately.
-			select {
-			case <-driftHitCh:
-			case <-time.After(800 * time.Millisecond):
-			}
-		}
-		if s >= 4 {
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{Content: &genai.Content{
-					Role:  genai.RoleModel,
-					Parts: []*genai.Part{genai.NewPartFromText("Done.")},
-				}}},
-			}, nil
-		}
-		return &genai.GenerateContentResponse{
-			Candidates: []*genai.Candidate{{Content: &genai.Content{
-				Role: genai.RoleModel,
-				Parts: []*genai.Part{
-					genai.NewPartFromFunctionCall(
-						"run_js",
-						map[string]any{"code": fmt.Sprintf("await click(%d, 150);", 100+int(s)*80)},
-					),
-				},
-			}}},
-		}, nil
-	}
-
-	start := time.Now()
-	res, err := ta.RunTurnWithOptions(
-		context.Background(),
-		"Complete the multi-step workflow",
-		TurnOptions{DeepReasoning: true},
-	)
-	if err != nil {
-		t.Fatalf("RunTurnWithOptions err: %v", err)
-	}
-	elapsed := time.Since(start)
-	if res.Steps != 4 {
-		t.Fatalf("expected 4 steps completed, got %d", res.Steps)
-	}
-	if elapsed >= 2*time.Second {
-		t.Fatalf("slow mid_turn_drift blocked step completion: elapsed=%v, want < 2s", elapsed)
-	}
-	select {
-	case canceled := <-driftDoneCh:
-		if !canceled {
-			t.Fatal("expected in-flight slow mid_turn_drift request to be canceled promptly when step finished")
-		}
-	case <-time.After(1500 * time.Millisecond):
-		t.Fatal("timed out waiting for slow mid_turn_drift server handler to observe cancellation")
-	}
-}
 
 func TestPlannerKVCacheHysteresisPruningAndStickyHighRes(t *testing.T) {
 	t.Parallel()
@@ -221,7 +109,7 @@ func TestPlannerKVCacheHysteresisPruningAndStickyHighRes(t *testing.T) {
 			}, nil
 		}
 
-		res, err := ta.RunTurnWithOptions(
+		res, err := deepCheckPasses(ta).RunTurnWithOptions(
 			context.Background(),
 			"Run 23-step workflow",
 			TurnOptions{DeepReasoning: true, EnableRunShell: true},
@@ -229,8 +117,8 @@ func TestPlannerKVCacheHysteresisPruningAndStickyHighRes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RunTurnWithOptions err: %v", err)
 		}
-		if res.Steps != 24 {
-			t.Fatalf("expected all 24 steps to execute, got %d", res.Steps)
+		if res.Steps != 25 {
+			t.Fatalf("expected all 24 steps and the deep check, got %d", res.Steps)
 		}
 		if maxRetainedImgs > 1+plannerLongMaxRetainedFrames {
 			t.Fatalf("retained %d images, want <= %d", maxRetainedImgs, 1+plannerLongMaxRetainedFrames)
@@ -260,9 +148,6 @@ func TestPlannerKVCacheHysteresisPruningAndStickyHighRes(t *testing.T) {
 			DedupeWindow: time.Nanosecond,
 		})
 		ta := NewPlanner(Config{Mailbox: mb, Executor: exec, HostBridge: bridge})
-		ta.supervisorFn = func(_ context.Context, _, _ string, _ []byte, _ string) (string, error) {
-			return "COMPLETE", nil
-		}
 		var (
 			step   int
 			medRes []genai.MediaResolution
@@ -301,7 +186,7 @@ func TestPlannerKVCacheHysteresisPruningAndStickyHighRes(t *testing.T) {
 			}
 		}
 
-		if _, err := ta.RunTurnWithOptions(
+		if _, err := deepCheckPasses(ta).RunTurnWithOptions(
 			context.Background(),
 			"Check file",
 			TurnOptions{EnableRunShell: true},

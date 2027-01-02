@@ -69,6 +69,7 @@ type InspectedDOMItem struct {
 	Selector       string   `json:"sel,omitempty"`
 	Text           string   `json:"text,omitempty"`
 	Value          string   `json:"value,omitempty"`
+	Shown          string   `json:"shown,omitempty"` // text on a popup button whose aria-label hides its current choice
 	ValueLen       int      `json:"value_len,omitempty"`
 	ValueTruncated bool     `json:"value_truncated,omitempty"`
 	Checked        *bool    `json:"checked,omitempty"`
@@ -87,7 +88,7 @@ type InspectedDOMItem struct {
 	H              int      `json:"h"`
 }
 
-// DecisionDOMSnapshot is the single-eval perception packet for DecisionHands:
+// DecisionDOMSnapshot is the single-eval perception packet for the loop:
 // interactive controls with active-tab / submit / focus / empty-vs-filled /
 // secret markers, occlusion filtering, deduplicated non-control page text,
 // exact scroll state, and a fast structural DOMHash for 8ms observe-until-changed.
@@ -1320,6 +1321,10 @@ func (a *AttachedInspector) InspectDecisionSnapshot(
 					submits_field: submitsField, x: cx, y: cy, w: nw, h: nh
 				};
 				if (tag === 'input' && (typ === 'checkbox' || typ === 'radio')) item.checked = !!el.checked;
+				if (!secret && !rawVal && el.hasAttribute('aria-label') && (el.hasAttribute('aria-haspopup') || role === 'combobox')) {
+					const shown = clean(el.innerText).slice(0, 60);
+					if (shown.toLowerCase() !== text.toLowerCase()) item.shown = shown;
+				}
 				items.push(item);
 			}
 

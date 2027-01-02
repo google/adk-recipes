@@ -914,127 +914,10 @@ func TestTickSchemaOneAndManySlots(t *testing.T) {
 	})
 }
 
-func TestPredictDOMChoiceWithPlanDropsTypeTextAndAnswerFromPage(t *testing.T) {
-	var captured capturedDecisionsReq
-	cli, _ := newMockDecisionsServer(t, func(req capturedDecisionsReq) map[string]any {
-		captured = req
-		return map[string]any{
-			"answers": map[string]any{
-				"kind": map[string]any{
-					"choice":        "stop_need_writer",
-					"probabilities": map[string]float64{"stop_need_writer": 0.92},
-				},
-				"is_risky": map[string]any{"probabilities": map[string]float64{"true": 0.01}},
-			},
-		}
-	})
-	pred := PredictDOMChoiceWithPlan(
-		context.Background(),
-		cli,
-		nil,
-		"Write the summary",
-		"",
-		"",
-		[]Box{
-			{ID: "b0", Role: "button", Label: "Save", X1: 100, Y1: 100, X2: 160, Y2: 130},
-			{ID: "b1", Role: "button", Label: "Cancel", X1: 200, Y1: 100, X2: 260, Y2: 130},
-		},
-		"Visible text",
-		"Subject",
-		nil,
-		false,
-		true,
-	)
-	if pred.Err != nil {
-		t.Fatalf("unexpected err: %v", pred.Err)
-	}
-	kindCrit := captured.Questions["kind"].Criteria
-	if _, has := kindCrit["type_text"]; has {
-		t.Fatalf("PredictDOMChoiceWithPlan must NOT offer type_text")
-	}
-	if _, has := kindCrit["answer_from_page"]; has {
-		t.Fatalf("PredictDOMChoiceWithPlan must NOT offer answer_from_page")
-	}
-	if pred.Action != "need_planner" {
-		t.Fatalf("Action = %q, want need_planner", pred.Action)
-	}
-
-	// Unoffered kind and uncalibrated/unoffered plan_progress must fail closed.
-	cliBad, _ := newMockDecisionsServer(t, func(req capturedDecisionsReq) map[string]any {
-		return map[string]any{
-			"answers": map[string]any{
-				"kind": map[string]any{
-					"choice":        "type_text",
-					"probabilities": map[string]float64{"type_text": 0.99},
-				},
-				"plan_progress": map[string]any{"choice": "advance_next"},
-				"is_risky":      map[string]any{"probabilities": map[string]float64{"true": 0.01}},
-			},
-		}
-	})
-	predBad := PredictDOMChoiceWithPlan(
-		context.Background(),
-		cliBad,
-		nil,
-		"Write the summary",
-		FormatPlanBlock([]string{"Open", "Save"}, 0),
-		"",
-		[]Box{
-			{ID: "b0", Role: "button", Label: "Save", X1: 100, Y1: 100, X2: 160, Y2: 130},
-		},
-		"",
-		"",
-		nil,
-		false,
-		false,
-	)
-	if predBad.Action != "need_planner" || predBad.Confidence != 0 {
-		t.Fatalf("expected unoffered kind to fall back to need_planner with conf=0, got %+v", predBad)
-	}
-	if predBad.PlanProgress != "" || predBad.PlanProgressP != 0 {
-		t.Fatalf(
-			"expected uncalibrated plan_progress ignored, got %q (%.2f)",
-			predBad.PlanProgress,
-			predBad.PlanProgressP,
-		)
-	}
-}
-
 func TestClickItemPopulatesKindProbAndItemProb(t *testing.T) {
 	boxes := []Box{
 		{ID: "b0", Role: "button", Label: "First", X1: 10, Y1: 10, X2: 80, Y2: 40},
 		{ID: "b1", Role: "button", Label: "Target", X1: 100, Y1: 10, X2: 180, Y2: 40},
-	}
-
-	cliPlan, _ := newMockDecisionsServer(t, func(req capturedDecisionsReq) map[string]any {
-		return map[string]any{
-			"answers": map[string]any{
-				"kind": map[string]any{
-					"choice":        "click_item",
-					"probabilities": map[string]float64{"click_item": 0.87},
-				},
-				"item":                map[string]any{"choice": "01", "probabilities": map[string]float64{"01": 0.31}},
-				"is_risky":            map[string]any{"probabilities": map[string]float64{"true": 0.09}},
-				"needs_verbal_answer": map[string]any{"probabilities": map[string]float64{"true": 0.01}},
-			},
-		}
-	})
-	pred := PredictDOMChoiceWithPlan(
-		context.Background(),
-		cliPlan,
-		nil,
-		"Click Target",
-		"",
-		"",
-		boxes,
-		"",
-		"",
-		nil,
-		false,
-		false,
-	)
-	if pred.Action != "click" || pred.KindProb != 0.87 || pred.ItemProb != 0.31 || pred.Confidence != 0.31 {
-		t.Fatalf("PredictDOMChoiceWithPlan = %+v, want Action=click KindProb=0.87 ItemProb=0.31 Confidence=0.31", pred)
 	}
 
 	cliCP, _ := newMockDecisionsServer(t, func(req capturedDecisionsReq) map[string]any {
@@ -1072,296 +955,11 @@ func TestClickItemPopulatesKindProbAndItemProb(t *testing.T) {
 	}
 }
 
-func TestPredictPostJSChoiceCriteriaAndParsing(t *testing.T) {
-	boxes := []Box{
-		{ID: "b0", Role: "button", Label: "Save", X1: 100, Y1: 200, X2: 180, Y2: 240},
-		{ID: "b1", Role: "input_password", Label: "Password", Secret: true, X1: 200, Y1: 200, X2: 340, Y2: 240},
-	}
-
-	t.Run("click_item_with_slots_and_item_done", func(t *testing.T) {
-		var captured capturedDecisionsReq
-		cli, calls := newMockDecisionsServer(t, func(req capturedDecisionsReq) map[string]any {
-			captured = req
-			return map[string]any{
-				"answers": map[string]any{
-					"kind": map[string]any{
-						"choice":        "click_item",
-						"probabilities": map[string]float64{"click_item": 0.91},
-					},
-					"item": map[string]any{
-						"choice":        "00",
-						"probabilities": map[string]float64{"00": 0.88},
-					},
-					"is_risky":            map[string]any{"probabilities": map[string]float64{"true": 0.04}},
-					"needs_verbal_answer": map[string]any{"probabilities": map[string]float64{"true": 0.08}},
-					"item_done":           map[string]any{"probabilities": map[string]float64{"true": 0.95}},
-				},
-			}
-		})
-		pred := PredictPostJSChoice(context.Background(), cli, PostJSChoiceRequest{
-			Goal:             "Save settings",
-			CanvasTail:       "PLAN: Save settings\n> a0 [ ] Open settings\na1 run dismiss when: modal visible",
-			SlotIDs:          []string{"a1", "a2"},
-			HasItem:          true,
-			Boxes:            boxes,
-			CanScrollDown:    true,
-			StepDeclaredDone: true,
-			DisableHedge:     true,
-		})
-		if pred.Err != nil {
-			t.Fatalf("unexpected err: %v", pred.Err)
-		}
-		if calls.Load() != 1 {
-			t.Fatalf("calls = %d, want 1", calls.Load())
-		}
-		kindCrit := captured.Questions["kind"].Criteria
-		for _, k := range []string{"click_item", "run_slot", "done", "stop_need_writer", "scroll_down"} {
-			if _, ok := kindCrit[k]; !ok {
-				t.Fatalf("kind criteria missing %q: %v", k, kindCrit)
-			}
-		}
-		for _, q := range []string{"is_risky", "needs_verbal_answer", "item", "target_slot", "item_done"} {
-			if _, ok := captured.Questions[q]; !ok {
-				t.Fatalf("questions missing %q", q)
-			}
-		}
-		if pred.Action != "click" || pred.X != 140 || pred.Y != 220 || pred.PickedLabel != "Save" ||
-			pred.PickedRole != "button" ||
-			pred.PickedSecret {
-			t.Fatalf("unexpected click pred: %+v", pred)
-		}
-		if pred.KindProb != 0.91 || pred.ItemProb != 0.88 || pred.Confidence != 0.88 || pred.RiskyProb != 0.04 ||
-			pred.NeedsReplyP != 0.08 ||
-			!pred.TickItem {
-			t.Fatalf("unexpected probabilities/tick: %+v", pred)
-		}
-	})
-
-	t.Run("omits_optional_criteria_and_fails_closed_on_missing_risky", func(t *testing.T) {
-		var captured capturedDecisionsReq
-		cli, _ := newMockDecisionsServer(t, func(req capturedDecisionsReq) map[string]any {
-			captured = req
-			return map[string]any{
-				"answers": map[string]any{
-					"kind": map[string]any{"choice": "done", "probabilities": map[string]float64{"done": 0.94}},
-				},
-			}
-		})
-		pred := PredictPostJSChoice(context.Background(), cli, PostJSChoiceRequest{
-			Goal:          "Verify status",
-			CanScrollDown: false,
-			DisableHedge:  true,
-		})
-		if pred.Err != nil {
-			t.Fatalf("unexpected err: %v", pred.Err)
-		}
-		kindCrit := captured.Questions["kind"].Criteria
-		for _, absent := range []string{"click_item", "run_slot", "scroll_down"} {
-			if _, ok := kindCrit[absent]; ok {
-				t.Fatalf("kind criteria should omit %q when unavailable", absent)
-			}
-		}
-		for _, absentQ := range []string{"item", "target_slot", "item_done"} {
-			if _, ok := captured.Questions[absentQ]; ok {
-				t.Fatalf("questions should omit %q when unavailable", absentQ)
-			}
-		}
-		if pred.Action != "done" || pred.RiskyProb != 1.0 {
-			t.Fatalf("expected Action=done with fail-closed RiskyProb=1.0, got %+v", pred)
-		}
-	})
-
-	t.Run("run_slot_single_and_stop_need_writer_and_empty_answers", func(t *testing.T) {
-		cliSlot, _ := newMockDecisionsServer(t, func(req capturedDecisionsReq) map[string]any {
-			if _, hasTargetSlot := req.Questions["target_slot"]; hasTargetSlot {
-				t.Errorf("target_slot should be omitted when len(SlotIDs) == 1")
-			}
-			return map[string]any{
-				"answers": map[string]any{
-					"kind": map[string]any{
-						"choice":        "run_slot",
-						"probabilities": map[string]float64{"run_slot": 0.89},
-					},
-					"is_risky": map[string]any{"probabilities": map[string]float64{"true": 0.05}},
-				},
-			}
-		})
-		pSlot := PredictPostJSChoice(context.Background(), cliSlot, PostJSChoiceRequest{
-			Goal:         "Dismiss modal",
-			SlotIDs:      []string{"a0"},
-			DisableHedge: true,
-		})
-		if pSlot.Action != "run_slot" || pSlot.PickedSlot != "a0" || pSlot.Confidence != 0.89 {
-			t.Fatalf("single-slot run_slot pred = %+v", pSlot)
-		}
-
-		cliStop, _ := newMockDecisionsServer(t, func(req capturedDecisionsReq) map[string]any {
-			return map[string]any{
-				"answers": map[string]any{
-					"kind": map[string]any{
-						"choice":        "stop_need_writer",
-						"probabilities": map[string]float64{"stop_need_writer": 0.86},
-					},
-					"is_risky": map[string]any{"probabilities": map[string]float64{"true": 0.02}},
-				},
-			}
-		})
-		pStop := PredictPostJSChoice(context.Background(), cliStop, PostJSChoiceRequest{
-			Goal:         "Write paragraph",
-			DisableHedge: true,
-		})
-		if pStop.Action != "need_planner" || pStop.Confidence != 0.86 {
-			t.Fatalf("stop_need_writer pred = %+v, want need_planner conf=0.86", pStop)
-		}
-
-		cliEmpty, _ := newMockDecisionsServer(t, func(req capturedDecisionsReq) map[string]any {
-			return map[string]any{"answers": map[string]any{}}
-		})
-		pEmpty := PredictPostJSChoice(context.Background(), cliEmpty, PostJSChoiceRequest{
-			Goal:         "Empty mock",
-			DisableHedge: true,
-		})
-		if pEmpty.Err == nil || pEmpty.Confidence != 0 {
-			t.Fatalf("empty answers pred = %+v, want Err!=nil and conf=0", pEmpty)
-		}
-
-		cliMissingKind, _ := newMockDecisionsServer(t, func(req capturedDecisionsReq) map[string]any {
-			return map[string]any{
-				"answers": map[string]any{
-					"is_risky": map[string]any{"probabilities": map[string]float64{"true": 0.01}},
-				},
-			}
-		})
-		pMissing := PredictPostJSChoice(context.Background(), cliMissingKind, PostJSChoiceRequest{
-			Goal:         "Missing kind",
-			DisableHedge: true,
-		})
-		if pMissing.Err != nil || pMissing.Action != "need_planner" || pMissing.Confidence != 0 {
-			t.Fatalf("missing kind pred = %+v, want Err==nil Action=need_planner conf=0", pMissing)
-		}
-	})
-}
-
 func TestClickPredictionItemMarginPickedSubmitAndUTF8Truncation(t *testing.T) {
 	boxes := []Box{
 		{ID: "b0", Role: "button", Label: "Draft", X1: 10, Y1: 10, X2: 90, Y2: 40},
 		{ID: "b1", Role: "button", Label: "Send", IsSubmit: true, X1: 110, Y1: 10, X2: 190, Y2: 40},
 	}
-
-	t.Run("PredictDOMChoiceWithPlan multi-box margin and submit", func(t *testing.T) {
-		cli, _ := newMockDecisionsServer(t, func(req capturedDecisionsReq) map[string]any {
-			return map[string]any{
-				"answers": map[string]any{
-					"kind": map[string]any{
-						"choice":        "click_item",
-						"probabilities": map[string]float64{"click_item": 0.94},
-					},
-					"item": map[string]any{
-						"choice":        "01",
-						"probabilities": map[string]float64{"00": 0.22, "01": 0.78},
-					},
-					"is_risky": map[string]any{"probabilities": map[string]float64{"true": 0.04}},
-				},
-			}
-		})
-		pred := PredictDOMChoiceWithPlan(
-			context.Background(),
-			cli,
-			nil,
-			"send message",
-			"",
-			"",
-			boxes,
-			"",
-			"",
-			nil,
-			false,
-			false,
-		)
-		if pred.Err != nil || pred.Action != "click" {
-			t.Fatalf("unexpected pred: %+v", pred)
-		}
-		if math.Abs(pred.ItemMargin-0.56) > 1e-6 {
-			t.Fatalf("ItemMargin = %.6f, want 0.56", pred.ItemMargin)
-		}
-		if !pred.PickedSubmit {
-			t.Fatalf("expected PickedSubmit == true for submit box")
-		}
-	})
-
-	t.Run("PredictDOMChoiceWithPlan single-box margin equals ItemProb", func(t *testing.T) {
-		cli, _ := newMockDecisionsServer(t, func(req capturedDecisionsReq) map[string]any {
-			return map[string]any{
-				"answers": map[string]any{
-					"kind": map[string]any{
-						"choice":        "click_item",
-						"probabilities": map[string]float64{"click_item": 0.92},
-					},
-					"is_risky": map[string]any{"probabilities": map[string]float64{"true": 0.02}},
-				},
-			}
-		})
-		pred := PredictDOMChoiceWithPlan(
-			context.Background(),
-			cli,
-			nil,
-			"draft",
-			"",
-			"",
-			boxes[:1],
-			"",
-			"",
-			nil,
-			false,
-			false,
-		)
-		if pred.Err != nil || pred.Action != "click" {
-			t.Fatalf("unexpected pred: %+v", pred)
-		}
-		if pred.ItemMargin != pred.ItemProb || pred.ItemMargin != 1.0 {
-			t.Fatalf("single-box ItemMargin = %.4f (ItemProb=%.4f), want 1.0", pred.ItemMargin, pred.ItemProb)
-		}
-		if pred.PickedSubmit {
-			t.Fatalf("expected PickedSubmit == false for non-submit box")
-		}
-	})
-
-	t.Run("PredictPostJSChoice and AsClickPrediction expose ItemMargin and PickedSubmit", func(t *testing.T) {
-		cli, _ := newMockDecisionsServer(t, func(req capturedDecisionsReq) map[string]any {
-			return map[string]any{
-				"answers": map[string]any{
-					"kind": map[string]any{
-						"choice":        "click_item",
-						"probabilities": map[string]float64{"click_item": 0.91},
-					},
-					"item": map[string]any{
-						"choice":        "01",
-						"probabilities": map[string]float64{"00": 0.35, "01": 0.65},
-					},
-					"is_risky": map[string]any{"probabilities": map[string]float64{"true": 0.03}},
-				},
-			}
-		})
-		pj := PredictPostJSChoice(context.Background(), cli, PostJSChoiceRequest{
-			Goal:         "submit form",
-			Boxes:        boxes,
-			DisableHedge: true,
-		})
-		if pj.Err != nil || pj.Action != "click" {
-			t.Fatalf("unexpected PostJS pred: %+v", pj)
-		}
-		if math.Abs(pj.ItemMargin-0.30) > 1e-6 || !pj.PickedSubmit {
-			t.Fatalf("PostJS ItemMargin=%.6f PickedSubmit=%v, want 0.30, true", pj.ItemMargin, pj.PickedSubmit)
-		}
-		cp := pj.AsClickPrediction()
-		if math.Abs(cp.ItemMargin-0.30) > 1e-6 || !cp.PickedSubmit {
-			t.Fatalf(
-				"AsClickPrediction ItemMargin=%.6f PickedSubmit=%v, want 0.30, true",
-				cp.ItemMargin,
-				cp.PickedSubmit,
-			)
-		}
-	})
 
 	t.Run("EvaluateChunkChokepoint exposes ItemMargin and PickedSubmit", func(t *testing.T) {
 		cli, _ := newMockDecisionsServer(t, func(req capturedDecisionsReq) map[string]any {
@@ -1401,50 +999,8 @@ func TestClickPredictionItemMarginPickedSubmitAndUTF8Truncation(t *testing.T) {
 	})
 
 	t.Run(
-		"choice != probs argmax fails closed with ItemMargin=0 across DOMChoice, PostJSChoice, and Chokepoint",
+		"choice != probs argmax fails closed with ItemMargin=0 in the chokepoint",
 		func(t *testing.T) {
-			cliDOM, _ := newMockDecisionsServer(t, func(_ capturedDecisionsReq) map[string]any {
-				return map[string]any{
-					"answers": map[string]any{
-						"kind": map[string]any{
-							"choice":        "click_item",
-							"probabilities": map[string]float64{"click_item": 0.92},
-						},
-						"item": map[string]any{
-							"choice":        "00",
-							"probabilities": map[string]float64{"00": 0.35, "01": 0.65},
-						},
-						"is_risky": map[string]any{"probabilities": map[string]float64{"true": 0.02}},
-					},
-				}
-			})
-			domPred := PredictDOMChoiceWithPlan(
-				context.Background(),
-				cliDOM,
-				nil,
-				"click",
-				"",
-				"",
-				boxes,
-				"",
-				"",
-				nil,
-				false,
-				false,
-			)
-			if domPred.Action != "need_planner" || domPred.ItemMargin != 0 || domPred.Confidence != 0 {
-				t.Fatalf("PredictDOMChoiceWithPlan non-argmax = %+v, want need_planner/margin=0", domPred)
-			}
-
-			pjPred := PredictPostJSChoice(context.Background(), cliDOM, PostJSChoiceRequest{
-				Goal:         "click",
-				Boxes:        boxes,
-				DisableHedge: true,
-			})
-			if pjPred.Action != "need_planner" || pjPred.ItemMargin != 0 || pjPred.Confidence != 0 {
-				t.Fatalf("PredictPostJSChoice non-argmax = %+v, want need_planner/margin=0", pjPred)
-			}
-
 			cliCP, _ := newMockDecisionsServer(t, func(_ capturedDecisionsReq) map[string]any {
 				return map[string]any{
 					"answers": map[string]any{
@@ -1472,39 +1028,6 @@ func TestClickPredictionItemMarginPickedSubmitAndUTF8Truncation(t *testing.T) {
 			if cpDec.Prediction.Action != "need_planner" || cpDec.Prediction.ItemMargin != 0 ||
 				cpDec.Prediction.Confidence != 0 {
 				t.Fatalf("EvaluateChunkChokepoint non-argmax = %+v, want need_planner/margin=0", cpDec.Prediction)
-			}
-		},
-	)
-
-	t.Run(
-		"PredictPostJSChoice offers waiting_on_stage when StepDeclaredDone and SlotIDs non-empty",
-		func(t *testing.T) {
-			var sawWaitingCrit bool
-			cli, _ := newMockDecisionsServer(t, func(req capturedDecisionsReq) map[string]any {
-				if qKind, ok := req.Questions["kind"]; ok {
-					_, sawWaitingCrit = qKind.Criteria["waiting_on_stage"]
-				}
-				return map[string]any{
-					"answers": map[string]any{
-						"kind": map[string]any{
-							"choice":        "waiting_on_stage",
-							"probabilities": map[string]float64{"waiting_on_stage": 0.89},
-						},
-						"is_risky": map[string]any{"probabilities": map[string]float64{"true": 0.02}},
-					},
-				}
-			})
-			pj := PredictPostJSChoice(context.Background(), cli, PostJSChoiceRequest{
-				Goal:             "notify when build finishes",
-				SlotIDs:          []string{"a0"},
-				StepDeclaredDone: true,
-				DisableHedge:     true,
-			})
-			if !sawWaitingCrit {
-				t.Fatal("expected waiting_on_stage criterion when StepDeclaredDone && len(SlotIDs) > 0")
-			}
-			if pj.Err != nil || pj.Action != "wait_stage" || math.Abs(pj.Confidence-0.89) > 1e-6 {
-				t.Fatalf("PredictPostJSChoice waiting_on_stage = %+v, want Action=wait_stage Conf=0.89", pj)
 			}
 		},
 	)
@@ -1834,53 +1357,6 @@ func TestFormHeaderAndHistoryCaps(t *testing.T) {
 		}
 	})
 
-	t.Run("PredictPostJSChoice caps history to last 8 entries keeping ALREADY TRIED", func(t *testing.T) {
-		var captured capturedDecisionsReq
-		cli, _ := newMockDecisionsServer(t, func(req capturedDecisionsReq) map[string]any {
-			captured = req
-			return map[string]any{
-				"answers": map[string]any{
-					"kind":     map[string]any{"choice": "done", "probabilities": map[string]float64{"done": 0.96}},
-					"is_risky": map[string]any{"probabilities": map[string]float64{"true": 0.01}},
-				},
-			}
-		})
-
-		history := make([]string, 0, 12)
-		for i := 1; i <= 11; i++ {
-			history = append(history, fmt.Sprintf("step-%02d: click button", i))
-		}
-		const alreadyTried = "ALREADY TRIED ON THIS SCREEN (do NOT repeat): click Save"
-		history = append(history, alreadyTried)
-
-		pred := PredictPostJSChoice(context.Background(), cli, PostJSChoiceRequest{
-			Goal:         "Finish form",
-			History:      history,
-			DisableHedge: true,
-		})
-		if pred.Err != nil {
-			t.Fatalf("PredictPostJSChoice err: %v", pred.Err)
-		}
-		if len(captured.Input) == 0 {
-			t.Fatal("expected captured input")
-		}
-		prompt := captured.Input[0].Text
-		for i := 1; i <= 4; i++ {
-			oldEntry := fmt.Sprintf("step-%02d: click button", i)
-			if strings.Contains(prompt, oldEntry) {
-				t.Fatalf("expected old entry %q to be trimmed from prompt:\n%s", oldEntry, prompt)
-			}
-		}
-		for i := 5; i <= 11; i++ {
-			keptEntry := fmt.Sprintf("- step-%02d: click button", i)
-			if !strings.Contains(prompt, keptEntry) {
-				t.Fatalf("expected recent entry %q in prompt:\n%s", keptEntry, prompt)
-			}
-		}
-		if !strings.Contains(prompt, "- "+alreadyTried) {
-			t.Fatalf("expected trailing ALREADY TRIED line preserved in prompt:\n%s", prompt)
-		}
-	})
 }
 
 func TestChokepointChoiceQuestionsAlwaysHaveAtLeastTwoCriteria(t *testing.T) {
@@ -2055,7 +1531,7 @@ func TestFormatBoxCriteriaRowDisambiguation(t *testing.T) {
 func TestIsRiskyCriteriaIncludeHumanVerificationChecks(t *testing.T) {
 	t.Parallel()
 
-	// 1. Chokepoint + CanvasTick + PredictDOMChoiceWithPlan + PredictPostJSChoice
+	// 1. Chokepoint + CanvasTick
 	var (
 		mu      sync.Mutex
 		phase   string
@@ -2123,31 +1599,7 @@ func TestIsRiskyCriteriaIncludeHumanVerificationChecks(t *testing.T) {
 		t.Fatalf("expected high-risk CanvasTick to block RunSlot/Click, got %+v", tickDec)
 	}
 
-	setPhase("dom_choice")
-	_ = PredictDOMChoiceWithPlan(
-		context.Background(),
-		cli,
-		jpg,
-		"Complete the verification",
-		"",
-		"",
-		boxes,
-		"Verify you are human",
-		"",
-		nil,
-		false,
-		false,
-	)
-
-	setPhase("post_js")
-	_ = PredictPostJSChoice(context.Background(), cli, PostJSChoiceRequest{
-		Goal:         "Complete the verification",
-		FrameJPEG:    jpg,
-		Boxes:        boxes,
-		DisableHedge: true,
-	})
-
-	for _, name := range []string{"chokepoint", "canvas_tick", "dom_choice", "post_js"} {
+	for _, name := range []string{"chokepoint", "canvas_tick"} {
 		mu.Lock()
 		q, ok := byPhase[name]
 		mu.Unlock()
@@ -2190,5 +1642,31 @@ func TestIsRiskyCriteriaIncludeHumanVerificationChecks(t *testing.T) {
 			!strings.Contains(strings.ToLower(q.Criteria["false_description"]), "passed a human-verification check") {
 			t.Fatalf("%s is_risky missing calibrated human-verification wording: %+v", name, q)
 		}
+	}
+}
+
+// Round 1 of the one-gate loop needs two more answers. Without the loop the request stays as it was.
+func TestChokepointAsksForClearAndFacts(t *testing.T) {
+	cli, _ := newMockDecisionsServer(t, func(req capturedDecisionsReq) map[string]any {
+		for _, q := range []string{"one_clear", "must_record"} {
+			if _, asked := req.Questions[q]; !asked {
+				t.Errorf("%s was not asked", q)
+			}
+		}
+		return map[string]any{"answers": map[string]any{
+			"chunk_status": map[string]any{"choice": "act_now", "probabilities": map[string]float64{"act_now": 0.94}},
+			"action_kind":  map[string]any{"choice": "click_item", "probabilities": map[string]float64{"click_item": 0.93}},
+			"target_item":  map[string]any{"choice": "01", "probabilities": map[string]float64{"01": 0.97}},
+			"is_risky":     map[string]any{"noul": 0.02},
+			"one_clear":    map[string]any{"noul": 0.88},
+			"must_record":  map[string]any{"noul": 0.91},
+		}}
+	})
+	d := EvaluateChunkChokepoint(context.Background(), cli, ChokepointRequest{
+		Transcript: "Open the wiki", DisableHedge: true, FilterAmbient: true,
+		Boxes: []Box{{ID: "a", Label: "Notes", X2: 9, Y2: 9}, {ID: "b", Label: "Wiki", X1: 20, X2: 30, Y2: 9}},
+	})
+	if d.Err != nil || d.Prediction.PickedLabel != "Wiki" || d.Prediction.ClearP != 0.88 || d.Prediction.FactsP != 0.91 {
+		t.Fatalf("%+v", d)
 	}
 }

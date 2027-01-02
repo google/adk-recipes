@@ -97,7 +97,6 @@ type HubConfig struct {
 	DirectAudioOverride       *string
 	SpeculativeTurnOverride   *string
 	ParallelSpecFlashOverride *string
-	BitmapDecisionOverride    *string
 	STTShadowOverride         *string
 	PreOpenHintOverride       *string
 }
@@ -149,11 +148,9 @@ type Hub struct {
 	directAudioOverride       *string
 	speculativeTurnOverride   *string
 	parallelSpecFlashOverride *string
-	bitmapDecisionOverride    *string
 	sttShadowOverride         *string
 	preOpenHintOverride       *string
 	audioPacketsIn            atomic.Uint64
-	lastAXRoutedFrameID       atomic.Int64
 	lastAXSnapshotCount       atomic.Int32
 	stopEpoch                 atomic.Uint64
 	sessionStartSeq           atomic.Uint64
@@ -243,6 +240,7 @@ type Hub struct {
 	lastHostID        string
 	framesHostID      string
 	framesConn        *websocket.Conn
+	lastFrameNumber   atomic.Int64 // of all hosts so far
 	session           *live.Session
 	sessionCancel     context.CancelFunc
 	sessionStartDone  chan struct{}
@@ -428,7 +426,6 @@ func NewHub(cfg HubConfig) (*Hub, error) {
 		directAudioOverride:       cloneOptString(cfg.DirectAudioOverride),
 		speculativeTurnOverride:   cloneOptString(cfg.SpeculativeTurnOverride),
 		parallelSpecFlashOverride: cloneOptString(cfg.ParallelSpecFlashOverride),
-		bitmapDecisionOverride:    cloneOptString(cfg.BitmapDecisionOverride),
 		sttShadowOverride:         cloneOptString(cfg.STTShadowOverride),
 		preOpenHintOverride:       cloneOptString(cfg.PreOpenHintOverride),
 		observers:                 make(map[*observerClient]struct{}),
@@ -808,19 +805,6 @@ func (h *Hub) parallelSpecFlashEnabled() bool {
 		ov = h.parallelSpecFlashOverride
 	}
 	switch strings.ToLower(strings.TrimSpace(hubEnvOrOverride(ov, "ADK_COMPUTER_USE_PARALLEL_SPEC_FLASH"))) {
-	case "0", "false", "off", "no":
-		return false
-	default:
-		return true
-	}
-}
-
-func (h *Hub) bitmapDecisionEnabled() bool {
-	var ov *string
-	if h != nil {
-		ov = h.bitmapDecisionOverride
-	}
-	switch strings.ToLower(strings.TrimSpace(hubEnvOrOverride(ov, "ADK_COMPUTER_USE_BITMAP_DECISION"))) {
 	case "0", "false", "off", "no":
 		return false
 	default:

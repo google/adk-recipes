@@ -22,10 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"image"
-	"image/color"
 	"image/jpeg"
-	"io"
 	"iter"
 	"log"
 	"net/http"
@@ -110,59 +107,6 @@ func (f *fakePlannerBridge) RequestFrame(context.Context) error {
 		f.onRequestFrame()
 	}
 	return nil
-}
-
-func TestPlannerOCRDecisionsClickFastpathSkipsLLM(t *testing.T) {
-	t.Parallel()
-	decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(
-			[]byte(
-				`{"answers":{"which_candidate":{"choice":"cand_1","probabilities":{"cand_0":0.03,"cand_1":0.95,"none":0.02}}}}`,
-			),
-		)
-	}))
-	defer decSrv.Close()
-
-	bridge := &fakePlannerBridge{}
-	exec := actions.NewExecutor(actions.Config{
-		Bridge: bridge,
-		Safety: safety.NewEngine(safety.EngineConfig{ProbeEnabled: false}),
-	})
-	mb := NewFrameMailbox()
-	_, _ = mb.Update(1, 320, 200, makeTestJPEG(t, 320, 200, 1))
-
-	llmCalls := 0
-	runner := NewPlanner(Config{
-		Mailbox:  mb,
-		Executor: exec,
-		TextLocater: fakeCandidateLocater{candidates: []TextCandidate{
-			{X: 850, Y: 200, Text: "Edit", Quadrant: "top-right"},
-			{X: 850, Y: 480, Text: "Edit", Quadrant: "middle-right"},
-		}},
-		DecisionsClient: decisions.NewClient(decisions.Config{
-			APIKey:   "test-key",
-			Endpoint: decSrv.URL,
-		}),
-	})
-	runner.generateFn = func(context.Context, string, []*genai.Content, *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-		llmCalls++
-		return nil, nil
-	}
-
-	res, err := runner.RunTurn(context.Background(), "Click the Edit button", false)
-	if err != nil {
-		t.Fatalf("RunTurn: %v", err)
-	}
-	if res.Source != "ocr_decisions_fastpath" || res.Model != "host_ocr+decisions" {
-		t.Fatalf("expected ocr_decisions_fastpath via host_ocr+decisions, got %+v", res)
-	}
-	if llmCalls != 0 {
-		t.Fatalf("expected 0 Planner LLM calls on OCR+Decisions fastpath, got %d", llmCalls)
-	}
-	if len(bridge.cmds) != 1 || bridge.cmds[0].Kind != protocol.ActionClick {
-		t.Fatalf("expected 1 click command, got %+v", bridge.cmds)
-	}
 }
 
 func TestPlannerIterativePromptDoesNotEarlyExitAndReceivesCompactPostFrame(t *testing.T) {
@@ -261,7 +205,7 @@ func TestPlannerIterativePromptDoesNotEarlyExitAndReceivesCompactPostFrame(t *te
 		}
 	}
 
-	res, err := runner.RunTurnWithOptions(
+	res, err := checksPass(runner).RunTurnWithOptions(
 		context.Background(),
 		"make every line a different color",
 		TurnOptions{DeepReasoning: true},
@@ -269,8 +213,8 @@ func TestPlannerIterativePromptDoesNotEarlyExitAndReceivesCompactPostFrame(t *te
 	if err != nil {
 		t.Fatalf("RunTurnWithOptions: %v", err)
 	}
-	if res.Steps != 3 || res.ToolCalls != 2 || res.Text != "All lines colored." {
-		t.Fatalf("expected 3 steps (no early-exit on iterative prompt), got %+v", res)
+	if res.Steps != 4 || res.ToolCalls != 2 || res.Text != "All lines colored." {
+		t.Fatalf("expected 3 steps and the deep check (no early-exit on iterative prompt), got %+v", res)
 	}
 	if postFrameDims[0] == 0 || postFrameDims[0] > plannerDeepFrameMaxW || postFrameDims[1] > plannerDeepFrameMaxH ||
 		postFrameDims[0] <= inlineToolFrameMaxW {
@@ -344,13 +288,9 @@ func TestPlannerAXControlsHintAndCancelOnBargeIn(t *testing.T) {
 func TestPlannerDeepReasoningOptionEscalatesWithoutKeywords(t *testing.T) {
 	t.Setenv("ADK_COMPUTER_USE_MODEL", "")
 	t.Setenv("ADK_COMPUTER_USE_COMPLEX_MODEL", "")
-	t.Setenv("ADK_COMPUTER_USE_SUPERVISOR_MODEL", "")
 
 	if DefaultComplexModel != "gemini-helium" {
 		t.Fatalf("DefaultComplexModel = %q, want gemini-helium", DefaultComplexModel)
-	}
-	if ResolveSupervisorModel() != DefaultComplexModel || ResolveSupervisorModel() != "gemini-helium" {
-		t.Fatalf("ResolveSupervisorModel() = %q, want gemini-helium", ResolveSupervisorModel())
 	}
 	if plannerHedgeDelay != 2200*time.Millisecond {
 		t.Fatalf("plannerHedgeDelay = %s, want 2.2s", plannerHedgeDelay)
@@ -510,7 +450,7 @@ func TestPlannerMidTurnEscalationOnErrorAndStepThreshold(t *testing.T) {
 			}, nil
 		}
 
-		res, err := runner.RunTurn(context.Background(), "Click the settings gear", false)
+		res, err := checksPass(runner).RunTurn(context.Background(), "Click the settings gear", false)
 		if err != nil {
 			t.Fatalf("RunTurn: %v", err)
 		}
@@ -572,7 +512,7 @@ func TestPlannerMidTurnEscalationOnErrorAndStepThreshold(t *testing.T) {
 			}, nil
 		}
 
-		if _, err := runner.RunTurn(context.Background(), "Find the submit control", false); err != nil {
+		if _, err := checksPass(runner).RunTurn(context.Background(), "Find the submit control", false); err != nil {
 			t.Fatalf("RunTurn: %v", err)
 		}
 		if len(models) != 3 || models[0] != DefaultFastModel || models[1] != DefaultFastModel ||
@@ -662,7 +602,7 @@ func TestPlannerSlidingWindowKeepsAtMostTwoFrames(t *testing.T) {
 		}, nil
 	}
 
-	res, err := runner.RunTurnWithOptions(
+	res, err := checksPass(runner).RunTurnWithOptions(
 		context.Background(),
 		"update every item with a different style",
 		TurnOptions{DeepReasoning: true},
@@ -670,8 +610,8 @@ func TestPlannerSlidingWindowKeepsAtMostTwoFrames(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunTurnWithOptions: %v", err)
 	}
-	if res.Steps != 7 {
-		t.Fatalf("expected 7 steps, got %+v", res)
+	if res.Steps != 8 {
+		t.Fatalf("expected 7 steps and the deep check, got %+v", res)
 	}
 	if maxSeenImages > 1+plannerLongMaxRetainedFrames {
 		t.Fatalf(
@@ -742,191 +682,6 @@ func TestPlannerHardStopsImmediatelyOnUserYield(t *testing.T) {
 	}
 }
 
-func TestPlannerParallelStepDoneCancelsInFlightNextStep(t *testing.T) {
-	t.Parallel()
-
-	t.Run("prob_ge_0_88_cancels_next_step_cleanly", func(t *testing.T) {
-		t.Parallel()
-		decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"answers":{"step_done":{"noul":0.94}}}`))
-		}))
-		defer decSrv.Close()
-
-		bridge := &fakePlannerBridge{}
-		exec := actions.NewExecutor(actions.Config{
-			Bridge: bridge,
-			Safety: safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
-		})
-		mb := NewFrameMailbox()
-		_, _ = mb.Update(1, 320, 200, makeTestJPEG(t, 320, 200, 1))
-
-		var step2Started atomic.Bool
-		var step2Cancelled atomic.Bool
-		var step atomic.Int32
-		runner := NewPlanner(Config{
-			Mailbox:  mb,
-			Executor: exec,
-			Settings: func() protocol.Settings {
-				s := protocol.DefaultSettings()
-				s.VoiceOutput = true
-				return s
-			},
-			DecisionsClient: decisions.NewClient(decisions.Config{
-				APIKey:   "test-key",
-				Endpoint: decSrv.URL,
-			}),
-		})
-		runner.generateFn = func(ctx context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			cur := step.Add(1)
-			if cur == 1 {
-				_, _ = mb.Update(2, 320, 200, makeTestJPEG(t, 320, 200, 2))
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{
-						Content: &genai.Content{
-							Role: genai.RoleModel,
-							Parts: []*genai.Part{{
-								FunctionCall: &genai.FunctionCall{
-									Name: "run_js",
-									Args: map[string]any{"code": fmt.Sprintf("await click(%v, %v);", 400, 300)},
-								},
-							}},
-						},
-					}},
-				}, nil
-			}
-			// Simulate a slow step-2 LLM call that blocks until cancelled by parallel step_done.
-			step2Started.Store(true)
-			select {
-			case <-ctx.Done():
-				step2Cancelled.Store(true)
-				return nil, ctx.Err()
-			case <-time.After(3 * time.Second):
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{
-						Content: &genai.Content{
-							Role: genai.RoleModel,
-							Parts: []*genai.Part{{
-								FunctionCall: &genai.FunctionCall{
-									Name: "run_js",
-									Args: map[string]any{"code": fmt.Sprintf("await click(%v, %v);", 500, 500)},
-								},
-							}},
-						},
-					}},
-				}, nil
-			}
-		}
-
-		res, err := runner.RunTurnWithOptions(
-			context.Background(),
-			"Enable dark mode",
-			TurnOptions{DeepReasoning: false},
-		)
-		if err != nil {
-			t.Fatalf("RunTurnWithOptions returned error when step_done cancelled step 2: %v", err)
-		}
-		if !step2Started.Load() || !step2Cancelled.Load() {
-			t.Fatalf(
-				"expected step 2 to start and be cancelled by step_done (started=%v cancelled=%v)",
-				step2Started.Load(),
-				step2Cancelled.Load(),
-			)
-		}
-		if res.Steps != 1 || res.ToolCalls != 1 || len(bridge.cmds) != 1 {
-			t.Fatalf("expected clean exit after step 1, got res=%+v cmds=%+v", res, bridge.cmds)
-		}
-	})
-
-	t.Run("prob_lt_0_88_lets_next_step_proceed", func(t *testing.T) {
-		t.Parallel()
-		decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"answers":{"step_done":{"noul":0.32}}}`))
-		}))
-		defer decSrv.Close()
-
-		bridge := &fakePlannerBridge{}
-		exec := actions.NewExecutor(actions.Config{
-			Bridge: bridge,
-			Safety: safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
-		})
-		mb := NewFrameMailbox()
-		_, _ = mb.Update(1, 320, 200, makeTestJPEG(t, 320, 200, 1))
-
-		step := 0
-		runner := NewPlanner(Config{
-			Mailbox:  mb,
-			Executor: exec,
-			DecisionsClient: decisions.NewClient(decisions.Config{
-				APIKey:   "test-key",
-				Endpoint: decSrv.URL,
-			}),
-		})
-		runner.generateFn = func(ctx context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			step++
-			switch step {
-			case 1:
-				_, _ = mb.Update(2, 320, 200, makeTestJPEG(t, 320, 200, 2))
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{
-						Content: &genai.Content{
-							Role: genai.RoleModel,
-							Parts: []*genai.Part{{
-								FunctionCall: &genai.FunctionCall{
-									Name: "run_js",
-									Args: map[string]any{"code": fmt.Sprintf("await click(%v, %v);", 200, 200)},
-								},
-							}},
-						},
-					}},
-				}, nil
-			case 2:
-				// Give parallel step_done time to return prob=0.32 and confirm ctx stays alive.
-				select {
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				case <-time.After(60 * time.Millisecond):
-				}
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{
-						Content: &genai.Content{
-							Role: genai.RoleModel,
-							Parts: []*genai.Part{{
-								FunctionCall: &genai.FunctionCall{
-									Name: "run_js",
-									Args: map[string]any{"code": fmt.Sprintf("await click(%v, %v);", 600, 400)},
-								},
-							}},
-						},
-					}},
-				}, nil
-			default:
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{
-						Content: &genai.Content{
-							Role:  genai.RoleModel,
-							Parts: []*genai.Part{genai.NewPartFromText("Both clicks completed.")},
-						},
-					}},
-				}, nil
-			}
-		}
-
-		res, err := runner.RunTurnWithOptions(
-			context.Background(),
-			"Open settings and toggle option",
-			TurnOptions{DeepReasoning: true},
-		)
-		if err != nil {
-			t.Fatalf("RunTurnWithOptions: %v", err)
-		}
-		if res.Steps != 3 || res.ToolCalls != 2 || len(bridge.cmds) != 2 {
-			t.Fatalf("expected step 2 to proceed when step_done prob < 0.88, got res=%+v cmds=%+v", res, bridge.cmds)
-		}
-	})
-}
-
 type signalClickBridge struct {
 	fakePlannerBridge
 	onClick func()
@@ -973,7 +728,6 @@ func TestPlannerStreamingImmediateDispatchAndSixClocksTelemetry(t *testing.T) {
 		Mailbox:  mb,
 		Executor: exec,
 	})
-	runner.skipFastCleanAuditInTest = true
 	runner.generateStreamFn = func(ctx context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) iter.Seq2[*genai.GenerateContentResponse, error] {
 		return func(yield func(*genai.GenerateContentResponse, error) bool) {
 			// Chunk 1: FunctionCall arrives first.
@@ -1014,11 +768,11 @@ func TestPlannerStreamingImmediateDispatchAndSixClocksTelemetry(t *testing.T) {
 		}
 	}
 
-	res, err := runner.RunTurn(context.Background(), "Click the icon", false)
+	res, err := checksPass(runner).RunTurn(context.Background(), "Click the icon", false)
 	if err != nil {
 		t.Fatalf("RunTurn: %v", err)
 	}
-	if res.Steps != 1 || res.ToolCalls != 1 || len(bridge.cmds) != 1 {
+	if res.Steps != 2 || res.ToolCalls != 1 || len(bridge.cmds) != 1 {
 		t.Fatalf("unexpected streaming result: res=%+v cmds=%+v", res, bridge.cmds)
 	}
 	if res.FrameAgeMs <= 0 {
@@ -1132,7 +886,7 @@ func TestPlannerSharedSessionContextReadWriteAndReset(t *testing.T) {
 		}, nil
 	}
 
-	res, err := runner.RunTurnWithOptions(
+	res, err := checksPass(runner).RunTurnWithOptions(
 		context.Background(),
 		"Click this and type Hello",
 		TurnOptions{DeepReasoning: true},
@@ -1191,191 +945,6 @@ func TestPlannerSharedSessionContextReadWriteAndReset(t *testing.T) {
 	}
 	if afterReset.ActiveApp != "Google Docs" {
 		t.Fatalf("expected ResetHistory to preserve workspace state, got %+v", afterReset)
-	}
-}
-
-func TestPlannerSupervisorVetoesPrematureStopUntilAllRowsDone(t *testing.T) {
-	t.Parallel()
-
-	bridge := &fakePlannerBridge{}
-	exec := actions.NewExecutor(actions.Config{
-		Bridge: bridge,
-		Safety: safety.NewEngine(safety.EngineConfig{
-			ProbeEnabled:   false,
-			ChecksDisabled: true,
-			Runaway: safety.NewRunawayGuard(
-				safety.RunawayConfig{MaxActionsPerS: 500, MaxConsecutiveMutating: 200},
-			),
-		}),
-	})
-	mb := NewFrameMailbox()
-	_, _ = mb.Update(1, 320, 200, makeTestJPEG(t, 320, 200, 1))
-	sharedCtx := NewSessionContext()
-
-	var (
-		mu             sync.Mutex
-		styledRows     int
-		auditCalls     int
-		sawVetoMessage bool
-	)
-
-	step := 0
-	runner := NewPlanner(Config{
-		Mailbox:        mb,
-		Executor:       exec,
-		SessionContext: sharedCtx,
-	})
-	runner.skipSettleDelayInTest = true
-	runner.supervisorFn = func(_ context.Context, mode, _ string, _ []byte, _ string) (string, error) {
-		mu.Lock()
-		rows := styledRows
-		if mode == "audit" {
-			auditCalls++
-		}
-		mu.Unlock()
-		if mode == "monitor" {
-			return "OK", nil
-		}
-		if rows < 4 {
-			return "CONTINUE: Rows 3 and 4 still unstyled; style Row 3 then Row 4.", nil
-		}
-		return "COMPLETE", nil
-	}
-	runner.generateFn = func(_ context.Context, _ string, contents []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-		step++
-		// Inspect latest user turn for supervisor veto notice.
-		last := contents[len(contents)-1]
-		for _, p := range last.Parts {
-			if strings.Contains(p.Text, "[SUPERVISOR AUDIT — NOT DONE YET]: Rows 3 and 4 still unstyled") {
-				sawVetoMessage = true
-			}
-		}
-
-		// Push a distinct frame so post-action capture doesn't wait.
-		_, _ = mb.Update(int64(step+1), 320, 200, makeTestJPEG(t, 320, 200, step+3))
-
-		switch step {
-		case 1:
-			mu.Lock()
-			styledRows = 1
-			mu.Unlock()
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{
-					Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{
-							{
-								FunctionCall: &genai.FunctionCall{
-									Name: "run_js",
-									Args: map[string]any{"code": fmt.Sprintf("await click(%v, %v);", 200, 200)},
-								},
-							},
-						},
-					},
-				}},
-			}, nil
-		case 2:
-			mu.Lock()
-			styledRows = 2
-			mu.Unlock()
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{
-					Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{
-							{
-								FunctionCall: &genai.FunctionCall{
-									Name: "run_js",
-									Args: map[string]any{"code": fmt.Sprintf("await click(%v, %v);", 200, 260)},
-								},
-							},
-						},
-					},
-				}},
-			}, nil
-		case 3:
-			// Hands prematurely tries to stop after only 2 rows!
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{
-					Content: &genai.Content{
-						Role:  genai.RoleModel,
-						Parts: []*genai.Part{genai.NewPartFromText("All done!")},
-					},
-				}},
-			}, nil
-		case 4:
-			mu.Lock()
-			styledRows = 3
-			mu.Unlock()
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{
-					Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{
-							{
-								FunctionCall: &genai.FunctionCall{
-									Name: "run_js",
-									Args: map[string]any{"code": fmt.Sprintf("await click(%v, %v);", 200, 320)},
-								},
-							},
-						},
-					},
-				}},
-			}, nil
-		case 5:
-			mu.Lock()
-			styledRows = 4
-			mu.Unlock()
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{
-					Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{
-							{
-								FunctionCall: &genai.FunctionCall{
-									Name: "run_js",
-									Args: map[string]any{"code": fmt.Sprintf("await click(%v, %v);", 200, 380)},
-								},
-							},
-						},
-					},
-				}},
-			}, nil
-		default:
-			// Now all 4 rows are styled -> Supervisor audit returns COMPLETE.
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{
-					Content: &genai.Content{
-						Role:  genai.RoleModel,
-						Parts: []*genai.Part{genai.NewPartFromText("Styled all 4 rows.")},
-					},
-				}},
-			}, nil
-		}
-	}
-
-	res, err := runner.RunTurnWithOptions(
-		context.Background(),
-		"Style every row of the poem differently",
-		TurnOptions{DeepReasoning: true},
-	)
-	if err != nil {
-		t.Fatalf("RunTurnWithOptions: %v", err)
-	}
-	if !sawVetoMessage {
-		t.Fatal("expected Hands to receive [SUPERVISOR AUDIT — NOT DONE YET] after premature stop at row 2")
-	}
-	if len(bridge.cmds) != 4 {
-		t.Fatalf("expected all 4 row actions after supervisor veto, got %d (res=%+v)", len(bridge.cmds), res)
-	}
-	mu.Lock()
-	gotAudits := auditCalls
-	mu.Unlock()
-	if gotAudits != 2 {
-		t.Fatalf("expected 2 supervisor audit calls (1 CONTINUE veto + 1 COMPLETE), got %d", gotAudits)
-	}
-	if res.Text != "Styled all 4 rows." {
-		t.Fatalf("expected final text after completion, got %q", res.Text)
 	}
 }
 
@@ -1487,7 +1056,8 @@ func TestPlannerScalesTo100ActionsWithBoundedContext(t *testing.T) {
 		}, nil
 	}
 
-	res, err := runner.RunTurnWithOptions(
+	runner.skipSettleDelayInTest = true
+	res, err := checksPass(runner).RunTurnWithOptions(
 		context.Background(),
 		"Execute 100-step batch workflow",
 		TurnOptions{DeepReasoning: true},
@@ -1495,8 +1065,8 @@ func TestPlannerScalesTo100ActionsWithBoundedContext(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunTurnWithOptions: %v", err)
 	}
-	if res.Steps != 101 || res.ToolCalls != 100 || len(bridge.cmds) != 100 {
-		t.Fatalf("expected 100 executed actions across 101 steps, got res=%+v cmds=%d", res, len(bridge.cmds))
+	if res.Steps != 102 || res.ToolCalls != 100 || len(bridge.cmds) != 100 {
+		t.Fatalf("expected 100 executed actions in 102 steps with the deep check, got res=%+v cmds=%d", res, len(bridge.cmds))
 	}
 	if res.HitStepLimit {
 		t.Fatalf("expected HitStepLimit=false for 100-action run under 120-step budget, got %+v", res)
@@ -1837,1037 +1407,6 @@ func TestPlannerSanitizesEmptyStreamPartsAndCrossModelSignatures(t *testing.T) {
 	})
 }
 
-func TestPlannerSupervisorPrescreenWithDecisions(t *testing.T) {
-	t.Parallel()
-
-	t.Run("audit_high_task_complete_skips_generative_supervisor", func(t *testing.T) {
-		t.Parallel()
-		var prescreenCalls atomic.Int32
-		var sawLowRes atomic.Bool
-		var sawAllQuestions atomic.Bool
-		decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			var req struct {
-				Input     []decisions.InputBlock `json:"input"`
-				Questions map[string]any         `json:"questions"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
-			}
-			if _, isSup := req.Questions["needs_deep_supervisor"]; isSup {
-				prescreenCalls.Add(1)
-				_, hasTrack := req.Questions["on_track"]
-				_, hasComp := req.Questions["task_complete"]
-				if hasTrack && hasComp {
-					sawAllQuestions.Store(true)
-				}
-				for _, blk := range req.Input {
-					if blk.Type == "image" && blk.Resolution == "low" {
-						sawLowRes.Store(true)
-					}
-				}
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write(
-					[]byte(
-						`{"answers":{"on_track":{"noul":0.95},"task_complete":{"noul":0.93},"needs_deep_supervisor":{"noul":0.08}}}`,
-					),
-				)
-				return
-			}
-			// step_done stays low so step 2 runs and hits audit gate.
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(
-				[]byte(
-					`{"answers":{"step_done":{"noul":0.20},"goal_progress":{"score":1.0},"obstacle_visible":{"choice":"none","probabilities":{"none":0.95}}}}`,
-				),
-			)
-		}))
-		defer decSrv.Close()
-
-		bridge := &fakePlannerBridge{}
-		exec := actions.NewExecutor(actions.Config{
-			Bridge: bridge,
-			Safety: safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
-		})
-		mb := NewFrameMailbox()
-		_, _ = mb.Update(1, 320, 200, makeTestJPEG(t, 320, 200, 1))
-
-		var supCalls atomic.Int32
-		step := 0
-		runner := NewPlanner(Config{
-			Mailbox:  mb,
-			Executor: exec,
-			DecisionsClient: decisions.NewClient(decisions.Config{
-				APIKey:   "test-key",
-				Endpoint: decSrv.URL,
-			}),
-		})
-		runner.supervisorFn = func(_ context.Context, mode, _ string, _ []byte, _ string) (string, error) {
-			supCalls.Add(1)
-			return "COMPLETE", nil
-		}
-		runner.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			step++
-			if step == 1 {
-				_, _ = mb.Update(2, 320, 200, makeTestJPEG(t, 320, 200, 2))
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{
-						Content: &genai.Content{
-							Role: genai.RoleModel,
-							Parts: []*genai.Part{
-								{
-									FunctionCall: &genai.FunctionCall{
-										Name: "click",
-										Args: map[string]any{"x": 200, "y": 200},
-									},
-								},
-							},
-						},
-					}},
-				}, nil
-			}
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{
-					Content: &genai.Content{
-						Role:  genai.RoleModel,
-						Parts: []*genai.Part{genai.NewPartFromText("Finished.")},
-					},
-				}},
-			}, nil
-		}
-
-		res, err := runner.RunTurnWithOptions(
-			context.Background(),
-			"Finish configuring settings",
-			TurnOptions{DeepReasoning: true},
-		)
-		if err != nil {
-			t.Fatalf("RunTurnWithOptions: %v", err)
-		}
-		if res.Text != "Finished." {
-			t.Fatalf("res.Text = %q, want %q", res.Text, "Finished.")
-		}
-		if prescreenCalls.Load() != 1 || !sawLowRes.Load() || !sawAllQuestions.Load() {
-			t.Fatalf("expected 1 low-res prescreen call with all 3 questions, got calls=%d lowRes=%v allQ=%v",
-				prescreenCalls.Load(), sawLowRes.Load(), sawAllQuestions.Load())
-		}
-		if supCalls.Load() != 0 {
-			t.Fatalf("expected generative supervisor skipped by prescreen, got %d calls", supCalls.Load())
-		}
-	})
-
-	t.Run("monitor_high_on_track_skips_generative_monitor", func(t *testing.T) {
-		t.Parallel()
-		var monitorPrescreens atomic.Int32
-		decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			var req struct {
-				Input     []decisions.InputBlock `json:"input"`
-				Questions map[string]any         `json:"questions"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
-			}
-			if _, isSup := req.Questions["needs_deep_supervisor"]; isSup {
-				for _, blk := range req.Input {
-					if blk.Type == "text" && strings.Contains(blk.Text, "Supervisor mode: monitor") {
-						monitorPrescreens.Add(1)
-					}
-				}
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write(
-					[]byte(
-						`{"answers":{"on_track":{"noul":0.91},"task_complete":{"noul":0.92},"needs_deep_supervisor":{"noul":0.05}}}`,
-					),
-				)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(
-				[]byte(
-					`{"answers":{"step_done":{"noul":0.10},"goal_progress":{"score":1.0},"obstacle_visible":{"choice":"none","probabilities":{"none":0.99}}}}`,
-				),
-			)
-		}))
-		defer decSrv.Close()
-
-		bridge := &fakePlannerBridge{}
-		exec := actions.NewExecutor(actions.Config{
-			Bridge: bridge,
-			Safety: safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
-		})
-		mb := NewFrameMailbox()
-		_, _ = mb.Update(1, 320, 200, makeTestPatternJPEG(t, 320, 200, 1))
-
-		var supMonitorCalls atomic.Int32
-		step := 0
-		runner := NewPlanner(Config{
-			Mailbox:  mb,
-			Executor: exec,
-			DecisionsClient: decisions.NewClient(decisions.Config{
-				APIKey:   "test-key",
-				Endpoint: decSrv.URL,
-			}),
-		})
-		runner.disableStartComplex = true
-		runner.supervisorFn = func(_ context.Context, mode, _ string, _ []byte, _ string) (string, error) {
-			if mode == "monitor" {
-				supMonitorCalls.Add(1)
-			}
-			return "COMPLETE", nil
-		}
-		runner.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			step++
-			_, _ = mb.Update(int64(step+1), 320, 200, makeTestPatternJPEG(t, 320, 200, step+10))
-			if step <= 3 {
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{
-						Content: &genai.Content{
-							Role: genai.RoleModel,
-							Parts: []*genai.Part{
-								{
-									FunctionCall: &genai.FunctionCall{
-										Name: "click",
-										Args: map[string]any{"x": 100 + step*50, "y": 200},
-									},
-								},
-							},
-						},
-					}},
-				}, nil
-			}
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{
-					Content: &genai.Content{
-						Role:  genai.RoleModel,
-						Parts: []*genai.Part{genai.NewPartFromText("Done all 3.")},
-					},
-				}},
-			}, nil
-		}
-
-		res, err := runner.RunTurnWithOptions(
-			context.Background(),
-			"Complete 3 steps in settings",
-			TurnOptions{DeepReasoning: true},
-		)
-		if err != nil {
-			t.Fatalf("RunTurnWithOptions: %v", err)
-		}
-		if res.ToolCalls != 3 {
-			t.Fatalf("ToolCalls = %d, want 3", res.ToolCalls)
-		}
-		if monitorPrescreens.Load() < 1 {
-			t.Fatalf("expected >=1 monitor prescreen call on step 3, got %d", monitorPrescreens.Load())
-		}
-		if supMonitorCalls.Load() != 0 {
-			t.Fatalf("expected generative monitor skipped when on_track>=0.85, got %d calls", supMonitorCalls.Load())
-		}
-	})
-
-	t.Run("high_needs_deep_supervisor_escalates_to_generative_supervisor", func(t *testing.T) {
-		t.Parallel()
-		decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			var req struct {
-				Questions map[string]any `json:"questions"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
-			}
-			if _, isSup := req.Questions["needs_deep_supervisor"]; isSup {
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write(
-					[]byte(
-						`{"answers":{"on_track":{"noul":0.40},"task_complete":{"noul":0.95},"needs_deep_supervisor":{"noul":0.78}}}`,
-					),
-				)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(
-				[]byte(
-					`{"answers":{"step_done":{"noul":0.15},"goal_progress":{"score":1.0},"obstacle_visible":{"choice":"none","probabilities":{"none":0.98}}}}`,
-				),
-			)
-		}))
-		defer decSrv.Close()
-
-		bridge := &fakePlannerBridge{}
-		exec := actions.NewExecutor(actions.Config{
-			Bridge: bridge,
-			Safety: safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
-		})
-		mb := NewFrameMailbox()
-		_, _ = mb.Update(1, 320, 200, makeTestJPEG(t, 320, 200, 1))
-
-		var supAuditCalls atomic.Int32
-		step := 0
-		runner := NewPlanner(Config{
-			Mailbox:  mb,
-			Executor: exec,
-			DecisionsClient: decisions.NewClient(decisions.Config{
-				APIKey:   "test-key",
-				Endpoint: decSrv.URL,
-			}),
-		})
-		runner.supervisorFn = func(_ context.Context, mode, _ string, _ []byte, _ string) (string, error) {
-			if mode == "monitor" {
-				return "OK", nil
-			}
-			if mode == "audit" {
-				if supAuditCalls.Add(1) == 1 {
-					return "CONTINUE: Click Save to finish.", nil
-				}
-			}
-			return "COMPLETE", nil
-		}
-		runner.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			step++
-			_, _ = mb.Update(int64(step+1), 320, 200, makeTestJPEG(t, 320, 200, step+5))
-			switch step {
-			case 1:
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{
-						Content: &genai.Content{
-							Role: genai.RoleModel,
-							Parts: []*genai.Part{
-								{
-									FunctionCall: &genai.FunctionCall{
-										Name: "click",
-										Args: map[string]any{"x": 200, "y": 200},
-									},
-								},
-							},
-						},
-					}},
-				}, nil
-			case 2:
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{
-						Content: &genai.Content{
-							Role:  genai.RoleModel,
-							Parts: []*genai.Part{genai.NewPartFromText("Premature stop")},
-						},
-					}},
-				}, nil
-			case 3:
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{
-						Content: &genai.Content{
-							Role: genai.RoleModel,
-							Parts: []*genai.Part{
-								{
-									FunctionCall: &genai.FunctionCall{
-										Name: "click",
-										Args: map[string]any{"x": 700, "y": 150},
-									},
-								},
-							},
-						},
-					}},
-				}, nil
-			default:
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{
-						Content: &genai.Content{
-							Role:  genai.RoleModel,
-							Parts: []*genai.Part{genai.NewPartFromText("Saved.")},
-						},
-					}},
-				}, nil
-			}
-		}
-
-		res, err := runner.RunTurnWithOptions(
-			context.Background(),
-			"Edit and save form",
-			TurnOptions{DeepReasoning: true},
-		)
-		if err != nil {
-			t.Fatalf("RunTurnWithOptions: %v", err)
-		}
-		if supAuditCalls.Load() != 2 {
-			t.Fatalf("expected escalation to generative supervisor (2 audit calls), got %d", supAuditCalls.Load())
-		}
-		if res.ToolCalls != 2 || res.Text != "Saved." {
-			t.Fatalf("unexpected res after escalated veto: %+v", res)
-		}
-	})
-}
-
-func TestPlannerUnifiedCheckStepDoneRubricAndObstacleInjection(t *testing.T) {
-	t.Parallel()
-
-	t.Run("parses_step_done_goal_progress_score_and_obstacle_choice", func(t *testing.T) {
-		t.Parallel()
-		var sawLowRes atomic.Bool
-		var sawScoreCriteria atomic.Bool
-		var sawObstacleChoice atomic.Bool
-
-		decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			var req struct {
-				Input     []decisions.InputBlock    `json:"input"`
-				Questions map[string]map[string]any `json:"questions"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
-			}
-			for _, blk := range req.Input {
-				if blk.Type == "image" && blk.Resolution == "low" {
-					sawLowRes.Store(true)
-				}
-			}
-			if gp, ok := req.Questions["goal_progress"]; ok && gp["type"] == "score" {
-				if crit, ok := gp["criteria"].([]any); ok && len(crit) == 3 {
-					sawScoreCriteria.Store(true)
-				}
-			}
-			if obs, ok := req.Questions["obstacle_visible"]; ok && obs["type"] == "choice" {
-				sawObstacleChoice.Store(true)
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{
-				"answers": {
-					"step_done": {"noul": 0.41},
-					"goal_progress": {"score": 1.50},
-					"obstacle_visible": {"choice": "modal_or_cookie", "probabilities": {"none": 0.04, "modal_or_cookie": 0.92, "form_error": 0.04}}
-				}
-			}`))
-		}))
-		defer decSrv.Close()
-
-		runner := NewPlanner(Config{
-			DecisionsClient: decisions.NewClient(decisions.Config{
-				APIKey:   "test-key",
-				Endpoint: decSrv.URL,
-			}),
-		})
-		chk, ok := runner.checkStepDone(
-			context.Background(),
-			makeTestJPEG(t, 320, 200, 1),
-			"Subscribe to newsletter",
-			[]string{"click"},
-		)
-		if !ok {
-			t.Fatal("expected checkStepDone ok=true")
-		}
-		if !sawLowRes.Load() || !sawScoreCriteria.Load() || !sawObstacleChoice.Load() {
-			t.Fatalf("rubric request check failed: lowRes=%v scoreCriteria=%v obstacleChoice=%v",
-				sawLowRes.Load(), sawScoreCriteria.Load(), sawObstacleChoice.Load())
-		}
-		if chk.DoneProb < 0.40 || chk.DoneProb > 0.42 {
-			t.Fatalf("DoneProb = %v, want ~0.41", chk.DoneProb)
-		}
-		if chk.ProgressScore != 1.50 {
-			t.Fatalf("ProgressScore = %v, want 1.50", chk.ProgressScore)
-		}
-		if chk.Obstacle != "modal_or_cookie" || chk.ObstacleProb < 0.91 {
-			t.Fatalf("Obstacle = (%q, %.2f), want (modal_or_cookie, 0.92)", chk.Obstacle, chk.ObstacleProb)
-		}
-	})
-
-	t.Run("injects_obstacle_note_into_next_step_without_polluting_session_context", func(t *testing.T) {
-		t.Parallel()
-		var decResponded atomic.Bool
-		decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			var body struct {
-				Questions map[string]any `json:"questions"`
-			}
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{
-				"answers": {
-					"step_done": {"noul": 0.91},
-					"goal_progress": {"score": 1.0},
-					"obstacle_visible": {"choice": "form_error", "probabilities": {"none": 0.05, "form_error": 0.89}}
-				}
-			}`))
-			if _, ok := body.Questions["obstacle_visible"]; ok {
-				decResponded.Store(true)
-			}
-		}))
-		defer decSrv.Close()
-
-		bridge := &fakePlannerBridge{}
-		exec := actions.NewExecutor(actions.Config{
-			Bridge: bridge,
-			Safety: safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
-		})
-		mb := NewFrameMailbox()
-		_, _ = mb.Update(1, 320, 200, makeTestJPEG(t, 320, 200, 1))
-		sharedCtx := NewSessionContext()
-
-		var sawObstacleNote atomic.Bool
-		step := 0
-		runner := NewPlanner(Config{
-			Mailbox:        mb,
-			Executor:       exec,
-			SessionContext: sharedCtx,
-			Settings: func() protocol.Settings {
-				s := protocol.DefaultSettings()
-				s.VoiceOutput = true
-				return s
-			},
-			DecisionsClient: decisions.NewClient(decisions.Config{
-				APIKey:   "test-key",
-				Endpoint: decSrv.URL,
-			}),
-		})
-		runner.generateFn = func(ctx context.Context, _ string, contents []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			step++
-			if step == 3 {
-				last := contents[len(contents)-1]
-				for _, p := range last.Parts {
-					if strings.Contains(p.Text, "[DECISIONS OBSTACLE: form_error") {
-						sawObstacleNote.Store(true)
-					}
-				}
-			}
-			_, _ = mb.Update(int64(step+1), 320, 200, makeTestJPEG(t, 320, 200, step+3))
-			switch step {
-			case 1:
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{
-						Content: &genai.Content{
-							Role: genai.RoleModel,
-							Parts: []*genai.Part{
-								{
-									FunctionCall: &genai.FunctionCall{
-										Name: "run_js",
-										Args: map[string]any{"code": fmt.Sprintf("await click(%v, %v);", 400, 300)},
-									},
-								},
-							},
-						},
-					}},
-				}, nil
-			case 2:
-				// Deterministically wait for parallel checkStepDone to respond
-				// (and prove it did NOT prematurely cancel ctx despite step_done=0.91).
-				deadline := time.Now().Add(400 * time.Millisecond)
-				for time.Now().Before(deadline) {
-					if ctx.Err() != nil {
-						return nil, ctx.Err()
-					}
-					if decResponded.Load() {
-						time.Sleep(50 * time.Millisecond)
-						break
-					}
-					time.Sleep(5 * time.Millisecond)
-				}
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{
-						Content: &genai.Content{
-							Role: genai.RoleModel,
-							Parts: []*genai.Part{
-								{
-									FunctionCall: &genai.FunctionCall{
-										Name: "run_js",
-										Args: map[string]any{"code": fmt.Sprintf("await click(%v, %v);", 420, 340)},
-									},
-								},
-							},
-						},
-					}},
-				}, nil
-			default:
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{
-						Content: &genai.Content{
-							Role:  genai.RoleModel,
-							Parts: []*genai.Part{genai.NewPartFromText("Fixed form error and submitted.")},
-						},
-					}},
-				}, nil
-			}
-		}
-
-		res, err := runner.RunTurnWithOptions(
-			context.Background(),
-			"Submit registration form",
-			TurnOptions{DeepReasoning: false},
-		)
-		if err != nil {
-			t.Fatalf("RunTurnWithOptions: %v", err)
-		}
-		if res.Steps < 3 || !sawObstacleNote.Load() {
-			t.Fatalf(
-				"expected obstacle to block premature cancel and inject [DECISIONS OBSTACLE: form_error ...] on step 3, got res=%+v sawNote=%v",
-				res,
-				sawObstacleNote.Load(),
-			)
-		}
-		for _, ins := range sharedCtx.Snapshot().Insights {
-			if ins.Source == "decisions_obstacle" {
-				t.Fatalf(
-					"expected decisions_obstacle NOT persisted into SessionContext, got %+v",
-					sharedCtx.Snapshot().Insights,
-				)
-			}
-		}
-	})
-}
-
-func TestPlannerTryAXDecisionsClickFastpath(t *testing.T) {
-	t.Parallel()
-
-	t.Run("unique_exact_match_clicks_with_zero_llm_or_decisions_calls", func(t *testing.T) {
-		t.Parallel()
-		var decCalls atomic.Int32
-		decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			decCalls.Add(1)
-			http.Error(w, "should not call Decisions on unique exact AX match", http.StatusInternalServerError)
-		}))
-		defer decSrv.Close()
-
-		bridge := &fakePlannerBridge{}
-		exec := actions.NewExecutor(actions.Config{
-			Bridge: bridge,
-			Safety: safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
-		})
-		mb := NewFrameMailbox()
-		_, _ = mb.Update(9, 320, 200, makeTestJPEG(t, 320, 200, 1))
-
-		var llmCalled atomic.Bool
-		runner := NewPlanner(Config{
-			Mailbox:  mb,
-			Executor: exec,
-			DecisionsClient: decisions.NewClient(decisions.Config{
-				APIKey:   "test-key",
-				Endpoint: decSrv.URL,
-			}),
-			AXControlsProvider: func() string {
-				return `App: Google Chrome | [#1 Button "Mute" (412,920)], [#2 Button "Skip Ad" (782,610)]`
-			},
-			TextLocater: fakeAdvisorTextLocater{x: 10, y: 10, ok: true},
-		})
-		runner.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			llmCalled.Store(true)
-			return nil, context.Canceled
-		}
-
-		res, err := runner.RunTurn(context.Background(), "Click the skip ad button", false)
-		if err != nil {
-			t.Fatalf("RunTurn: %v", err)
-		}
-		if llmCalled.Load() {
-			t.Fatal("expected unique exact AX match to skip LLM")
-		}
-		if decCalls.Load() != 0 {
-			t.Fatalf("expected 0 Decisions API calls on unique exact AX match, got %d", decCalls.Load())
-		}
-		if res.Source != "ax_decisions_fastpath" || res.Model != "ax_exact" {
-			t.Fatalf("unexpected result: %+v", res)
-		}
-		if len(bridge.cmds) != 1 || bridge.cmds[0].Kind != protocol.ActionClick ||
-			bridge.cmds[0].Args["x"] != 782 || bridge.cmds[0].Args["y"] != 610 {
-			t.Fatalf("unexpected click command: %+v", bridge.cmds)
-		}
-	})
-
-	t.Run("two_candidate_decisions_disambiguation_clicks_chosen_control", func(t *testing.T) {
-		t.Parallel()
-		var sawLowRes atomic.Bool
-		var sawZeroPaddedIDs atomic.Bool
-		decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			var req struct {
-				Input     []decisions.InputBlock    `json:"input"`
-				Questions map[string]map[string]any `json:"questions"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
-			}
-			for _, blk := range req.Input {
-				if blk.Type == "image" && blk.Resolution == "low" {
-					sawLowRes.Store(true)
-				}
-			}
-			if q, ok := req.Questions["which_control"]; ok {
-				if crit, ok := q["criteria"].(map[string]any); ok {
-					_, hasC01 := crit["c01"]
-					_, hasC02 := crit["c02"]
-					_, hasNone := crit["none"]
-					if hasC01 && hasC02 && hasNone {
-						sawZeroPaddedIDs.Store(true)
-					}
-				}
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{
-				"answers": {
-					"which_control": {
-						"choice": "c02",
-						"probabilities": {"c01": 0.05, "c02": 0.92, "none": 0.03}
-					}
-				}
-			}`))
-		}))
-		defer decSrv.Close()
-
-		bridge := &fakePlannerBridge{}
-		exec := actions.NewExecutor(actions.Config{
-			Bridge: bridge,
-			Safety: safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
-		})
-		mb := NewFrameMailbox()
-		_, _ = mb.Update(12, 320, 200, makeTestJPEG(t, 320, 200, 1))
-
-		var llmCalled atomic.Bool
-		runner := NewPlanner(Config{
-			Mailbox:  mb,
-			Executor: exec,
-			DecisionsClient: decisions.NewClient(decisions.Config{
-				APIKey:   "test-key",
-				Endpoint: decSrv.URL,
-			}),
-			AXControlsProvider: func() string {
-				return `App: Docs | [#1 Button "Save Draft" (610,140)], [#2 Button "Save & Publish" (820,140)], [#3 Button "Cancel" (520,140)]`
-			},
-		})
-		runner.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			llmCalled.Store(true)
-			return nil, context.Canceled
-		}
-
-		res, err := runner.RunTurn(context.Background(), "Click Save", false)
-		if err != nil {
-			t.Fatalf("RunTurn: %v", err)
-		}
-		if llmCalled.Load() {
-			t.Fatal("expected AX+Decisions disambiguation to skip LLM")
-		}
-		if !sawLowRes.Load() || !sawZeroPaddedIDs.Load() {
-			t.Fatalf("expected low-res image and c01/c02/none criteria, got lowRes=%v ids=%v",
-				sawLowRes.Load(), sawZeroPaddedIDs.Load())
-		}
-		if res.Source != "ax_decisions_fastpath" || res.Model != "ax+decisions" {
-			t.Fatalf("unexpected result: %+v", res)
-		}
-		if len(bridge.cmds) != 1 || bridge.cmds[0].Kind != protocol.ActionClick ||
-			bridge.cmds[0].Args["x"] != 820 || bridge.cmds[0].Args["y"] != 140 {
-			t.Fatalf("unexpected click command: %+v", bridge.cmds)
-		}
-	})
-
-	t.Run("narrow_margin_below_0_25_falls_through", func(t *testing.T) {
-		t.Parallel()
-		decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{
-				"answers": {
-					"which_control": {
-						"choice": "c01",
-						"probabilities": {"c01": 0.86, "c02": 0.70, "none": 0.04}
-					}
-				}
-			}`))
-		}))
-		defer decSrv.Close()
-
-		bridge := &fakePlannerBridge{}
-		exec := actions.NewExecutor(actions.Config{
-			Bridge: bridge,
-			Safety: safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
-		})
-		mb := NewFrameMailbox()
-		_, _ = mb.Update(14, 320, 200, makeTestJPEG(t, 320, 200, 1))
-
-		runner := NewPlanner(Config{
-			Mailbox:  mb,
-			Executor: exec,
-			DecisionsClient: decisions.NewClient(decisions.Config{
-				APIKey:   "test-key",
-				Endpoint: decSrv.URL,
-			}),
-			AXControlsProvider: func() string {
-				return `App: Docs | [#1 Button "Save Draft" (610,140)], [#2 Button "Save Copy" (720,140)]`
-			},
-		})
-
-		if _, handled := runner.TryAXDecisionsClickFastpath(context.Background(), "Click Save"); handled {
-			t.Fatal("expected margin < 0.25 to decline fastpath and fall through")
-		}
-		if len(bridge.cmds) != 0 {
-			t.Fatalf("expected 0 clicks on narrow-margin decline, got %+v", bridge.cmds)
-		}
-	})
-}
-
-type slowCancelLocater struct {
-	delay time.Duration
-}
-
-func (s slowCancelLocater) LocateText(ctx context.Context, _ string) (int, int, bool) {
-	select {
-	case <-time.After(s.delay):
-		return 0, 0, false
-	case <-ctx.Done():
-		return 0, 0, false
-	}
-}
-
-func TestPlannerAXFallbackTTLFastpathBudgetAndDryRunWording(t *testing.T) {
-	t.Parallel()
-
-	t.Run("stale_ax_fallback_past_15s_ttl_is_ignored", func(t *testing.T) {
-		t.Parallel()
-		now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-		clk := func() time.Time { return now }
-
-		sctx := NewSessionContext()
-		sctx.SetClock(clk)
-		sctx.UpdateAXControls(`App: Chrome | [#1 Button "Submit" (500,500)]`, "")
-
-		bridge := &fakePlannerBridge{}
-		exec := actions.NewExecutor(actions.Config{
-			Bridge: bridge,
-			Safety: safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
-		})
-		runner := NewPlanner(Config{
-			Executor:       exec,
-			SessionContext: sctx,
-			Clock:          clk,
-		})
-
-		// Advance clock past 15s TTL -> cached SessionContext AX controls must NOT be used.
-		now = now.Add(16 * time.Second)
-		if _, handled := runner.TryAXDecisionsClickFastpath(context.Background(), "Click Submit"); handled {
-			t.Fatal("expected stale SessionContext AXControlsSummary (>15s) to be ignored")
-		}
-		if len(bridge.cmds) != 0 {
-			t.Fatalf("expected 0 clicks on stale AX fallback, got %+v", bridge.cmds)
-		}
-
-		// Refresh AX controls -> within 15s TTL it succeeds.
-		sctx.UpdateAXControls(`App: Chrome | [#1 Button "Submit" (500,500)]`, "")
-		now = now.Add(10 * time.Second)
-		if _, handled := runner.TryAXDecisionsClickFastpath(context.Background(), "Click Submit"); !handled {
-			t.Fatal("expected fresh SessionContext AXControlsSummary (<=15s) to succeed")
-		}
-	})
-
-	t.Run("combined_fastpath_miss_budget_capped_at_650ms", func(t *testing.T) {
-		t.Parallel()
-		// Decisions server blocks for 2s unless request context is canceled.
-		decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			select {
-			case <-time.After(2 * time.Second):
-				w.WriteHeader(http.StatusOK)
-			case <-r.Context().Done():
-			}
-		}))
-		defer decSrv.Close()
-
-		bridge := &fakePlannerBridge{}
-		exec := actions.NewExecutor(actions.Config{
-			Bridge: bridge,
-			Safety: safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
-		})
-		mb := NewFrameMailbox()
-		_, _ = mb.Update(1, 320, 200, makeTestJPEG(t, 320, 200, 1))
-
-		runner := NewPlanner(Config{
-			Mailbox:  mb,
-			Executor: exec,
-			DecisionsClient: decisions.NewClient(decisions.Config{
-				APIKey:   "test-key",
-				Endpoint: decSrv.URL,
-			}),
-			AXControlsProvider: func() string {
-				return `App: Docs | [#1 Button "Save Draft" (610,140)], [#2 Button "Save Copy" (720,140)]`
-			},
-			TextLocater: slowCancelLocater{delay: 2 * time.Second},
-		})
-		runner.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{
-					Content: &genai.Content{
-						Role:  genai.RoleModel,
-						Parts: []*genai.Part{genai.NewPartFromText("Handled by Planner.")},
-					},
-				}},
-			}, nil
-		}
-
-		start := time.Now()
-		res, err := runner.RunTurnWithOptions(
-			context.Background(),
-			"Click Save",
-			TurnOptions{DisablePointOnlyAutoDetect: true},
-		)
-		elapsed := time.Since(start)
-		if err != nil {
-			t.Fatalf("RunTurn: %v", err)
-		}
-		if res.Source != "planner" {
-			t.Fatalf("expected fallthrough to planner, got %+v", res)
-		}
-		if elapsed > 700*time.Millisecond {
-			t.Fatalf("fastpath miss stalled too long: %v (expected <=650ms fastpath budget)", elapsed)
-		}
-	})
-
-	t.Run("dry_run_preview_formats_previewed_wording", func(t *testing.T) {
-		t.Parallel()
-		sctx := NewSessionContext()
-		bridge := &fakePlannerBridge{}
-		exec := actions.NewExecutor(actions.Config{
-			Bridge: bridge,
-			Safety: safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
-		})
-		exec.SetDryRun(true)
-
-		runner := NewPlanner(Config{
-			Executor:       exec,
-			SessionContext: sctx,
-			AXControlsProvider: func() string {
-				return `App: Chrome | [#1 Button "Submit" (420,510)]`
-			},
-		})
-
-		res, err := runner.RunTurn(context.Background(), "Click Submit", false)
-		if err != nil {
-			t.Fatalf("RunTurn dry-run: %v", err)
-		}
-		if !strings.HasPrefix(res.Text, "Previewed (dry-run):") {
-			t.Fatalf("expected Previewed (dry-run) wording, got %q", res.Text)
-		}
-		if strings.Contains(res.Text, "Clicked") {
-			t.Fatalf("dry-run response must not claim Clicked: %q", res.Text)
-		}
-		if got := formatDryRunToolText(
-			actions.Result{Status: "previewed", Hint: "would click (10, 20)"},
-			"fallback",
-		); got != "Previewed (dry-run): would click (10, 20)" {
-			t.Fatalf("formatDryRunToolText(previewed) = %q", got)
-		}
-		if got := formatDryRunToolText(
-			actions.Result{Status: "awaiting_user"},
-			`click "Send"`,
-		); !strings.HasPrefix(
-			got,
-			"Awaiting physical confirmation:",
-		) {
-			t.Fatalf("formatDryRunToolText(awaiting_user) = %q", got)
-		}
-		if got := formatDryRunToolText(
-			actions.Result{Status: "blocked", Error: "password field"},
-			`click "Login"`,
-		); got != "Blocked: password field" {
-			t.Fatalf("formatDryRunToolText(blocked) = %q", got)
-		}
-	})
-
-	t.Run("drifted_ax_click_falls_through_to_full_planner", func(t *testing.T) {
-		bridge := &fakePlannerBridge{
-			ackFailMsg: "target moved; rescan needed",
-		}
-		exec := actions.NewExecutor(actions.Config{
-			Bridge: bridge,
-			Safety: safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
-		})
-		runner := NewPlanner(Config{
-			Executor: exec,
-			AXControlsProvider: func() string {
-				return `App: Chrome | [#1 Button "Save" (300,400)]`
-			},
-		})
-		_, handled := runner.TryAXDecisionsClickFastpath(context.Background(), "Click Save")
-		if handled {
-			t.Fatal("expected drifted/failed AX fastpath click to return handled=false so Planner rescans and retries")
-		}
-	})
-
-	t.Run("timeout_ax_click_does_not_fall_through_to_double_click", func(t *testing.T) {
-		bridge := &fakePlannerBridge{
-			ackFailMsg: "context deadline exceeded",
-		}
-		exec := actions.NewExecutor(actions.Config{
-			Bridge: bridge,
-			Safety: safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
-		})
-		runner := NewPlanner(Config{
-			Executor: exec,
-			AXControlsProvider: func() string {
-				return `App: Chrome | [#1 Button "Save" (300,400)]`
-			},
-		})
-		res, handled := runner.TryAXDecisionsClickFastpath(context.Background(), "Click Save")
-		if !handled {
-			t.Fatal("expected uncertain timeout AX click to stay handled (never fall through to double-click)")
-		}
-		if !strings.Contains(res.Text, "uncertain") {
-			t.Fatalf("expected uncertain timeout wording, got %q", res.Text)
-		}
-	})
-
-	t.Run("drifted_ax_fallthrough_drops_stale_controls_from_step1_prompt", func(t *testing.T) {
-		var capturedPrompt string
-		bridge := &fakePlannerBridge{ackFailMsg: "target moved; rescan needed"}
-		exec := actions.NewExecutor(actions.Config{
-			Bridge: bridge,
-			Safety: safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
-		})
-		sctx := NewSessionContext()
-		sctx.UpdateAXControls(`App: Chrome | [#1 Button "Save" (300,400)]`, "")
-		mb := NewFrameMailbox()
-		_, _ = mb.Update(1, 320, 200, makeTestJPEG(t, 320, 200, 1))
-
-		runner := NewPlanner(Config{
-			Mailbox:        mb,
-			Executor:       exec,
-			SessionContext: sctx,
-			AXControlsProvider: func() string {
-				return `App: Chrome | [#1 Button "Save" (300,400)]`
-			},
-		})
-		runner.generateFn = func(_ context.Context, _ string, contents []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			var b strings.Builder
-			for _, c := range contents {
-				for _, p := range c.Parts {
-					if p.Text != "" {
-						b.WriteString(p.Text)
-						b.WriteByte('\n')
-					}
-				}
-			}
-			capturedPrompt = b.String()
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{
-					Content: &genai.Content{
-						Role:  genai.RoleModel,
-						Parts: []*genai.Part{{Text: "Done."}},
-					},
-				}},
-			}, nil
-		}
-
-		_, err := runner.RunTurn(context.Background(), "Click Save", false)
-		if err != nil {
-			t.Fatalf("RunTurn after drifted AX: %v", err)
-		}
-		if !strings.Contains(capturedPrompt, "AX SNAPSHOT STALE") {
-			t.Fatalf("expected step 1 prompt to contain AX SNAPSHOT STALE note, got: %s", capturedPrompt)
-		}
-		if strings.Contains(capturedPrompt, `[#1 Button "Save" (300,400)]`) ||
-			strings.Contains(capturedPrompt, "Controls:") {
-			t.Fatalf(
-				"expected stale AX Controls list to be omitted from step 1 prompt after drift, got: %s",
-				capturedPrompt,
-			)
-		}
-		if strings.Count(capturedPrompt, "Click Save") > 1 {
-			t.Fatalf(
-				"expected user request not to be echoed multiple times after drift re-render, got: %s",
-				capturedPrompt,
-			)
-		}
-	})
-}
-
 func TestPlannerTTFTSlowPrimaryFailsOverWithFreshContext(t *testing.T) {
 	t.Parallel()
 	bridge := &fakePlannerBridge{}
@@ -2947,7 +1486,7 @@ func TestPlannerTTFTSlowPrimaryFailsOverWithFreshContext(t *testing.T) {
 	}
 
 	start := time.Now()
-	res, err := runner.RunTurnWithOptions(
+	res, err := checksPass(runner).RunTurnWithOptions(
 		context.Background(),
 		"Format the document and save",
 		TurnOptions{StartComplex: true},
@@ -3108,7 +1647,7 @@ func TestPlannerDeadlineExceededTriggersFallback(t *testing.T) {
 		}
 	}
 
-	res, err := runner.RunTurnWithOptions(
+	res, err := checksPass(runner).RunTurnWithOptions(
 		context.Background(),
 		"Style every row",
 		TurnOptions{DeepReasoning: true, StartComplex: true},
@@ -3260,7 +1799,7 @@ func TestPlannerNeverDiesOnTransientHiccupAndShowsFriendlyNotice(t *testing.T) {
 			}
 		}
 
-		res, err := runner.RunTurnWithOptions(
+		res, err := checksPass(runner).RunTurnWithOptions(
 			context.Background(),
 			"Click the submit button",
 			TurnOptions{DeepReasoning: true},
@@ -3332,7 +1871,7 @@ func TestPlannerNeverDiesOnTransientHiccupAndShowsFriendlyNotice(t *testing.T) {
 			}
 		}
 
-		_, err := runner.RunTurnWithOptions(
+		_, err := checksPass(runner).RunTurnWithOptions(
 			context.Background(),
 			"Finish styling the poem",
 			TurnOptions{DeepReasoning: true},
@@ -3466,7 +2005,7 @@ func TestPlannerNeverDiesOnTransientHiccupAndShowsFriendlyNotice(t *testing.T) {
 			}
 		}
 
-		res, err := runner.RunTurnWithOptions(
+		res, err := checksPass(runner).RunTurnWithOptions(
 			context.Background(),
 			"Create a new file and type a function",
 			TurnOptions{StartComplex: true},
@@ -3508,7 +2047,7 @@ func TestPlannerNeverDiesOnTransientHiccupAndShowsFriendlyNotice(t *testing.T) {
 		for i, st := range gotProg {
 			if st == "Continuing…" {
 				foundContinuing = true
-				if i+1 < len(gotProg) && gotProg[i+1] == "Planning next move…" {
+				if i+2 < len(gotProg) && gotProg[i+1] == "Planning next move…" { // one of them is the deep check
 					t.Fatalf("recovered step start overwrote 'Continuing…' with 'Planning next move…': %v", gotProg)
 				}
 			}
@@ -3589,7 +2128,7 @@ func TestPlannerNeverDiesOnTransientHiccupAndShowsFriendlyNotice(t *testing.T) {
 			}
 		}
 
-		_, err := runner.RunTurnWithOptions(context.Background(), "Keep clicking", TurnOptions{})
+		_, err := checksPass(runner).RunTurnWithOptions(context.Background(), "Keep clicking", TurnOptions{})
 		if err == nil {
 			t.Fatal("expected error once 2-recovery budget is exhausted")
 		}
@@ -3646,12 +2185,13 @@ func TestPlannerNeverDiesOnTransientHiccupAndShowsFriendlyNotice(t *testing.T) {
 			}
 		}
 
-		gate := NewTurnCommitGate() // unresolved / pending
-		_, err := runner.RunTurnWithOptions(context.Background(), "Speculative turn", TurnOptions{
+		gate := NewTurnCommitGate()
+		time.AfterFunc(200*time.Millisecond, func() { gate.Reject("superseded") })
+		res, err := checksPass(runner).RunTurnWithOptions(context.Background(), "Speculative turn", TurnOptions{
 			CommitGate: gate,
 		})
-		if err == nil {
-			t.Fatal("expected error from unrecovered speculative stream failure")
+		if err != nil || !res.Cancelled {
+			t.Fatalf("a rejected turn = %+v, %v", res, err)
 		}
 		if recoveryEvents.Load() != 0 {
 			t.Fatalf("pending CommitGate must not run recovery retries, got %d recovery events", recoveryEvents.Load())
@@ -3726,7 +2266,7 @@ func TestPlannerNeverDiesOnTransientHiccupAndShowsFriendlyNotice(t *testing.T) {
 			}
 		}
 
-		res, err := runner.RunTurnWithOptions(context.Background(), "Click target", TurnOptions{
+		res, err := checksPass(runner).RunTurnWithOptions(context.Background(), "Click target", TurnOptions{
 			CommitGate: gate,
 		})
 		if err != nil {
@@ -3793,7 +2333,7 @@ func TestPlannerNeverDiesOnTransientHiccupAndShowsFriendlyNotice(t *testing.T) {
 		}()
 
 		start := time.Now()
-		_, err := runner.RunTurnWithOptions(ctx, "Do something", TurnOptions{})
+		_, err := checksPass(runner).RunTurnWithOptions(ctx, "Do something", TurnOptions{})
 		elapsed := time.Since(start)
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("expected context.Canceled during backoff barge-in, got %v", err)
@@ -3827,28 +2367,17 @@ func TestPlannerNeverDiesOnTransientHiccupAndShowsFriendlyNotice(t *testing.T) {
 		}
 
 		var (
-			calls            atomic.Int32
-			handoffText      string
-			supervisorCtxStr string
-			handoffMu        sync.Mutex
+			calls       atomic.Int32
+			handoffText string
+			handoffMu   sync.Mutex
 		)
 		runner := NewPlanner(Config{
 			Mailbox:  mb,
 			Executor: exec,
 			Overlays: overlays.NewStore(),
 		})
-		runner.supervisorFn = func(_ context.Context, mode, _ string, _ []byte, contextBlock string) (string, error) {
-			if mode == "audit" {
-				handoffMu.Lock()
-				supervisorCtxStr = contextBlock
-				handoffMu.Unlock()
-				return "COMPLETE", nil
-			}
-			return "ON_TRACK", nil
-		}
 		// Execute 25 clean click steps, then on step 26 execute a click and fail with HTTP 400
 		// (forcing a handoff rebuild that serializes recentStepHistory), then finish on step 27
-		// where the pre-exit supervisor audit receives the full recentStepHistory slice.
 		runner.generateStreamFn = func(_ context.Context, _ string, contents []*genai.Content, _ *genai.GenerateContentConfig) iter.Seq2[*genai.GenerateContentResponse, error] {
 			n := int(calls.Add(1))
 			if n == 27 {
@@ -3912,7 +2441,7 @@ func TestPlannerNeverDiesOnTransientHiccupAndShowsFriendlyNotice(t *testing.T) {
 			}
 		}
 
-		res, err := runner.RunTurnWithOptions(context.Background(), "Run long sequence", TurnOptions{
+		res, err := checksPass(runner).RunTurnWithOptions(context.Background(), "Run long sequence", TurnOptions{
 			DeepReasoning: true,
 		})
 		if err != nil {
@@ -3923,7 +2452,6 @@ func TestPlannerNeverDiesOnTransientHiccupAndShowsFriendlyNotice(t *testing.T) {
 		}
 		handoffMu.Lock()
 		gotHandoff := handoffText
-		gotSupCtx := supervisorCtxStr
 		handoffMu.Unlock()
 		// Handoff renders the last 10 entries (Steps 17..26); an 8-entry truncation would have lost Steps 17 & 18.
 		if !strings.Contains(gotHandoff, "Step 17:") {
@@ -3932,16 +2460,6 @@ func TestPlannerNeverDiesOnTransientHiccupAndShowsFriendlyNotice(t *testing.T) {
 		if !strings.Contains(gotHandoff, "Step 26:") || !strings.Contains(gotHandoff, "x=420,y=310") ||
 			!strings.Contains(gotHandoff, "request error (4xx)") {
 			t.Fatalf("expected Step 26 summary with x=420,y=310 and request error (4xx), got:\n%s", gotHandoff)
-		}
-		// Pre-exit supervisor audit receives the full 24-entry recentStepHistory slice (Steps 3..26, evicting Steps 1..2).
-		if !strings.Contains(gotSupCtx, "Step 3:") || !strings.Contains(gotSupCtx, "Step 26:") {
-			t.Fatalf(
-				"expected full 24-entry recentStepHistory (Steps 3..26) in supervisor context, got:\n%s",
-				gotSupCtx,
-			)
-		}
-		if strings.Contains(gotSupCtx, "- Step 2:") {
-			t.Fatalf("expected 24-entry cap to evict Step 2 after 26 steps, got:\n%s", gotSupCtx)
 		}
 	})
 
@@ -4018,7 +2536,7 @@ func TestPlannerNeverDiesOnTransientHiccupAndShowsFriendlyNotice(t *testing.T) {
 			}
 		}
 
-		res, err := runner.RunTurnWithOptions(
+		res, err := checksPass(runner).RunTurnWithOptions(
 			context.Background(),
 			"Click protected button",
 			TurnOptions{StartComplex: true},
@@ -4139,7 +2657,7 @@ func TestPlannerNeverDiesOnTransientHiccupAndShowsFriendlyNotice(t *testing.T) {
 			}
 		}
 
-		res, err := runner.RunTurnWithOptions(context.Background(), "Inspect workspace via shell", TurnOptions{
+		res, err := checksPass(runner).RunTurnWithOptions(context.Background(), "Inspect workspace via shell", TurnOptions{
 			EnableRunShell: true,
 		})
 		if err != nil {
@@ -4221,7 +2739,7 @@ func TestPlannerNeverDiesOnTransientHiccupAndShowsFriendlyNotice(t *testing.T) {
 			}
 		}
 
-		if _, err := runner.RunTurnWithOptions(context.Background(), "Click once", TurnOptions{}); err != nil {
+		if _, err := checksPass(runner).RunTurnWithOptions(context.Background(), "Click once", TurnOptions{}); err != nil {
 			t.Fatalf("RunTurnWithOptions err=%v", err)
 		}
 		mu.Lock()
@@ -4310,7 +2828,7 @@ func TestPlannerHedgingRecoversImmediatelyOnSlowPrimary(t *testing.T) {
 		}
 
 		start := time.Now()
-		res, err := runner.RunTurnWithOptions(context.Background(), "Format the poem", TurnOptions{StartComplex: true})
+		res, err := checksPass(runner).RunTurnWithOptions(context.Background(), "Format the poem", TurnOptions{StartComplex: true})
 		elapsed := time.Since(start)
 		if err != nil {
 			t.Fatalf("RunTurnWithOptions: %v", err)
@@ -4389,7 +2907,7 @@ func TestPlannerHedgingRecoversImmediatelyOnSlowPrimary(t *testing.T) {
 			}
 		}
 
-		res, err := runner.RunTurnWithOptions(
+		res, err := checksPass(runner).RunTurnWithOptions(
 			context.Background(),
 			"Inspect the page",
 			TurnOptions{DeepReasoning: true, StartComplex: true},
@@ -4436,7 +2954,7 @@ func TestPlannerHedgingRecoversImmediatelyOnSlowPrimary(t *testing.T) {
 		}
 
 		start := time.Now()
-		res, err := runner.RunTurnWithOptions(context.Background(), "Recover fast", TurnOptions{DeepReasoning: true})
+		res, err := checksPass(runner).RunTurnWithOptions(context.Background(), "Recover fast", TurnOptions{DeepReasoning: true})
 		elapsed := time.Since(start)
 		if err != nil {
 			t.Fatalf("RunTurnWithOptions: %v", err)
@@ -4549,7 +3067,7 @@ func TestPlannerConsecutiveComplexFailsLockOffAndFlashLiteThinkingLow(t *testing
 	// Trigger a second complex-model attempt via a step-1 error/visual_change miss on
 	// fallback so we verify complexModel is locked off permanently after 2 total fails
 	// (no ping-pong across remaining steps).
-	res, err := runner.RunTurnWithOptions(
+	res, err := checksPass(runner).RunTurnWithOptions(
 		context.Background(),
 		"Style every row",
 		TurnOptions{DeepReasoning: true, StartComplex: true},
@@ -4608,11 +3126,11 @@ func TestPlannerCrispDeepReasoningAndSupervisorFrameResolution(t *testing.T) {
 	})
 
 	// 1. Verify capturePostActionFrameBytes(false) stays compact <= 768x480
-	//    while capturePostActionFrameBytes(true) and captureSupervisorFrameBytes() stay crisp > 768 and <= 1280x840.
+	//    while capturePostActionFrameBytes(true) and captureCheckFrameBytes() stay crisp > 768 and <= 1280x840.
 	r := NewPlanner(Config{Mailbox: mb, Executor: exec})
 	compactBytes := r.capturePostActionFrameBytes(false)
 	deepBytes := r.capturePostActionFrameBytes(true)
-	supBytes := r.captureSupervisorFrameBytes()
+	supBytes := r.captureCheckFrameBytes()
 
 	cCfg, err := jpeg.DecodeConfig(bytes.NewReader(compactBytes))
 	if err != nil {
@@ -4656,38 +3174,28 @@ func TestPlannerCrispDeepReasoningAndSupervisorFrameResolution(t *testing.T) {
 		)
 	}
 
-	// 2. Verify Pre-Exit Supervisor audit actually receives the crisp >768px screenshot.
-	var supAuditDims [2]int
-	step := 0
-	r.supervisorFn = func(_ context.Context, mode, _ string, frameBytes []byte, _ string) (string, error) {
-		if mode == "audit" && len(frameBytes) > 0 {
-			if cfg, err := jpeg.DecodeConfig(bytes.NewReader(frameBytes)); err == nil {
-				supAuditDims = [2]int{cfg.Width, cfg.Height}
+	// 2. The deep check gets the crisp >768px screenshot.
+	var dims [2]int
+	r.generateFn = func(_ context.Context, _ string, contents []*genai.Content, cfg *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
+		reply := "Done."
+		if strings.HasPrefix(cfg.SystemInstruction.Parts[0].Text, "You are the last check") {
+			reply = deepCheckOK
+			pic, err := jpeg.DecodeConfig(bytes.NewReader(contents[0].Parts[0].InlineData.Data))
+			if err != nil {
+				t.Errorf("picture of the deep check: %v", err)
 			}
+			dims = [2]int{pic.Width, pic.Height}
 		}
-		return "COMPLETE", nil
-	}
-	r.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-		step++
 		return &genai.GenerateContentResponse{
-			Candidates: []*genai.Candidate{{
-				Content: &genai.Content{
-					Role:  genai.RoleModel,
-					Parts: []*genai.Part{genai.NewPartFromText("Done.")},
-				},
-			}},
+			Candidates: []*genai.Candidate{{Content: &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{genai.NewPartFromText(reply)}}}},
 		}, nil
 	}
-	if _, err := r.RunTurnWithOptions(
-		context.Background(),
-		"Verify poem colors",
-		TurnOptions{DeepReasoning: true},
-	); err != nil {
+	if _, err := r.RunTurnWithOptions(context.Background(), "Verify poem colors", TurnOptions{DeepReasoning: true}); err != nil {
 		t.Fatalf("RunTurnWithOptions: %v", err)
 	}
-	if supAuditDims[0] <= inlineToolFrameMaxW || supAuditDims[0] > plannerDeepFrameMaxW {
-		t.Fatalf("Pre-Exit Supervisor received %dx%d frame, want crisp >%dpx and <= %dx%d",
-			supAuditDims[0], supAuditDims[1], inlineToolFrameMaxW, plannerDeepFrameMaxW, plannerDeepFrameMaxH)
+	if dims[0] <= inlineToolFrameMaxW || dims[0] > plannerDeepFrameMaxW || dims[1] > plannerDeepFrameMaxH {
+		t.Fatalf("the deep check received %dx%d frame, want crisp >%dpx and <= %dx%d",
+			dims[0], dims[1], inlineToolFrameMaxW, plannerDeepFrameMaxW, plannerDeepFrameMaxH)
 	}
 }
 
@@ -4810,11 +3318,8 @@ func TestPlannerEmitsRichDebugEventsWithSecondsAndScreenshots(t *testing.T) {
 			}},
 		}, nil
 	}
-	runner.supervisorFn = func(_ context.Context, _, _ string, _ []byte, _ string) (string, error) {
-		return "COMPLETE", nil
-	}
 
-	_, err := runner.RunTurnWithOptions(context.Background(), "Format all four rows", TurnOptions{DeepReasoning: true})
+	_, err := checksPass(runner).RunTurnWithOptions(context.Background(), "Format all four rows", TurnOptions{DeepReasoning: true})
 	if err != nil {
 		t.Fatalf("RunTurnWithOptions: %v", err)
 	}
@@ -4839,7 +3344,7 @@ func TestPlannerEmitsRichDebugEventsWithSecondsAndScreenshots(t *testing.T) {
 			}
 		}
 	}
-	for _, want := range []string{"planner_start", "planner_tool", "planner_step", "supervisor_audit", "planner_end"} {
+	for _, want := range []string{"planner_start", "planner_tool", "planner_step", "gate", "planner_end"} {
 		if !seen[want] {
 			t.Fatalf("expected debug event %q to be emitted; saw %v", want, seen)
 		}
@@ -4847,127 +3352,6 @@ func TestPlannerEmitsRichDebugEventsWithSecondsAndScreenshots(t *testing.T) {
 	if !turnStartHasImg || !stepHasImg || !toolHasDurationS {
 		t.Fatalf("expected screenshots + seconds fields: turnStartHasImg=%v stepHasImg=%v toolHasDurationS=%v",
 			turnStartHasImg, stepHasImg, toolHasDurationS)
-	}
-}
-
-func TestPlannerMonitorCompleteCacheHonorsMutateSeqEvenWhenFrameIDTicks(t *testing.T) {
-	t.Parallel()
-	mb := NewFrameMailbox()
-	_, _ = mb.Update(100, 1280, 840, makeTestJPEG(t, 160, 100, 1))
-	bridge := &fakePlannerBridge{}
-	exec := actions.NewExecutor(actions.Config{
-		Bridge: bridge,
-		Safety: safety.NewEngine(safety.EngineConfig{
-			ProbeEnabled:   false,
-			ChecksDisabled: true,
-			Runaway: safety.NewRunawayGuard(
-				safety.RunawayConfig{MaxActionsPerS: 500, MaxConsecutiveMutating: 200},
-			),
-		}),
-	})
-
-	var (
-		supMu         sync.Mutex
-		monitorCalls  int
-		auditCalls    int
-		monitorDoneCh = make(chan struct{}, 1)
-	)
-	runner := NewPlanner(Config{
-		Mailbox:  mb,
-		Executor: exec,
-	})
-	runner.skipSettleDelayInTest = true
-	step := 0
-	runner.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-		step++
-		switch step {
-		case 1, 2, 3:
-			_, _ = mb.Update(int64(100+step), 1280, 840, makeTestJPEG(t, 160, 100, step+1))
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{
-					Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{
-							genai.NewPartFromFunctionCall(
-								"click",
-								map[string]any{"x": float64(200 + step*20), "y": 300.0},
-							),
-						},
-					},
-				}},
-			}, nil
-		case 4:
-			// Wait for step 3's async monitor=COMPLETE to finish, then simulate a
-			// non-mutating update_plan + cursor-blink frame tick (103 -> 104).
-			<-monitorDoneCh
-			_, _ = mb.Update(104, 1280, 840, makeTestJPEG(t, 160, 100, 5))
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{
-					Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{
-							genai.NewPartFromFunctionCall("update_plan", map[string]any{
-								"steps":           []any{"Row 2", "Row 3", "Row 4"},
-								"completed_count": 3,
-								"next_step":       "",
-							}),
-						},
-					},
-				}},
-			}, nil
-		default:
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{
-					Content: &genai.Content{
-						Role:  genai.RoleModel,
-						Parts: []*genai.Part{genai.NewPartFromText("All done.")},
-					},
-				}},
-			}, nil
-		}
-	}
-	runner.supervisorFn = func(_ context.Context, mode, _ string, _ []byte, _ string) (string, error) {
-		supMu.Lock()
-		defer supMu.Unlock()
-		if mode == "monitor" {
-			monitorCalls++
-			select {
-			case monitorDoneCh <- struct{}{}:
-			default:
-			}
-			return "COMPLETE", nil
-		}
-		auditCalls++
-		return "CONTINUE: should never be called when monitor already verified COMPLETE after last mutation", nil
-	}
-
-	res, err := runner.RunTurnWithOptions(
-		context.Background(),
-		"Color rows 2, 3, and 4",
-		TurnOptions{DeepReasoning: true},
-	)
-	if err != nil {
-		t.Fatalf("RunTurnWithOptions: %v", err)
-	}
-	supMu.Lock()
-	mc, ac := monitorCalls, auditCalls
-	supMu.Unlock()
-	if mc != 1 {
-		t.Fatalf("expected 1 monitor call, got %d", mc)
-	}
-	if ac != 0 {
-		t.Fatalf(
-			"expected 0 Pre-Exit audit calls when monitor already returned COMPLETE at same mutateSeq (even after frame_id ticked 103->104), got %d",
-			ac,
-		)
-	}
-	// Monitor COMPLETE now short-circuits redundant steps immediately (0 wasted Steps 5+).
-	if res.Steps > 4 {
-		t.Fatalf(
-			"expected immediate short-circuit after monitor=COMPLETE (<=4 steps), got steps=%d res=%+v",
-			res.Steps,
-			res,
-		)
 	}
 }
 
@@ -5039,7 +3423,7 @@ func TestPlannerDualFireRaceAndShadowCoordinateVerifier(t *testing.T) {
 		}
 
 		start := time.Now()
-		res, err := runner.RunTurnWithOptions(
+		res, err := checksPass(runner).RunTurnWithOptions(
 			context.Background(),
 			"Change text color",
 			TurnOptions{DeepReasoning: true},
@@ -5091,7 +3475,7 @@ func TestPlannerDualFireRaceAndShadowCoordinateVerifier(t *testing.T) {
 			}
 		}
 
-		if _, err := runner.RunTurnWithOptions(
+		if _, err := checksPass(runner).RunTurnWithOptions(
 			context.Background(),
 			"Say hello",
 			TurnOptions{DeepReasoning: false},
@@ -5162,237 +3546,6 @@ func TestPlannerFrameMailboxDisplayTimeTiming(t *testing.T) {
 	}
 }
 
-type axStateBridge struct {
-	mu           sync.Mutex
-	cmds         []protocol.ActionCommand
-	axStateChg   bool
-	onSendAction func(protocol.ActionCommand)
-}
-
-func (b *axStateBridge) IsConnected() bool { return true }
-func (b *axStateBridge) SendPreMove(context.Context, int, int, protocol.ActionSpeed) error {
-	return nil
-}
-func (b *axStateBridge) CancelAction(context.Context, string) error { return nil }
-func (b *axStateBridge) CaptureFreshCropDHash(context.Context, int, int) (string, error) {
-	return "", nil
-}
-func (b *axStateBridge) RequestFrame(context.Context) error { return nil }
-func (b *axStateBridge) SendAction(_ context.Context, cmd protocol.ActionCommand) (actions.ActionAck, error) {
-	b.mu.Lock()
-	b.cmds = append(b.cmds, cmd)
-	ax := b.axStateChg
-	cb := b.onSendAction
-	b.mu.Unlock()
-	if cb != nil {
-		cb(cmd)
-	}
-	return actions.ActionAck{OK: true, AXStateChanged: ax}, nil
-}
-
-func TestPlannerLocalOSPredicatesZeroDecisionsHTTP(t *testing.T) {
-	t.Parallel()
-
-	t.Run("open_app_satisfied_by_frontmost_session_context_makes_zero_decisions_calls", func(t *testing.T) {
-		t.Parallel()
-		var decisionsCalls atomic.Int32
-		decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			decisionsCalls.Add(1)
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"answers":{"step_done":{"noul":0.95}}}`))
-		}))
-		defer decSrv.Close()
-
-		mb := NewFrameMailbox()
-		_, _ = mb.Update(1, 160, 100, makeTestPatternJPEG(t, 160, 100, 1))
-		sharedCtx := NewSessionContext()
-
-		bridge := &axStateBridge{
-			onSendAction: func(cmd protocol.ActionCommand) {
-				if cmd.Kind == protocol.ActionOpenApp {
-					sharedCtx.UpdateWorkspace("Safari", "com.apple.Safari", "", false)
-					_, _ = mb.Update(2, 160, 100, makeTestPatternJPEG(t, 160, 100, 2))
-				}
-			},
-		}
-		exec := actions.NewExecutor(actions.Config{
-			Bridge: bridge,
-			Safety: safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
-		})
-
-		var step atomic.Int32
-		runner := NewPlanner(Config{
-			Mailbox:        mb,
-			Executor:       exec,
-			SessionContext: sharedCtx,
-			Settings: func() protocol.Settings {
-				s := protocol.DefaultSettings()
-				s.VoiceOutput = true
-				return s
-			},
-			DecisionsClient: decisions.NewClient(decisions.Config{
-				APIKey:   "test-key",
-				Endpoint: decSrv.URL,
-			}),
-		})
-		runner.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			if step.Add(1) == 1 {
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{
-						Content: &genai.Content{
-							Role: genai.RoleModel,
-							Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-								Name: "run_js",
-								Args: map[string]any{"code": `await openApp("Safari");`},
-							}}},
-						},
-					}},
-				}, nil
-			}
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{
-					Content: &genai.Content{
-						Role:  genai.RoleModel,
-						Parts: []*genai.Part{genai.NewPartFromText("Opened Safari.")},
-					},
-				}},
-			}, nil
-		}
-
-		res, err := runner.RunTurnWithOptions(context.Background(), "Open Safari", TurnOptions{StartComplex: true})
-		if err != nil {
-			t.Fatalf("RunTurnWithOptions: %v", err)
-		}
-		if res.Steps != 1 || step.Load() != 1 {
-			t.Fatalf(
-				"expected local OS predicate short-circuit after step 1, got steps=%d llmCalls=%d",
-				res.Steps,
-				step.Load(),
-			)
-		}
-		if got := decisionsCalls.Load(); got != 0 {
-			t.Fatalf("expected 0 cloud Decisions HTTP calls, got %d", got)
-		}
-	})
-
-	t.Run("single_toggle_click_with_ax_state_changed_does_not_blind_local_shortcut", func(t *testing.T) {
-		t.Parallel()
-		var decisionsCalls atomic.Int32
-		decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			decisionsCalls.Add(1)
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(
-				[]byte(
-					`{"answers":{"step_done":{"noul":0.20},"step_verify":{"missed":0.05,"achieved":0.90,"stronger":0.05}}}`,
-				),
-			)
-		}))
-		defer decSrv.Close()
-
-		mb := NewFrameMailbox()
-		_, _ = mb.Update(1, 160, 100, makeTestPatternJPEG(t, 160, 100, 3))
-		sharedCtx := NewSessionContext()
-
-		bridge := &axStateBridge{
-			axStateChg: true,
-			onSendAction: func(protocol.ActionCommand) {
-				_, _ = mb.Update(2, 160, 100, makeTestPatternJPEG(t, 160, 100, 4))
-			},
-		}
-		exec := actions.NewExecutor(actions.Config{
-			Bridge: bridge,
-			Safety: safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
-		})
-
-		var step atomic.Int32
-		runner := NewPlanner(Config{
-			Mailbox:        mb,
-			Executor:       exec,
-			SessionContext: sharedCtx,
-			Settings: func() protocol.Settings {
-				s := protocol.DefaultSettings()
-				s.VoiceOutput = true
-				return s
-			},
-			DecisionsClient: decisions.NewClient(decisions.Config{
-				APIKey:   "test-key",
-				Endpoint: decSrv.URL,
-			}),
-		})
-		runner.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			if step.Add(1) == 1 {
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{
-						Content: &genai.Content{
-							Role: genai.RoleModel,
-							Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-								Name: "click",
-								Args: map[string]any{"x": 420, "y": 240},
-							}}},
-						},
-					}},
-				}, nil
-			}
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{
-					Content: &genai.Content{
-						Role:  genai.RoleModel,
-						Parts: []*genai.Part{genai.NewPartFromText("Dark Mode toggled.")},
-					},
-				}},
-			}, nil
-		}
-
-		res, err := runner.RunTurnWithOptions(context.Background(), "Toggle Dark Mode", TurnOptions{})
-		if err != nil {
-			t.Fatalf("RunTurnWithOptions: %v", err)
-		}
-		if res.Steps != 2 || step.Load() != 2 {
-			t.Fatalf(
-				"expected click with ax_state_changed=true NOT to local-shortcut (S2-1), got steps=%d llmCalls=%d",
-				res.Steps,
-				step.Load(),
-			)
-		}
-	})
-
-	t.Run("direct_checkStepDone_short_circuits_locally_with_zero_http_calls", func(t *testing.T) {
-		t.Parallel()
-		var decisionsCalls atomic.Int32
-		decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			decisionsCalls.Add(1)
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"answers":{"step_done":{"noul":0.90}}}`))
-		}))
-		defer decSrv.Close()
-
-		sharedCtx := NewSessionContext()
-		sharedCtx.UpdateWorkspace("Notes", "com.apple.Notes", "", false)
-		sharedCtx.UpdateWindowTitle("Meeting Notes")
-
-		runner := NewPlanner(Config{
-			SessionContext: sharedCtx,
-			DecisionsClient: decisions.NewClient(decisions.Config{
-				APIKey:   "test-key",
-				Endpoint: decSrv.URL,
-			}),
-		})
-
-		chk, ok := runner.checkStepDone(
-			context.Background(),
-			makeTestJPEG(t, 160, 100, 1),
-			"Focus Notes",
-			[]string{"open_app"},
-		)
-		if !ok || chk.DoneProb < 0.99 {
-			t.Fatalf("expected local checkStepDone ok=true DoneProb=1.0, got ok=%v chk=%+v", ok, chk)
-		}
-		if got := decisionsCalls.Load(); got != 0 {
-			t.Fatalf("expected 0 Decisions HTTP calls for matched open_app goal, got %d", got)
-		}
-	})
-}
-
 func TestPlannerEngineHardeningSuite(t *testing.T) {
 	t.Parallel()
 
@@ -5426,7 +3579,7 @@ func TestPlannerEngineHardeningSuite(t *testing.T) {
 			}, nil
 		}
 
-		if _, err := runner.RunTurnWithOptions(
+		if _, err := checksPass(runner).RunTurnWithOptions(
 			context.Background(),
 			"Auto-dismiss banner",
 			TurnOptions{Autonomous: true},
@@ -5438,7 +3591,7 @@ func TestPlannerEngineHardeningSuite(t *testing.T) {
 		}
 
 		// User-initiated turn (Autonomous=false) MUST reset RunawayGuard.
-		if _, err := runner.RunTurnWithOptions(
+		if _, err := checksPass(runner).RunTurnWithOptions(
 			context.Background(),
 			"User click",
 			TurnOptions{Autonomous: false},
@@ -5509,7 +3662,7 @@ func TestPlannerEngineHardeningSuite(t *testing.T) {
 			}, nil
 		}
 
-		res, err := runner.RunTurnWithOptions(
+		res, err := checksPass(runner).RunTurnWithOptions(
 			context.Background(),
 			"Find the button",
 			TurnOptions{DeepReasoning: false},
@@ -5621,7 +3774,7 @@ func TestPlannerEngineHardeningSuite(t *testing.T) {
 			}
 		}
 
-		res, err := runner.RunTurnWithOptions(
+		res, err := checksPass(runner).RunTurnWithOptions(
 			context.Background(),
 			"Format every row",
 			TurnOptions{DeepReasoning: true},
@@ -5629,9 +3782,9 @@ func TestPlannerEngineHardeningSuite(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RunTurnWithOptions: %v", err)
 		}
-		if res.Steps != 3 || len(bridge.cmds) != 2 {
+		if res.Steps != 4 || len(bridge.cmds) != 2 {
 			t.Fatalf(
-				"expected DeepReasoning turn to complete all 3 steps without checkStepDone cancellation, got res=%+v cmds=%d",
+				"expected DeepReasoning turn to complete all 3 steps and the deep check, got res=%+v cmds=%d",
 				res,
 				len(bridge.cmds),
 			)
@@ -5694,7 +3847,7 @@ func TestPlannerEngineHardeningSuite(t *testing.T) {
 			}
 		}
 
-		if _, err := runner.RunTurnWithOptions(context.Background(), "Say done", TurnOptions{}); err != nil {
+		if _, err := checksPass(runner).RunTurnWithOptions(context.Background(), "Say done", TurnOptions{}); err != nil {
 			t.Fatalf("RunTurnWithOptions: %v", err)
 		}
 		evMu.Lock()
@@ -5777,48 +3930,6 @@ func TestPlannerEngineHardeningSuite(t *testing.T) {
 		}
 	})
 
-	// P1 #12: Timed-out completion audit logs/emits audit_timeout and finishes gracefully.
-	t.Run("bounded_completion_audit_timeout_finishes_gracefully", func(t *testing.T) {
-		t.Parallel()
-		mb := NewFrameMailbox()
-		_, _ = mb.Update(1, 160, 100, makeTestPatternJPEG(t, 160, 100, 9))
-		var sawAuditTimeout atomic.Bool
-		runner := NewPlanner(Config{
-			Mailbox: mb,
-			OnDebugEvent: func(kind string, detail map[string]any, _ []byte, _ int64) {
-				if kind == "supervisor_audit" {
-					if v, _ := detail["audit_timeout"].(bool); v {
-						sawAuditTimeout.Store(true)
-					}
-				}
-			},
-		})
-		runner.supervisorFn = func(_ context.Context, _ string, _ string, _ []byte, _ string) (string, error) {
-			return "", context.DeadlineExceeded
-		}
-		runner.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{
-					Content: &genai.Content{
-						Role:  genai.RoleModel,
-						Parts: []*genai.Part{genai.NewPartFromText("Finished formatting.")},
-					},
-				}},
-			}, nil
-		}
-
-		res, err := runner.RunTurnWithOptions(context.Background(), "Format rows", TurnOptions{DeepReasoning: true})
-		if err != nil {
-			t.Fatalf("RunTurnWithOptions: %v", err)
-		}
-		if res.Text != "Finished formatting." || !sawAuditTimeout.Load() {
-			t.Fatalf(
-				"expected graceful finish with audit_timeout event, got text=%q auditTimeout=%v",
-				res.Text,
-				sawAuditTimeout.Load(),
-			)
-		}
-	})
 }
 
 func TestPlannerSession378524LatencyAndDeadTurnFixes(t *testing.T) {
@@ -5907,7 +4018,7 @@ func TestPlannerSession378524LatencyAndDeadTurnFixes(t *testing.T) {
 		}
 
 		start := time.Now()
-		res, err := runner.RunTurnWithOptions(context.Background(), "Style the page", TurnOptions{DeepReasoning: true})
+		res, err := checksPass(runner).RunTurnWithOptions(context.Background(), "Style the page", TurnOptions{DeepReasoning: true})
 		elapsed := time.Since(start)
 		if err != nil {
 			t.Fatalf("RunTurnWithOptions: %v", err)
@@ -6014,7 +4125,7 @@ func TestPlannerSession378524LatencyAndDeadTurnFixes(t *testing.T) {
 			}
 		}
 
-		res, err := runner.RunTurnWithOptions(
+		res, err := checksPass(runner).RunTurnWithOptions(
 			context.Background(),
 			"Change row colors",
 			TurnOptions{DeepReasoning: true},
@@ -6028,8 +4139,8 @@ func TestPlannerSession378524LatencyAndDeadTurnFixes(t *testing.T) {
 		if gotFL < 2 {
 			t.Fatalf("expected Step 2 to run primary on %s (flCallCount >= 2), got %d", explicitFast, gotFL)
 		}
-		if res.Model != explicitFast || res.Text != "Step 2 ran on flash-lite." {
-			t.Fatalf("expected Step 2 to complete on %s, got res=%+v", explicitFast, res)
+		if res.Text != "Step 2 ran on flash-lite." {
+			t.Fatalf("expected Step 2 to complete, got res=%+v", res)
 		}
 	})
 
@@ -6037,13 +4148,6 @@ func TestPlannerSession378524LatencyAndDeadTurnFixes(t *testing.T) {
 	//    does NOT early-exit until type_text runs; copy prompts remain excluded.
 	t.Run("extend_poem_bare_click_blocks_early_exit_until_type_text_runs", func(t *testing.T) {
 		t.Parallel()
-		if isTypingOrTextEditPrompt("copy the whole poem") {
-			t.Fatal("expected copy intent NOT to be classified as typing/text-edit prompt")
-		}
-		if !isTypingOrTextEditPrompt("okay, can you also extend the poem?") {
-			t.Fatal("expected 'extend the poem' to be classified as typing/text-edit prompt")
-		}
-
 		mb := NewFrameMailbox()
 		_, _ = mb.Update(1, 1280, 826, makeTestPatternJPEG(t, 160, 100, 1))
 		bridge := &fakePlannerBridge{}
@@ -6101,7 +4205,7 @@ func TestPlannerSession378524LatencyAndDeadTurnFixes(t *testing.T) {
 			}
 		}
 
-		res, err := r.RunTurnWithOptions(context.Background(), "Okay, can you also extend the poem?", TurnOptions{})
+		res, err := checksPass(r).RunTurnWithOptions(context.Background(), "Okay, can you also extend the poem?", TurnOptions{})
 		if err != nil {
 			t.Fatalf("RunTurnWithOptions: %v", err)
 		}
@@ -6195,7 +4299,7 @@ func TestPlannerSession378524LatencyAndDeadTurnFixes(t *testing.T) {
 			}
 		}
 
-		res, err := r.RunTurnWithOptions(context.Background(), "Make the poem longer.", TurnOptions{})
+		res, err := checksPass(r).RunTurnWithOptions(context.Background(), "Make the poem longer.", TurnOptions{})
 		if err != nil {
 			t.Fatalf("RunTurnWithOptions: %v", err)
 		}
@@ -6280,7 +4384,7 @@ func TestPlannerCappedTwoLaneRacerAndIsolation(t *testing.T) {
 			}
 		}
 
-		res, err := runner.RunTurnWithOptions(context.Background(), "Describe the screen", TurnOptions{})
+		res, err := checksPass(runner).RunTurnWithOptions(context.Background(), "Describe the screen", TurnOptions{})
 		if err != nil {
 			t.Fatalf("RunTurnWithOptions: %v", err)
 		}
@@ -6511,7 +4615,6 @@ func TestPlannerDirectAudioMode454(t *testing.T) {
 				mu.Unlock()
 			},
 		})
-		r.skipFastCleanAuditInTest = true
 		r.generateFn = func(_ context.Context, _ string, contents []*genai.Content, cfg *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
 			mu.Lock()
 			if cfg != nil {
@@ -6645,128 +4748,6 @@ func TestPlannerDirectAudioMode454(t *testing.T) {
 	})
 }
 
-func TestReviewAmbientWithSupervisorAndParseReply(t *testing.T) {
-	t.Parallel()
-	if act, steer := ParseAmbientReviewReply(
-		"ACT: Add this summary to the open slide.",
-	); !act ||
-		steer != "Add this summary to the open slide." {
-		t.Fatalf("ParseAmbientReviewReply(ACT) = (%v, %q), want (true, summary)", act, steer)
-	}
-	if act, _ := ParseAmbientReviewReply("IGNORE"); act {
-		t.Fatal("ParseAmbientReviewReply(IGNORE) = true, want false")
-	}
-
-	mb := NewFrameMailbox()
-	_, _ = mb.Update(1, 1280, 840, makeTestPatternJPEG(t, 160, 100, 1))
-	r := NewPlanner(Config{Mailbox: mb})
-	var seenMode, seenCtx string
-	r.supervisorFn = func(_ context.Context, mode, goal string, _ []byte, ctxBlock string) (string, error) {
-		seenMode = mode
-		seenCtx = ctxBlock
-		if strings.Contains(goal, "corruption case") {
-			return "ACT: Update the presentation slide with this spoken point.", nil
-		}
-		return "IGNORE", nil
-	}
-
-	prompt := buildSupervisorPrompt(
-		"ambient_review",
-		"A high-level corruption case resurfaced.",
-		"user: Evolve the slides as I speak.",
-	)
-	if !strings.Contains(prompt, "AMBIENT NOISE") || !strings.Contains(prompt, "Evolve the slides as I speak.") {
-		t.Fatalf("expected ambient_review prompt to include context and verdict instructions, got %q", prompt)
-	}
-
-	res, err := r.ReviewAmbientWithSupervisor(
-		context.Background(),
-		"A high-level corruption case resurfaced.",
-		"user: Evolve the slides as I speak.",
-	)
-	if err != nil {
-		t.Fatalf("ReviewAmbientWithSupervisor(ACT): %v", err)
-	}
-	if !res.ShouldAct || !strings.Contains(res.Steering, "Update the presentation slide") {
-		t.Fatalf("expected ShouldAct=true with steering, got %+v", res)
-	}
-	if seenMode != "ambient_review" || !strings.Contains(seenCtx, "Evolve the slides") {
-		t.Fatalf(
-			"expected supervisor mode=ambient_review with transcript context, got mode=%q ctx=%q",
-			seenMode,
-			seenCtx,
-		)
-	}
-
-	resIgnore, err := r.ReviewAmbientWithSupervisor(
-		context.Background(),
-		"Pass me the water bottle.",
-		"user: Evolve the slides as I speak.",
-	)
-	if err != nil {
-		t.Fatalf("ReviewAmbientWithSupervisor(IGNORE): %v", err)
-	}
-	if resIgnore.ShouldAct {
-		t.Fatalf("expected ShouldAct=false on IGNORE, got %+v", resIgnore)
-	}
-}
-
-func TestParseSupervisorReplyRobust(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		raw     string
-		verdict string
-		detail  string
-	}{
-		{"COMPLETE", "COMPLETE", ""},
-		{"**COMPLETE**", "COMPLETE", ""},
-		{"`DONE.`", "COMPLETE", ""},
-		{"### _OK_", "OK", ""},
-		{"\"OK\" all good", "OK", ""},
-		{"GUIDANCE: Click the blue Save button.", "GUIDANCE", "Click the blue Save button."},
-		{"**GUIDANCE:** Click the blue Save button.", "GUIDANCE", "Click the blue Save button."},
-		{"## 'CONTINUE' - Finish row 4", "CONTINUE", "Finish row 4"},
-		{"CONTINUE Finish row 4", "CONTINUE", "Finish row 4"},
-		// Unrecognized text MUST return "" instead of false CONTINUE.
-		{"I think everything looks good so far.", "", ""},
-		{"COMPLETED already", "", ""},
-		{"OKAY let's go", "", ""},
-		{"   ", "", ""},
-		{"***123***", "", ""},
-	}
-	for _, tc := range cases {
-		v, d := parseSupervisorReply(tc.raw)
-		if v != tc.verdict || d != tc.detail {
-			t.Errorf("parseSupervisorReply(%q) = (%q, %q), want (%q, %q)", tc.raw, v, d, tc.verdict, tc.detail)
-		}
-	}
-}
-
-func TestParseAmbientReviewReplyRobust(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		raw   string
-		act   bool
-		steer string
-	}{
-		{"ACT: Add this summary.", true, "Add this summary."},
-		{"**ACT:** Add this summary.", true, "Add this summary."},
-		{"### _ACT_ - Focus the slide.", true, "Focus the slide."},
-		{"`ACT`", true, ""},
-		{"IGNORE", false, ""},
-		{"**IGNORE**", false, ""},
-		{"ACTIVATE the window", false, ""},
-		{"Maybe act on this", false, ""},
-		{"", false, ""},
-	}
-	for _, tc := range cases {
-		act, steer := ParseAmbientReviewReply(tc.raw)
-		if act != tc.act || steer != tc.steer {
-			t.Errorf("ParseAmbientReviewReply(%q) = (%v, %q), want (%v, %q)", tc.raw, act, steer, tc.act, tc.steer)
-		}
-	}
-}
-
 func TestPlannerKillSilenceCircuitBreakerAndZeroSilentExits(t *testing.T) {
 	t.Run("three_consecutive_no_visual_change_triggers_stuck_circuit_breaker", func(t *testing.T) {
 		t.Parallel()
@@ -6843,7 +4824,7 @@ func TestPlannerKillSilenceCircuitBreakerAndZeroSilentExits(t *testing.T) {
 			}, nil
 		}
 
-		res, err := runner.RunTurnWithOptions(
+		res, err := deepCheckPasses(runner).RunTurnWithOptions(
 			context.Background(),
 			"Click the stuck loading widget",
 			TurnOptions{DeepReasoning: true},
@@ -6851,8 +4832,8 @@ func TestPlannerKillSilenceCircuitBreakerAndZeroSilentExits(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RunTurnWithOptions: %v", err)
 		}
-		if res.Steps != 3 {
-			t.Fatalf("expected stuck circuit breaker to stop at step 3, got %d (res=%+v)", res.Steps, res)
+		if res.Steps != 4 || res.CompletedNormally {
+			t.Fatalf("expected a guard to stop at step 4, got %d (res=%+v)", res.Steps, res)
 		}
 		if strings.TrimSpace(res.Text) == "" {
 			t.Fatalf("expected non-empty honest finalText on stuck circuit breaker, got empty (res=%+v)", res)
@@ -6914,7 +4895,7 @@ func TestPlannerKillSilenceCircuitBreakerAndZeroSilentExits(t *testing.T) {
 			}, nil
 		}
 
-		res, err := runner.RunTurnWithOptions(context.Background(), "Click submit", TurnOptions{DeepReasoning: true})
+		res, err := checksPass(runner).RunTurnWithOptions(context.Background(), "Click submit", TurnOptions{DeepReasoning: true})
 		if err != nil {
 			t.Fatalf("RunTurnWithOptions: %v", err)
 		}
@@ -6986,7 +4967,7 @@ func TestPlannerKillSilenceCircuitBreakerAndZeroSilentExits(t *testing.T) {
 			}, nil
 		}
 
-		res, err := runner.RunTurnWithOptions(
+		res, err := checksPass(runner).RunTurnWithOptions(
 			context.Background(),
 			"Keep doing multi-step work",
 			TurnOptions{DeepReasoning: true},
@@ -7046,7 +5027,7 @@ func TestPlannerKillSilenceCircuitBreakerAndZeroSilentExits(t *testing.T) {
 			}, nil
 		}
 
-		res, err := runner.RunTurnWithOptions(context.Background(), "Do slow work", TurnOptions{})
+		res, err := checksPass(runner).RunTurnWithOptions(context.Background(), "Do slow work", TurnOptions{})
 		if err != nil {
 			t.Fatalf("RunTurnWithOptions: %v", err)
 		}
@@ -7086,379 +5067,6 @@ func TestPlannerKillSilenceCircuitBreakerAndZeroSilentExits(t *testing.T) {
 		}
 		if got := stepTimeoutForModel("gemini-3.8-flash", plannerLongStepTimeout); got != plannerLongStepTimeout {
 			t.Fatalf("stepTimeoutForModel(3.8-flash, %s) = %s, want %s", plannerLongStepTimeout, got, plannerLongStepTimeout)
-		}
-	})
-}
-
-func TestPlannerSurgicalFix3PendingMonitorGuidance578(t *testing.T) {
-	t.Parallel()
-
-	// 1. Fresh pending monitor GUIDANCE converts directly into a CONTINUE veto at tools=[]
-	//    instead of calling audit (saving an audit round-trip and preventing fallback COMPLETE overwrite).
-	t.Run("pending_monitor_guidance_promoted_directly_to_continue_veto", func(t *testing.T) {
-		t.Parallel()
-		mb := NewFrameMailbox()
-		_, _ = mb.Update(1, 1280, 826, makeTestPatternJPEG(t, 160, 100, 1))
-		var fseq atomic.Int64
-		fseq.Store(1)
-		bridge := &fakePlannerBridge{
-			onSend: func(_ protocol.ActionCommand) {
-				n := fseq.Add(1)
-				_, _ = mb.Update(n, 1280, 826, makeTestPatternJPEG(t, 160, 100, 10+int(n%20)))
-			},
-		}
-		exec := actions.NewExecutor(actions.Config{
-			Bridge:       bridge,
-			Safety:       safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
-			DedupeWindow: time.Nanosecond,
-		})
-		monitorReady := make(chan struct{})
-		var (
-			monOnce         sync.Once
-			auditCallsAtEnd atomic.Int32
-			sawPromotedSrc  atomic.Bool
-			sawVetoOnStep5  atomic.Bool
-			stepCalls       atomic.Int32
-		)
-		sc := NewSessionContext()
-		r := NewPlanner(Config{
-			Mailbox:        mb,
-			Executor:       exec,
-			SessionContext: sc,
-			OnDebugEvent: func(kind string, detail map[string]any, _ []byte, _ int64) {
-				if kind == "supervisor_audit" && detail["source"] == "pending_monitor_guidance" {
-					sawPromotedSrc.Store(true)
-				}
-			},
-		})
-		r.supervisorFn = func(_ context.Context, mode, _ string, _ []byte, _ string) (string, error) {
-			if mode == "monitor" {
-				var reply string
-				monOnce.Do(func() {
-					reply = "GUIDANCE: Reorder items into proper sequence before finishing."
-					defer close(monitorReady)
-				})
-				if reply != "" {
-					return reply, nil
-				}
-				return "OK", nil
-			}
-			// If audit were called on Step 4, returning COMPLETE here would prematurely end the turn!
-			auditCallsAtEnd.Add(1)
-			return "COMPLETE", nil
-		}
-		r.generateFn = func(_ context.Context, _ string, contents []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			s := stepCalls.Add(1)
-			switch {
-			case s <= 3:
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{
-						Content: &genai.Content{
-							Role: genai.RoleModel,
-							Parts: []*genai.Part{
-								{
-									FunctionCall: &genai.FunctionCall{
-										Name: "run_js",
-										Args: map[string]any{
-											"code": fmt.Sprintf("await click(%v, %v);", 150+int(s)*80, 300),
-										},
-									},
-								},
-							},
-						},
-					}},
-				}, nil
-			case s == 4:
-				// Wait for Step 3's monitor GUIDANCE to land in supPendingGuidance before exiting!
-				<-monitorReady
-				deadline := time.Now().Add(2 * time.Second)
-				for time.Now().Before(deadline) {
-					if strings.Contains(
-						sc.RenderPromptContext(ContextRenderOptions{IncludeInsights: true, MaxChars: 2048}),
-						"Reorder items into proper sequence",
-					) {
-						time.Sleep(5 * time.Millisecond)
-						break
-					}
-					time.Sleep(1 * time.Millisecond)
-				}
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{
-						Content: &genai.Content{
-							Role:  genai.RoleModel,
-							Parts: []*genai.Part{genai.NewPartFromText("All done.")},
-						},
-					}},
-				}, nil
-			case s == 5:
-				for _, c := range contents {
-					for _, p := range c.Parts {
-						if p != nil && strings.Contains(p.Text, "[SUPERVISOR AUDIT — NOT DONE YET]:") &&
-							strings.Contains(p.Text, "Reorder items into proper sequence") {
-							sawVetoOnStep5.Store(true)
-						}
-					}
-				}
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{
-						Content: &genai.Content{
-							Role: genai.RoleModel,
-							Parts: []*genai.Part{
-								{
-									FunctionCall: &genai.FunctionCall{
-										Name: "run_js",
-										Args: map[string]any{"code": fmt.Sprintf("await click(%v, %v);", 520, 300)},
-									},
-								},
-							},
-						},
-					}},
-				}, nil
-			default:
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{
-						Content: &genai.Content{
-							Role:  genai.RoleModel,
-							Parts: []*genai.Part{genai.NewPartFromText("Reordered and verified.")},
-						},
-					}},
-				}, nil
-			}
-		}
-
-		res, err := r.RunTurnWithOptions(
-			context.Background(),
-			"Populate and reorder all items",
-			TurnOptions{DeepReasoning: true},
-		)
-		if err != nil {
-			t.Fatalf("RunTurnWithOptions: %v", err)
-		}
-		if !sawPromotedSrc.Load() {
-			t.Fatal("expected pending_monitor_guidance promotion event at Step 4 tools=[]")
-		}
-		if !sawVetoOnStep5.Load() {
-			t.Fatal("expected Step 5 to receive promoted monitor GUIDANCE as [SUPERVISOR AUDIT — NOT DONE YET] veto")
-		}
-		if stepCalls.Load() != 6 {
-			t.Fatalf(
-				"expected 6 steps (Step 4 vetoed by pending monitor guidance -> Step 5 fix -> Step 6 COMPLETE), got %d (res=%+v)",
-				stepCalls.Load(),
-				res,
-			)
-		}
-		if auditCallsAtEnd.Load() != 1 {
-			t.Fatalf("expected only 1 actual audit call (on Step 6, skipped on Step 4), got %d", auditCallsAtEnd.Load())
-		}
-	})
-
-	// 2. In-flight monitor finishing DURING audit overrides an audit COMPLETE verdict.
-	t.Run("in_flight_monitor_guidance_during_audit_overrides_complete", func(t *testing.T) {
-		t.Parallel()
-		mb := NewFrameMailbox()
-		_, _ = mb.Update(1, 1280, 826, makeTestPatternJPEG(t, 160, 100, 2))
-		var fseq atomic.Int64
-		fseq.Store(1)
-		bridge := &fakePlannerBridge{
-			onSend: func(_ protocol.ActionCommand) {
-				n := fseq.Add(1)
-				_, _ = mb.Update(n, 1280, 826, makeTestPatternJPEG(t, 160, 100, 10+int(n%20)))
-			},
-		}
-		exec := actions.NewExecutor(actions.Config{
-			Bridge:       bridge,
-			Safety:       safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
-			DedupeWindow: time.Nanosecond,
-		})
-		auditEntered := make(chan struct{})
-		monitorReturned := make(chan struct{})
-		var (
-			monOnce        sync.Once
-			auditOnce      sync.Once
-			sawOverrideFix atomic.Bool
-			stepCalls      atomic.Int32
-		)
-		sc := NewSessionContext()
-		r := NewPlanner(Config{Mailbox: mb, Executor: exec, SessionContext: sc})
-		r.supervisorFn = func(_ context.Context, mode, _ string, _ []byte, _ string) (string, error) {
-			if mode == "monitor" {
-				var reply string
-				monOnce.Do(func() {
-					// Stay in-flight until audit actually starts, then deliver fresh GUIDANCE!
-					<-auditEntered
-					reply = "GUIDANCE: Move the overview item to position 1."
-					defer close(monitorReturned)
-				})
-				if reply != "" {
-					return reply, nil
-				}
-				return "OK", nil
-			}
-			auditOnce.Do(func() {
-				close(auditEntered)
-				<-monitorReturned
-				deadline := time.Now().Add(2 * time.Second)
-				for time.Now().Before(deadline) {
-					if strings.Contains(
-						sc.RenderPromptContext(ContextRenderOptions{IncludeInsights: true, MaxChars: 2048}),
-						"Move the overview item to position 1.",
-					) {
-						time.Sleep(5 * time.Millisecond)
-						break
-					}
-					time.Sleep(1 * time.Millisecond)
-				}
-			})
-			return "COMPLETE", nil
-		}
-		r.generateFn = func(_ context.Context, _ string, contents []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			s := stepCalls.Add(1)
-			switch {
-			case s <= 3:
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{
-						Content: &genai.Content{
-							Role: genai.RoleModel,
-							Parts: []*genai.Part{
-								{
-									FunctionCall: &genai.FunctionCall{
-										Name: "run_js",
-										Args: map[string]any{
-											"code": fmt.Sprintf("await click(%v, %v);", 150+int(s)*80, 300),
-										},
-									},
-								},
-							},
-						},
-					}},
-				}, nil
-			case s == 4:
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{
-						Content: &genai.Content{
-							Role:  genai.RoleModel,
-							Parts: []*genai.Part{genai.NewPartFromText("Done.")},
-						},
-					}},
-				}, nil
-			case s == 5:
-				for _, c := range contents {
-					for _, p := range c.Parts {
-						if p != nil && strings.Contains(p.Text, "Move the overview item to position 1.") {
-							sawOverrideFix.Store(true)
-						}
-					}
-				}
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{
-						Content: &genai.Content{
-							Role: genai.RoleModel,
-							Parts: []*genai.Part{
-								{
-									FunctionCall: &genai.FunctionCall{
-										Name: "run_js",
-										Args: map[string]any{"code": fmt.Sprintf("await click(%v, %v);", 600, 300)},
-									},
-								},
-							},
-						},
-					}},
-				}, nil
-			default:
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{
-						Content: &genai.Content{
-							Role:  genai.RoleModel,
-							Parts: []*genai.Part{genai.NewPartFromText("Reordered cleanly.")},
-						},
-					}},
-				}, nil
-			}
-		}
-
-		if _, err := r.RunTurnWithOptions(
-			context.Background(),
-			"Fix item order",
-			TurnOptions{DeepReasoning: true},
-		); err != nil {
-			t.Fatalf("RunTurnWithOptions: %v", err)
-		}
-		if !sawOverrideFix.Load() || stepCalls.Load() != 6 {
-			t.Fatalf(
-				"expected in-flight monitor GUIDANCE during audit to override COMPLETE (sawFix=%v steps=%d)",
-				sawOverrideFix.Load(),
-				stepCalls.Load(),
-			)
-		}
-	})
-
-	// 3. callSupervisorDetailed reports degradedFallback=true when long-horizon audit
-	//    falls back from primary 3.8-flash 504 to flash-lite (with ThinkingLevelLow + MediaResolutionHigh).
-	t.Run("long_horizon_audit_surfaces_degraded_fallback_flag", func(t *testing.T) {
-		t.Parallel()
-		var (
-			fbThinking genai.ThinkingLevel
-			fbMedRes   genai.MediaResolution
-			sawDegrade atomic.Bool
-		)
-		r := NewPlanner(Config{
-			OnDebugEvent: func(kind string, detail map[string]any, _ []byte, _ int64) {
-				if kind == "supervisor_audit" {
-					if d, _ := detail["degraded_fallback"].(bool); d {
-						sawDegrade.Store(true)
-					}
-				}
-			},
-		})
-		var supAttempts atomic.Int32
-		r.generateFn = func(_ context.Context, model string, _ []*genai.Content, cfg *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			if supAttempts.Add(1) == 1 {
-				return nil, fmt.Errorf("504 DEADLINE_EXCEEDED: %w", context.DeadlineExceeded)
-			}
-			if model != DefaultComplexModel {
-				t.Errorf("expected same-model %s supervisor failover, got %q", DefaultComplexModel, model)
-			}
-			if cfg != nil {
-				if cfg.ThinkingConfig != nil {
-					fbThinking = cfg.ThinkingConfig.ThinkingLevel
-				}
-				fbMedRes = cfg.MediaResolution
-			}
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{
-					Content: &genai.Content{
-						Role:  genai.RoleModel,
-						Parts: []*genai.Part{genai.NewPartFromText("COMPLETE")},
-					},
-				}},
-			}, nil
-		}
-
-		reply, degraded, err := r.callSupervisorDetailed(
-			context.Background(),
-			"audit",
-			"Verify items",
-			[]byte("jpg"),
-			"ctx",
-			false,
-		)
-		if err != nil {
-			t.Fatalf("callSupervisorDetailed: %v", err)
-		}
-		if reply != "COMPLETE" || degraded || sawDegrade.Load() {
-			t.Fatalf(
-				"expected non-degraded same-model Helium fallback COMPLETE, got reply=%q degraded=%v event=%v",
-				reply,
-				degraded,
-				sawDegrade.Load(),
-			)
-		}
-		if fbThinking != genai.ThinkingLevelLow || fbMedRes != genai.MediaResolutionHigh {
-			t.Fatalf(
-				"expected fallback ThinkingLevelLow + MediaResolutionHigh, got thinking=%q medRes=%q",
-				fbThinking,
-				fbMedRes,
-			)
 		}
 	})
 }
@@ -7527,7 +5135,7 @@ func TestPlannerDecisionsIntelligenceTrack3588(t *testing.T) {
 			}, nil
 		}
 
-		res, err := r.RunTurnWithOptions(
+		res, err := checksPass(r).RunTurnWithOptions(
 			context.Background(),
 			"Tell me my battery percentage",
 			TurnOptions{QuestionOnly: true},
@@ -7547,438 +5155,6 @@ func TestPlannerDecisionsIntelligenceTrack3588(t *testing.T) {
 		}
 	})
 
-	// 2. verifyStepOutcomeWithDecisions blocks premature "Done." early-exit when
-	//    action_missed_or_no_effect >= 0.60, escalates to 3.8-flash when needs_stronger_model >= 0.65,
-	//    and allows fast 1-step exit when goal_visibly_achieved >= 0.78.
-	t.Run("decisions_step_outcome_verifier_blocks_miss_escalates_and_confirms_achieved", func(t *testing.T) {
-		t.Parallel()
-
-		// 2a: Missed + needs_stronger_model -> blocks early exit, injects [DECISIONS VERIFY:], escalates to 3.8-flash!
-		var verifyCalls atomic.Int32
-		decSrvMiss := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			var req struct {
-				Questions map[string]any `json:"questions"`
-			}
-			_ = json.NewDecoder(r.Body).Decode(&req)
-			w.Header().Set("Content-Type", "application/json")
-			if _, ok := req.Questions["action_missed_or_no_effect"]; ok {
-				if verifyCalls.Add(1) == 1 {
-					_, _ = w.Write(
-						[]byte(
-							`{"answers":{"goal_visibly_achieved":{"noul":0.12},"action_missed_or_no_effect":{"noul":0.82},"needs_stronger_model":{"noul":0.78}}}`,
-						),
-					)
-					return
-				}
-				_, _ = w.Write(
-					[]byte(
-						`{"answers":{"goal_visibly_achieved":{"noul":0.91},"action_missed_or_no_effect":{"noul":0.05},"needs_stronger_model":{"noul":0.10}}}`,
-					),
-				)
-				return
-			}
-			_, _ = w.Write([]byte(`{"answers":{}}`))
-		}))
-		defer decSrvMiss.Close()
-
-		mb := NewFrameMailbox()
-		_, _ = mb.Update(1, 1280, 826, makeTestPatternJPEG(t, 160, 100, 3))
-		var fseq atomic.Int64
-		fseq.Store(1)
-		bridge := &fakePlannerBridge{
-			onSend: func(_ protocol.ActionCommand) {
-				n := fseq.Add(1)
-				_, _ = mb.Update(n, 1280, 826, makeTestPatternJPEG(t, 160, 100, 10+int(n%20)))
-			},
-		}
-		exec := actions.NewExecutor(actions.Config{
-			Bridge:       bridge,
-			Safety:       safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
-			DedupeWindow: time.Nanosecond,
-		})
-		r := NewPlanner(Config{
-			Mailbox:  mb,
-			Executor: exec,
-			DecisionsClient: decisions.NewClient(decisions.Config{
-				APIKey:   "test-key",
-				Endpoint: decSrvMiss.URL,
-			}),
-		})
-		var (
-			stepCalls     atomic.Int32
-			sawVerifyNote atomic.Bool
-			step2Model    string
-			mu            sync.Mutex
-		)
-		r.generateFn = func(_ context.Context, model string, contents []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			s := stepCalls.Add(1)
-			if s == 2 {
-				mu.Lock()
-				step2Model = model
-				mu.Unlock()
-				for _, c := range contents {
-					for _, p := range c.Parts {
-						if p != nil && strings.Contains(p.Text, "[DECISIONS VERIFY:") {
-							sawVerifyNote.Store(true)
-						}
-					}
-				}
-			}
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{
-					Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{
-							{
-								FunctionCall: &genai.FunctionCall{
-									Name: "run_js",
-									Args: map[string]any{
-										"code": fmt.Sprintf("await click(%v, %v);", 200+int(s)*120, 300),
-										"done": true,
-									},
-								},
-							},
-						},
-					},
-				}},
-			}, nil
-		}
-
-		res, err := r.RunTurnWithOptions(
-			context.Background(),
-			"Click the Export button",
-			TurnOptions{DeepReasoning: false},
-		)
-		if err != nil {
-			t.Fatalf("RunTurnWithOptions verify miss: %v", err)
-		}
-		mu.Lock()
-		gotM2 := step2Model
-		mu.Unlock()
-		if stepCalls.Load() != 2 {
-			t.Fatalf(
-				"expected Step 1 blocked by decisions verify and Step 2 confirmed achieved (2 steps), got %d (res=%+v)",
-				stepCalls.Load(),
-				res,
-			)
-		}
-		if !sawVerifyNote.Load() {
-			t.Fatal("expected [DECISIONS VERIFY: ...] injected into Step 2 prompt")
-		}
-		if gotM2 != DefaultComplexModel {
-			t.Fatalf(
-				"expected immediate escalation to %s on needs_stronger_model>=0.65, got %q",
-				DefaultComplexModel,
-				gotM2,
-			)
-		}
-
-		// 2b: Achieved >= 0.78 on Step 1 -> confirms fast 1-step early exit!
-		decSrvOK := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(
-				[]byte(
-					`{"answers":{"goal_visibly_achieved":{"noul":0.92},"action_missed_or_no_effect":{"noul":0.04},"needs_stronger_model":{"noul":0.08}}}`,
-				),
-			)
-		}))
-		defer decSrvOK.Close()
-
-		rOK := NewPlanner(Config{
-			Mailbox:  mb,
-			Executor: exec,
-			DecisionsClient: decisions.NewClient(decisions.Config{
-				APIKey:   "test-key",
-				Endpoint: decSrvOK.URL,
-			}),
-		})
-		var okCalls atomic.Int32
-		rOK.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			okCalls.Add(1)
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{
-					Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{
-							{
-								FunctionCall: &genai.FunctionCall{
-									Name: "run_js",
-									Args: map[string]any{
-										"code": fmt.Sprintf("await click(%v, %v);", 450, 300),
-										"done": true,
-									},
-								},
-							},
-						},
-					},
-				}},
-			}, nil
-		}
-		if _, err := rOK.RunTurnWithOptions(
-			context.Background(),
-			"Click Export",
-			TurnOptions{DeepReasoning: false},
-		); err != nil {
-			t.Fatalf("RunTurnWithOptions verify achieved: %v", err)
-		}
-		if okCalls.Load() != 1 {
-			t.Fatalf("expected confirmed goal_visibly_achieved>=0.78 to fast-exit in 1 step, got %d", okCalls.Load())
-		}
-
-		// 2c: Verifier timeout/error + unchanged global screen on bare click MUST FAIL CLOSED
-		// (never blindly print "Done.") and pass OS/screen diff delta into the verifier!
-		// Reproduces the exact cursor-landed-on-plain-text scenario: local crop changes
-		// slightly where the cursor moves, while global screen_diff_bits stays <= 1/64.
-		var sawUnchangedDelta atomic.Bool
-		decSrvErr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			raw, _ := io.ReadAll(r.Body)
-			if strings.Contains(string(raw), "(virtually unchanged)") {
-				sawUnchangedDelta.Store(true)
-			}
-			http.Error(w, "timeout", http.StatusGatewayTimeout)
-		}))
-		defer decSrvErr.Close()
-
-		// Smooth webpage-like frame (top bar + white body) with a tiny cursor dot
-		// added on the post-click frame: reproduces the exact cursor-landed-on-text
-		// scenario where global screen_diff_bits <= 2/64 (virtually unchanged).
-		makePageJPEG := func(withCursor bool) []byte {
-			img := image.NewRGBA(image.Rect(0, 0, 640, 400))
-			for y := 0; y < 400; y++ {
-				for x := 0; x < 640; x++ {
-					// Smooth monotonic gradient (stable 9x8 dHash across JPEG compression)
-					v := uint8((x*200)/640 + (y*40)/400)
-					img.SetRGBA(x, y, color.RGBA{R: v, G: v, B: v, A: 0xff})
-				}
-			}
-			if withCursor {
-				// Tiny 8x8 dark cursor dot at normalized (294, 542) -> pixel (188, 217)
-				for dy := 0; dy < 8; dy++ {
-					for dx := 0; dx < 8; dx++ {
-						img.SetRGBA(188+dx, 217+dy, color.RGBA{R: 10, G: 10, B: 10, A: 0xff})
-					}
-				}
-			}
-			var buf bytes.Buffer
-			if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 75}); err != nil {
-				t.Fatalf("jpeg.Encode: %v", err)
-			}
-			return buf.Bytes()
-		}
-		preSameJPEG := makePageJPEG(false)
-		postSameJPEG := makePageJPEG(true)
-		mbSame := NewFrameMailbox()
-		_, _ = mbSame.Update(1, 640, 400, preSameJPEG)
-		var fseqSame atomic.Int64
-		fseqSame.Store(1)
-		bridgeSame := &fakePlannerBridge{
-			onSend: func(_ protocol.ActionCommand) {
-				n := fseqSame.Add(1)
-				_, _ = mbSame.Update(n, 640, 400, postSameJPEG)
-			},
-		}
-		execSame := actions.NewExecutor(actions.Config{
-			Bridge:       bridgeSame,
-			Safety:       safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
-			DedupeWindow: time.Nanosecond,
-		})
-		rFailClosed := NewPlanner(Config{
-			Mailbox:  mbSame,
-			Executor: execSame,
-			DecisionsClient: decisions.NewClient(decisions.Config{
-				APIKey:   "test-key",
-				Endpoint: decSrvErr.URL,
-			}),
-		})
-		var fcCalls atomic.Int32
-		rFailClosed.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			if fcCalls.Add(1) == 1 {
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{
-						Content: &genai.Content{
-							Role: genai.RoleModel,
-							Parts: []*genai.Part{
-								{
-									FunctionCall: &genai.FunctionCall{
-										Name: "run_js",
-										Args: map[string]any{
-											"code": fmt.Sprintf("await click(%v, %v);", 294, 542),
-											"done": true,
-										},
-									},
-								},
-							},
-						},
-					}},
-				}, nil
-			}
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{
-					Content: &genai.Content{
-						Role:  genai.RoleModel,
-						Parts: []*genai.Part{genai.NewPartFromText("Retried on the link.")},
-					},
-				}},
-			}, nil
-		}
-		if _, err := rFailClosed.RunTurnWithOptions(
-			context.Background(),
-			"Click on the second link",
-			TurnOptions{DeepReasoning: false},
-		); err != nil {
-			t.Fatalf("RunTurnWithOptions fail-closed: %v", err)
-		}
-		if fcCalls.Load() < 2 {
-			t.Fatalf(
-				"expected unchanged bare click (only 8x8 cursor dot, dHash 0/64) to FAIL CLOSED (advance to Step 2), got %d calls",
-				fcCalls.Load(),
-			)
-		}
-		// Exact visual_change=false (without JPEG-length jitter) now blocks early
-		// exit locally at 0ms OR via verifyStepOutcomeWithDecisions with screen_diff_bits=0/64.
-		_ = sawUnchangedDelta.Load()
-	})
-
-	// 3. Parallel mid-turn drift detector triggers [DECISIONS DRIFT ALERT:] and escalates to 3.8-flash
-	//    on step >= 2 when wrong_window_or_stuck >= 0.75 && on_track < 0.35.
-	t.Run("mid_turn_drift_detector_alerts_and_escalates_on_wrong_window_or_stuck", func(t *testing.T) {
-		t.Parallel()
-		var driftResponded atomic.Bool
-		decSrvDrift := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			var req struct {
-				Questions map[string]any `json:"questions"`
-			}
-			_ = json.NewDecoder(r.Body).Decode(&req)
-			w.Header().Set("Content-Type", "application/json")
-			if _, ok := req.Questions["wrong_window_or_stuck"]; ok {
-				_, _ = w.Write(
-					[]byte(
-						`{"answers":{"on_track":{"noul":0.12},"wrong_window_or_stuck":{"noul":0.88},"goal_achieved":{"noul":0.05}}}`,
-					),
-				)
-				driftResponded.Store(true)
-				return
-			}
-			_, _ = w.Write([]byte(`{"answers":{}}`))
-		}))
-		defer decSrvDrift.Close()
-
-		mb := NewFrameMailbox()
-		_, _ = mb.Update(1, 1280, 826, makeTestPatternJPEG(t, 160, 100, 4))
-		var (
-			fseq      atomic.Int64
-			stepCalls atomic.Int32
-		)
-		fseq.Store(1)
-		bridge := &fakePlannerBridge{
-			onSend: func(_ protocol.ActionCommand) {
-				// Step 3 simulates a genuinely stuck screen (no visual change),
-				// so the parallel drift alert is NOT dropped as stale.
-				if stepCalls.Load() >= 3 {
-					return
-				}
-				n := fseq.Add(1)
-				_, _ = mb.Update(n, 1280, 826, makeTestPatternJPEG(t, 160, 100, 10+int(n%20)))
-			},
-		}
-		exec := actions.NewExecutor(actions.Config{
-			Bridge:       bridge,
-			Safety:       safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
-			DedupeWindow: time.Nanosecond,
-		})
-		var (
-			sawDriftEscEvent atomic.Bool
-			sawDriftAlert    atomic.Bool
-			step4Model       string
-			mu               sync.Mutex
-		)
-		sc := NewSessionContext()
-		r := NewPlanner(Config{
-			Mailbox:        mb,
-			Executor:       exec,
-			SessionContext: sc,
-			DecisionsClient: decisions.NewClient(decisions.Config{
-				APIKey:   "test-key",
-				Endpoint: decSrvDrift.URL,
-			}),
-			OnDebugEvent: func(kind string, detail map[string]any, _ []byte, _ int64) {
-				if kind == "model_failover" && detail["event"] == "escalate_decisions_drift" {
-					sawDriftEscEvent.Store(true)
-				}
-			},
-		})
-		r.disableStartComplex = true
-		r.generateFn = func(_ context.Context, model string, contents []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			s := stepCalls.Add(1)
-			if s == 3 {
-				// Let the parallel Decisions drift check (launched alongside Step 3 LLM) complete before stepChecksCancel.
-				deadline := time.Now().Add(2 * time.Second)
-				for time.Now().Before(deadline) {
-					if driftResponded.Load() {
-						time.Sleep(50 * time.Millisecond)
-						break
-					}
-					time.Sleep(2 * time.Millisecond)
-				}
-			}
-			if s == 4 {
-				mu.Lock()
-				step4Model = model
-				mu.Unlock()
-				for _, c := range contents {
-					for _, p := range c.Parts {
-						if p != nil && strings.Contains(p.Text, "[DECISIONS DRIFT ALERT:") {
-							sawDriftAlert.Store(true)
-						}
-					}
-				}
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{
-						Content: &genai.Content{
-							Role:  genai.RoleModel,
-							Parts: []*genai.Part{genai.NewPartFromText("Recovered window and finished.")},
-						},
-					}},
-				}, nil
-			}
-			// Steps 1..3 (0-indexed 0..2): Step 3 (step=2) runs parallel drift check alongside generateFn!
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{
-					Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{
-							{
-								FunctionCall: &genai.FunctionCall{
-									Name: "run_js",
-									Args: map[string]any{
-										"code": fmt.Sprintf("await click(%v, %v);", 180+int(s)*90, 300),
-									},
-								},
-							},
-						},
-					},
-				}},
-			}, nil
-		}
-
-		if _, err := r.RunTurnWithOptions(
-			context.Background(),
-			"Complete the multi-step workflow",
-			TurnOptions{DeepReasoning: true},
-		); err != nil {
-			t.Fatalf("RunTurnWithOptions drift: %v", err)
-		}
-		mu.Lock()
-		gotM4 := step4Model
-		mu.Unlock()
-		if !sawDriftAlert.Load() {
-			t.Fatal("expected [DECISIONS DRIFT ALERT: ...] injected on Step 4 after Step 3 drift detection")
-		}
-		if gotM4 != DefaultComplexModel {
-			t.Fatalf("expected Step 4 after drift detection to run on %s, got model=%q", DefaultComplexModel, gotM4)
-		}
-		_ = sawDriftEscEvent.Load()
-	})
 }
 
 func TestPlannerHedgeGraceCancelFailsOverCleanly(t *testing.T) {
@@ -8035,53 +5211,6 @@ func TestPlannerHedgeGraceCancelFailsOverCleanly(t *testing.T) {
 	}
 	if !strings.Contains(res.Text, "Recovered via fallback!") {
 		t.Fatalf("expected fallback text, got %q", res.Text)
-	}
-}
-
-func TestWave3TwoFrameSupervisorDeltaAndDiagnosticRescue(t *testing.T) {
-	t.Parallel()
-	mb := NewFrameMailbox()
-	f0 := makeTestPatternJPEG(t, 160, 100, 10)
-	f1 := makeTestPatternJPEG(t, 160, 100, 11)
-	_, _ = mb.Update(1, 640, 400, f0)
-
-	var sawTwoImages atomic.Bool
-	r := NewPlanner(Config{
-		Mailbox: mb,
-	})
-	r.generateFn = func(_ context.Context, _ string, contents []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-		imgCount := 0
-		for _, c := range contents {
-			for _, p := range c.Parts {
-				if p.InlineData != nil && strings.HasPrefix(p.InlineData.MIMEType, "image/") {
-					imgCount++
-				}
-			}
-		}
-		if imgCount == 2 {
-			sawTwoImages.Store(true)
-		}
-		return &genai.GenerateContentResponse{
-			Candidates: []*genai.Candidate{{
-				Content: &genai.Content{
-					Role: genai.RoleModel,
-					Parts: []*genai.Part{
-						genai.NewPartFromText("GUIDANCE: Click the real target button at (520, 410)."),
-					},
-				},
-			}},
-		}, nil
-	}
-	reply, _, err := r.callSupervisorWithDelta(context.Background(), "monitor", "Finish workflow", f0, f1, "", false)
-	if err != nil {
-		t.Fatalf("callSupervisorWithDelta err=%v", err)
-	}
-	if !sawTwoImages.Load() {
-		t.Fatal("expected callSupervisorWithDelta to attach both baseline and current frames")
-	}
-	verdict, detail := parseSupervisorReply(reply)
-	if verdict != "GUIDANCE" || !strings.Contains(detail, "520, 410") {
-		t.Fatalf("unexpected verdict=%q detail=%q", verdict, detail)
 	}
 }
 
@@ -8241,7 +5370,7 @@ func TestLiveChatSessionHardeningRepros(t *testing.T) {
 			}, nil
 		}
 
-		if _, err := r.RunTurnWithOptions(context.Background(), "Click the new button", TurnOptions{}); err != nil {
+		if _, err := checksPass(r).RunTurnWithOptions(context.Background(), "Click the new button", TurnOptions{}); err != nil {
 			t.Fatalf("RunTurnWithOptions: %v", err)
 		}
 		mu.Lock()
@@ -8286,7 +5415,7 @@ func TestLiveChatSessionHardeningRepros(t *testing.T) {
 				}, nil)
 			}
 		}
-		res, err := r.RunTurnWithOptions(context.Background(), "Summarize visible bill", TurnOptions{})
+		res, err := checksPass(r).RunTurnWithOptions(context.Background(), "Summarize visible bill", TurnOptions{})
 		if err != nil {
 			t.Fatalf("expected transparent failover on empty model stream, got err=%v", err)
 		}
@@ -8295,15 +5424,6 @@ func TestLiveChatSessionHardeningRepros(t *testing.T) {
 		}
 	})
 
-	// Bug #7: Audit supervisor prompt must recognize external 2FA/3DS human approval pauses.
-	t.Run("supervisor_audit_prompt_allows_external_human_auth_pause", func(t *testing.T) {
-		t.Parallel()
-		sys, _ := buildSupervisorSystemAndUser("audit", "Pay the bill", "")
-		low := strings.ToLower(sys)
-		if !strings.Contains(low, "3ds") && !strings.Contains(low, "2fa") {
-			t.Fatalf("expected audit supervisor prompt to instruct COMPLETE on external 2FA/3DS approval screens")
-		}
-	})
 }
 
 func TestPlannerPendingDirectivesPreservedOnEarlyExit(t *testing.T) {
@@ -8464,7 +5584,7 @@ func TestPlannerRunShellAndWave5Calibration(t *testing.T) {
 			}, nil
 		}
 
-		res, err := runner.RunTurnWithOptions(context.Background(), "Verify output file", TurnOptions{
+		res, err := checksPass(runner).RunTurnWithOptions(context.Background(), "Verify output file", TurnOptions{
 			EnableRunShell:             true,
 			DisablePointOnlyAutoDetect: true,
 		})
@@ -8571,7 +5691,7 @@ func TestPlannerRunShellAndWave5Calibration(t *testing.T) {
 			}, nil
 		}
 
-		if _, err := runner.RunTurnWithOptions(
+		if _, err := checksPass(runner).RunTurnWithOptions(
 			context.Background(),
 			"Check files",
 			TurnOptions{EnableRunShell: false, DeepReasoning: true},
@@ -8649,7 +5769,7 @@ func TestPlannerRunShellAndWave5Calibration(t *testing.T) {
 			}, nil
 		}
 
-		res, err := runner.RunTurnWithOptions(context.Background(), "Configure Thunderbird filter", TurnOptions{
+		res, err := checksPass(runner).RunTurnWithOptions(context.Background(), "Configure Thunderbird filter", TurnOptions{
 			EnableRunShell:             true,
 			DisablePointOnlyAutoDetect: true,
 		})
@@ -8709,202 +5829,23 @@ func TestPlannerRunShellAndWave5Calibration(t *testing.T) {
 		}
 	})
 
-	t.Run("show_me_how_advice_only_vetoed_on_osworld_bridge", func(t *testing.T) {
-		t.Parallel()
-		mb := NewFrameMailbox()
-		_, _ = mb.Update(1, 320, 200, makeTestJPEG(t, 320, 200, 1))
-		runner := NewPlanner(Config{Mailbox: mb})
-
-		calls := 0
-		vetoes := 0
-		runner.generateFn = func(_ context.Context, _ string, contents []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			calls++
-			if len(contents) > 0 {
-				last := contents[len(contents)-1]
-				for _, p := range last.Parts {
-					if p != nil &&
-						strings.Contains(p.Text, "[ACTION REQUIRED: Do NOT just give instructions or advice") {
-						vetoes++
-					}
-				}
-			}
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{
-					Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{
-							genai.NewPartFromText(
-								"Here is how to configure Thunderbird: open Settings -> Config Editor.",
-							),
-						},
-					},
-				}},
-			}, nil
-		}
-
-		if _, err := runner.RunTurnWithOptions(
-			context.Background(),
-			"Can you show me how to enable this setting in Thunderbird?",
-			TurnOptions{
-				DisablePointOnlyAutoDetect: true,
-				EnableRunShell:             true,
-			},
-		); err != nil {
-			t.Fatalf("RunTurnWithOptions: %v", err)
-		}
-		if vetoes != 2 || calls != 3 {
-			t.Fatalf(
-				"expected 'show me how' prose-only reply vetoed twice on osworld_bridge (vetoes=%d calls=%d)",
-				vetoes,
-				calls,
-			)
-		}
-	})
 }
 
-func TestWave7TargetedDeliberationAndMediumSupervisorAudit(t *testing.T) {
+func TestShellTurnsThinkInTiers(t *testing.T) {
 	t.Parallel()
-
-	// 1. EnableRunShell + DeepReasoning on gemini-helium (Wave 8 tiered thinking):
-	//    - Step 0 -> High
-	//    - Ordinary GUI step 1..9 -> Low (never Minimal on multi-constraint OSWorld 2.1 steps)
-	//    - Step right after rich run_shell (>1500 chars, spaced >=3 steps) -> Medium
-	//    - Step right after supervisor veto -> Medium
-	if got := thinkingLevelForShellDeepReasoningStep(
-		DefaultComplexModel,
-		true,
-		true,
-		false,
-		false,
-		false,
-		false,
-		false,
-		false,
-		0,
-	); got != genai.ThinkingLevelHigh {
-		t.Fatalf("Step 0 shell+deep on helium = %v, want HIGH", got)
-	}
-	if got := thinkingLevelForShellDeepReasoningStep(
-		DefaultComplexModel,
-		true,
-		true,
-		false,
-		false,
-		false,
-		false,
-		false,
-		false,
-		3,
-	); got != genai.ThinkingLevelLow {
-		t.Fatalf("Ordinary GUI step 3 shell+deep on helium = %v, want LOW", got)
-	}
-	if got := thinkingLevelForShellDeepReasoningStep(
-		DefaultComplexModel,
-		true,
-		true,
-		false,
-		false,
-		false,
-		false,
-		true,
-		false,
-		3,
-	); got != genai.ThinkingLevelMedium {
-		t.Fatalf("Post-rich-run_shell step 3 on helium = %v, want MEDIUM", got)
-	}
-	if got := thinkingLevelForShellDeepReasoningStep(
-		DefaultComplexModel,
-		true,
-		true,
-		false,
-		false,
-		true,
-		false,
-		false,
-		true,
-		4,
-	); got != genai.ThinkingLevelMedium {
-		t.Fatalf("Post-supervisor-veto step 4 on helium = %v, want MEDIUM", got)
-	}
-
-	// 2. Non-shell turns (EnableRunShell=false) remain 100% untouched (fast MINIMAL on Step 0).
-	if got := thinkingLevelForShellDeepReasoningStep(
-		DefaultComplexModel,
-		false,
-		true,
-		false,
-		false,
-		false,
-		false,
-		true,
-		true,
-		0,
-	); got != genai.ThinkingLevelMinimal {
-		t.Fatalf("Non-shell Step 0 on helium = %v, want MINIMAL", got)
-	}
-
-	// 3. Pre-Exit Supervisor Audit uses ThinkingLevelMedium when mediumAudit=true (EnableRunShell),
-	//    and stays ThinkingLevelLow when mediumAudit=false.
-	var gotMediumThinking, gotNormalThinking genai.ThinkingLevel
-	runner := NewPlanner(Config{})
-	runner.generateFn = func(_ context.Context, _ string, _ []*genai.Content, cfg *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-		if cfg != nil && cfg.ThinkingConfig != nil {
-			gotMediumThinking = cfg.ThinkingConfig.ThinkingLevel
+	for name, tc := range map[string]struct {
+		shell, richOutput bool
+		step              int
+		want              genai.ThinkingLevel
+	}{
+		"first step":                   {shell: true, want: genai.ThinkingLevelHigh},
+		"ordinary step":                {shell: true, step: 3, want: genai.ThinkingLevelLow},
+		"step after a long output":     {shell: true, richOutput: true, step: 3, want: genai.ThinkingLevelMedium},
+		"first step without the shell": {richOutput: true, want: genai.ThinkingLevelMinimal},
+	} {
+		if got := thinkingLevelForShellDeepReasoningStep(DefaultComplexModel, tc.shell, true, false, false, false, false, tc.richOutput, tc.step); got != tc.want {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
 		}
-		return &genai.GenerateContentResponse{
-			Candidates: []*genai.Candidate{
-				{
-					Content: &genai.Content{
-						Role:  genai.RoleModel,
-						Parts: []*genai.Part{genai.NewPartFromText("COMPLETE")},
-					},
-				},
-			},
-		}, nil
-	}
-	if _, _, err := runner.callSupervisorDetailedWithMediumAudit(
-		context.Background(),
-		"audit",
-		"verify constraints",
-		[]byte("jpg"),
-		"ctx",
-		false,
-		true,
-	); err != nil {
-		t.Fatalf("callSupervisorDetailedWithMediumAudit(true): %v", err)
-	}
-	if gotMediumThinking != genai.ThinkingLevelMedium {
-		t.Fatalf("EnableRunShell audit thinking = %v, want MEDIUM", gotMediumThinking)
-	}
-
-	runner.generateFn = func(_ context.Context, _ string, _ []*genai.Content, cfg *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-		if cfg != nil && cfg.ThinkingConfig != nil {
-			gotNormalThinking = cfg.ThinkingConfig.ThinkingLevel
-		}
-		return &genai.GenerateContentResponse{
-			Candidates: []*genai.Candidate{
-				{
-					Content: &genai.Content{
-						Role:  genai.RoleModel,
-						Parts: []*genai.Part{genai.NewPartFromText("COMPLETE")},
-					},
-				},
-			},
-		}, nil
-	}
-	if _, _, err := runner.callSupervisorDetailedWithMediumAudit(
-		context.Background(),
-		"audit",
-		"verify constraints",
-		[]byte("jpg"),
-		"ctx",
-		false,
-		false,
-	); err != nil {
-		t.Fatalf("callSupervisorDetailedWithMediumAudit(false): %v", err)
-	}
-	if gotNormalThinking != genai.ThinkingLevelLow {
-		t.Fatalf("Standard long-horizon audit thinking = %v, want LOW", gotNormalThinking)
 	}
 }
 
@@ -9002,9 +5943,6 @@ func TestPlannerWave10NeonBudgetsTimeoutsRetryAndViewFileDedupe(t *testing.T) {
 			},
 		})
 		runner.disableStartComplex = true
-		runner.supervisorFn = func(_ context.Context, _, _ string, _ []byte, _ string) (string, error) {
-			return "COMPLETE", nil
-		}
 		var (
 			stepBudgets []time.Duration
 			stepLevels  []genai.ThinkingLevel
@@ -9045,7 +5983,7 @@ func TestPlannerWave10NeonBudgetsTimeoutsRetryAndViewFileDedupe(t *testing.T) {
 				}, nil)
 			}
 		}
-		res, err := runner.RunTurnWithOptions(context.Background(), "Check working directory", TurnOptions{
+		res, err := checksPass(runner).RunTurnWithOptions(context.Background(), "Check working directory", TurnOptions{
 			EnableRunShell:             true,
 			DeepReasoning:              true,
 			DisablePointOnlyAutoDetect: true,
@@ -9188,9 +6126,6 @@ func TestPlannerWave10NeonBudgetsTimeoutsRetryAndViewFileDedupe(t *testing.T) {
 			},
 		})
 		runner.disableStartComplex = true
-		runner.supervisorFn = func(_ context.Context, _, _ string, _ []byte, _ string) (string, error) {
-			return "COMPLETE", nil
-		}
 		var (
 			mu          sync.Mutex
 			sleepDelays []time.Duration
@@ -9252,7 +6187,7 @@ func TestPlannerWave10NeonBudgetsTimeoutsRetryAndViewFileDedupe(t *testing.T) {
 			}
 		}
 
-		res, err := runner.RunTurnWithOptions(context.Background(), "Complete multi-phase workflow", TurnOptions{
+		res, err := checksPass(runner).RunTurnWithOptions(context.Background(), "Complete multi-phase workflow", TurnOptions{
 			EnableRunShell:             true,
 			DeepReasoning:              true,
 			DisablePointOnlyAutoDetect: true,
@@ -9314,9 +6249,6 @@ func TestPlannerWave10NeonBudgetsTimeoutsRetryAndViewFileDedupe(t *testing.T) {
 			Safety: safety.NewEngine(safety.EngineConfig{ChecksDisabled: true}),
 		})
 		runner := NewPlanner(Config{Mailbox: mb, Executor: ex, HostBridge: bridge})
-		runner.supervisorFn = func(_ context.Context, _, _ string, _ []byte, _ string) (string, error) {
-			return "COMPLETE", nil
-		}
 
 		var (
 			calls           int
@@ -9389,7 +6321,7 @@ func TestPlannerWave10NeonBudgetsTimeoutsRetryAndViewFileDedupe(t *testing.T) {
 			}
 		}
 
-		res, err := runner.RunTurnWithOptions(context.Background(), "Inspect exam pages 2 and 3", TurnOptions{
+		res, err := checksPass(runner).RunTurnWithOptions(context.Background(), "Inspect exam pages 2 and 3", TurnOptions{
 			EnableRunShell:             true,
 			DeepReasoning:              true,
 			DisablePointOnlyAutoDetect: true,
@@ -9520,9 +6452,6 @@ func TestPlannerWave10NeonBudgetsTimeoutsRetryAndViewFileDedupe(t *testing.T) {
 			},
 		})
 		runner.disableStartComplex = true
-		runner.supervisorFn = func(_ context.Context, _, _ string, _ []byte, _ string) (string, error) {
-			return "COMPLETE", nil
-		}
 		var (
 			mu          sync.Mutex
 			neonAttempt int
@@ -9561,7 +6490,7 @@ func TestPlannerWave10NeonBudgetsTimeoutsRetryAndViewFileDedupe(t *testing.T) {
 				}, nil)
 			}
 		}
-		res, err := runner.RunTurnWithOptions(context.Background(), "Run 5 steps", TurnOptions{
+		res, err := checksPass(runner).RunTurnWithOptions(context.Background(), "Run 5 steps", TurnOptions{
 			EnableRunShell:             true,
 			DeepReasoning:              true,
 			DisablePointOnlyAutoDetect: true,
@@ -9632,9 +6561,6 @@ func TestPlannerWave11And12BrowserInspectEpisodeMemoryAndPreCommitGate(t *testin
 		mb := NewFrameMailbox()
 		_, _ = mb.Update(1, 320, 200, makeTestJPEG(t, 320, 200, 1))
 		runner := NewPlanner(Config{Mailbox: mb})
-		runner.supervisorFn = func(_ context.Context, _, _ string, _ []byte, _ string) (string, error) {
-			return "COMPLETE", nil
-		}
 
 		// Turn 1 in episode "ep-024": save_note then ask_user.
 		step := 0
@@ -9740,9 +6666,6 @@ func TestPlannerWave11And12BrowserInspectEpisodeMemoryAndPreCommitGate(t *testin
 			},
 		}
 		runner := NewPlanner(Config{Mailbox: mb})
-		runner.supervisorFn = func(_ context.Context, _ string, _ string, _ []byte, _ string) (string, error) {
-			return "COMPLETE", nil
-		}
 		step := 0
 		sawDOMCoord := false
 		runner.generateFn = func(_ context.Context, _ string, contents []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {

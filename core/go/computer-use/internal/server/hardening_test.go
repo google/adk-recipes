@@ -2311,7 +2311,7 @@ func TestForwardUserTextToAgentPlannerModeArmsReactiveFunnel(t *testing.T) {
 	t.Setenv("ADK_COMPUTER_USE_REACTIVE_FUNNEL", "1")
 	t.Setenv("ADK_COMPUTER_USE_ADVISOR", "0")
 
-	geminiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	geminiSrv := httptest.NewServer(lastCheckPasses(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, "streamGenerateContent") {
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = w.Write(
@@ -2356,7 +2356,7 @@ func TestForwardUserTextToAgentPlannerModeArmsReactiveFunnel(t *testing.T) {
 		Executor:       h.executor,
 		SessionContext: h.sessionCtx,
 	})
-	_, _ = h.mailbox.Update(1, 640, 360, []byte{0xff, 0xd8, 0xff, 0xd9})
+	_, _ = h.mailbox.Update(1, 640, 360, makeValidJPEG(t))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
