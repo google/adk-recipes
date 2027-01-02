@@ -411,14 +411,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             updateStatusBar()
             let prompt = APIKeyPromptController(apiKeyStore: apiKeyStore)
             self.apiKeyPrompt = prompt
-            prompt.show { [weak self] enteredKey in
+            prompt.show { [weak self] result in
                 guard let self else { return }
-                if enteredKey == nil {
-                    UserDefaults.standard.set(true, forKey: Self.apiKeyPromptDismissedDefaultsKey)
-                }
                 self.apiKeyPrompt = nil
                 self.beginStep2OrReady()
-                self.launchLocalServer(apiKey: enteredKey)
+                switch result {
+                case .aiStudio(let enteredKey):
+                    self.launchLocalServer(apiKey: enteredKey, pendingBackendSetup: result)
+                case .vertexAI:
+                    self.launchLocalServer(apiKey: nil, pendingBackendSetup: result)
+                case .skipped:
+                    UserDefaults.standard.set(true, forKey: Self.apiKeyPromptDismissedDefaultsKey)
+                    self.launchLocalServer(apiKey: nil)
+                }
             }
             refreshCachedUIState()
         }
@@ -646,12 +651,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             let prompt = APIKeyPromptController(apiKeyStore: apiKeyStore)
             self.apiKeyPrompt = prompt
-            prompt.show { [weak self] enteredKey in
+            prompt.show { [weak self] result in
                 guard let self else { return }
                 self.apiKeyPrompt = nil
                 if self.options.isStandaloneLocalMode {
                     self.beginStep2OrReady()
-                    self.launchLocalServer(apiKey: enteredKey)
+                    switch result {
+                    case .aiStudio(let enteredKey):
+                        self.launchLocalServer(apiKey: enteredKey, pendingBackendSetup: result)
+                    case .vertexAI:
+                        self.launchLocalServer(apiKey: nil, pendingBackendSetup: result)
+                    case .skipped:
+                        self.launchLocalServer(apiKey: nil)
+                    }
                 }
                 self.updateStatusBar()
                 self.refreshCachedUIState()
@@ -1300,7 +1312,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Local Server & Attachment
 
-    private func launchLocalServer(apiKey: String?) {
+    private func launchLocalServer(apiKey: String?, pendingBackendSetup: SetupPromptResult? = nil) {
         let previousTask = localServerTask
         previousTask?.cancel()
         localServerTask = Task { @MainActor [weak self] in
@@ -1311,6 +1323,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard !Task.isCancelled else { return }
                 let creds = PairingCredentials(hostId: info.hostId, secret: info.secret)
                 self.attachToServer(url: info.serverURL, localCredentials: creds)
+                if let setup = pendingBackendSetup {
+                    await self.applyPendingBackendSetup(setup)
+                }
             } catch is CancellationError {
                 return
             } catch {
@@ -1326,7 +1341,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 switch response {
                 case .alertFirstButtonReturn:
                     self.localServerTask = nil
-                    self.launchLocalServer(apiKey: self.apiKeyStore.resolveAPIKey() ?? apiKey)
+                    self.launchLocalServer(
+                        apiKey: self.apiKeyStore.resolveAPIKey() ?? apiKey,
+                        pendingBackendSetup: pendingBackendSetup
+                    )
                 case .alertSecondButtonReturn:
                     self.openServerLog(nil)
                 default:
@@ -1334,6 +1352,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
+    }
+
+    private func applyPendingBackendSetup(_ setup: SetupPromptResult) async {
+        for attempt in 0..<2 {
+            if attempt > 0 {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
+            guard !Task.isCancelled, let client = hostClient else { return }
+            let ok: Bool
+            switch setup {
+            case .aiStudio:
+                ok = await client.applyBackendSetup(backend: "aistudio")
+            case .vertexAI(let project, let location):
+                ok = await client.applyBackendSetup(backend: "vertex", project: project, location: location)
+            case .skipped:
+                return
+            }
+            if ok {
+                if case .vertexAI = setup {
+                    UserDefaults.standard.set(true, forKey: Self.apiKeyPromptDismissedDefaultsKey)
+                }
+                return
+            }
+        }
+        pushHudJSON(["type": "error", "error": "Could not save the model backend. Choose it again in Settings."])
     }
 
     private func attachToServer(url: URL, localCredentials: PairingCredentials?) {

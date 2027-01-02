@@ -401,18 +401,151 @@ struct LuminousOrbBadge: View {
     }
 }
 
-// MARK: - First-Launch Native API Key Prompt
+// MARK: - First-Launch Native Backend Setup Prompt
 
-/// Sleek native SwiftUI prompt shown on first launch when no `GEMINI_API_KEY`
-/// is present in `~/.config/adk-computer-use/api_key` or process environment.
+enum SetupBackendChoice: String, CaseIterable, Sendable, Equatable {
+    case aiStudio = "aistudio"
+    case vertexAI = "vertex"
+}
+
+enum SetupPromptResult: Sendable, Equatable {
+    case aiStudio(apiKey: String)
+    case vertexAI(project: String, location: String)
+    case skipped
+}
+
+/// Detects local Google Cloud ADC and default project from environment variables or
+/// `~/.config/gcloud` without spawning a subprocess.
+struct VertexADCEnvironment: Sendable, Equatable {
+    let hasADC: Bool
+    let defaultProject: String?
+
+    var preferredInitialBackend: SetupBackendChoice {
+        (hasADC && defaultProject != nil) ? .vertexAI : .aiStudio
+    }
+
+    static func detect(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> VertexADCEnvironment {
+        let fm = FileManager.default
+        let isRegularFile: (String) -> Bool = { path in
+            var isDir: ObjCBool = false
+            return fm.fileExists(atPath: path, isDirectory: &isDir) && !isDir.boolValue
+        }
+
+        let gcloudDir: URL = {
+            if let raw = environment["CLOUDSDK_CONFIG"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !raw.isEmpty
+            {
+                return URL(fileURLWithPath: (raw as NSString).expandingTildeInPath, isDirectory: true)
+            }
+            return homeDirectory.appendingPathComponent(".config/gcloud", isDirectory: true)
+        }()
+
+        let adcPath: String = {
+            // Match cloud.google.com/go/auth: raw GOOGLE_APPLICATION_CREDENTIALS, else ~/.config/gcloud.
+            if let raw = environment["GOOGLE_APPLICATION_CREDENTIALS"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !raw.isEmpty
+            {
+                return raw
+            }
+            return homeDirectory
+                .appendingPathComponent(".config/gcloud/application_default_credentials.json", isDirectory: false)
+                .path
+        }()
+        let hasADC = isRegularFile(adcPath)
+
+        let envProject: String? = ["ADK_COMPUTER_USE_PROJECT", "GOOGLE_CLOUD_PROJECT", "CLOUDSDK_CORE_PROJECT"]
+            .compactMap { key -> String? in
+                guard let v = environment[key]?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty else {
+                    return nil
+                }
+                return v
+            }
+            .first
+
+        let defaultProject: String? = envProject ?? readGcloudDefaultProject(gcloudDir: gcloudDir)
+        return VertexADCEnvironment(hasADC: hasADC, defaultProject: defaultProject)
+    }
+
+    static func readGcloudDefaultProject(gcloudDir: URL) -> String? {
+        let activeConfigURL = gcloudDir.appendingPathComponent("active_config", isDirectory: false)
+        var configName = "default"
+        if let raw = try? String(contentsOf: activeConfigURL, encoding: .utf8) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if isValidGcloudConfigName(trimmed) {
+                configName = trimmed
+            }
+        }
+        let configURL = gcloudDir
+            .appendingPathComponent("configurations", isDirectory: true)
+            .appendingPathComponent("config_\(configName)", isDirectory: false)
+        guard let contents = try? String(contentsOf: configURL, encoding: .utf8) else {
+            return nil
+        }
+        return parseGcloudCoreProject(from: contents)
+    }
+
+    static func isValidGcloudConfigName(_ name: String) -> Bool {
+        guard !name.isEmpty, name != ".", name != ".." else { return false }
+        return name.unicodeScalars.allSatisfy { scalar in
+            let v = scalar.value
+            return (v >= 0x30 && v <= 0x39)
+                || (v >= 0x41 && v <= 0x5A)
+                || (v >= 0x61 && v <= 0x7A)
+                || scalar == "-" || scalar == "_" || scalar == "."
+        }
+    }
+
+    static func isValidProjectID(_ project: String) -> Bool {
+        guard !project.isEmpty, !project.contains("..") else { return false }
+        return project.unicodeScalars.allSatisfy { scalar in
+            let v = scalar.value
+            return (v >= 0x30 && v <= 0x39)
+                || (v >= 0x41 && v <= 0x5A)
+                || (v >= 0x61 && v <= 0x7A)
+                || scalar == "-" || scalar == "." || scalar == ":"
+        }
+    }
+
+    static func parseGcloudCoreProject(from ini: String) -> String? {
+        var inCoreSection = false
+        for rawLine in ini.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty || line.hasPrefix("#") || line.hasPrefix(";") {
+                continue
+            }
+            if line.hasPrefix("[") && line.hasSuffix("]") {
+                let section = String(line.dropFirst().dropLast())
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .lowercased()
+                inCoreSection = (section == "core")
+                continue
+            }
+            guard inCoreSection, let eq = line.firstIndex(of: "=") else {
+                continue
+            }
+            let key = String(line[..<eq]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard key == "project" else { continue }
+            let val = String(line[line.index(after: eq)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            return val.isEmpty ? nil : val
+        }
+        return nil
+    }
+}
+
+/// Native SwiftUI setup prompt shown on first launch when no credentials are configured,
+/// letting the user connect either Google AI Studio or Vertex AI directly.
 @MainActor
 final class APIKeyPromptController: NSObject, NSWindowDelegate {
     static let aiStudioAPIKeyURL = URL(string: "https://aistudio.google.com/apikey")!
+    static let vertexADCLoginCommand = "gcloud auth application-default login"
 
     private let apiKeyStore: APIKeyStore
     private var model: APIKeyPromptModel?
     private var window: NSWindow?
-    private var completion: (@MainActor (String?) -> Void)?
+    private var completion: (@MainActor (SetupPromptResult) -> Void)?
 
     init(apiKeyStore: APIKeyStore = APIKeyStore()) {
         self.apiKeyStore = apiKeyStore
@@ -428,7 +561,7 @@ final class APIKeyPromptController: NSObject, NSWindowDelegate {
         NSApp.activate()
     }
 
-    func show(onComplete: @escaping @MainActor (String?) -> Void) {
+    func show(onComplete: @escaping @MainActor (SetupPromptResult) -> Void) {
         self.completion = onComplete
         if let existing = window {
             existing.makeKeyAndOrderFront(nil)
@@ -436,30 +569,40 @@ final class APIKeyPromptController: NSObject, NSWindowDelegate {
             return
         }
 
-        let promptModel = APIKeyPromptModel()
+        let detected = VertexADCEnvironment.detect()
+        let promptModel = APIKeyPromptModel(detectedVertex: detected)
         self.model = promptModel
         let view = APIKeyPromptView(
             model: promptModel,
             onOpenAIStudio: {
                 NSWorkspace.shared.open(Self.aiStudioAPIKeyURL)
             },
-            onSave: { [weak self] key in
+            onCopyADCCommand: {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(Self.vertexADCLoginCommand, forType: .string)
+            },
+            onSaveAIStudio: { [weak self] key in
                 guard let self else { return nil }
                 do {
                     try self.apiKeyStore.saveToFile(key)
-                    self.finish(with: key)
+                    self.finish(with: .aiStudio(apiKey: key))
                     return nil
                 } catch {
                     return error.localizedDescription
                 }
             },
+            onSaveVertex: { [weak self] project, location in
+                guard let self else { return nil }
+                self.finish(with: .vertexAI(project: project, location: location))
+                return nil
+            },
             onLater: { [weak self] in
-                self?.finish(with: nil)
+                self?.finish(with: .skipped)
             }
         )
         let hosting = NSHostingController(rootView: view)
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 460, height: 300),
+            contentRect: NSRect(x: 0, y: 0, width: 480, height: 388),
             styleMask: [.titled, .closable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -483,14 +626,19 @@ final class APIKeyPromptController: NSObject, NSWindowDelegate {
         model = nil
     }
 
-    private func finish(with key: String?) {
+    private func finish(with result: SetupPromptResult) {
         let handler = completion
         completion = nil
         window?.delegate = nil
         window?.close()
         window = nil
         model = nil
-        handler?(key)
+        handler?(result)
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        // Re-check ADC when returning from Terminal after `gcloud auth application-default login`.
+        model?.hasVertexADC = VertexADCEnvironment.detect().hasADC
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -499,58 +647,148 @@ final class APIKeyPromptController: NSObject, NSWindowDelegate {
         window?.delegate = nil
         window = nil
         model = nil
-        handler?(nil)
+        handler?(.skipped)
     }
 }
 
 // Avoids @State (SwiftUIMacros plugin is missing in standalone Command Line Tools on newer macOS SDKs).
 @MainActor
 private final class APIKeyPromptModel: ObservableObject {
+    @Published var backend: SetupBackendChoice {
+        didSet {
+            if backend != oldValue {
+                errorMessage = nil
+            }
+        }
+    }
     @Published var apiKey: String = ""
+    @Published var vertexProject: String
+    @Published var vertexLocation: String = "us"
+    @Published var hasVertexADC: Bool
+    @Published var copiedADCCommand: Bool = false
     @Published var errorMessage: String?
+
+    init(detectedVertex: VertexADCEnvironment) {
+        self.backend = detectedVertex.preferredInitialBackend
+        self.vertexProject = detectedVertex.defaultProject ?? ""
+        self.hasVertexADC = detectedVertex.hasADC
+    }
 }
 
 private struct APIKeyPromptView: View {
     @ObservedObject var model: APIKeyPromptModel
 
     let onOpenAIStudio: @MainActor () -> Void
-    let onSave: @MainActor (String) -> String?
+    let onCopyADCCommand: @MainActor () -> Void
+    let onSaveAIStudio: @MainActor (String) -> String?
+    let onSaveVertex: @MainActor (String, String) -> String?
     let onLater: @MainActor () -> Void
 
+    private var canSubmit: Bool {
+        switch model.backend {
+        case .aiStudio:
+            return !model.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .vertexAI:
+            return !model.vertexProject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 14) {
                 LuminousOrbBadge(size: 40)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Welcome to ADK Computer Use")
                         .font(.system(size: 18, weight: .semibold))
-                    Text("Connect your Google AI Studio key, or skip to use Vertex AI in Settings.")
+                    Text("Choose how to connect to Gemini.")
                         .font(.system(size: 12.5))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
 
-            Button(action: onOpenAIStudio) {
-                HStack(spacing: 6) {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 12, weight: .medium))
-                    Text("Get a free key in Google AI Studio →")
-                        .font(.system(size: 12.5, weight: .medium))
-                }
+            Picker("Model backend", selection: $model.backend) {
+                Text("Google AI Studio").tag(SetupBackendChoice.aiStudio)
+                Text("Vertex AI").tag(SetupBackendChoice.vertexAI)
             }
-            .buttonStyle(.link)
+            .pickerStyle(.segmented)
+            .labelsHidden()
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Google AI Studio API Key")
-                    .font(.system(size: 12, weight: .medium))
-                SecureField("AIza...", text: $model.apiKey)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit { submit() }
-                Text("Saved locally at ~/.config/adk-computer-use/api_key (0600).")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            if model.backend == .aiStudio {
+                Button(action: onOpenAIStudio) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 12, weight: .medium))
+                        Text("Get a free key in Google AI Studio →")
+                            .font(.system(size: 12.5, weight: .medium))
+                    }
+                }
+                .buttonStyle(.link)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Google AI Studio API Key")
+                        .font(.system(size: 12, weight: .medium))
+                    SecureField("AIza...", text: $model.apiKey)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { submit() }
+                    Text("Saved locally at ~/.config/adk-computer-use/api_key (0600).")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Google Cloud Project ID")
+                        .font(.system(size: 12, weight: .medium))
+                    TextField("my-gcp-project", text: $model.vertexProject)
+                        .textFieldStyle(.roundedBorder)
+                        .autocorrectionDisabled(true)
+                        .onSubmit { submit() }
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Live Audio Region")
+                            .font(.system(size: 12, weight: .medium))
+                        Spacer()
+                        Picker("Live Audio Region", selection: $model.vertexLocation) {
+                            Text("US (us)").tag("us")
+                            Text("Europe (eu)").tag("eu")
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 190)
+                    }
+                    Text("Planner and decision gate always use global.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                HStack(spacing: 6) {
+                    if model.hasVertexADC {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.green)
+                        Text("Application Default Credentials detected.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.orange)
+                        Text("Run: gcloud auth application-default login")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Button(model.copiedADCCommand ? "Copied" : "Copy") {
+                            onCopyADCCommand()
+                            model.copiedADCCommand = true
+                        }
+                        .controlSize(.small)
+                    }
+                }
             }
 
             if let errorMessage = model.errorMessage {
@@ -572,21 +810,36 @@ private struct APIKeyPromptView: View {
                 }
                 .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
-                .disabled(model.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(!canSubmit)
             }
         }
         .padding(.horizontal, 24)
         .padding(.top, 38)
         .padding(.bottom, 22)
-        .frame(width: 460, height: 300)
+        .frame(width: 480, height: 388)
     }
 
     private func submit() {
-        let trimmed = model.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            model.errorMessage = "Please enter an API key."
-            return
+        switch model.backend {
+        case .aiStudio:
+            let trimmed = model.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                model.errorMessage = "Please enter an API key."
+                return
+            }
+            model.errorMessage = onSaveAIStudio(trimmed)
+        case .vertexAI:
+            let trimmed = model.vertexProject.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                model.errorMessage = "Please enter a Google Cloud project ID."
+                return
+            }
+            guard VertexADCEnvironment.isValidProjectID(trimmed) else {
+                model.errorMessage = "Project ID may only use letters, digits, hyphens, dots, or colons."
+                return
+            }
+            let location = (model.vertexLocation == "eu") ? "eu" : "us"
+            model.errorMessage = onSaveVertex(trimmed, location)
         }
-        model.errorMessage = onSave(trimmed)
     }
 }
