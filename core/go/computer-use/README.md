@@ -53,10 +53,10 @@ Requests default to Priority billing for lower latency; set `ADK_COMPUTER_USE_SE
 
 ### 2. Install & run
 
-**macOS** (builds app + server + CLI; prompts for your key if unset; toggle with `Option+Space`):
+**macOS** (builds app + server + CLI; prompts for Google AI Studio or Vertex AI if unset; toggle with `Option+Space`):
 
 ```bash
-git clone --depth 1 --filter=blob:none --sparse https://github.com/google/adk-recipes.git; cd adk-recipes && git sparse-checkout set core/go/computer-use && git pull && ./core/go/computer-use/macos/build-app.sh
+[ -d adk-recipes ] || git clone --depth 1 --filter=blob:none --sparse https://github.com/google/adk-recipes.git && cd adk-recipes && git sparse-checkout set core/go/computer-use && git pull && ./core/go/computer-use/macos/build-app.sh
 ```
 
 **Linux or Chrome sandbox** (UI at `http://127.0.0.1:4848/`, pair at `:4848/#setup`):
