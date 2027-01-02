@@ -79,7 +79,6 @@ const (
 	plannerNeonLowStepTimeout         = 120 * time.Second
 	plannerNeonDeepStepTimeout        = 150 * time.Second
 	plannerPrecisionLocateTimeout     = 900 * time.Millisecond
-	plannerBitmapLocateTimeout        = 2500 * time.Millisecond
 	plannerProgressPulseInitial       = 3500 * time.Millisecond
 	plannerProgressPulseInterval      = 4500 * time.Millisecond
 	viewFileInlineImageMarker         = "[view_file inline image:"
@@ -210,10 +209,6 @@ type TurnOptions struct {
 	// Autonomous indicates a background/proactive turn (e.g. ReactiveFunnel)
 	// that MUST NOT reset the RunawayGuard consecutive-action counter via NoteUserInput.
 	Autonomous bool
-	// AXDecisionsEvaluatedFrameID records the FrameID already evaluated by
-	// Tier-1 DecisionsRouter (with AX controls) so Tier-1.5 skips a redundant
-	// second gemini-decision-2 round-trip on the exact same frame.
-	AXDecisionsEvaluatedFrameID int64
 	// AudioWAV carries a 16 kHz s16le mono WAV clip for Direct-Audio multimodal
 	// Fast-Hands turns (bypassing Gemini Live WebSocket STT when voice_output=false).
 	AudioWAV []byte
@@ -249,26 +244,23 @@ type TurnOptions struct {
 	// immediately with zero startup buffering or polling. When nil, Planner
 	// creates a turn-scoped TurnInbox internally.
 	Inbox *TurnInbox
-	// OnSpeculativeActionReady is optionally invoked at the top of awaitCommit
-	// when a speculative Flash-Lite turn produces its first Step-1 FunctionCall
-	// or final text commit point (never on progress pulse ticks).
-	OnSpeculativeActionReady func()
 	// SkipInitialFrameRefresh skips the redundant WaitForFrameAfter stale check
 	// when the caller already refreshed the frame for this turn.
 	SkipInitialFrameRefresh bool
-	// SkipDecisionGate bypasses DecisionHands and legacy AX/OCR click fastpaths
-	// so speculative Flash-Lite turns stream Step 1 immediately without a
-	// redundant Decision call.
-	SkipDecisionGate bool
-	// PrecomputedDecision carries a Step-1 ClickPrediction already evaluated by
-	// the single Decision chokepoint so decision_hands executes Step 1 at 0ms extra LLM wait.
+	// PrecomputedDecision is the answer to the check on the user's words.
 	PrecomputedDecision *clickdriver.ClickPrediction
-	// PrecomputedDOMHash binds PrecomputedDecision to the exact DOM snapshot it
-	// was evaluated against; Step 1 discards it if the page changed in between.
-	PrecomputedDOMHash string
-	// CanvasOp carries an optional pre-validated DecisionCanvasOp built from the
-	// Canvas manifest (OpRun / OpClick / OpScroll / OpIgnore + optional Check).
-	CanvasOp *jscanvas.DecisionCanvasOp
+	// StartScreen is the ScreenKey of the screen that PrecomputedDecision judged.
+	// On the same screen that decision is round 1 of the loop.
+	StartScreen string
+	// StartCheck stands in for PrecomputedDecision and StartScreen in a turn that began before the check on the
+	// user's words had answered. It is filled in before CommitGate is approved.
+	StartCheck *StartCheck
+}
+
+// StartCheck is the answer to the check on the user's words and the ScreenKey of the screen it judged.
+type StartCheck struct {
+	Decision *clickdriver.ClickPrediction
+	Screen   string
 }
 
 // BrowserInspector is the minimal read-only CDP interface implemented by *cdp.AttachedInspector.
@@ -352,10 +344,10 @@ type Planner struct {
 	activeInbox               *TurnInbox
 	activeMutatedSteps        atomic.Int32
 
-	jsCanvasMu       sync.Mutex
-	jsCanvas         *jscanvas.Canvas
-	lastCanvasTickMu sync.Mutex
-	lastCanvasTick   string
+	speechHold     speechHold                     // set while a turn runs
+	popupInspector atomic.Pointer[popupInspector] // browser of the current turn
+	jsCanvasMu     sync.Mutex
+	jsCanvas       *jscanvas.Canvas
 
 	refCacheMu       sync.RWMutex
 	refCoordCache    map[int]parsedAXControl
@@ -377,11 +369,10 @@ type Planner struct {
 	turnSessionSeq   atomic.Uint64
 
 	// Optional test hooks replacing genai GenerateContent / GenerateContentStream
-	// and gemini-helium supervisor calls, plus configurable TTFT / recovery timing.
+	// calls, plus configurable TTFT / recovery timing.
 	generateFn                func(ctx context.Context, model string, contents []*genai.Content, cfg *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error)
 	generateStreamFn          func(ctx context.Context, model string, contents []*genai.Content, cfg *genai.GenerateContentConfig) iter.Seq2[*genai.GenerateContentResponse, error]
 	generateStreamLaneFn      func(ctx context.Context, lane int, model string, contents []*genai.Content, cfg *genai.GenerateContentConfig) iter.Seq2[*genai.GenerateContentResponse, error]
-	supervisorFn              func(ctx context.Context, mode, goal string, frameBytes []byte, contextBlock string) (string, error)
 	waitSecondsSleepFn        func(ctx context.Context, d time.Duration) error
 	rateLimit429SleepFn       func(ctx context.Context, d time.Duration) error
 	ttftTimeout               time.Duration
@@ -396,7 +387,6 @@ type Planner struct {
 	onImplicitWarmTriggered   func(modelName, familyFilter string)
 	enableDualFireInTest      bool
 	disableStartComplex       bool
-	skipFastCleanAuditInTest  bool
 	skipSettleDelayInTest     bool
 	progressPulseInitial      time.Duration
 	progressPulseInterval     time.Duration

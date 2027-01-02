@@ -17,7 +17,6 @@ package server
 import (
 	"context"
 	"log"
-	"math"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +30,10 @@ import (
 )
 
 const defaultPartialStopDelay = 150 * time.Millisecond
+
+// replaceTurnMinConf is how sure Decision must be that new words call the running turn off. Words that do score at least that in 97% of
+// 542 recorded cases, and added details score less in 98% of 741.
+const replaceTurnMinConf = 0.78
 
 // ChokepointPort adapts perception collection, voice-routing context, and
 // Decision Chokepoint evaluation for TurnIngress.
@@ -50,12 +53,6 @@ type ChokepointPort interface {
 type CanvasPort interface {
 	Manifest() jscanvas.Manifest
 	LatestFrameID() int64
-	BuildCanvasOp(
-		manifest jscanvas.Manifest,
-		frameID int64,
-		pred clickdriver.ClickPrediction,
-		isPartial bool,
-	) *jscanvas.DecisionCanvasOp
 	RetireActivePlan(reason string)
 }
 
@@ -155,6 +152,7 @@ type partialSpecState struct {
 	decStreamInFlightCancel   context.CancelFunc
 	decStreamInFlightDone     chan struct{}
 	decStreamPending          string
+	decStreamPendingProbe     bool
 	decStreamLatest           string
 	decStreamLastWaitMoreRaw  string
 	decStreamChunks           []string
@@ -341,6 +339,7 @@ func (ti *TurnIngress) armPartialStopLocked(sess *live.Session, turnSeq uint64) 
 	}
 	ti.partialSpec.decStreamGen++
 	ti.partialSpec.decStreamPending = ""
+	ti.partialSpec.decStreamPendingProbe = false
 	if ti.partialSpec.stopTimer == nil || !partialTurnSeqMatches(ti.partialSpec.stopTurnSeq, turnSeq) {
 		if ti.partialSpec.stopTimer != nil {
 			ti.partialSpec.stopTimer.Stop()
@@ -385,6 +384,7 @@ func (ti *TurnIngress) ResetPartialPreserveConsumed() {
 	}
 	ti.partialSpec.decStreamGen++
 	ti.partialSpec.decStreamPending = ""
+	ti.partialSpec.decStreamPendingProbe = false
 	ti.partialSpec.decStreamLastWaitMoreRaw = ""
 	ti.partialSpec.decStreamProbedNorm = ""
 	ti.partialMu.Unlock()
@@ -707,26 +707,19 @@ func (ti *TurnIngress) resolveChokepointTurnFields(
 	snap chokepointSnapshot,
 	cpDec clickdriver.ChokepointDecision,
 	pointOnly, activeRunning, fromPartial, privacyPaused, hasPlanner bool,
-) (deepReasoning, questionOnly bool, predPtr *clickdriver.ClickPrediction, canvasOp *jscanvas.DecisionCanvasOp) {
+) (deepReasoning, questionOnly bool, predPtr *clickdriver.ClickPrediction) {
 	deepReasoning = cpDec.NeedsDeepReasoning >= 0.50
 	isQuestionDone := cpDec.Prediction.Action == "done" &&
-		cpDec.Prediction.NeedsReplyP >= live.DecisionPostJSReplyMinProb
+		cpDec.Prediction.NeedsReplyP >= live.DecisionReplyMinProb
 	questionOnly = !activeRunning && !pointOnly && isQuestionDone
 	if !activeRunning && !pointOnly {
 		predCopy := cpDec.Prediction
 		predPtr = &predCopy
-		if !privacyPaused && hasPlanner && ti.canvas != nil {
-			canvasOp = ti.canvas.BuildCanvasOp(snap.manifest, snap.frameID, predCopy, fromPartial)
-		}
-		if (predCopy.Action == "run_slot" || predCopy.Action == "ignore_item" || predCopy.Action == "scroll_down" || predCopy.Action == "scroll_up") &&
-			canvasOp == nil {
-			predPtr = nil
-		}
 	} else if activeRunning && !pointOnly && cpDec.Status == clickdriver.ChunkReplaceActive && cpDec.Prediction.Action == "need_planner" {
 		predCopy := cpDec.Prediction
 		predPtr = &predCopy
 	}
-	return deepReasoning, questionOnly, predPtr, canvasOp
+	return deepReasoning, questionOnly, predPtr
 }
 
 func logChokepointDecision(percSrc string, boxCount int, cpDec clickdriver.ChokepointDecision, isProbe bool) {
@@ -798,7 +791,7 @@ func (ti *TurnIngress) RunSync(ctx context.Context, text string, opts RunCommand
 				ti.handleCancelStop("voice_stop", false, u.IngressSeq)
 				return live.TurnResult{Text: "Stopped.", CompletedNormally: true}, nil
 			}
-			deepReasoning, questionOnly, predPtr, canvasOp := ti.resolveChokepointTurnFields(
+			deepReasoning, questionOnly, predPtr := ti.resolveChokepointTurnFields(
 				snap,
 				cpDec,
 				pointOnly,
@@ -812,8 +805,7 @@ func (ti *TurnIngress) RunSync(ctx context.Context, text string, opts RunCommand
 			spec.QuestionOnly = questionOnly
 			if !pointOnly {
 				spec.PrecomputedDecision = predPtr
-				spec.PrecomputedDOMHash = snap.domHash
-				spec.CanvasOp = canvasOp
+				spec.StartScreen = live.ScreenKey(snap.domHash, snap.boxes)
 			}
 		}
 	}
@@ -1248,64 +1240,29 @@ func (ti *TurnIngress) routeUtterance(ctx context.Context, u utterance) routeOut
 	entryTurnID := rt.ActiveTurnID
 
 	var (
-		spec              *speculativeTurnHandle
-		baseSpecEligible  bool
-		latestBitmapFrame *live.LatestFrame
-		bitmapFrameID     int64
-		bitmapDoneCh      chan clickdriver.BitmapGridPrediction
-		bitmapCancel      context.CancelFunc
+		spec             *speculativeTurnHandle
+		baseSpecEligible bool
 	)
 	if ti.hub != nil {
 		h := ti.hub
 		isDirectMode := h.UseDirectVoiceMode(u.Source)
+		words := strings.TrimRight(u.Text, " ?？") // "Can you open a new doc?" is a request like any other
 		baseSpecEligible = !fromPartial && !activeRunning && !privacyPaused && !pointOnly &&
 			u.InitSafetyState != "stopped" && h.planner != nil &&
 			(isDirectMode || (u.Source != "voice_stt" && h.UseFastHandsMode())) &&
-			!h.hostSupportsRunShell(u.Host) && shouldLaunchSpeculativeTurn(u.Text)
+			!h.hostSupportsRunShell(u.Host) && shouldLaunchSpeculativeTurn(words)
 
 		// Lane 1: Parallel Speculative Flash-Lite behind TurnCommitGate.
 		if baseSpecEligible && h.parallelSpecFlashEnabled() && live.FlashLiteMiddleEnabled() &&
 			!h.FastHandsActive() && h.canSpeculateVisualTurn(u.Host) && ti.stillCurrent(ctx, &u, nil) {
-			spec = h.launchSpeculativeTurn(ctx, u.Host, u.Text, isDirectMode, true)
+			spec = h.launchSpeculativeTurn(ctx, u.Host, u.Text, isDirectMode)
 		}
 		defer func() { spec.reject(h, "chokepoint_not_promoted") }()
-
-		if h.mailbox != nil {
-			if latest := h.mailbox.Latest(); latest != nil {
-				latestBitmapFrame, bitmapFrameID = latest, latest.FrameID
-			}
-		}
-		defer func() {
-			if bitmapCancel != nil {
-				bitmapCancel()
-			}
-		}()
 	}
 
 	snap := ti.collectChokepointSnapshot(ctx, u.Host, activeRunning, fromPartial, privacyPaused)
 
-	// Lane 2: Parallel 32x20 Bitmap Decision Race strictly on boxes == 0.
-	if ti.hub != nil && baseSpecEligible && len(snap.boxes) == 0 && ti.hub.bitmapDecisionEnabled() &&
-		!rt.IsOSWorldHost &&
-		latestBitmapFrame != nil &&
-		len(latestBitmapFrame.JPEG) > 0 &&
-		(ti.hub.mailbox == nil || !ti.hub.mailbox.HasAutonomousMotion()) &&
-		ti.stillCurrent(ctx, &u, nil) {
-		var bitmapCtx context.Context
-		bitmapCtx, bitmapCancel = context.WithTimeout(ctx, 2500*time.Millisecond)
-		localCh := make(chan clickdriver.BitmapGridPrediction, 1)
-		bitmapDoneCh = localCh
-		jpegCopy, decClient := latestBitmapFrame.JPEG, ti.hub.decisionsClient
-		go func() { localCh <- clickdriver.PredictBitmapSinglePass32x20(bitmapCtx, decClient, jpegCopy, u.Text) }()
-	}
-	cancelBitmap := func() {
-		if bitmapCancel != nil {
-			bitmapCancel()
-			bitmapDoneCh = nil
-		}
-	}
 	abortStale := func(reason string) routeOutcome {
-		cancelBitmap()
 		if ti.hub != nil {
 			spec.reject(ti.hub, reason)
 		}
@@ -1321,7 +1278,7 @@ func (ti *TurnIngress) routeUtterance(ctx context.Context, u utterance) routeOut
 		}
 	}
 
-	// Lane 3: Single Decision Chokepoint.
+	// Lane 2: Single Decision Chokepoint.
 	req := ti.buildChokepointRequest(u, snap, activeRunning, isPartialPhase, u.Phase != phaseFinal, privacyPaused)
 	cpDec := ti.chokepoint.Evaluate(ctx, req)
 
@@ -1330,7 +1287,6 @@ func (ti *TurnIngress) routeUtterance(ctx context.Context, u utterance) routeOut
 		return abortStale("chokepoint_aborted_stale_or_yield")
 	}
 	if cpDec.Err != nil {
-		cancelBitmap()
 		return routeOutcome{Status: routeUnhandled, RouterErr: true}
 	}
 	logChokepointDecision(snap.percSrc, len(snap.boxes), cpDec, u.Phase == phaseProbe)
@@ -1339,7 +1295,6 @@ func (ti *TurnIngress) routeUtterance(ctx context.Context, u utterance) routeOut
 		if postRT := ti.runtimeState(u.Host); postRT.ActiveTurn {
 			activeRunning = true
 			entryTurnID = postRT.ActiveTurnID
-			cancelBitmap()
 			if ti.hub != nil {
 				spec.reject(ti.hub, "older_user_turn_active")
 			}
@@ -1353,7 +1308,7 @@ func (ti *TurnIngress) routeUtterance(ctx context.Context, u utterance) routeOut
 	deepReasoning := cpDec.NeedsDeepReasoning >= 0.50
 	isRisky := cpDec.Prediction.RiskyProb >= 0.30
 	isQuestionDone := cpDec.Prediction.Action == "done" &&
-		cpDec.Prediction.NeedsReplyP >= live.DecisionPostJSReplyMinProb
+		cpDec.Prediction.NeedsReplyP >= live.DecisionReplyMinProb
 	if fromPartial && isRisky && cpDec.Status != clickdriver.ChunkCancelStop &&
 		!(activeRunning && cpDec.Status == clickdriver.ChunkAppendActive && cpDec.Prediction.RiskyProb < 0.60) {
 		return routeOutcome{Status: routeUnhandled}
@@ -1466,11 +1421,10 @@ func (ti *TurnIngress) routeUtterance(ctx context.Context, u utterance) routeOut
 			)
 			return routeOutcome{Status: routeHandled}
 		}
-		if u.FilterAmbient && activeRunning && !isRisky && cpDec.StatusConf < 0.70 &&
-			len(strings.Fields(strings.TrimSpace(u.Text))) <= 5 {
-			if ti.runner.AppendActive(u, effectiveTurnSeq, deepReasoning) {
-				return routeOutcome{Status: routeHandled}
-			}
+		// A replaced turn loses whatever it has not done yet. Added words only come later, and win over what was asked before.
+		if u.FilterAmbient && activeRunning && cpDec.StatusConf < replaceTurnMinConf &&
+			ti.runner.AppendActive(u, effectiveTurnSeq, deepReasoning) {
+			return routeOutcome{Status: routeHandled}
 		}
 		if activeRunning {
 			ti.runner.Interrupt("voice_stop", scopePreserveConfirms)
@@ -1509,13 +1463,15 @@ func (ti *TurnIngress) routeUtterance(ctx context.Context, u utterance) routeOut
 
 	// Natural-language OS blind shortcut classified inside the same chokepoint pass.
 	// Never override a confident click on a visible UI control, a deep task, or a Q&A turn.
-	confidentClick := cpDec.Prediction.Action == "click" && cpDec.Prediction.Confidence >= 0.80
+	confidentClick := cpDec.Prediction.Action == "click" && cpDec.Prediction.Confidence >= 0.80 &&
+		// "Lower the volume" is near a "Vol" button too, and there the surer answer wins. Other shortcuts stay behind the page's own
+		// button: a reload or a step back can lose a form that somebody has filled in.
+		(!strings.HasPrefix(cpDec.QuickAction, "volume_") || cpDec.Prediction.Confidence >= cpDec.QuickActionProb)
 	if !fromPartial && !activeRunning && !pointOnly && !isRisky && !confidentClick &&
 		cpDec.Status == clickdriver.ChunkActNow &&
 		cpDec.NeedsDeepReasoning < 0.50 && cpDec.Prediction.NeedsReplyP < 0.50 &&
 		cpDec.QuickAction != "" && cpDec.QuickActionProb >= 0.85 && cpDec.Prediction.RiskyProb < 0.30 {
 		if hit, ok := fastpath.LookupQuickAction(cpDec.QuickAction); ok {
-			cancelBitmap()
 			if ti.hub != nil {
 				spec.reject(ti.hub, "chokepoint_quick_action")
 			}
@@ -1552,7 +1508,7 @@ func (ti *TurnIngress) routeUtterance(ctx context.Context, u utterance) routeOut
 		ti.hub.executor.Cancel("voice_stop", actions.PreservePendingConfirms)
 	}
 
-	deepReasoning, questionOnly, predPtr, canvasOp := ti.resolveChokepointTurnFields(
+	deepReasoning, questionOnly, predPtr := ti.resolveChokepointTurnFields(
 		snap, cpDec, pointOnly, activeRunning, fromPartial, privacyPaused, rt.HasPlanner,
 	)
 	if releaseHold != nil {
@@ -1564,88 +1520,12 @@ func (ti *TurnIngress) routeUtterance(ctx context.Context, u utterance) routeOut
 		return abortStale("aborted_before_race")
 	}
 
-	// Race parallel 32x20 bitmap decision vs speculative Flash-Lite (production Hub only).
-	if ti.hub != nil && bitmapDoneCh != nil && cpDec.Status == clickdriver.ChunkActNow && !deepReasoning &&
-		!questionOnly &&
-		!isRisky &&
-		canvasOp == nil {
-		h := ti.hub
-		bmPred, bmGotRes := waitBitmapOrSpec(ctx, bitmapDoneCh, spec)
-		// Checkpoint 3: post-race staleness guard.
-		if !ti.stillCurrent(ctx, &u, spec.commitGate()) {
-			return abortStale("bitmap_race_aborted_stale")
-		}
-		if !activeRunning && h.isUserPlannerTurnActive() {
-			cancelBitmap()
-			spec.reject(h, "older_user_turn_active")
-			if u.FilterAmbient {
-				if out, done := tryAppendOrDrop(0, false, false); done {
-					return out
-				}
-			}
-			activeRunning = true
-		}
-		combinedRisky := math.Max(cpDec.Prediction.RiskyProb, bmPred.RiskyProb)
-		if !activeRunning && bmGotRes && (h.mailbox == nil || !h.mailbox.HasAutonomousMotion()) &&
-			bmPred.Err == nil && bmPred.Action == "click_target" &&
-			bmPred.Confidence >= clickdriver.BitmapClickMinConf && combinedRisky < clickdriver.BitmapClickMaxRiskProb {
-			bmClick := clickdriver.ClickPrediction{
-				Strategy:    clickdriver.BitmapStrategy32x20,
-				Action:      "click",
-				X:           bmPred.X,
-				Y:           bmPred.Y,
-				Confidence:  bmPred.Confidence,
-				KindProb:    bmPred.KindProb,
-				RiskyProb:   combinedRisky,
-				XConf:       bmPred.ColConf,
-				YConf:       bmPred.RowConf,
-				PickedLabel: strings.TrimSpace(u.Text),
-				LatencyMs:   bmPred.LatencyMs,
-				RenderMs:    bmPred.RenderMs,
-				InputTokens: bmPred.InputTokens,
-				Calls:       bmPred.Calls,
-				RawDetail:   bmPred.RawDetail,
-			}
-			if bmOp := ti.canvas.BuildCanvasOp(snap.manifest, bitmapFrameID, bmClick, false); bmOp != nil {
-				bmOp.FrameHash, bmOp.FrameLumaSig, bmOp.CropHash, bmOp.HasFrameSig = live.ComputeBitmapFrameSig(
-					latestBitmapFrame,
-					bmPred.X,
-					bmPred.Y,
-				)
-				spec.reject(h, "bitmap_decision_won")
-				predPtr, canvasOp = &bmClick, bmOp
-				log.Printf(
-					"[adk-computer-use] bitmap_decision_won target=%q x=%d y=%d conf=%.2f col=%s(%.2f) row=%s(%.2f) risky=%.2f lat=%.0fms",
-					truncateLog(
-						u.Text,
-						80,
-					),
-					bmPred.X,
-					bmPred.Y,
-					bmPred.Confidence,
-					bmPred.ColChoice,
-					bmPred.ColConf,
-					bmPred.RowChoice,
-					bmPred.RowConf,
-					combinedRisky,
-					bmPred.LatencyMs,
-				)
-			} else {
-				cancelBitmap()
-			}
-		} else {
-			cancelBitmap()
-		}
-	} else {
-		cancelBitmap()
-	}
-
 	canPromoteSpec := ti.hub != nil && spec != nil && !spec.resolved && !activeRunning &&
-		cpDec.Status == clickdriver.ChunkActNow && cpDec.Prediction.Action == "need_planner" &&
-		!deepReasoning && !questionOnly && !pointOnly && !isRisky && canvasOp == nil &&
+		cpDec.Status == clickdriver.ChunkActNow && !deepReasoning && !questionOnly && !pointOnly && !isRisky &&
 		!spec.gate.Rejected() && !spec.exited.Load() && spec.ctx != nil && spec.ctx.Err() == nil &&
 		ti.stillCurrent(ctx, &u, spec.gate)
 	if canPromoteSpec {
+		spec.check = live.StartCheck{Decision: predPtr, Screen: live.ScreenKey(snap.domHash, snap.boxes)}
 		if out, handled := ti.hub.promoteSpeculativeFlash(
 			ctx,
 			u,
@@ -1691,11 +1571,16 @@ func (ti *TurnIngress) routeUtterance(ctx context.Context, u utterance) routeOut
 			}
 		}
 	}
+	var startScreen string
+	if !entryActiveRunning { // while a turn runs, the check sees no controls
+		startScreen = live.ScreenKey(snap.domHash, snap.boxes)
+	}
 	committedGen := ti.runner.DispatchTurn(ctx, turnSpec{
 		Host: u.Host, Text: u.Text, TurnSeq: effectiveTurnSeq, Source: u.Source,
 		PointOnly: pointOnly, DeepReasoning: deepReasoning, DeepScore: cpDec.NeedsDeepReasoning,
-		QuestionOnly: questionOnly, PrecomputedDecision: predPtr, PrecomputedDOMHash: snap.domHash,
-		CanvasOp: canvasOp, StartStopEpoch: u.StartStopEpoch, IngressSeq: u.IngressSeq,
+		QuestionOnly: questionOnly, PrecomputedDecision: predPtr,
+		StartScreen:    startScreen,
+		StartStopEpoch: u.StartStopEpoch, IngressSeq: u.IngressSeq,
 	})
 	if committedGen == 0 && !ti.stillCurrent(ctx, &u, nil) {
 		return routeOutcome{Status: routeStale}
@@ -1760,15 +1645,6 @@ func (a hubIngressAdapter) LatestFrameID() int64 {
 		}
 	}
 	return 0
-}
-
-func (a hubIngressAdapter) BuildCanvasOp(
-	manifest jscanvas.Manifest,
-	frameID int64,
-	pred clickdriver.ClickPrediction,
-	isPartial bool,
-) *jscanvas.DecisionCanvasOp {
-	return a.h.buildCanvasOpFromPrediction(manifest, frameID, pred, isPartial)
 }
 
 func (a hubIngressAdapter) RetireActivePlan(reason string) {

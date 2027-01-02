@@ -147,7 +147,6 @@ type Manifest struct {
 	Text            string        // prompt lines, scrubbed, <= 900 bytes, cut at line ends
 	Runs            []SlotRef     // <= 8 runnable [risk=low] stages, sorted by ID
 	Item            SlotRef       // first open item; zero when it is the last one
-	OpenItemCount   int           // total open (unchecked) checklist items in the Canvas head
 	Active          bool          // a plan, open item or runnable stage exists
 }
 
@@ -164,18 +163,16 @@ const (
 
 // DecisionCanvasOp is at most one action plus at most one tick.
 type DecisionCanvasOp struct {
-	Epoch        int64
-	FrameID      int64     // frame the decision was based on
-	FrameHash    uint64    // optional perceptual hash of the frame the decision was based on
-	HasFrameSig  bool      // true when FrameHash/FrameLumaSig/CropHash are explicitly populated (even if FrameHash==0)
-	FrameLumaSig [16]uint8 // 4x4 coarse block-luma signature of the reference frame
-	CropHash     uint64    // 64-bit 96x96 local crop dHash around (X, Y)
-	Check        SlotRef
-	Do           OpKind
-	Slot         SlotRef // OpRun
-	X, Y         int     // OpClick: box centre computed by Go
-	DY           int     // OpScroll
-	Label        string  // OpIgnore, or the click's trace title
+	Epoch     int64
+	FrameID   int64  // frame the decision was based on
+	FrameHash uint64 // optional perceptual hash of the frame the decision was based on
+	CropHash  uint64 // 64-bit 96x96 local crop dHash around (X, Y)
+	Check     SlotRef
+	Do        OpKind
+	Slot      SlotRef // OpRun
+	X, Y      int     // OpClick: box centre computed by Go
+	DY        int     // OpScroll
+	Label     string  // OpIgnore, or the click's trace title
 }
 
 // HasRunnableStages reports whether the Canvas currently has at least one
@@ -190,6 +187,27 @@ func (c *Canvas) HasRunnableStages() bool {
 		return false
 	}
 	return c.hasEligiblePendingLowRiskStageLocked()
+}
+
+// LastCommittedFrameID returns the frame at or before which ApplyDecision rejects an op as stale.
+func (c *Canvas) LastCommittedFrameID() int64 {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.lastCommittedFrameID
+}
+
+// MarkActed makes every frame up to now count as older than the last action.
+func (c *Canvas) MarkActed() {
+	if c == nil || c.cfg.FrameSnapshot == nil {
+		return
+	}
+	now := c.cfg.FrameSnapshot().FrameID
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.lastCommittedFrameID = max(c.lastCommittedFrameID, now)
 }
 
 // DecisionManifest returns a compact, scrubbed, <=640-byte manifest of the
@@ -218,7 +236,6 @@ func (c *Canvas) DecisionManifest() Manifest {
 			openItems = append(openItems, it)
 		}
 	}
-	out.OpenItemCount = len(openItems)
 	if len(openItems) >= 2 && openItems[0].ID != "" {
 		out.Item = SlotRef{ID: openItems[0].ID, Hash: openItems[0].Hash}
 	}
@@ -553,6 +570,8 @@ func (c *Canvas) ApplyDecision(ctx context.Context, op DecisionCanvasOp, opts Un
 			PointOnly:       opts.PointOnly || runStage.PointOnly,
 			Goal:            firstNonEmpty(runStage.Goal, opts.Goal),
 			EpisodeID:       firstNonEmpty(runStage.EpisodeID, opts.EpisodeID),
+			Seen:            runStage.Seen,
+			StopFor:         opts.StopFor,
 		}
 	case OpClick:
 		x, y := clampCoord(op.X), clampCoord(op.Y)
@@ -600,53 +619,4 @@ func (c *Canvas) ApplyDecision(ctx context.Context, op DecisionCanvasOp, opts Un
 
 	// 6. Wait for the enqueued block.
 	return c.WaitBlock(ctx, blockID)
-}
-
-// CompleteSingleOpenItem atomically auto-ticks the sole remaining open checklist
-// item when a high-confidence full-goal done verdict confirms task completion.
-// Ordinary ApplyDecision continues to refuse ticking the last open item.
-func (c *Canvas) CompleteSingleOpenItem(ctx context.Context, epoch int64, opts UncommentOpts) (string, error) {
-	if c == nil {
-		return "", errors.New("jscanvas is nil")
-	}
-	if opts.Partial {
-		return "", errors.New("partial decision cannot tick checklist items")
-	}
-	if opts.CommitGate != nil {
-		if err := opts.CommitGate.Wait(ctx); err != nil {
-			return "", err
-		}
-	}
-	if c.isPrivacyPaused() {
-		return "", errors.New("privacy paused")
-	}
-
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed {
-		return "", errors.New("jscanvas is closed")
-	}
-	if epoch != c.epoch {
-		return "", fmt.Errorf("stale canvas epoch %d (current %d)", epoch, c.epoch)
-	}
-	if c.running != nil || c.activeExec != nil || len(c.queue) > 0 {
-		return "", errors.New("canvas busy: block running or queued")
-	}
-
-	openCount := 0
-	openIdx := -1
-	for i := range c.head.items {
-		if !c.head.items[i].Done {
-			openCount++
-			openIdx = i
-		} else if c.head.items[i].AutoTicked {
-			return "", errors.New("multi-item plan already auto-ticked: last item needs the planner")
-		}
-	}
-	if openCount != 1 || openIdx < 0 || c.head.items[openIdx].ID == "" {
-		return "", fmt.Errorf("expected exactly 1 open checklist item, found %d", openCount)
-	}
-	c.head.items[openIdx].Done = true
-	c.head.items[openIdx].AutoTicked = true
-	return c.head.items[openIdx].ID, nil
 }

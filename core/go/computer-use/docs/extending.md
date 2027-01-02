@@ -126,7 +126,7 @@ You can also override models and routing behavior with environment variables:
 | `ADK_COMPUTER_USE_COMPLEX_MODEL` | `gemini-helium` | Sets the escalated planner model for multi-step and recovery turns. |
 | `ADK_COMPUTER_USE_DEEP_THINKING` | `low` | Sets the thinking level (`low`, `medium` or `high`) for deep planner turns. |
 | `ADK_COMPUTER_USE_PARALLEL_SPEC_FLASH` | `1` (enabled) | Runs a speculative middle-actor draft in parallel with the decision gate. Set `0` to disable it. |
-| `ADK_COMPUTER_USE_BITMAP_DECISION` | `1` (enabled) | Enables bitmap-grid grounding in the decision gate. Set `0` to disable it. |
+| `ADK_COMPUTER_USE_BITMAP_DECISION` | `1` (enabled) | Finds a described spot with a grid over the screenshot. Set `0` to disable it. |
 
 Keep three rules when changing models:
 
@@ -136,9 +136,8 @@ Keep three rules when changing models:
 
 ### Add a turn workflow node
 
-1. Add a `workflow.NewFunctionNode` and wire its route in `NewTurnWorkflow`. Code: `internal/live/turn_workflow.go`.
-2. Update `Planner.allowDecisionGate` if the new node changes when the decision gate runs. Code: `internal/live/step_runner.go`.
-3. Test with `go test -race -count=1 ./internal/live/...`.
+1. Add a `workflow.NewFunctionNode` before or after `turn_loop` and wire it in `NewTurnWorkflow`. Code: `internal/live/turn_workflow.go`.
+2. Test with `go test -race -count=1 ./internal/live/...`.
 
 ### Add a custom safety classifier
 

@@ -25,7 +25,6 @@ import (
 
 	"github.com/google/adk-recipes/core/go/computer-use/internal/actions"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/decisions/clickdriver"
-	"github.com/google/adk-recipes/core/go/computer-use/internal/jscanvas"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/live"
 )
 
@@ -243,8 +242,7 @@ type turnSpec struct {
 	AudioDurationMs     float64
 	AudioPeakRMS        float64
 	PrecomputedDecision *clickdriver.ClickPrediction
-	PrecomputedDOMHash  string
-	CanvasOp            *jscanvas.DecisionCanvasOp
+	StartScreen         string
 	InitialFrameFresh   bool
 	SkipCancelPrior     bool
 	ExistingLease       *TurnLease
@@ -253,10 +251,8 @@ type turnSpec struct {
 	FollowUpDepth       int
 
 	// Optional speculative Step-0 options so live.TurnOptions is assembled in one place.
-	CommitGate               *live.TurnCommitGate
-	Inbox                    *live.TurnInbox
-	OnSpeculativeActionReady func()
-	SkipDecisionGate         bool
+	CommitGate *live.TurnCommitGate
+	Inbox      *live.TurnInbox
 }
 
 type turnRun struct {
@@ -325,7 +321,7 @@ func (tr *turnRun) refreshInitialFrame() {
 		return
 	}
 	if pred := tr.spec.PrecomputedDecision; pred != nil &&
-		(pred.Strategy == clickdriver.BitmapStrategy32x20 || pred.Action == "scroll_down" || pred.Action == "scroll_up") &&
+		(pred.Action == "scroll_down" || pred.Action == "scroll_up") &&
 		tr.hub.mailbox != nil && tr.hub.mailbox.Latest() != nil {
 		tr.opts.SkipInitialFrameRefresh = true
 		return
@@ -344,35 +340,25 @@ func (h *Hub) buildTurnOptions(
 	supportsRunShell := h.hostSupportsRunShell(hc)
 	browserIns, episodeID := h.hostBrowserInspectorAndEpisode(hc)
 
-	var axFrameID int64
-	if spec.CommitGate == nil &&
-		(spec.Origin == originUserFastHands || spec.Origin == originProactive || spec.Origin == originShadowRelaunch) {
-		axFrameID = h.lastAXRoutedFrameID.Swap(0)
-	}
-
 	return live.TurnOptions{
-		PointOnly:                   pointOnly,
-		DisablePointOnlyAutoDetect:  isOSWorld,
-		DeepReasoning:               spec.DeepReasoning,
-		DeepScore:                   spec.DeepScore,
-		QuestionOnly:                spec.QuestionOnly,
-		Autonomous:                  !spec.Origin.isUserInitiated(),
-		AudioWAV:                    spec.AudioWAV,
-		OnAudioTranscript:           onAudioTranscript,
-		AXDecisionsEvaluatedFrameID: axFrameID,
-		SandboxPassword:             sandboxPwd,
-		HostMaxSteps:                hostMaxSteps,
-		EnableRunShell:              supportsRunShell,
-		BrowserInspector:            browserIns,
-		EpisodeID:                   episodeID,
-		PrecomputedDecision:         spec.PrecomputedDecision,
-		PrecomputedDOMHash:          spec.PrecomputedDOMHash,
-		CanvasOp:                    spec.CanvasOp,
-		CommitGate:                  spec.CommitGate,
-		Inbox:                       spec.Inbox,
-		OnSpeculativeActionReady:    spec.OnSpeculativeActionReady,
-		SkipDecisionGate:            spec.SkipDecisionGate,
-		SkipInitialFrameRefresh:     frameFresh,
+		PointOnly:                  pointOnly,
+		DisablePointOnlyAutoDetect: isOSWorld,
+		DeepReasoning:              spec.DeepReasoning,
+		DeepScore:                  spec.DeepScore,
+		QuestionOnly:               spec.QuestionOnly,
+		Autonomous:                 !spec.Origin.isUserInitiated(),
+		AudioWAV:                   spec.AudioWAV,
+		OnAudioTranscript:          onAudioTranscript,
+		SandboxPassword:            sandboxPwd,
+		HostMaxSteps:               hostMaxSteps,
+		EnableRunShell:             supportsRunShell,
+		BrowserInspector:           browserIns,
+		EpisodeID:                  episodeID,
+		PrecomputedDecision:        spec.PrecomputedDecision,
+		StartScreen:                spec.StartScreen,
+		CommitGate:                 spec.CommitGate,
+		Inbox:                      spec.Inbox,
+		SkipInitialFrameRefresh:    frameFresh,
 	}
 }
 
@@ -549,7 +535,10 @@ func (h *Hub) beginTurn(ctx context.Context, spec turnSpec) (*turnRun, error) {
 	if spec.Origin == originUserDirectVoice && spec.FollowUpDepth == 0 && h.sessionCtx != nil && clean != "" {
 		h.sessionCtx.RecordTurn("user", spec.Source, clean, turnSeq)
 	}
-	if spec.Origin.broadcastsUserTranscript() && spec.FollowUpDepth == 0 {
+	// Live STT already broadcasts partial/final user transcript frames in OnTranscript;
+	// re-broadcasting a prefix-stripped chunk here creates a duplicate user bubble.
+	if spec.Origin.broadcastsUserTranscript() && spec.FollowUpDepth == 0 &&
+		spec.Source != "voice_live" && spec.Source != "voice_live_partial" {
 		txText := spec.Text
 		if spec.Origin.requiresHostAndText() {
 			txText = clean

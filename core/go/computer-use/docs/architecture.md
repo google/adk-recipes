@@ -59,11 +59,14 @@ Say you tell the Mac app "log taxi 42.10, hotel 310 and lunch 18.50".
 
    Code: `internal/decisions/clickdriver/chokepoint.go`.
 5. **Nothing visible happens until the request is confirmed.** To save time, the server starts writing the first script in parallel with step 4. Every click, overlay and spoken reply waits on a commit gate, so a request that turns out to be chatter leaves no trace. Code: `internal/live/commit_gate.go`.
-6. **A simple step runs directly.** When one click or scroll is enough, the decision gate's choice becomes one line of JavaScript on the Canvas. This inner loop can repeat for up to 14 steps. Code: `internal/live/planner_decision_hands.go`, `internal/jscanvas/decision.go` (`ApplyDecision`).
-7. **Anything harder goes to the planner.** Typing, dragging, visual judgment and irreversible actions are handed to the turn engine. It starts on the middle actor, moves up to the planner when the task needs it, and does not move back down in the same turn. The model answers with a `run_js` call that carries a script. Our expense example needs typing, so it takes this path. Code: `internal/live/turn_workflow.go`, `internal/live/turn_engine.go`.
-8. **The Canvas runs the script.** A Node.js subprocess executes it in a sandbox. Each `click()` or `type()` is a call back into Go. Code: `internal/jscanvas/canvas.go`, `internal/jscanvas/worker.js`.
+6. **The turn is one loop.** Look at the fresh screen, ask the decision gate once, do what it says, look again. The answer from step 4 is the first round when the screen has not changed since. Code: `internal/live/one_gate.go` (`race`).
+   - A clear click, scroll or low-risk stage becomes one line of JavaScript on the Canvas. Code: `internal/live/one_gate_decide.go`, `internal/jscanvas/decision.go` (`ApplyDecision`).
+   - Anything else goes to the planner, which drafts its next script while the gate looks, so no time is lost. Our expense example needs typing, so it takes this path. Simple turns start on the middle actor and move up to the planner when needed, never back down.
+   - "Finished" counts only with a picture of the result.
+7. **The planner writes a script.** It answers with a `run_js` call. Code: `internal/live/turn_workflow.go` (one workflow node), `internal/live/turn_engine.go`, `internal/live/turn_engine_step.go`.
+8. **The Canvas runs the script.** Before that, the decision gate answers one question: does this script take a step that cannot be undone and that you did not ask for? If so, the script does not run and the planner hears why: you did not ask for the step, held it back, or tied it to a price or status that does not hold right now, which it then has to read in the script right before the step. The second time in a turn you are asked. What you say while the script is written is part of the question. It covers every planner script that acts, every correction of the deep check and every stage, but not turns that the planner only hears (`ADK_COMPUTER_USE_DIRECT_AUDIO=1`), because there are no words to compare the script with. Without an answer within 2.5 seconds the script runs. Code: `internal/live/script_check.go`. A Node.js subprocess executes it in a sandbox. Each `click()` or `type()` is a call back into Go. Code: `internal/jscanvas/canvas.go`, `internal/jscanvas/worker.js`.
 9. **The executor checks, then acts.** Before each action it applies the always-on deny list (password fields, password managers, card numbers, destructive shell commands), respects pauses and dry-run, and sends the action to the host. It can then compare screenshots to confirm that the screen changed, and it stops a loop that keeps clicking with no effect. Code: `internal/actions/actions.go`, `internal/safety/hard_deny.go`.
-10. **The result goes back to the model.** With a fresh screenshot, the planner writes another script or finishes. A supervisor check can reject a "done" that the screen does not support. Code: `internal/live/turn_engine_supervisor.go`.
+10. **The next round starts.** When the planner or the gate says that the task is finished and the gate is not sure, the planner model looks once more at that screen with a short fresh prompt (the deep check). It ends the turn, or it corrects the mistake and the loop goes on. Code: `internal/live/one_gate_check.go`.
 
 Typed requests from the bar and `adk-computer-use run` (`POST /api/run`) enter at step 3 and skip the chatter check.
 
@@ -76,7 +79,7 @@ If you speak while the agent is working, the server does this in order:
 3. The server acts on the answer:
    - `append_active`: adds your words to the running turn as an extra instruction and releases the hold.
    - `cancel_stop`: cancels the turn and drops its queued actions.
-   - `replace_active`: cancels the turn and starts a new one with the new request.
+   - `replace_active`: cancels the turn and starts a new one with the new request. Whatever the old turn has not done yet is lost, so below 0.78 your words are added to the running turn instead, and they win over what you asked before.
 
 Each turn has an increasing ID, so a late result from a cancelled turn is dropped. Code: `internal/server/turn_controller.go`, `internal/live/planner_directives.go`.
 
@@ -125,7 +128,7 @@ Native hosts also report three system events (`handleOSReactiveEvent` in `intern
 
 ## What ADK provides and what this recipe adds
 
-- **ADK for Go** provides the live streaming session (`agent.Agent`, `RunLive`) that the listener uses, and the workflow graph (`workflowagent`) that connects the decision gate to the planner.
+- **ADK for Go** provides the live streaming session (`agent.Agent`, `RunLive`) that the listener uses, and the workflow (`workflowagent`) that runs each turn as one node.
 - **`google.golang.org/genai`** provides the model clients and the tool-call types.
 - **This recipe** adds the request routing, the JS Canvas, the safety layers and the host adapters.
 
@@ -138,7 +141,7 @@ Native hosts also report three system events (`handleOSReactiveEvent` in `intern
 | `cmd/adk-computer-use` | The CLI: `serve`, `host`, `run`, `stop` | `main.go` |
 | `internal/server` | HTTP and WebSocket hub, request routing, stage watcher | `server.go`, `turn_ingress.go` |
 | `internal/decisions` | Client and prompts for the decision gate | `clickdriver/chokepoint.go` |
-| `internal/live` | Listener, turn engine, planner, memory | `turn_workflow.go`, `turn_engine.go` |
+| `internal/live` | Listener, turn loop, planner, memory | `one_gate.go`, `turn_engine.go` |
 | `internal/jscanvas` | The JS Canvas and its Node.js worker | `canvas.go`, `worker.js` |
 | `internal/actions` | The executor that every action passes through | `actions.go` |
 | `internal/safety` | The deny list and the optional model checks | `hard_deny.go` |
@@ -185,8 +188,8 @@ To add a host, an action or a model, see [extending](extending.md).
 | Decision gate (chokepoint) | The fast model call that classifies a request and picks a first action | `internal/decisions/clickdriver/chokepoint.go` |
 | Commit gate | Holds all side effects until a request is confirmed | `internal/live/commit_gate.go` |
 | Mutation hold | Pauses new clicks and keystrokes while an interruption is classified | `internal/actions/actions.go` |
-| DecisionHands | The inner loop: up to 14 direct steps chosen by the decision gate | `internal/live/planner_decision_hands.go` |
-| TurnEngine | The outer loop: runs the middle actor and the planner step by step | `internal/live/turn_engine.go` |
+| TurnEngine | Runs a turn as one loop: fresh screen, one look by the decision gate, one action | `internal/live/one_gate.go`, `internal/live/turn_engine.go` |
+| Deep check | The last look at a result that the decision gate is not sure about | `internal/live/one_gate_check.go` |
 | JS Canvas | The persistent sandboxed script with plan, checklist, stages and store | `internal/jscanvas/canvas.go` |
 | Manifest | The short, code-free summary of the Canvas shown to the decision gate | `internal/jscanvas/decision.go` |
 | Stage | A commented-out block in the Canvas with a trigger condition | `internal/jscanvas/stages.go` |

@@ -891,14 +891,11 @@ window.addEventListener('click', (e) => {
 
 // startMockDecisionsServer serves deterministic local responses for:
 // - fastpath.DecisionsRouter (quick_action + 4 noul questions)
-// - Tier-1.5 AX+Decisions control disambiguation (which_control -> c02)
-// - Tier-2 Planner parallel step completion check (step_done -> 0.95)
+// - the rounds of the turn loop (the planner acts first, then the task is finished)
 // - ReactiveFunnel VisionRing stream_join arbitration (pick_newer)
-func startMockDecisionsServer(t *testing.T) (*httptest.Server, *atomic.Int64, *atomic.Int64, *atomic.Int64) {
+func startMockDecisionsServer(t *testing.T) (*httptest.Server, *atomic.Int64) {
 	t.Helper()
 	var reqCount atomic.Int64
-	var whichControlCount atomic.Int64
-	var stepDoneCount atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reqCount.Add(1)
 		body, _ := io.ReadAll(r.Body)
@@ -925,33 +922,17 @@ func startMockDecisionsServer(t *testing.T) (*httptest.Server, *atomic.Int64, *a
 			})
 			return
 		}
-		if _, hasWhich := payload.Questions["which_control"]; hasWhich {
-			whichControlCount.Add(1)
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"answers": map[string]any{
-					"which_control": map[string]any{
-						"choice":        "c02",
-						"probabilities": map[string]any{"c01": 0.05, "c02": 0.93, "none": 0.02},
-					},
-				},
-			})
-			return
-		}
-		if _, hasStepDone := payload.Questions["step_done"]; hasStepDone {
-			stepDoneCount.Add(1)
-			// Brief yield so Planner's parallel step-2 stream opens before step_done cancels it.
-			select {
-			case <-r.Context().Done():
-				return
-			case <-time.After(30 * time.Millisecond):
+		if _, round := payload.Questions["open_or_wrong"]; round {
+			kind, open := "finished", 0.02
+			if strings.Contains(string(body), "Its last actions: none yet") {
+				kind, open = "type_or_drag", 0.98
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"answers": map[string]any{
-					"step_done":        map[string]any{"noul": 0.95},
-					"goal_progress":    map[string]any{"score": 1.0},
-					"obstacle_visible": map[string]any{"choice": "none", "probabilities": map[string]any{"none": 0.97}},
-				},
-			})
+			_ = json.NewEncoder(w).Encode(map[string]any{"answers": map[string]any{
+				"kind":                map[string]any{"choice": kind, "probabilities": map[string]any{kind: 0.97}},
+				"open_or_wrong":       map[string]any{"noul": open},
+				"is_risky":            map[string]any{"noul": 0.01},
+				"needs_verbal_answer": map[string]any{"noul": 0.02},
+			}})
 			return
 		}
 
@@ -986,15 +967,13 @@ func startMockDecisionsServer(t *testing.T) (*httptest.Server, *atomic.Int64, *a
 		})
 	}))
 	t.Cleanup(srv.Close)
-	return srv, &reqCount, &whichControlCount, &stepDoneCount
+	return srv, &reqCount
 }
 
 type cujMockPlannerServer struct {
 	srv            *httptest.Server
 	toolStreamMode atomic.Bool
 	stepCount      atomic.Int32
-	step2Started   atomic.Bool
-	step2Cancelled atomic.Bool
 }
 
 // startMockPlannerGenAIServer serves deterministic local Gemini API SSE
@@ -1016,8 +995,8 @@ func startMockPlannerGenAIServer(t *testing.T) *cujMockPlannerServer {
 								"parts": []map[string]any{
 									{
 										"functionCall": map[string]any{
-											"name": "click",
-											"args": map[string]any{"x": 420, "y": 310},
+											"name": "run_js",
+											"args": map[string]any{"code": "await click(420, 310);"},
 										},
 									},
 								},
@@ -1040,30 +1019,6 @@ func startMockPlannerGenAIServer(t *testing.T) *cujMockPlannerServer {
 				return
 			}
 
-			// Step 2: wait until cancelled by parallel gemini-decision-2 step_done!
-			m.step2Started.Store(true)
-			if isSSE {
-				w.Header().Set("Content-Type", "text/event-stream")
-				if fl, ok := w.(http.Flusher); ok {
-					fl.Flush()
-				}
-			}
-			select {
-			case <-r.Context().Done():
-				m.step2Cancelled.Store(true)
-				return
-			case <-time.After(2 * time.Second):
-				raw := []byte(
-					`{"candidates":[{"content":{"role":"model","parts":[{"text":"Step 2 fallback"}]},"finishReason":"STOP"}]}`,
-				)
-				if isSSE {
-					_, _ = fmt.Fprintf(w, "data: %s\n\n", raw)
-				} else {
-					w.Header().Set("Content-Type", "application/json")
-					_, _ = w.Write(raw)
-				}
-				return
-			}
 		}
 
 		raw := []byte(`{"candidates":[{"content":{"role":"model","parts":[{"text":"Done."}]},"finishReason":"STOP"}]}`)
@@ -1157,7 +1112,7 @@ func TestCUJOrchestrationSmokeAndPerf(t *testing.T) {
 	defer cancel()
 
 	// Deterministic local mocks for Decisions API and Planner GenAI streaming.
-	mockDecisionsSrv, decisionsReqCount, whichControlCount, stepDoneCount := startMockDecisionsServer(t)
+	mockDecisionsSrv, decisionsReqCount := startMockDecisionsServer(t)
 	mockPlanner := startMockPlannerGenAIServer(t)
 	scrollFixtureSrv := startScrollableFixtureServer(t)
 	t.Setenv("GEMINI_API_KEY", "cuj-smoke-local-key")
@@ -2203,8 +2158,7 @@ window.webkit = {
 		})
 	})
 
-	// Path E: Closed-Loop Tier-1.5 AX+Decisions + Tier-2 Planner Streaming Tool Call
-	// + Parallel step_done Cancel + StaggeredVisionRing (ringModelCalls>=1) + Hub SessionContext
+	// Path E: one turn of the loop with a streamed planner call + StaggeredVisionRing (ringModelCalls>=1) + Hub SessionContext
 	t.Run("CUJ2_PathE_ClosedLoopPlannerVisionRingSessionContext", func(t *testing.T) {
 		if err := cdpHost.Navigate(ctx, scrollFixtureSrv.URL); err != nil {
 			t.Fatalf("Navigate scroll fixture for Path-E: %v", err)
@@ -2218,9 +2172,10 @@ window.webkit = {
 			t.Fatalf("expected Hub.SessionContext() to be non-nil")
 		}
 
-		// 1. Tier-1.5 TryAXDecisionsClickFastpath: disambiguate 2 Save controls via gemini-decision-2 mock -> real CDP click!
+		// 1. The planner clicks once, and Decision sees in the new picture that the task is finished.
 		runner := live.NewPlanner(live.Config{
 			Mailbox:         hub.Mailbox(),
+			HostBridge:      hub,
 			Executor:        hub.Executor(),
 			Overlays:        hub.Overlays(),
 			SessionContext:  hubSC,
@@ -2230,56 +2185,27 @@ window.webkit = {
 			},
 		})
 
-		beforeWhich := whichControlCount.Load()
-		axRes, axHandled := runner.TryAXDecisionsClickFastpath(ctx, "Click Save")
-		if !axHandled || axRes.Source != "ax_decisions_fastpath" || axRes.ToolCalls != 1 {
-			t.Fatalf("Tier-1.5 TryAXDecisionsClickFastpath failed: handled=%v res=%+v", axHandled, axRes)
-		}
-		if whichControlCount.Load() <= beforeWhich {
-			t.Fatalf("expected Tier-1.5 AX disambiguation to call gemini-decision-2 which_control")
-		}
-
-		// 2. Tier-2 Planner streaming mock returning a real click tool call + parallel step_done cancelling step 2!
 		mockPlanner.stepCount.Store(0)
-		mockPlanner.step2Started.Store(false)
-		mockPlanner.step2Cancelled.Store(false)
 		mockPlanner.toolStreamMode.Store(true)
-		beforeStepDone := stepDoneCount.Load()
-		t2Res, err := runner.RunTurnWithOptions(ctx, "Apply dark theme toggle", live.TurnOptions{DeepReasoning: true})
+		res, err := runner.RunTurnWithOptions(ctx, "Apply dark theme toggle", live.TurnOptions{DeepReasoning: true})
 		mockPlanner.toolStreamMode.Store(false)
 		if err != nil {
-			t.Fatalf("Tier-2 Planner.RunTurnWithOptions: %v", err)
+			t.Fatalf("Planner.RunTurnWithOptions: %v", err)
 		}
-		if t2Res.Steps != 1 || t2Res.ToolCalls != 1 {
-			t.Fatalf("expected Tier-2 closed loop to stop after step 1 (1 tool call), got %+v", t2Res)
-		}
-		if !mockPlanner.step2Started.Load() {
-			t.Fatalf("expected parallel step_done to start step 2 (started=%v cancelled=%v stepDoneCalls=%d)",
-				mockPlanner.step2Started.Load(), mockPlanner.step2Cancelled.Load(), stepDoneCount.Load()-beforeStepDone)
-		}
-		cancelDeadline := time.Now().Add(300 * time.Millisecond)
-		for time.Now().Before(cancelDeadline) && !mockPlanner.step2Cancelled.Load() {
-			time.Sleep(5 * time.Millisecond)
-		}
-		if !mockPlanner.step2Cancelled.Load() {
-			t.Fatalf(
-				"expected parallel step_done to cancel in-flight step 2 within 300ms (started=%v cancelled=%v stepDoneCalls=%d)",
-				mockPlanner.step2Started.Load(),
-				mockPlanner.step2Cancelled.Load(),
-				stepDoneCount.Load()-beforeStepDone,
-			)
+		if res.ToolCalls != 1 || res.ExitPath != "decision_done" {
+			t.Fatalf("expected one click and then the end by Decision, got %+v", res)
 		}
 
-		// Verify real Chrome received both closed-loop clicks (Tier-1.5 + Tier-2)!
+		// Real Chrome received the click.
 		clicksVal, err := cdpHost.Eval(ctx, `(window.__clicks || []).length`)
 		if err != nil {
 			t.Fatalf("eval Path-E __clicks: %v", err)
 		}
-		if cnt, _ := clicksVal.(float64); cnt < 2 {
-			t.Fatalf("expected >=2 real Chrome clicks from Tier-1.5 + Tier-2, got %.0f", cnt)
+		if cnt, _ := clicksVal.(float64); cnt < 1 {
+			t.Fatal("no click in Chrome")
 		}
 
-		// 3. ReactiveFunnel stale FrameID drop + shared SessionContext verification.
+		// 2. ReactiveFunnel stale FrameID drop + shared SessionContext verification.
 		mb := live.NewFrameMailbox()
 		f1 := makeCUJTestJPEG(t, 320, 180, 0)
 		if _, err := mb.Update(1, 320, 180, f1); err != nil {
@@ -2387,7 +2313,7 @@ window.webkit = {
 			Name:    "Closed-Loop T1.5+T2+Ring+HubSC",
 			Pass:    true,
 			Latency: fmt.Sprintf("render p50=%.2fus p95=%.2fus (<1ms)", percentileFloat64(renderUS, 50), renderP95US),
-			Details: "AX+Decisions c02 click, T2 stream click+step_done cancel, stale FrameID dropped",
+			Details: "planner click, Decision ends the turn, stale FrameID dropped",
 		})
 	})
 

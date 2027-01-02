@@ -16,8 +16,6 @@ package live
 
 import (
 	"context"
-	"fmt"
-	"strings"
 	"time"
 )
 
@@ -42,13 +40,7 @@ func clampTurnDeadline(parentCtx context.Context, candidate time.Time) time.Time
 	return candidate
 }
 
-func isChecklistBounceQuestion(text string) bool {
-	trimmed := strings.TrimRight(strings.TrimSpace(text), "\"' )")
-	return strings.HasSuffix(trimmed, "?")
-}
-
-// RunTurn executes one directed user utterance through Tier-1.5 OCR+Decisions
-// click fastpath (when eligible) and then Tier-2 Planner multi-step tool loop.
+// RunTurn executes one directed user utterance.
 func (r *Planner) RunTurn(parentCtx context.Context, text string, pointOnly bool) (TurnResult, error) {
 	return r.RunTurnWithOptions(parentCtx, text, TurnOptions{PointOnly: pointOnly})
 }
@@ -62,43 +54,12 @@ func (r *Planner) RunTurnWithOptions(parentCtx context.Context, text string, opt
 		defer pt.Cleanup()
 	}
 	if pt.Immediate {
-		return pt.EarlyResult, pt.EarlyErr
+		return pt.EarlyResult, nil
 	}
-	stepRes, winner, stepErr := r.runTurnWorkflow(pt.Req, pt.AllowDecision, pt.HeliumFn)
-	if pt.Finalize != nil {
-		return pt.Finalize(stepRes, winner, stepErr)
-	}
-	return stepRes, stepErr
+	return r.runTurnWorkflow(pt)
 }
 
-// PrepareTurn initializes a per-turn TurnEngine so either RunTurnWithOptions
-// (internal fast path) or an external ADK workflowagent runner (e.g.
-// Hub.TurnWorkflowAgent) can execute decision_gate -> helium_canvas without
-// nested workflow recursion.
+// PrepareTurn sets up a turn for RunTurnWithOptions or for an external ADK runner (Hub.TurnWorkflowAgent).
 func (r *Planner) PrepareTurn(parentCtx context.Context, text string, opts TurnOptions) *PreparedTurn {
 	return newTurnEngine(r, parentCtx, text, opts).prepare()
-}
-
-func formatPriorContextTurns(turns []ContextTurn) string {
-	if len(turns) == 0 {
-		return ""
-	}
-	start := 0
-	if len(turns) > 6 {
-		start = len(turns) - 6
-	}
-	var b strings.Builder
-	b.WriteString("Recent conversation:")
-	for _, t := range turns[start:] {
-		src := ""
-		if t.Source != "" {
-			src = "(" + t.Source + ")"
-		}
-		tag := ""
-		if t.Superseded {
-			tag = "[superseded]"
-		}
-		fmt.Fprintf(&b, "\n- %s%s%s: %s", t.Role, src, tag, t.Text)
-	}
-	return b.String()
 }

@@ -37,8 +37,7 @@ Change these to test or pin a different Gemini model for any role in the core ro
 | `ADK_COMPUTER_USE_FLASH_LITE_MIDDLE` | `1` (on) | Enables the 0-thought `gemini-3.5-flash-lite` middle actor on Step 1 before sticky escalation to the planner; set `0`, `false`, `off`, or `no` to go straight to the planner. |
 | `ADK_COMPUTER_USE_PLANNER_MODEL` / `ADK_COMPUTER_USE_MODEL` | `gemini-helium` | Overrides the planner model (`ADK_COMPUTER_USE_MODEL` beats saved `planner_model`, which beats `ADK_COMPUTER_USE_PLANNER_MODEL`, and setting either skips the middle actor). |
 | `ADK_COMPUTER_USE_COMPLEX_MODEL` | `gemini-helium` | Sets the complex-tier reasoning model (set `gemini-4-neon` here to opt into it). |
-| `ADK_COMPUTER_USE_ESCALATION_MODEL` | `gemini-4-neon` | Once-per-turn rescue actor invoked for up to 20 steps after a second real audit veto or a challenged infeasible refusal, reverting to `gemini-helium` on budget expiry, error, 404/403, or failover. Set `off`, `none`, `0`, or `false` to disable. |
-| `ADK_COMPUTER_USE_SUPERVISOR_MODEL` | `gemini-helium` | Sets the background completion and quality supervisor model. |
+| `ADK_COMPUTER_USE_ESCALATION_MODEL` | `gemini-4-neon` | Once-per-turn rescue actor invoked for up to 20 steps after the last check has found a mistake twice or after a challenged infeasible refusal, reverting to `gemini-helium` on budget expiry, error, 404/403, or failover. Set `off`, `none`, `0`, or `false` to disable. |
 | `ADK_COMPUTER_USE_VERIFIER_MODEL` | inherits `ADK_COMPUTER_USE_PLANNER_MODEL`, then `gemini-helium` | Overrides the Tier-2 safety reasoning verifier model. |
 | `ADK_COMPUTER_USE_STT_MODEL` | `gemini-transcribe-1` | Sets the speech-to-text model for standalone transcription and as the fallback for Shadow STT. |
 
@@ -154,7 +153,7 @@ Change these to point the JS Canvas sandbox at a specific Node.js binary, or to 
 | Name | Default | What it does |
 |---|---|---|
 | `ADK_COMPUTER_USE_NODE_PATH` | `node` on `PATH` (then standard install paths) | Sets an explicit Node.js 22.13+ binary path for the sandboxed JS Canvas worker. |
-| `ADK_COMPUTER_USE_BITMAP_DECISION` | `1` (on) | Enables bitmap-grid coordinate grounding in the decision gate; set `0`, `false`, `off`, or `no` to disable. |
+| `ADK_COMPUTER_USE_BITMAP_DECISION` | `1` (on) | Finds a described spot with a grid over the screenshot; set `0`, `false`, `off`, or `no` to disable. |
 | `ADK_COMPUTER_USE_DEEP_THINKING` | `low` | Sets the thinking level (`low`, `medium`, or `high`) for high-confidence deep-reasoning complex-tier turns. |
 | `ADK_COMPUTER_USE_MAX_STEPS` | `16` (`120` long-horizon) | Caps maximum planner steps per turn, clamped to `1..500`. |
 | `ADK_COMPUTER_USE_HELIUM_STEP_TIMEOUT_MS` | `15000` (`20000` long-horizon; `35000` deep thinking) | Overrides the per-step HTTP timeout in milliseconds for `gemini-helium`. |

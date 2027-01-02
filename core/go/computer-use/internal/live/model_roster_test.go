@@ -84,7 +84,6 @@ func TestCoreModelRosterZeroFlashLiteDefaults(t *testing.T) {
 		"ADK_COMPUTER_USE_MODEL",
 		"ADK_COMPUTER_USE_PLANNER_MODEL",
 		"ADK_COMPUTER_USE_COMPLEX_MODEL",
-		"ADK_COMPUTER_USE_SUPERVISOR_MODEL",
 		"ADK_COMPUTER_USE_ADVISOR_MODEL",
 		"ADK_COMPUTER_USE_ADVISOR_FAST_MODEL",
 		"ADK_COMPUTER_USE_ADVISOR_MODELS",
@@ -112,14 +111,6 @@ func TestCoreModelRosterZeroFlashLiteDefaults(t *testing.T) {
 		"ResolvePlannerModel(fastest)",
 		ResolvePlannerModel(protocol.Settings{ModelSpeed: protocol.ModelSpeedFastest}),
 	)
-	assertHelium("ResolveSupervisorModel()", ResolveSupervisorModel())
-
-	supModel, supThinking := selectSupervisorAuditModel(4, true, 1)
-	assertHelium("selectSupervisorAuditModel", supModel)
-	if supThinking != genai.ThinkingLevelMinimal {
-		t.Fatalf("selectSupervisorAuditModel thinking = %q, want MINIMAL", supThinking)
-	}
-
 	// Explicit env-var overrides remain honored.
 	t.Setenv("ADK_COMPUTER_USE_MODEL", "custom-override-model")
 	if got := ResolveFastModel(protocol.DefaultSettings()); got != "custom-override-model" {
@@ -342,7 +333,7 @@ func TestPlannerStep0UsesCorePlannerByDefaultAndHonorsPlannerModelOverride(t *te
 				}},
 			}, nil
 		}
-		if _, err := ta.RunTurnWithOptions(
+		if _, err := checksPass(ta).RunTurnWithOptions(
 			context.Background(),
 			"Click the submit button",
 			TurnOptions{DeepReasoning: false},

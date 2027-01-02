@@ -69,12 +69,6 @@ func TestVisualStallPivotNoteMatchesDeclaredTools(t *testing.T) {
 				Safety: safety.NewEngine(safety.EngineConfig{ChecksDisabled: true}),
 			})
 			runner := NewPlanner(Config{Mailbox: mb, Executor: exec, HostBridge: bridge})
-			runner.supervisorFn = func(_ context.Context, mode, _ string, _ []byte, _ string) (string, error) {
-				if mode == "monitor" {
-					return "OK", nil
-				}
-				return "COMPLETE", nil
-			}
 			var stepNum int
 			var pivot string
 			var declaredBI bool

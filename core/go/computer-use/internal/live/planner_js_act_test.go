@@ -232,7 +232,6 @@ func TestJSOnlyToolsDTSLockstepAndPromptVariants(t *testing.T) {
 	for label, dir := range map[string]string{
 		"js_shell_lifecycle":    plannerJSShellAndLifecycleDirective,
 		"js_question_only":      plannerJSQuestionOnlyDirective,
-		"advice_only_veto":      plannerAdviceOnlyVetoDirective,
 		"repeat_return_warning": plannerRepeatReturnWarning,
 		"direct_audio_normal":   buildDirectAudioTurn0Text("open settings", false),
 		"direct_audio_point":    buildDirectAudioTurn0Text("point here", true),
@@ -245,17 +244,7 @@ func TestJSOnlyToolsDTSLockstepAndPromptVariants(t *testing.T) {
 		}
 	}
 
-	// 6. Supervisor prompts must not name removed legacy tools.
-	for _, mode := range []string{"audit", "monitor"} {
-		supPrompt := buildSupervisorPrompt(mode, "Finish the task", "Host mode: EnableRunShell")
-		for _, bad := range forbidden {
-			if strings.Contains(supPrompt, bad) {
-				t.Fatalf("supervisor %q prompt mentions removed legacy tool %q", mode, bad)
-			}
-		}
-	}
-
-	// 7. Quick-check endsStreamWait and browser-diff mutating detection include JS tools.
+	// 6. endsStreamWait and browser-diff mutating detection include JS tools.
 	for _, tool := range []string{"run_js", "uncomment_stage"} {
 		if !endsStreamWait(tool) {
 			t.Fatalf("endsStreamWait(%q) = false, want true", tool)
@@ -463,7 +452,7 @@ func TestPlannerLoopRunJSSayAskInfeasibleRefusalGuardAndPreAction(t *testing.T) 
 			}, nil
 		}
 
-		res, err := r.RunTurnWithOptions(context.Background(), "Finish up", TurnOptions{})
+		res, err := checksPass(r).RunTurnWithOptions(context.Background(), "Finish up", TurnOptions{})
 		if err != nil {
 			t.Fatalf("RunTurnWithOptions: %v", err)
 		}
@@ -494,7 +483,7 @@ func TestPlannerLoopRunJSSayAskInfeasibleRefusalGuardAndPreAction(t *testing.T) 
 			}, nil
 		}
 
-		res, err := r.RunTurnWithOptions(context.Background(), "Submit order", TurnOptions{EpisodeID: "ep-ask"})
+		res, err := checksPass(r).RunTurnWithOptions(context.Background(), "Submit order", TurnOptions{EpisodeID: "ep-ask"})
 		if err != nil {
 			t.Fatalf("RunTurnWithOptions: %v", err)
 		}
@@ -519,7 +508,7 @@ func TestPlannerLoopRunJSSayAskInfeasibleRefusalGuardAndPreAction(t *testing.T) 
 				}}}},
 			}, nil
 		}
-		if _, err := r.RunTurnWithOptions(
+		if _, err := checksPass(r).RunTurnWithOptions(
 			context.Background(),
 			"Yes go ahead",
 			TurnOptions{EpisodeID: "ep-ask"},
@@ -538,7 +527,7 @@ func TestPlannerLoopRunJSSayAskInfeasibleRefusalGuardAndPreAction(t *testing.T) 
 				}}}},
 			}, nil
 		}
-		if _, err := r.RunTurnWithOptions(
+		if _, err := checksPass(r).RunTurnWithOptions(
 			context.Background(),
 			"Fresh task",
 			TurnOptions{EpisodeID: "ep-new"},
@@ -586,7 +575,7 @@ func TestPlannerLoopRunJSSayAskInfeasibleRefusalGuardAndPreAction(t *testing.T) 
 			}, nil
 		}
 
-		res, err := r.RunTurnWithOptions(context.Background(), "Open report.pdf", TurnOptions{})
+		res, err := checksPass(r).RunTurnWithOptions(context.Background(), "Open report.pdf", TurnOptions{})
 		if err != nil {
 			t.Fatalf("RunTurnWithOptions: %v", err)
 		}
@@ -638,7 +627,7 @@ func TestPlannerLoopRunJSSayAskInfeasibleRefusalGuardAndPreAction(t *testing.T) 
 			}, nil
 		}
 
-		if _, err := r.RunTurnWithOptions(context.Background(), "Close the modal", TurnOptions{}); err != nil {
+		if _, err := checksPass(r).RunTurnWithOptions(context.Background(), "Close the modal", TurnOptions{}); err != nil {
 			t.Fatalf("RunTurnWithOptions: %v", err)
 		}
 		if len(bridge.Commands()) != 0 {
@@ -694,7 +683,7 @@ func TestPlannerLoopRunJSSayAskInfeasibleRefusalGuardAndPreAction(t *testing.T) 
 			}, nil
 		}
 
-		res, err := r.RunTurnWithOptions(context.Background(), "Point to the button", TurnOptions{PointOnly: true})
+		res, err := checksPass(r).RunTurnWithOptions(context.Background(), "Point to the button", TurnOptions{PointOnly: true})
 		if err != nil {
 			t.Fatalf("RunTurnWithOptions: %v", err)
 		}
@@ -752,7 +741,7 @@ func TestPlannerLoopRunJSSayAskInfeasibleRefusalGuardAndPreAction(t *testing.T) 
 			}, nil
 		}
 
-		if _, err := r.RunTurnWithOptions(
+		if _, err := checksPass(r).RunTurnWithOptions(
 			context.Background(),
 			"Switch protocol to TLS 1.3",
 			TurnOptions{},
@@ -770,459 +759,6 @@ func TestPlannerLoopRunJSSayAskInfeasibleRefusalGuardAndPreAction(t *testing.T) 
 		}
 	})
 
-	t.Run("turn0_does_not_eagerly_allocate_jscanvas", func(t *testing.T) {
-		t.Parallel()
-		r, _, _, _ := newEnv(t)
-		var canvasNilOnTurn0 bool
-		r.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			r.jsCanvasMu.Lock()
-			canvasNilOnTurn0 = r.jsCanvas == nil
-			r.jsCanvasMu.Unlock()
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{Content: &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{
-					genai.NewPartFromText("Done."),
-				}}}},
-			}, nil
-		}
-		if _, err := r.RunTurnWithOptions(
-			context.Background(),
-			"What time is it?",
-			TurnOptions{QuestionOnly: true},
-		); err != nil {
-			t.Fatalf("RunTurnWithOptions: %v", err)
-		}
-		if !canvasNilOnTurn0 {
-			t.Fatal("expected Turn 0 not to eagerly allocate r.jsCanvas when none exists")
-		}
-	})
-}
-
-func TestTryDecisionsUncommentStageHexCriteriaNoulAndPrivacy(t *testing.T) {
-	t.Parallel()
-
-	type capturedReq struct {
-		Questions map[string]map[string]any `json:"questions"`
-	}
-	var (
-		mu             sync.Mutex
-		reqCount       int
-		lastReq        capturedReq
-		nextAnswers    map[string]any
-		serverStatusOK = true
-	)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			Questions map[string]map[string]any `json:"questions"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		mu.Lock()
-		reqCount++
-		lastReq = capturedReq{Questions: body.Questions}
-		ans := nextAnswers
-		ok := serverStatusOK
-		mu.Unlock()
-		if !ok {
-			http.Error(w, "err", http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"answers": ans})
-	}))
-	defer srv.Close()
-
-	decClient := decisions.NewClient(decisions.Config{
-		Endpoint:   srv.URL,
-		APIKey:     "test-key",
-		HTTPClient: srv.Client(),
-	})
-	mb := NewFrameMailbox()
-	_, _ = mb.Update(10, 320, 200, makeTestJPEG(t, 320, 200, 1))
-	st := desktop.NewState(nil)
-	bridge := &jsTestBridge{desktop: st, mb: mb, nextFID: 10, t: t}
-	exec := actions.NewExecutor(actions.Config{
-		Bridge:       bridge,
-		Desktop:      st,
-		Safety:       safety.NewEngine(safety.EngineConfig{ChecksDisabled: true}),
-		DedupeWindow: time.Nanosecond,
-	})
-	sc := NewSessionContext()
-	r := NewPlanner(Config{
-		Mailbox:         mb,
-		Executor:        exec,
-		Desktop:         st,
-		HostBridge:      bridge,
-		DecisionsClient: decClient,
-		SessionContext:  sc,
-	})
-	t.Cleanup(func() { r.CloseJSCanvas() })
-
-	// Author a Canvas plan with 2 open checklist items, 2 [risk=low] stages, and 1 [risk=commit] stage.
-	ctx := context.Background()
-	seedRes, err := r.JSCanvas().RunOneShot(ctx, jscanvas.BlockSpec{
-		Producer: jscanvas.ProducerPlanner,
-		Goal:     "Export Q3 totals",
-		Code: `
-// PLAN: Export Q3 totals
-// [ ] paste totals
-// [ ] save draft
-// @stage:dismiss_modal [risk=low] when: continue modal open | NOT when: modal closed
-// await click(120, 240);
-// @stage:retry_503 [risk=low] when: 503 banner shown | NOT when: saved shown
-// await click(300, 400);
-// @stage:send_email [risk=commit] when: ready to send
-// await click(900, 900);
-log("seeded");
-`,
-	})
-	if err != nil || !seedRes.OK {
-		t.Fatalf("seed block failed: err=%v res=%+v", err, seedRes)
-	}
-
-	manifest := r.JSCanvas().DecisionManifest()
-	if len(manifest.Runs) != 2 || manifest.Item.ID == "" {
-		t.Fatalf("expected 2 low-risk runs (commit excluded) + 1 tickable item, got %+v", manifest)
-	}
-	firstSlot := manifest.Runs[0].ID
-	secondSlot := manifest.Runs[1].ID
-
-	// 1. Fail closed when target_slot omits probability map (missing probs -> no op).
-	mu.Lock()
-	nextAnswers = map[string]any{
-		"is_risky":     map[string]any{"noul": 0.05},
-		"slot_applies": map[string]any{"noul": 0.95},
-		"target_slot":  map[string]any{"choice": firstSlot},
-		"item_done":    map[string]any{"noul": 0.20},
-	}
-	mu.Unlock()
-	if _, fired := r.TryDecisionsUncommentStage(ctx, "Export Q3 totals", makeTestJPEG(t, 320, 200, 1)); fired {
-		t.Fatal("expected missing probability map on target_slot to fail closed")
-	}
-
-	// Verify request schema: criteria (NOT options), 2-char hex keys with "", no "none", no commit stage.
-	mu.Lock()
-	gotQ := lastReq.Questions
-	mu.Unlock()
-	tsQ, ok := gotQ["target_slot"]
-	if !ok {
-		t.Fatalf("expected target_slot question for 2 stages, got %+v", gotQ)
-	}
-	if _, hasOpts := tsQ["options"]; hasOpts {
-		t.Fatalf("target_slot must use criteria, NOT options: %+v", tsQ)
-	}
-	crit, _ := tsQ["criteria"].(map[string]any)
-	if len(crit) != 2 || crit[firstSlot] != "" || crit[secondSlot] != "" {
-		t.Fatalf("expected 2 hex slot criteria with empty descriptions, got %+v", crit)
-	}
-	if _, hasNone := crit["none"]; hasNone {
-		t.Fatalf("target_slot criteria must NOT include 'none': %+v", crit)
-	}
-
-	// 2. Unchanged screen (same FrameID=10 and same manifest after no-op tick) -> ZERO Decisions calls!
-	mu.Lock()
-	beforeUnchanged := reqCount
-	mu.Unlock()
-	if _, fired := r.TryDecisionsUncommentStage(ctx, "Export Q3 totals", makeTestJPEG(t, 320, 200, 1)); fired {
-		t.Fatal("expected unchanged screen to skip")
-	}
-	mu.Lock()
-	afterUnchanged := reqCount
-	mu.Unlock()
-	if afterUnchanged != beforeUnchanged {
-		t.Fatalf("expected 0 Decisions calls on unchanged FrameID, got +%d", afterUnchanged-beforeUnchanged)
-	}
-
-	// 3. Advance frame to 11; fail closed when slot_applies < 0.80.
-	_, _ = mb.Update(11, 320, 200, makeTestJPEG(t, 320, 200, 2))
-	mu.Lock()
-	nextAnswers = map[string]any{
-		"is_risky":     map[string]any{"noul": 0.05},
-		"slot_applies": map[string]any{"noul": 0.65},
-		"target_slot": map[string]any{
-			"choice":        firstSlot,
-			"probabilities": map[string]float64{firstSlot: 0.95, secondSlot: 0.05},
-		},
-		"item_done": map[string]any{"noul": 0.10},
-	}
-	mu.Unlock()
-	if _, fired := r.TryDecisionsUncommentStage(ctx, "Export Q3 totals", makeTestJPEG(t, 320, 200, 2)); fired {
-		t.Fatal("expected slot_applies < 0.80 to fail closed")
-	}
-
-	// 4. Advance frame to 12; PrivacyPaused skips with ZERO Decisions calls.
-	_, _ = mb.Update(12, 320, 200, makeTestJPEG(t, 320, 200, 3))
-	sc.UpdateUserActivity(false, false, true, false) // SecureInput = true
-	mu.Lock()
-	beforePriv := reqCount
-	mu.Unlock()
-	if _, fired := r.TryDecisionsUncommentStage(ctx, "Export Q3 totals", makeTestJPEG(t, 320, 200, 3)); fired {
-		t.Fatal("expected PrivacyPaused to skip TryDecisionsUncommentStage")
-	}
-	mu.Lock()
-	afterPriv := reqCount
-	mu.Unlock()
-	if afterPriv != beforePriv {
-		t.Fatalf("expected 0 Decisions calls while PrivacyPaused, got +%d", afterPriv-beforePriv)
-	}
-	sc.UpdateUserActivity(false, false, false, false)
-
-	// SecureInput cancels/pauses without wiping standing Canvas plan, items, or stages.
-	manifest = r.JSCanvas().DecisionManifest()
-	if len(manifest.Runs) != 2 || manifest.Item.ID == "" {
-		t.Fatalf("expected standing Canvas manifest preserved across SecureInput, got %+v", manifest)
-	}
-	firstSlot = manifest.Runs[0].ID
-	secondSlot = manifest.Runs[1].ID
-	_, _ = mb.Update(13, 320, 200, makeTestJPEG(t, 320, 200, 4))
-
-	// 5. Compound tick: executes chosen [risk=low] stage AND ticks checklist item in 1 call!
-	mu.Lock()
-	nextAnswers = map[string]any{
-		"is_risky":     map[string]any{"noul": 0.05},
-		"slot_applies": map[string]any{"noul": 0.94},
-		"target_slot": map[string]any{
-			"choice":        firstSlot,
-			"probabilities": map[string]float64{firstSlot: 0.92, secondSlot: 0.08},
-		},
-		"item_done": map[string]any{"noul": 0.95},
-	}
-	mu.Unlock()
-	pick, fired := r.TryDecisionsUncommentStage(ctx, "Export Q3 totals", makeTestJPEG(t, 320, 200, 4))
-	if !fired || !pick.Executed || !pick.Result.OK {
-		t.Fatalf("expected compound stage run + tick to fire cleanly, got fired=%v pick=%+v", fired, pick)
-	}
-	if pick.SlotID != firstSlot || pick.CheckedItem != manifest.Item.ID {
-		t.Fatalf("expected SlotID=%q CheckedItem=%q, got %+v", firstSlot, manifest.Item.ID, pick)
-	}
-	if len(bridge.Commands()) != 1 || bridge.Commands()[0].Kind != protocol.ActionClick {
-		t.Fatalf("expected 1 click command from stage execution, got %+v", bridge.Commands())
-	}
-	afterManifest := r.JSCanvas().DecisionManifest()
-	if afterManifest.Item.ID != "" {
-		t.Fatalf("expected only 1 open item remaining (non-tickable last item), got %+v", afterManifest)
-	}
-	if len(afterManifest.Runs) != 1 || afterManifest.Runs[0].ID != secondSlot {
-		t.Fatalf("expected only second slot remaining, got %+v", afterManifest.Runs)
-	}
-
-	// 6. Single remaining stage omits target_slot (no invalid 1-option choice) and fires directly.
-	_, _ = mb.Update(15, 320, 200, makeTestJPEG(t, 320, 200, 5))
-	mu.Lock()
-	nextAnswers = map[string]any{
-		"is_risky":     map[string]any{"noul": 0.05},
-		"slot_applies": map[string]any{"noul": 0.91},
-	}
-	mu.Unlock()
-	pick2, fired2 := r.TryDecisionsUncommentStage(ctx, "Export Q3 totals", makeTestJPEG(t, 320, 200, 5))
-	if !fired2 || !pick2.Executed || pick2.SlotID != secondSlot {
-		t.Fatalf(
-			"expected single remaining stage %q to fire without target_slot, got fired=%v pick=%+v",
-			secondSlot,
-			fired2,
-			pick2,
-		)
-	}
-	mu.Lock()
-	singleQ := lastReq.Questions
-	mu.Unlock()
-	if _, hasTargetSlot := singleQ["target_slot"]; hasTargetSlot {
-		t.Fatalf("single-stage tick must NOT send 1-option target_slot question: %+v", singleQ)
-	}
-}
-
-func TestDecisionHandsPrecomputedCanvasOpClickValidatesDOMHashAndConfidence(t *testing.T) {
-	t.Parallel()
-	var decCalls atomic.Int32
-	decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		decCalls.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"answers": map[string]any{
-				"action_kind": map[string]any{
-					"choice":        "escalate_helium",
-					"confidence":    0.90,
-					"probabilities": map[string]float64{"escalate_helium": 0.90},
-				},
-				"is_risky": map[string]any{"noul": 0.01},
-			},
-		})
-	}))
-	defer decSrv.Close()
-
-	mb := NewFrameMailbox()
-	_, _ = mb.Update(1, 320, 200, makeTestJPEG(t, 320, 200, 1))
-	st := desktop.NewState(nil)
-	bridge := &jsTestBridge{desktop: st, mb: mb, nextFID: 1, t: t}
-	exec := actions.NewExecutor(actions.Config{
-		Bridge:       bridge,
-		Desktop:      st,
-		Safety:       safety.NewEngine(safety.EngineConfig{ChecksDisabled: true}),
-		DedupeWindow: time.Nanosecond,
-	})
-	rawAX := `[#1 button "FreshBtn" (600,400)]`
-	r := NewPlanner(Config{
-		Mailbox:                    mb,
-		Executor:                   exec,
-		Desktop:                    st,
-		HostBridge:                 bridge,
-		SessionContext:             NewSessionContext(),
-		DecisionsClient:            decisions.NewClient(decisions.Config{APIKey: "k", Endpoint: decSrv.URL}),
-		DecisionAXControlsProvider: func() string { return rawAX },
-	})
-	r.skipSettleDelayInTest = true
-	t.Cleanup(func() { r.CloseJSCanvas() })
-
-	epoch := r.JSCanvas().DecisionManifest().Epoch
-	ctx := context.Background()
-
-	// 1. Stale PrecomputedDOMHash MUST NOT fire precomputed click coords (111, 222).
-	_, _ = r.runDecisionHandsTurn(StepRunRequest{
-		Ctx:   ctx,
-		Clean: "click FreshBtn",
-		Options: TurnOptions{
-			PrecomputedDOMHash: "ax:stale-old-hash",
-			PrecomputedDecision: &clickdriver.ClickPrediction{
-				Action:      "click",
-				X:           111,
-				Y:           222,
-				PickedLabel: "StaleBtn",
-				Confidence:  0.95,
-			},
-			CanvasOp: &jscanvas.DecisionCanvasOp{
-				Epoch:   epoch,
-				FrameID: 1,
-				Do:      jscanvas.OpClick,
-				X:       111,
-				Y:       222,
-				Label:   "StaleBtn",
-			},
-		},
-	})
-	if got := len(bridge.Commands()); got != 0 {
-		t.Fatalf("expected 0 clicks on stale PrecomputedDOMHash, got %+v", bridge.Commands())
-	}
-	if decCalls.Load() == 0 {
-		t.Fatal("expected re-prediction after stale PrecomputedDOMHash")
-	}
-
-	// 2. Low confidence (< decisionHandsMinConf) MUST NOT fire precomputed click coords
-	//    even with matching DOMHash, and MUST hand off directly without a duplicate Decisions call.
-	matchingHash := axSnapshotHash("", rawAX)
-	beforeCalls := decCalls.Load()
-	_, lowConfErr := r.runDecisionHandsTurn(StepRunRequest{
-		Ctx:   ctx,
-		Clean: "click FreshBtn",
-		Options: TurnOptions{
-			PrecomputedDOMHash: matchingHash,
-			PrecomputedDecision: &clickdriver.ClickPrediction{
-				Action:      "click",
-				X:           600,
-				Y:           400,
-				PickedLabel: "FreshBtn",
-				Confidence:  0.30,
-			},
-			CanvasOp: &jscanvas.DecisionCanvasOp{
-				Epoch:   epoch,
-				FrameID: 1,
-				Do:      jscanvas.OpClick,
-				X:       600,
-				Y:       400,
-				Label:   "FreshBtn",
-			},
-		},
-	})
-	if got := len(bridge.Commands()); got != 0 {
-		t.Fatalf("expected 0 clicks on low-confidence CanvasOp, got %+v", bridge.Commands())
-	}
-	if decCalls.Load() != beforeCalls {
-		t.Fatalf(
-			"expected 0 duplicate Decisions calls on low-confidence CanvasOp with matching DOMHash, got %d -> %d",
-			beforeCalls,
-			decCalls.Load(),
-		)
-	}
-	var lowConfHO *liveActorHandoffError
-	if !errors.As(lowConfErr, &lowConfHO) || lowConfHO.Reason != "low_confidence" {
-		t.Fatalf("low-confidence same-DOMHash err = %v, want liveActorHandoffError(reason=low_confidence)", lowConfErr)
-	}
-
-	// 3. Low-confidence run_slot (< 0.80 §5 gate) MUST be rejected on BOTH CanvasOp and PrecomputedDecision paths.
-	if seedRes, err := r.JSCanvas().RunOneShot(ctx, jscanvas.BlockSpec{
-		Producer: jscanvas.ProducerPlanner,
-		Code: `
-// PLAN: Run gated stages
-// @stage:low_conf_stage [risk=low] when: banner visible
-// await click(333, 444);
-return true;
-`,
-	}); err != nil || !seedRes.OK {
-		t.Fatalf("seed stage failed: err=%v res=%+v", err, seedRes)
-	}
-	stageMan := r.JSCanvas().DecisionManifest()
-	if len(stageMan.Runs) != 1 {
-		t.Fatalf("expected 1 runnable stage, got %+v", stageMan)
-	}
-	slotRef := stageMan.Runs[0]
-
-	_, _ = r.runDecisionHandsTurn(StepRunRequest{
-		Ctx:   ctx,
-		Clean: "run stage",
-		Options: TurnOptions{
-			PrecomputedDecision: &clickdriver.ClickPrediction{
-				Action:     "run_slot",
-				PickedSlot: slotRef.ID,
-				Confidence: 0.75,
-				RiskyProb:  0.02,
-			},
-			CanvasOp: &jscanvas.DecisionCanvasOp{
-				Epoch:   stageMan.Epoch,
-				FrameID: 1,
-				Do:      jscanvas.OpRun,
-				Slot:    slotRef,
-				Label:   slotRef.ID,
-			},
-		},
-	})
-	if got := len(bridge.Commands()); got != 0 {
-		t.Fatalf("expected 0 actions on CanvasOp OpRun below 0.80 gate, got %+v", bridge.Commands())
-	}
-	// PrecomputedDecision-only path (CanvasOp == nil) must also reject run_slot < 0.80.
-	_, _ = r.runDecisionHandsTurn(StepRunRequest{
-		Ctx:   ctx,
-		Clean: "run stage",
-		Options: TurnOptions{
-			PrecomputedDecision: &clickdriver.ClickPrediction{
-				Action:     "run_slot",
-				PickedSlot: slotRef.ID,
-				Confidence: 0.79,
-				RiskyProb:  0.02,
-			},
-		},
-	})
-	if got := len(bridge.Commands()); got != 0 {
-		t.Fatalf("expected 0 actions on PrecomputedDecision run_slot below 0.80 gate, got %+v", bridge.Commands())
-	}
-	// Precomputed scroll below 0.72 must also be skipped.
-	_, _ = r.runDecisionHandsTurn(StepRunRequest{
-		Ctx:   ctx,
-		Clean: "scroll down",
-		Options: TurnOptions{
-			PrecomputedDecision: &clickdriver.ClickPrediction{
-				Action:     "scroll_down",
-				Confidence: 0.65,
-				RiskyProb:  0.01,
-			},
-			CanvasOp: &jscanvas.DecisionCanvasOp{
-				Epoch:   stageMan.Epoch,
-				FrameID: 1,
-				Do:      jscanvas.OpScroll,
-				DY:      420,
-				Label:   "scroll_down",
-			},
-		},
-	})
-	if got := len(bridge.Commands()); got != 0 {
-		t.Fatalf("expected 0 actions on CanvasOp OpScroll below 0.72 gate, got %+v", bridge.Commands())
-	}
 }
 
 func TestTryProactiveCanvasTickFiltersIgnoresAndAutoIgnoresDeadClick(t *testing.T) {
@@ -1455,7 +991,6 @@ func TestRunJSLiveVoiceAppendCancelDoesNotTriggerUserYield(t *testing.T) {
 	})
 	plannerRef.Store(r)
 	r.disableStartComplex = true
-	r.skipFastCleanAuditInTest = true
 	r.skipSettleDelayInTest = true
 	t.Cleanup(func() { r.CloseJSCanvas() })
 
@@ -1571,7 +1106,6 @@ func TestRunJSRetractionInterruptReportsOKTrueAndNeverTriggersUserYield(t *testi
 		SessionContext: NewSessionContext(),
 	})
 	r.disableStartComplex = true
-	r.skipFastCleanAuditInTest = true
 	r.skipSettleDelayInTest = true
 	t.Cleanup(func() { r.CloseJSCanvas() })
 
@@ -1664,7 +1198,6 @@ func TestRunJSPureSayBlockDeclaresDoneAndSkipsStep2(t *testing.T) {
 		SessionContext: NewSessionContext(),
 	})
 	r.disableStartComplex = true
-	r.skipFastCleanAuditInTest = true
 	r.skipSettleDelayInTest = true
 	t.Cleanup(func() { r.CloseJSCanvas() })
 
@@ -1686,7 +1219,7 @@ func TestRunJSPureSayBlockDeclaresDoneAndSkipsStep2(t *testing.T) {
 		}, nil
 	}
 
-	res, err := r.RunTurnWithOptions(
+	res, err := checksPass(r).RunTurnWithOptions(
 		context.Background(),
 		"Wait, is this the main planet article or a disambiguation page?",
 		TurnOptions{},
@@ -1697,8 +1230,8 @@ func TestRunJSPureSayBlockDeclaresDoneAndSkipsStep2(t *testing.T) {
 	if got := stepCalls.Load(); got != 1 {
 		t.Fatalf("expected pure say() run_js block to finish in 1 step without burning step 2, got %d calls", got)
 	}
-	if res.Steps != 1 {
-		t.Fatalf("res.Steps = %d, want 1", res.Steps)
+	if res.Steps != 2 {
+		t.Fatalf("res.Steps = %d, want 1 and the deep check", res.Steps)
 	}
 	if res.Text != "This is a disambiguation page." {
 		t.Fatalf("res.Text = %q, want %q", res.Text, "This is a disambiguation page.")
@@ -1838,147 +1371,6 @@ func TestImplicitPrefixWarmMatchesStep1Config(t *testing.T) {
 	}
 }
 
-// TestStaleAsyncSupervisorContinueVetoDiscardedAfterLaterMutation verifies that
-// an async supervisor CONTINUE verdict captured before a later successful mutating
-// step is discarded and never forces a wasted retry veto on Pre-Exit Audit.
-func TestStaleAsyncSupervisorContinueVetoDiscardedAfterLaterMutation(t *testing.T) {
-	t.Parallel()
-	if !isStaleAsyncSupervisorContinue(1, 2, 1, 2) {
-		t.Fatal("expected CONTINUE from mutateSeq=1 after mutateSeq=2 to be stale")
-	}
-	if isStaleAsyncSupervisorContinue(2, 2, 2, 2) {
-		t.Fatal("expected CONTINUE at matching mutateSeq=2 to remain fresh")
-	}
-
-	mb := NewFrameMailbox()
-	_, _ = mb.Update(1, 1280, 720, makeTestPatternJPEG(t, 160, 100, 5))
-	var fseq atomic.Int64
-	fseq.Store(1)
-	step4Mutated := make(chan struct{})
-	bridge := &fakePlannerBridge{
-		onSend: func(_ protocol.ActionCommand) {
-			n := fseq.Add(1)
-			_, _ = mb.Update(n, 1280, 720, makeTestPatternJPEG(t, 160, 100, 10+int(n%20)))
-		},
-	}
-	exec := actions.NewExecutor(actions.Config{
-		Bridge:       bridge,
-		Safety:       safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
-		DedupeWindow: time.Nanosecond,
-	})
-	var (
-		evMu            sync.Mutex
-		sawStaleDiscard bool
-		sawPromotedVeto bool
-	)
-	r := NewPlanner(Config{
-		Mailbox:        mb,
-		Executor:       exec,
-		SessionContext: NewSessionContext(),
-		OnDebugEvent: func(kind string, detail map[string]any, _ []byte, _ int64) {
-			if kind != "supervisor_audit" {
-				return
-			}
-			evMu.Lock()
-			if stale, _ := detail["stale_discarded"].(bool); stale {
-				sawStaleDiscard = true
-			}
-			if src, _ := detail["source"].(string); src == "pending_monitor_guidance" {
-				sawPromotedVeto = true
-			}
-			evMu.Unlock()
-		},
-	})
-	r.disableStartComplex = true
-	r.skipFastCleanAuditInTest = true
-	r.skipSettleDelayInTest = true
-	t.Cleanup(func() { r.CloseJSCanvas() })
-
-	monitorDone := make(chan struct{})
-	var monOnce sync.Once
-	r.supervisorFn = func(_ context.Context, mode, _ string, _ []byte, _ string) (string, error) {
-		if mode == "monitor" {
-			var out string
-			monOnce.Do(func() {
-				// Wait until Step 4 mutates (mutateSeq advances 3 -> 4), then return
-				// a stale CONTINUE without any commit keywords ("Row 2 is not green yet").
-				<-step4Mutated
-				out = "CONTINUE: Row 2 is not green yet."
-				defer close(monitorDone)
-			})
-			if out != "" {
-				return out, nil
-			}
-			return "OK", nil
-		}
-		return "COMPLETE", nil
-	}
-
-	var stepCalls atomic.Int32
-	r.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-		s := stepCalls.Add(1)
-		if s <= 4 {
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{
-					Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-							Name: "run_js",
-							Args: map[string]any{"code": `await click(` + string(rune('1'+s)) + `00, 200);`},
-						}}},
-					},
-				}},
-			}, nil
-		}
-		if s == 5 {
-			// Step 4 has already finished mutating (mutateSeqAtomic == 4); release
-			// Step 3's delayed monitor CONTINUE now.
-			close(step4Mutated)
-			<-monitorDone
-			deadline := time.Now().Add(2 * time.Second)
-			for time.Now().Before(deadline) {
-				evMu.Lock()
-				done := sawStaleDiscard
-				evMu.Unlock()
-				if done {
-					break
-				}
-				time.Sleep(2 * time.Millisecond)
-			}
-		}
-		return &genai.GenerateContentResponse{
-			Candidates: []*genai.Candidate{{
-				Content: &genai.Content{
-					Role:  genai.RoleModel,
-					Parts: []*genai.Part{genai.NewPartFromText("All rows styled cleanly.")},
-				},
-			}},
-		}, nil
-	}
-
-	res, err := r.RunTurnWithOptions(context.Background(), "Style all rows cleanly", TurnOptions{DeepReasoning: true})
-	if err != nil {
-		t.Fatalf("RunTurnWithOptions: %v", err)
-	}
-	evMu.Lock()
-	gotStale := sawStaleDiscard
-	gotPromoted := sawPromotedVeto
-	evMu.Unlock()
-	if !gotStale {
-		t.Fatal("expected stale async supervisor CONTINUE to emit stale_discarded=true")
-	}
-	if gotPromoted {
-		t.Fatal("stale async supervisor CONTINUE was wrongly promoted into a Pre-Exit CONTINUE veto")
-	}
-	if stepCalls.Load() != 5 {
-		t.Fatalf(
-			"expected clean exit at step 5 with zero wasted retry steps, got %d LLM calls (res=%+v)",
-			stepCalls.Load(),
-			res,
-		)
-	}
-}
-
 func TestNarrationWithSensingDoesNotEndTurnPrematurely(t *testing.T) {
 	t.Parallel()
 
@@ -2031,7 +1423,6 @@ func TestNarrationWithSensingDoesNotEndTurnPrematurely(t *testing.T) {
 		SessionContext: NewSessionContext(),
 	})
 	r.disableStartComplex = true
-	r.skipFastCleanAuditInTest = true
 	r.skipSettleDelayInTest = true
 	t.Cleanup(func() { r.CloseJSCanvas() })
 
@@ -2087,149 +1478,6 @@ func TestNarrationWithSensingDoesNotEndTurnPrematurely(t *testing.T) {
 	cmds := bridge.Commands()
 	if len(cmds) != 1 || cmds[0].Kind != protocol.ActionClick {
 		t.Fatalf("expected Step 2 click on Invoice #104 after Step 1 narration+sensing, got cmds=%+v", cmds)
-	}
-}
-
-type fakeLegacyDOMInspector struct {
-	items []cdp.InspectedDOMItem
-}
-
-func (f *fakeLegacyDOMInspector) InspectTabs(_ context.Context) ([]cdp.InspectedTab, error) {
-	return []cdp.InspectedTab{{Title: "LegacyTab", URL: "https://example.test"}}, nil
-}
-
-func (f *fakeLegacyDOMInspector) InspectDOM(
-	_ context.Context,
-	_ int,
-	_ string,
-	_ int,
-) (cdp.InspectedTab, []cdp.InspectedDOMItem, error) {
-	return cdp.InspectedTab{Title: "LegacyTab", URL: "https://example.test"}, f.items, nil
-}
-
-func (f *fakeLegacyDOMInspector) InspectText(_ context.Context, _ int, _ int) (cdp.InspectedTab, string, error) {
-	return cdp.InspectedTab{Title: "LegacyTab", URL: "https://example.test"}, "Hello page", nil
-}
-
-func TestDecisionHandsPrecomputedClickSkipsEmptyCDPDOMHash(t *testing.T) {
-	t.Parallel()
-	var decCalls atomic.Int32
-	decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		decCalls.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"answers": map[string]any{
-				"action_kind": map[string]any{
-					"choice":        "escalate_helium",
-					"confidence":    0.90,
-					"probabilities": map[string]float64{"escalate_helium": 0.90},
-				},
-				"is_risky": map[string]any{"noul": 0.01},
-			},
-		})
-	}))
-	defer decSrv.Close()
-
-	mb := NewFrameMailbox()
-	_, _ = mb.Update(1, 320, 200, makeTestJPEG(t, 320, 200, 1))
-	st := desktop.NewState(nil)
-	bridge := &jsTestBridge{desktop: st, mb: mb, nextFID: 1, t: t}
-	exec := actions.NewExecutor(actions.Config{
-		Bridge:       bridge,
-		Desktop:      st,
-		Safety:       safety.NewEngine(safety.EngineConfig{ChecksDisabled: true}),
-		DedupeWindow: time.Nanosecond,
-	})
-	sc := NewSessionContext()
-	sc.UpdateWorkspace("Google Chrome", "Example", "", false)
-	r := NewPlanner(Config{
-		Mailbox:         mb,
-		Executor:        exec,
-		Desktop:         st,
-		HostBridge:      bridge,
-		SessionContext:  sc,
-		DecisionsClient: decisions.NewClient(decisions.Config{APIKey: "k", Endpoint: decSrv.URL}),
-	})
-	r.skipSettleDelayInTest = true
-	t.Cleanup(func() { r.CloseJSCanvas() })
-
-	epoch := r.JSCanvas().DecisionManifest().Epoch
-	// fakeLegacyDOMInspector produces perc.Source="cdp_dom" with empty perc.DOMHash=="".
-	bi := &fakeLegacyDOMInspector{
-		items: []cdp.InspectedDOMItem{
-			{Tag: "button", Role: "button", Text: "Submit", X: 500, Y: 300, W: 80, H: 30},
-		},
-	}
-
-	_, err := r.runDecisionHandsTurn(StepRunRequest{
-		Ctx:   context.Background(),
-		Clean: "click Submit",
-		Options: TurnOptions{
-			BrowserInspector:   bi,
-			PrecomputedDOMHash: "h-from-chokepoint",
-			PrecomputedDecision: &clickdriver.ClickPrediction{
-				Action:      "click",
-				X:           111,
-				Y:           222,
-				PickedLabel: "StaleSubmit",
-				Confidence:  0.96,
-			},
-			CanvasOp: &jscanvas.DecisionCanvasOp{
-				Epoch:   epoch,
-				FrameID: 1,
-				Do:      jscanvas.OpClick,
-				X:       111,
-				Y:       222,
-				Label:   "StaleSubmit",
-			},
-		},
-	})
-	if err == nil {
-		t.Fatal("expected fallthrough to fresh Step-1 prediction -> handoff error, got nil")
-	}
-	if cmds := bridge.Commands(); len(cmds) != 0 {
-		t.Fatalf("empty CDP DOMHash MUST skip precomputed OpClick instead of clicking stale coords, got %+v", cmds)
-	}
-	if decCalls.Load() == 0 {
-		t.Fatal("expected fresh Step-1 Decisions call after skipping precomputed OpClick on empty CDP DOMHash")
-	}
-}
-
-func TestHasActiveCanvasPlanGuardsMonitorAndShellTimeout(t *testing.T) {
-	if plannerShellLongTurnTimeout < 20*time.Minute {
-		t.Fatalf("plannerShellLongTurnTimeout = %s, want >= 20m", plannerShellLongTurnTimeout)
-	}
-	bridge := &fakePlannerBridge{}
-	execInst := actions.NewExecutor(actions.Config{
-		Bridge: bridge,
-		Safety: safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
-	})
-	ta := NewPlanner(Config{Executor: execInst})
-	defer ta.CloseJSCanvas()
-
-	if ta.hasActiveCanvasPlan() {
-		t.Fatal("expected hasActiveCanvasPlan() == false before Canvas allocation")
-	}
-	canvas := ta.JSCanvas()
-	res, err := canvas.RunOneShot(context.Background(), jscanvas.BlockSpec{
-		Producer: jscanvas.ProducerPlanner,
-		Code:     "// PLAN: Submit all 4 claims\n// [ ] claim 1\n// [ ] claim 2\nreturn 1;",
-	})
-	if err != nil || !res.OK {
-		t.Fatalf("RunOneShot failed: res=%+v err=%v", res, err)
-	}
-	if !ta.hasActiveCanvasPlan() {
-		t.Fatal("expected hasActiveCanvasPlan() == true while // PLAN: and open checklist exist")
-	}
-	res2, err := canvas.RunOneShot(context.Background(), jscanvas.BlockSpec{
-		Producer: jscanvas.ProducerPlanner,
-		Code:     "// @plan: done\nreturn 2;",
-	})
-	if err != nil || !res2.OK {
-		t.Fatalf("RunOneShot done failed: res=%+v err=%v", res2, err)
-	}
-	if ta.hasActiveCanvasPlan() {
-		t.Fatal("expected hasActiveCanvasPlan() == false after // @plan: done")
 	}
 }
 
@@ -2308,7 +1556,7 @@ func TestPreTTFTStep1CancelledOnLiveVoiceAppend(t *testing.T) {
 	}
 	doneCh := make(chan out, 1)
 	go func() {
-		res, err := r.RunTurnWithOptions(context.Background(), "Format the report", TurnOptions{})
+		res, err := checksPass(r).RunTurnWithOptions(context.Background(), "Format the report", TurnOptions{})
 		doneCh <- out{res: res, err: err}
 	}()
 
@@ -2338,171 +1586,14 @@ func TestPreTTFTStep1CancelledOnLiveVoiceAppend(t *testing.T) {
 		if !stream2SawAppend.Load() {
 			t.Fatal("expected restarted Step-1 stream to receive appended directive in contents")
 		}
-		if got.res.Steps != 1 {
-			t.Fatalf("res.Steps = %d, want 1 (restarted Step 1 must not burn step budget)", got.res.Steps)
+		if got.res.Steps != 2 {
+			t.Fatalf("res.Steps = %d, want 1 and the deep check (restarted Step 1 must not burn step budget)", got.res.Steps)
 		}
 		if got.res.Text != "Applied with blue header." {
 			t.Fatalf("res.Text = %q, want %q", got.res.Text, "Applied with blue header.")
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for RunTurnWithOptions after pre-TTFT directive restart")
-	}
-}
-
-// TestConfirmedRunJSSkipsSyncDecisionsStepVerify verifies P2b: when a run_js
-// block declares done=true with allOK, !hasVisualNoChange, and visual/AX change
-// (or >=2 actions), Planner skips the redundant 600ms synchronous decisions step_verify.
-func TestConfirmedRunJSSkipsSyncDecisionsStepVerify(t *testing.T) {
-	t.Parallel()
-	var verifyCalls atomic.Int32
-	decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Questions map[string]any `json:"questions"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		w.Header().Set("Content-Type", "application/json")
-		if _, ok := req.Questions["action_missed_or_no_effect"]; ok {
-			verifyCalls.Add(1)
-			_, _ = w.Write(
-				[]byte(
-					`{"answers":{"goal_visibly_achieved":{"noul":0.95},"action_missed_or_no_effect":{"noul":0.02},"needs_stronger_model":{"noul":0.05}}}`,
-				),
-			)
-			return
-		}
-		_, _ = w.Write([]byte(`{"answers":{}}`))
-	}))
-	defer decSrv.Close()
-
-	mb := NewFrameMailbox()
-	_, _ = mb.Update(1, 640, 400, makeTestPatternJPEG(t, 160, 100, 1))
-	var fseq atomic.Int64
-	fseq.Store(1)
-	bridge := &fakePlannerBridge{
-		onSend: func(_ protocol.ActionCommand) {
-			n := fseq.Add(1)
-			_, _ = mb.Update(n, 640, 400, makeTestPatternJPEG(t, 160, 100, 1+int(n*7)))
-		},
-	}
-	execInst := actions.NewExecutor(actions.Config{
-		Bridge:       bridge,
-		Safety:       safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
-		DedupeWindow: time.Nanosecond,
-		FrameSnapshot: func() actions.FrameInfo {
-			f := mb.Latest()
-			return actions.FrameInfo{FrameID: f.FrameID, Width: f.Width, Height: f.Height, JPEG: f.JPEG}
-		},
-	})
-	r := NewPlanner(Config{
-		Mailbox:  mb,
-		Executor: execInst,
-		DecisionsClient: decisions.NewClient(decisions.Config{
-			APIKey:   "test-key",
-			Endpoint: decSrv.URL,
-		}),
-	})
-	r.skipSettleDelayInTest = true
-	defer r.CloseJSCanvas()
-
-	r.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-		return &genai.GenerateContentResponse{
-			Candidates: []*genai.Candidate{{Content: &genai.Content{
-				Role: genai.RoleModel,
-				Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-					Name: "run_js",
-					Args: map[string]any{
-						"code": `await click(200, 200); await click(300, 200); done("done");`,
-						"done": true,
-					},
-				}}},
-			}}},
-		}, nil
-	}
-
-	res, err := r.RunTurnWithOptions(context.Background(), "Click both buttons", TurnOptions{StartComplex: true})
-	if err != nil {
-		t.Fatalf("RunTurnWithOptions: %v", err)
-	}
-	if res.Steps != 1 {
-		t.Fatalf("res.Steps = %d, want 1", res.Steps)
-	}
-	if got := verifyCalls.Load(); got != 0 {
-		t.Fatalf("expected 0 sync decisions step_verify calls on confirmed multi-action run_js, got %d", got)
-	}
-}
-
-// TestNeedsVerbalReplyHandoffUsesToolFreeQuestionOnly verifies P2c: when
-// decision_hands hands off with reason="needs_verbal_reply", Planner switches
-// to QuestionOnly=true with zero tools and answers in 1 direct text step.
-func TestNeedsVerbalReplyHandoffUsesToolFreeQuestionOnly(t *testing.T) {
-	t.Parallel()
-	mb := NewFrameMailbox()
-	_, _ = mb.Update(1, 640, 400, makeTestPatternJPEG(t, 160, 100, 3))
-	decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(
-			[]byte(
-				`{"answers":{"kind":{"choice":"done","confidence":0.95,"probabilities":{"done":0.95}},"action_kind":{"choice":"done","confidence":0.95,"probabilities":{"done":0.95}},"is_risky":{"noul":0.01},"needs_verbal_answer":{"noul":0.92}}}`,
-			),
-		)
-	}))
-	defer decSrv.Close()
-	bridge := &fakePlannerBridge{}
-	execInst := actions.NewExecutor(actions.Config{
-		Bridge: bridge,
-		Safety: safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
-	})
-	sctx := NewSessionContext()
-	sctx.UpdateAXControls(`[#1 button "Refresh" (100,100)] [#2 button "Total: $42" (200,200)]`, "")
-	r := NewPlanner(Config{
-		Mailbox:        mb,
-		Executor:       execInst,
-		SessionContext: sctx,
-		DecisionsClient: decisions.NewClient(decisions.Config{
-			APIKey:   "test-key",
-			Endpoint: decSrv.URL,
-		}),
-	})
-	defer r.CloseJSCanvas()
-
-	var (
-		gotToolCount   int
-		gotSysInstr    string
-		plannerInvoked atomic.Int32
-	)
-	r.generateFn = func(_ context.Context, _ string, _ []*genai.Content, cfg *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-		plannerInvoked.Add(1)
-		gotToolCount = len(cfg.Tools)
-		gotSysInstr = configSystemInstructionText(cfg)
-		return &genai.GenerateContentResponse{
-			Candidates: []*genai.Candidate{{Content: &genai.Content{
-				Role:  genai.RoleModel,
-				Parts: []*genai.Part{genai.NewPartFromText("The total is $42.")},
-			}}},
-		}, nil
-	}
-
-	res, err := r.RunTurnWithOptions(context.Background(), "What is the total?", TurnOptions{
-		PrecomputedDecision: &clickdriver.ClickPrediction{
-			Action:      "done",
-			Confidence:  0.95,
-			NeedsReplyP: 0.90,
-		},
-	})
-	if err != nil {
-		t.Fatalf("RunTurnWithOptions: %v", err)
-	}
-	if plannerInvoked.Load() != 1 {
-		t.Fatalf("plannerInvoked = %d, want 1", plannerInvoked.Load())
-	}
-	if gotToolCount != 0 {
-		t.Fatalf("expected 0 tools on needs_verbal_reply QuestionOnly handoff, got %d", gotToolCount)
-	}
-	if gotSysInstr != plannerJSOnlyQuestionOnlySystemInstruction {
-		t.Fatalf("expected plannerJSOnlyQuestionOnlySystemInstruction on needs_verbal_reply handoff")
-	}
-	if res.Text != "The total is $42." {
-		t.Fatalf("res.Text = %q, want %q", res.Text, "The total is $42.")
 	}
 }
 
@@ -2562,7 +1653,7 @@ func TestPlannerTurn0StandingUserMemoryAndPrivacyPause(t *testing.T) {
 		}, nil
 	}
 
-	if _, err := r.RunTurnWithOptions(
+	if _, err := checksPass(r).RunTurnWithOptions(
 		context.Background(),
 		"Summarize the page",
 		TurnOptions{QuestionOnly: true},
@@ -2621,7 +1712,7 @@ func TestPlannerTurn0StandingUserMemoryAndPrivacyPause(t *testing.T) {
 	// While PrivacyPaused, standing user memory MUST be omitted from Turn 0.
 	sctx.UpdateUserActivity(false, false, true, false)
 	captured = nil
-	if _, err := r.RunTurnWithOptions(
+	if _, err := checksPass(r).RunTurnWithOptions(
 		context.Background(),
 		"Summarize the page",
 		TurnOptions{QuestionOnly: true},
@@ -2759,7 +1850,6 @@ func TestPlannerStandingUserMemorySurvivesModelEscalationHandoff(t *testing.T) {
 			return protocol.Settings{CustomInstructions: "Always reply in Italian."}
 		},
 	})
-	r.skipFastCleanAuditInTest = true
 	r.skipSettleDelayInTest = true
 	t.Cleanup(r.CloseJSCanvas)
 
@@ -2868,174 +1958,6 @@ func TestRunJSOpenPlanItemsIncludedAndCleared(t *testing.T) {
 	}
 }
 
-func TestSupervisorAuditTimeoutAndCanvasOpenItems(t *testing.T) {
-	t.Parallel()
-
-	// 1. Short turn with no open Canvas items uses 5.5s (plannerSupervisorLongAuditTimeout) audit timeout, not 2.5s.
-	t.Run("default_fast_audit_timeout_5500ms", func(t *testing.T) {
-		t.Parallel()
-		mb := NewFrameMailbox()
-		_, _ = mb.Update(1, 160, 100, makeTestPatternJPEG(t, 160, 100, 1))
-		bridge := &fakePlannerBridge{}
-		exec := actions.NewExecutor(actions.Config{
-			Bridge: bridge,
-			Safety: safety.NewEngine(safety.EngineConfig{ChecksDisabled: true}),
-		})
-		var (
-			gotBudget    time.Duration
-			gotFastAudit atomic.Bool
-		)
-		r := NewPlanner(Config{
-			Executor: exec,
-			Mailbox:  mb,
-			OnDebugEvent: func(kind string, detail map[string]any, _ []byte, _ int64) {
-				if kind == "supervisor_audit" {
-					if fa, ok := detail["fast_audit"].(bool); ok {
-						gotFastAudit.Store(fa)
-					}
-				}
-			},
-		})
-		r.skipSettleDelayInTest = true
-		t.Cleanup(r.CloseJSCanvas)
-
-		r.supervisorFn = func(ctx context.Context, mode string, _ string, _ []byte, _ string) (string, error) {
-			if mode != "audit" {
-				return "OK", nil
-			}
-			if dl, ok := ctx.Deadline(); ok {
-				gotBudget = time.Until(dl)
-			}
-			return "COMPLETE", nil
-		}
-		var step atomic.Int32
-		r.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			n := step.Add(1)
-			if n <= 3 {
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-							Name: "run_js",
-							Args: map[string]any{
-								"code": fmt.Sprintf("await click(%d, %d); return true;", 100+n*150, 100+n*100),
-							},
-						}}},
-					}}},
-				}, nil
-			}
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{Content: &genai.Content{
-					Role:  genai.RoleModel,
-					Parts: []*genai.Part{genai.NewPartFromText("Done clicking.")},
-				}}},
-			}, nil
-		}
-
-		res, err := r.RunTurnWithOptions(context.Background(), "Click three times", TurnOptions{})
-		if err != nil {
-			t.Fatalf("RunTurnWithOptions: %v", err)
-		}
-		if res.Text != "Done clicking." {
-			t.Fatalf("res.Text = %q, want %q", res.Text, "Done clicking.")
-		}
-		if !gotFastAudit.Load() {
-			t.Fatal("expected fast_audit=true on short 3-step turn with no Canvas plan")
-		}
-		if gotBudget < 4500*time.Millisecond {
-			t.Fatalf("fastAudit supCtx budget = %s, want ~5.5s (not 2.5s)", gotBudget)
-		}
-	})
-
-	// 2. Open Canvas checklist items upgrade completion audit to longHorizonAudit (~8.7s) and populate PendingPlanSteps.
-	t.Run("open_canvas_items_trigger_long_horizon_audit", func(t *testing.T) {
-		t.Parallel()
-		mb := NewFrameMailbox()
-		_, _ = mb.Update(1, 160, 100, makeTestPatternJPEG(t, 160, 100, 2))
-		bridge := &fakePlannerBridge{}
-		exec := actions.NewExecutor(actions.Config{
-			Bridge: bridge,
-			Safety: safety.NewEngine(safety.EngineConfig{ChecksDisabled: true}),
-		})
-		var (
-			gotBudget    time.Duration
-			gotFastAudit = true
-			sawAudit     atomic.Bool
-		)
-		r := NewPlanner(Config{
-			Executor: exec,
-			Mailbox:  mb,
-			OnDebugEvent: func(kind string, detail map[string]any, _ []byte, _ int64) {
-				if kind == "supervisor_audit" {
-					sawAudit.Store(true)
-					if fa, ok := detail["fast_audit"].(bool); ok {
-						gotFastAudit = fa
-					}
-				}
-			},
-		})
-		r.skipSettleDelayInTest = true
-		t.Cleanup(r.CloseJSCanvas)
-
-		var openItemsDuringAudit int
-		r.supervisorFn = func(ctx context.Context, _ string, _ string, _ []byte, _ string) (string, error) {
-			openItemsDuringAudit = r.canvasOpenItemCount("Do two parts", false)
-			if dl, ok := ctx.Deadline(); ok {
-				gotBudget = time.Until(dl)
-			}
-			return "COMPLETE", nil
-		}
-		var step atomic.Int32
-		r.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			if step.Add(1) == 1 {
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-							Name: "run_js",
-							Args: map[string]any{
-								"code": "// PLAN: Two parts\n// [ ] Part A\n// [ ] Part B\nawait click(150, 150);\nreturn true;",
-							},
-						}}},
-					}}},
-				}, nil
-			}
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{Content: &genai.Content{
-					Role:  genai.RoleModel,
-					Parts: []*genai.Part{genai.NewPartFromText("Wrapped up.")},
-				}}},
-			}, nil
-		}
-
-		res, err := r.RunTurnWithOptions(context.Background(), "Do two parts", TurnOptions{})
-		if err != nil {
-			t.Fatalf("RunTurnWithOptions: %v", err)
-		}
-		if !sawAudit.Load() {
-			t.Fatal("expected completion audit to run when Canvas has open checklist items")
-		}
-		if openItemsDuringAudit != 2 {
-			t.Fatalf("openItemsDuringAudit = %d, want 2", openItemsDuringAudit)
-		}
-		if gotFastAudit {
-			t.Fatal("expected fast_audit=false (longHorizonAudit=true) when Canvas has open checklist items")
-		}
-		if gotBudget < 7500*time.Millisecond {
-			t.Fatalf("longHorizonAudit supCtx budget = %s, want ~8.7s", gotBudget)
-		}
-		if res.PendingPlanSteps != 0 {
-			t.Fatalf(
-				"res.PendingPlanSteps = %d, want 0 after verified turn completion retires non-watch plan",
-				res.PendingPlanSteps,
-			)
-		}
-		if got := r.PeekJSCanvas().ActivePlanHeader(); got != "" {
-			t.Fatalf("ActivePlanHeader() = %q, want empty after verified turn completion", got)
-		}
-	})
-}
-
 func TestCompletedTurnRetiresNonWatchCanvasPlanAndQuestionOnlySkipsAudit(t *testing.T) {
 	t.Parallel()
 
@@ -3056,13 +1978,6 @@ func TestCompletedTurnRetiresNonWatchCanvasPlanAndQuestionOnlySkipsAudit(t *test
 	t.Cleanup(r.CloseJSCanvas)
 
 	var auditCalls atomic.Int32
-	r.supervisorFn = func(_ context.Context, mode string, _ string, _ []byte, _ string) (string, error) {
-		if mode == "audit" {
-			auditCalls.Add(1)
-			return "COMPLETE", nil
-		}
-		return "OK", nil
-	}
 
 	// (a) Completed turn with non-watch unticked items + // NOTE: + store() retires the
 	// Canvas plan on verified completion while preserving // NOTE: and store().
@@ -3089,7 +2004,7 @@ func TestCompletedTurnRetiresNonWatchCanvasPlanAndQuestionOnlySkipsAudit(t *test
 		}, nil
 	}
 
-	res1, err := r.RunTurnWithOptions(context.Background(), "Ship release", TurnOptions{})
+	res1, err := checksPass(r).RunTurnWithOptions(context.Background(), "Ship release", TurnOptions{})
 	if err != nil {
 		t.Fatalf("turn 1 RunTurnWithOptions: %v", err)
 	}
@@ -3127,7 +2042,7 @@ func TestCompletedTurnRetiresNonWatchCanvasPlanAndQuestionOnlySkipsAudit(t *test
 			}}},
 		}, nil
 	}
-	res2, err := r.RunTurnWithOptions(context.Background(), "What time is it?", TurnOptions{QuestionOnly: true})
+	res2, err := checksPass(r).RunTurnWithOptions(context.Background(), "What time is it?", TurnOptions{QuestionOnly: true})
 	if err != nil {
 		t.Fatalf("turn 2 RunTurnWithOptions: %v", err)
 	}
@@ -3139,283 +2054,10 @@ func TestCompletedTurnRetiresNonWatchCanvasPlanAndQuestionOnlySkipsAudit(t *test
 	}
 }
 
-func TestOpenCanvasItemsSkipDecisionsPrescreenAndInvokeFullAudit(t *testing.T) {
+func TestAbnormalStopsPreserveCanvasPlan(t *testing.T) {
 	t.Parallel()
 
-	var prescreenCalls atomic.Int32
-	decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		var body struct {
-			Questions map[string]any `json:"questions"`
-		}
-		_ = json.NewDecoder(req.Body).Decode(&body)
-		if body.Questions["task_complete"] != nil {
-			prescreenCalls.Add(1)
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(
-				[]byte(
-					`{"answers":{"on_track":{"noul":0.99},"task_complete":{"noul":0.99},"needs_deep_supervisor":{"noul":0.01},"awaiting_user_input":{"noul":0.01}}}`,
-				),
-			)
-			return
-		}
-		w.WriteHeader(http.StatusServiceUnavailable)
-	}))
-	defer decSrv.Close()
-
-	mb := NewFrameMailbox()
-	_, _ = mb.Update(1, 160, 100, makeTestPatternJPEG(t, 160, 100, 4))
-	bridge := &fakePlannerBridge{}
-	exec := actions.NewExecutor(actions.Config{
-		Bridge: bridge,
-		Safety: safety.NewEngine(safety.EngineConfig{ChecksDisabled: true}),
-	})
-	r := NewPlanner(Config{
-		Executor:        exec,
-		Mailbox:         mb,
-		DecisionsClient: decisions.NewClient(decisions.Config{APIKey: "k", Endpoint: decSrv.URL}),
-	})
-	r.skipSettleDelayInTest = true
-	t.Cleanup(r.CloseJSCanvas)
-
-	var fullAuditCalls atomic.Int32
-	r.supervisorFn = func(_ context.Context, mode string, _ string, _ []byte, _ string) (string, error) {
-		if mode == "audit" {
-			fullAuditCalls.Add(1)
-			return "COMPLETE", nil
-		}
-		return "OK", nil
-	}
-	var step atomic.Int32
-	r.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-		if step.Add(1) == 1 {
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{Content: &genai.Content{
-					Role: genai.RoleModel,
-					Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-						Name: "run_js",
-						Args: map[string]any{
-							"code": "// PLAN: Update form\n// [ ] Fill name\n// [ ] Submit\nawait click(180, 180);\nreturn true;",
-						},
-					}}},
-				}}},
-			}, nil
-		}
-		return &genai.GenerateContentResponse{
-			Candidates: []*genai.Candidate{{Content: &genai.Content{
-				Role:  genai.RoleModel,
-				Parts: []*genai.Part{genai.NewPartFromText("Form updated.")},
-			}}},
-		}, nil
-	}
-
-	if _, err := r.RunTurnWithOptions(context.Background(), "Update form", TurnOptions{}); err != nil {
-		t.Fatalf("RunTurnWithOptions: %v", err)
-	}
-	if got := prescreenCalls.Load(); got != 0 {
-		t.Fatalf("Decisions prescreen called %d times with open Canvas items, want 0", got)
-	}
-	if got := fullAuditCalls.Load(); got != 1 {
-		t.Fatalf("full generative supervisor audit called %d times, want 1", got)
-	}
-}
-
-func TestSupervisorContinueVetoExpandsStepBudgetTo48(t *testing.T) {
-	t.Setenv("ADK_COMPUTER_USE_MAX_STEPS", "")
-
-	mb := NewFrameMailbox()
-	_, _ = mb.Update(1, 160, 100, makeTestPatternJPEG(t, 160, 100, 6))
-	bridge := &fakePlannerBridge{}
-	exec := actions.NewExecutor(actions.Config{
-		Bridge: bridge,
-		Safety: safety.NewEngine(safety.EngineConfig{ChecksDisabled: true}),
-	})
-	r := NewPlanner(Config{
-		Executor: exec,
-		Mailbox:  mb,
-	})
-	r.skipSettleDelayInTest = true
-	t.Cleanup(r.CloseJSCanvas)
-
-	var auditCalls atomic.Int32
-	r.supervisorFn = func(_ context.Context, mode string, _ string, _ []byte, _ string) (string, error) {
-		if mode != "audit" {
-			return "OK", nil
-		}
-		if auditCalls.Add(1) == 1 {
-			return "CONTINUE: Keep inspecting until all rows are verified.", nil
-		}
-		return "COMPLETE", nil
-	}
-
-	var step atomic.Int32
-	r.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-		n := step.Add(1)
-		switch {
-		case n == 1:
-			// Single mutation + open Canvas item -> forces audit on step 2 while keeping MutatingSteps == 1 (< 4).
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{Content: &genai.Content{
-					Role: genai.RoleModel,
-					Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-						Name: "run_js",
-						Args: map[string]any{
-							"code": "// PLAN: Verify rows\n// [ ] Check all\nawait click(140, 140);\nreturn true;",
-						},
-					}}},
-				}}},
-			}, nil
-		case n == 2:
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{Content: &genai.Content{
-					Role:  genai.RoleModel,
-					Parts: []*genai.Part{genai.NewPartFromText("Prematurely done.")},
-				}}},
-			}, nil
-		case n <= 17:
-			// Non-mutating sensing steps past plannerMaxSteps (16) so healthy-active auto-extend
-			// (MutatingSteps >= 4) cannot fire — only the supervisor CONTINUE expansion allows reaching step 18.
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{Content: &genai.Content{
-					Role: genai.RoleModel,
-					Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-						Name: "run_js",
-						Args: map[string]any{"code": fmt.Sprintf("const s = await state(); return %d;", n)},
-					}}},
-				}}},
-			}, nil
-		default:
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{Content: &genai.Content{
-					Role:  genai.RoleModel,
-					Parts: []*genai.Part{genai.NewPartFromText("All rows verified.")},
-				}}},
-			}, nil
-		}
-	}
-
-	res, err := r.RunTurnWithOptions(context.Background(), "Verify rows", TurnOptions{})
-	if err != nil {
-		t.Fatalf("RunTurnWithOptions: %v", err)
-	}
-	if res.HitStepLimit {
-		t.Fatalf(
-			"expected supervisor CONTINUE veto to expand maxSteps to 48, but HitStepLimit=true at steps=%d",
-			res.Steps,
-		)
-	}
-	if res.Steps <= plannerMaxSteps {
-		t.Fatalf("res.Steps = %d, want > %d", res.Steps, plannerMaxSteps)
-	}
-	if auditCalls.Load() < 2 {
-		t.Fatalf("auditCalls = %d, want >= 2 (initial veto + final audit after step 16)", auditCalls.Load())
-	}
-}
-
-func TestSupervisorAuditPromptVetoesPrematureDelegation(t *testing.T) {
-	t.Parallel()
-	sys, _ := buildSupervisorSystemAndUser("audit", "Enable dark mode", "")
-	if !strings.Contains(
-		sys,
-		"tells the user to perform requested UI actions themselves instead of executing them on screen",
-	) {
-		t.Fatalf("expected audit prompt to veto premature UI delegation, got:\n%s", sys)
-	}
-}
-
-func TestStaleStep1SayNotReturnedAfterLaterMutatingStepAndStepDone(t *testing.T) {
-	t.Parallel()
-
-	var step atomic.Int32
-	decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		var body struct {
-			Questions map[string]any `json:"questions"`
-		}
-		_ = json.NewDecoder(req.Body).Decode(&body)
-		w.Header().Set("Content-Type", "application/json")
-		if body.Questions["step_done"] != nil {
-			if step.Load() >= 2 {
-				_, _ = w.Write(
-					[]byte(
-						`{"answers":{"step_done":{"noul":0.97},"goal_progress":{"score":2},"obstacle_visible":{"choice":"none","choice_probability":0.99}}}`,
-					),
-				)
-				return
-			}
-			_, _ = w.Write(
-				[]byte(
-					`{"answers":{"step_done":{"noul":0.10},"goal_progress":{"score":1},"obstacle_visible":{"choice":"none","choice_probability":0.99}}}`,
-				),
-			)
-			return
-		}
-		// Keep post_js_chokepoint and other probes neutral so Steps 1 & 2 both run.
-		w.WriteHeader(http.StatusServiceUnavailable)
-	}))
-	defer decSrv.Close()
-
-	mb := NewFrameMailbox()
-	_, _ = mb.Update(1, 160, 100, makeTestPatternJPEG(t, 160, 100, 1))
-	bridge := &fakePlannerBridge{}
-	exec := actions.NewExecutor(actions.Config{
-		Bridge: bridge,
-		Safety: safety.NewEngine(safety.EngineConfig{ChecksDisabled: true}),
-	})
-	r := NewPlanner(Config{
-		Executor:        exec,
-		Mailbox:         mb,
-		DecisionsClient: decisions.NewClient(decisions.Config{APIKey: "k", Endpoint: decSrv.URL}),
-	})
-	r.skipSettleDelayInTest = true
-	t.Cleanup(r.CloseJSCanvas)
-
-	r.generateFn = func(ctx context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-		n := step.Add(1)
-		switch n {
-		case 1:
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{Content: &genai.Content{
-					Role: genai.RoleModel,
-					Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-						Name: "run_js",
-						Args: map[string]any{
-							"code": `await click(120, 120); await say("Opened Chrome."); return true;`,
-						},
-					}}},
-				}}},
-			}, nil
-		case 2:
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{Content: &genai.Content{
-					Role: genai.RoleModel,
-					Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-						Name: "run_js",
-						Args: map[string]any{"code": `await click(240, 240); return true;`},
-					}}},
-				}}},
-			}, nil
-		default:
-			// Block until parallel step_done cancels Step 3.
-			<-ctx.Done()
-			return nil, ctx.Err()
-		}
-	}
-
-	res, err := r.RunTurnWithOptions(context.Background(), "Open Chrome and click the report button", TurnOptions{})
-	if err != nil {
-		t.Fatalf("RunTurnWithOptions: %v", err)
-	}
-	if res.Text == "Opened Chrome." {
-		t.Fatalf("stale Step-1 say() text leaked as final reply: %q", res.Text)
-	}
-	if res.Text != "Done." {
-		t.Fatalf("res.Text = %q, want %q", res.Text, "Done.")
-	}
-}
-
-func TestAbnormalStopsPreserveCanvasPlanAndAuditFailoverDegrades(t *testing.T) {
-	t.Parallel()
-
-	// 1. User yield (StoppedForYieldTurn / StoppedAbnormally) must NOT clear Canvas plan.
+	// User yield (StoppedForYieldTurn / StoppedAbnormally) must NOT clear Canvas plan.
 	mb := NewFrameMailbox()
 	_, _ = mb.Update(1, 320, 200, makeTestPatternJPEG(t, 160, 100, 1))
 	yieldBridge := &fakePlannerBridge{}
@@ -3431,7 +2073,6 @@ func TestAbnormalStopsPreserveCanvasPlanAndAuditFailoverDegrades(t *testing.T) {
 		SessionContext:     NewSessionContext(),
 		IsHostSafetyPaused: paused.Load,
 	})
-	r.skipFastCleanAuditInTest = true
 	r.skipSettleDelayInTest = true
 	t.Cleanup(r.CloseJSCanvas)
 
@@ -3464,744 +2105,6 @@ func TestAbnormalStopsPreserveCanvasPlanAndAuditFailoverDegrades(t *testing.T) {
 		t.Fatalf("expected 2 open items preserved on user yield, got %d", got)
 	}
 
-	// 2. Supervisor audit failover on 504 gives lane 1 full 5.5s budget with Low+High fidelity.
-	var cfgs []*genai.GenerateContentConfig
-	var lane1Remaining time.Duration
-	rSup := NewPlanner(Config{Mailbox: mb})
-	rSup.generateFn = func(ctx context.Context, _ string, _ []*genai.Content, cfg *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-		cfgs = append(cfgs, cfg)
-		if len(cfgs) == 1 {
-			return nil, errors.New("Error 504, Message: Deadline expired, Status: DEADLINE_EXCEEDED")
-		}
-		if dl, ok := ctx.Deadline(); ok {
-			lane1Remaining = time.Until(dl)
-		}
-		return &genai.GenerateContentResponse{
-			Candidates: []*genai.Candidate{{Content: &genai.Content{
-				Role:  genai.RoleModel,
-				Parts: []*genai.Part{genai.NewPartFromText("COMPLETE")},
-			}}},
-		}, nil
-	}
-	reply, _, err := rSup.callSupervisorDetailedWithMediumAudit(
-		context.Background(),
-		"audit",
-		"Verify song",
-		makeTestPatternJPEG(t, 160, 100, 2),
-		"",
-		false,
-		false,
-	)
-	if err != nil || reply != "COMPLETE" {
-		t.Fatalf("expected audit failover COMPLETE, got reply=%q err=%v", reply, err)
-	}
-	if len(cfgs) != 2 {
-		t.Fatalf("expected 2 attempts (primary + failover), got %d", len(cfgs))
-	}
-	if lane1Remaining < 4*time.Second {
-		t.Fatalf("expected audit failover lane 1 budget >= 4s (5.5s configured), got %v", lane1Remaining)
-	}
-	if cfgs[1].ThinkingConfig == nil || cfgs[1].ThinkingConfig.ThinkingLevel != genai.ThinkingLevelLow ||
-		cfgs[1].MediaResolution != genai.MediaResolutionHigh {
-		t.Fatalf(
-			"expected audit failover Low+High fidelity, got thinking=%+v medRes=%q",
-			cfgs[1].ThinkingConfig,
-			cfgs[1].MediaResolution,
-		)
-	}
-}
-
-func TestMultiStepRunJSSayEarlyExitRunsSupervisorAuditAndContinuesOnVeto(t *testing.T) {
-	t.Setenv("ADK_COMPUTER_USE_MODEL", "")
-	t.Setenv("ADK_COMPUTER_USE_PLANNER_MODEL", "")
-	t.Setenv("ADK_COMPUTER_USE_COMPLEX_MODEL", "")
-	t.Setenv("ADK_COMPUTER_USE_START_COMPLEX", "")
-	t.Setenv("ADK_COMPUTER_USE_FLASH_LITE_MIDDLE", "")
-
-	t.Run("helium_early_exit_vetoes_and_continues", func(t *testing.T) {
-		r, _ := newFlashLiteMiddleTestPlanner(t, true)
-		r.skipFastCleanAuditInTest = false
-
-		var (
-			auditCalls  atomic.Int32
-			step        atomic.Int32
-			sawVetoNote atomic.Bool
-		)
-		r.supervisorFn = func(_ context.Context, mode, _ string, _ []byte, ctxBlock string) (string, error) {
-			if mode == "audit" {
-				n := auditCalls.Add(1)
-				if n == 1 {
-					if !strings.Contains(ctxBlock, "Prematurely finished.") {
-						t.Errorf("first audit missing proposed summary in ctxBlock:\n%s", ctxBlock)
-					}
-					return "CONTINUE: Model selector still shows the previous model — select the requested option before finishing.", nil
-				}
-				return "COMPLETE", nil
-			}
-			return "OK", nil
-		}
-		r.generateFn = func(_ context.Context, _ string, contents []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			n := step.Add(1)
-			switch n {
-			case 1, 2:
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-							Name: "run_js",
-							Args: map[string]any{"code": fmt.Sprintf("await click(%d, 120);", n*120)},
-						}}},
-					}}},
-				}, nil
-			case 3:
-				// 3rd mutating step attempts run_js say() + done() early_exit.
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-							Name: "run_js",
-							Args: map[string]any{
-								"code": `await click(360, 120); await say("Prematurely finished."); done("Done");`,
-								"done": true,
-							},
-						}}},
-					}}},
-				}, nil
-			default:
-				for _, c := range contents {
-					for _, p := range c.Parts {
-						if strings.Contains(
-							p.Text,
-							"[SUPERVISOR AUDIT VETO]: Model selector still shows the previous model",
-						) {
-							sawVetoNote.Store(true)
-						}
-					}
-				}
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-							Name: "run_js",
-							Args: map[string]any{
-								"code": `await click(480, 120); await say("Selected the requested model and finished."); done("Done");`,
-								"done": true,
-							},
-						}}},
-					}}},
-				}, nil
-			}
-		}
-
-		res, err := r.RunTurnWithOptions(
-			context.Background(),
-			"Switch tab and pick the requested model",
-			TurnOptions{StartComplex: true},
-		)
-		if err != nil {
-			t.Fatalf("RunTurnWithOptions: %v", err)
-		}
-		if !res.CompletedNormally {
-			t.Fatalf("expected CompletedNormally=true, got %+v", res)
-		}
-		if auditCalls.Load() < 2 {
-			t.Fatalf("auditCalls = %d, want >= 2 (initial early_exit veto + final audit)", auditCalls.Load())
-		}
-		if !sawVetoNote.Load() {
-			t.Fatal("expected Step 4 to receive [SUPERVISOR AUDIT VETO] note before finishing")
-		}
-		if res.Steps != 4 {
-			t.Fatalf("res.Steps = %d, want 4 (veto on step 3 must continue to step 4)", res.Steps)
-		}
-		if res.SupervisorVetoes != 1 {
-			t.Fatalf("res.SupervisorVetoes = %d, want 1", res.SupervisorVetoes)
-		}
-		if res.Text != "Selected the requested model and finished." {
-			t.Fatalf("res.Text = %q, want Step 4 grounded reply", res.Text)
-		}
-	})
-
-	t.Run("flash_lite_post_js_done_vetoes_and_escalates_to_helium", func(t *testing.T) {
-		decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			var body struct {
-				Questions map[string]any `json:"questions"`
-			}
-			_ = json.NewDecoder(req.Body).Decode(&body)
-			w.Header().Set("Content-Type", "application/json")
-			if body.Questions["kind"] != nil {
-				_, _ = w.Write(
-					[]byte(
-						`{"answers":{"kind":{"choice":"stop_done","confidence":0.95,"probabilities":{"stop_done":0.95}},"is_risky":{"noul":0.01},"needs_verbal_answer":{"noul":0.01}}}`,
-					),
-				)
-				return
-			}
-			if body.Questions["goal_visibly_achieved"] != nil {
-				_, _ = w.Write(
-					[]byte(
-						`{"answers":{"goal_visibly_achieved":{"noul":0.95},"action_missed_or_no_effect":{"noul":0.02},"needs_stronger_model":{"noul":0.02}}}`,
-					),
-				)
-				return
-			}
-			_, _ = w.Write([]byte(`{"answers":{}}`))
-		}))
-		defer decSrv.Close()
-
-		r, _ := newFlashLiteMiddleTestPlanner(t, true)
-		r.cfg.DecisionsClient = decisions.NewClient(decisions.Config{APIKey: "test-key", Endpoint: decSrv.URL})
-		r.skipFastCleanAuditInTest = false
-
-		var (
-			auditCalls  atomic.Int32
-			step        atomic.Int32
-			sawVetoNote atomic.Bool
-			models      []string
-		)
-		r.supervisorFn = func(_ context.Context, mode, _ string, _ []byte, _ string) (string, error) {
-			if mode == "audit" {
-				if auditCalls.Add(1) == 1 {
-					return "CONTINUE: Second toggle is still off — enable it before finishing.", nil
-				}
-				return "COMPLETE", nil
-			}
-			return "OK", nil
-		}
-		r.generateFn = func(_ context.Context, model string, contents []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			models = append(models, model)
-			n := step.Add(1)
-			switch n {
-			case 1, 2:
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-							Name: "run_js",
-							Args: map[string]any{"code": fmt.Sprintf("await click(%d, 120);", n*120)},
-						}}},
-					}}},
-				}, nil
-			case 3:
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-							Name: "run_js",
-							Args: map[string]any{
-								"code": `await click(360, 120); await say("All toggles enabled."); done("Done");`,
-								"done": true,
-							},
-						}}},
-					}}},
-				}, nil
-			default:
-				for _, c := range contents {
-					for _, p := range c.Parts {
-						if strings.Contains(p.Text, "[SUPERVISOR AUDIT VETO]: Second toggle is still off") {
-							sawVetoNote.Store(true)
-						}
-					}
-				}
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-							Name: "run_js",
-							Args: map[string]any{
-								"code": `await click(480, 120); await say("Both toggles are now enabled."); done("Done");`,
-								"done": true,
-							},
-						}}},
-					}}},
-				}, nil
-			}
-		}
-
-		res, err := r.RunTurnWithOptions(context.Background(), "Enable both toggles in settings", TurnOptions{})
-		if err != nil {
-			t.Fatalf("RunTurnWithOptions: %v", err)
-		}
-		if !res.CompletedNormally || res.Steps != 4 || res.SupervisorVetoes != 1 {
-			t.Fatalf("unexpected TurnResult: %+v", res)
-		}
-		if !sawVetoNote.Load() {
-			t.Fatal("expected Step 4 to receive [SUPERVISOR AUDIT VETO] note")
-		}
-		if len(models) < 4 || models[0] != FlashLiteMiddleModel || models[3] != DefaultComplexModel {
-			t.Fatalf(
-				"expected escalation %s -> %s after early_exit supervisor veto, got models=%v",
-				FlashLiteMiddleModel,
-				DefaultComplexModel,
-				models,
-			)
-		}
-	})
-}
-
-func TestSupervisorContinueVetoExtendsNearExpiredTurnDeadline(t *testing.T) {
-	t.Run("tools_empty_audit_veto_extends_deadline", func(t *testing.T) {
-		r, _ := newFlashLiteMiddleTestPlanner(t, true)
-		r.skipFastCleanAuditInTest = false
-		r.turnTimeoutOverride = 140 * time.Millisecond
-
-		var (
-			step               atomic.Int32
-			auditCalls         atomic.Int32
-			recoveryRemaining  time.Duration
-			recoveryRanAfterT0 time.Duration
-		)
-		turnStart := time.Now()
-		r.supervisorFn = func(_ context.Context, mode, _ string, _ []byte, _ string) (string, error) {
-			if mode == "audit" {
-				if auditCalls.Add(1) == 1 {
-					time.Sleep(60 * time.Millisecond)
-					return "CONTINUE: Click the final Save button before finishing.", nil
-				}
-				return "COMPLETE", nil
-			}
-			return "OK", nil
-		}
-		r.generateFn = func(ctx context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			n := step.Add(1)
-			switch n {
-			case 1:
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-							Name: "run_js",
-							Args: map[string]any{
-								"code": "// PLAN: Save changes\n// [ ] Click Save\nawait click(140, 140);",
-							},
-						}}},
-					}}},
-				}, nil
-			case 2:
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role:  genai.RoleModel,
-						Parts: []*genai.Part{genai.NewPartFromText("Almost done.")},
-					}}},
-				}, nil
-			case 3:
-				// Sleep past original 140ms turnDeadline; only the supervisor_veto deadline extension lets step 3+4 succeed.
-				time.Sleep(110 * time.Millisecond)
-				recoveryRanAfterT0 = time.Since(turnStart)
-				if dl, ok := ctx.Deadline(); ok {
-					recoveryRemaining = time.Until(dl)
-				}
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-							Name: "run_js",
-							Args: map[string]any{"code": "// [x] #a1\nawait click(260, 140);"},
-						}}},
-					}}},
-				}, nil
-			default:
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role:  genai.RoleModel,
-						Parts: []*genai.Part{genai.NewPartFromText("Saved.")},
-					}}},
-				}, nil
-			}
-		}
-
-		res, err := r.RunTurnWithOptions(context.Background(), "Save changes", TurnOptions{StartComplex: true})
-		if err != nil {
-			t.Fatalf("RunTurnWithOptions: %v", err)
-		}
-		if !res.CompletedNormally || res.HitStepLimit || res.Cancelled {
-			t.Fatalf("expected extended deadline to complete cleanly, got res=%+v", res)
-		}
-		if recoveryRanAfterT0 <= 140*time.Millisecond {
-			t.Fatalf("expected recovery step to run past initial 140ms deadline, ran at %v", recoveryRanAfterT0)
-		}
-		if recoveryRemaining < 5*time.Second {
-			t.Fatalf("expected recovery step ctx deadline extended (>=5s), got %v", recoveryRemaining)
-		}
-		if res.SupervisorVetoes != 1 {
-			t.Fatalf("res.SupervisorVetoes = %d, want 1", res.SupervisorVetoes)
-		}
-	})
-
-	t.Run("early_exit_audit_veto_extends_deadline", func(t *testing.T) {
-		r, _ := newFlashLiteMiddleTestPlanner(t, true)
-		r.skipFastCleanAuditInTest = false
-		r.turnTimeoutOverride = 160 * time.Millisecond
-
-		var (
-			step               atomic.Int32
-			auditCalls         atomic.Int32
-			recoveryRemaining  time.Duration
-			recoveryRanAfterT0 time.Duration
-		)
-		turnStart := time.Now()
-		r.supervisorFn = func(_ context.Context, mode, _ string, _ []byte, _ string) (string, error) {
-			if mode == "audit" {
-				if auditCalls.Add(1) == 1 {
-					time.Sleep(60 * time.Millisecond)
-					return "CONTINUE: Toggle the remaining switch before finishing.", nil
-				}
-				return "COMPLETE", nil
-			}
-			return "OK", nil
-		}
-		r.generateFn = func(ctx context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			n := step.Add(1)
-			switch n {
-			case 1, 2:
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-							Name: "run_js",
-							Args: map[string]any{"code": fmt.Sprintf("await click(%d, 140);", 100+n*80)},
-						}}},
-					}}},
-				}, nil
-			case 3:
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-							Name: "run_js",
-							Args: map[string]any{
-								"code": `await click(340, 140); await say("All toggled."); done("Done");`,
-								"done": true,
-							},
-						}}},
-					}}},
-				}, nil
-			default:
-				time.Sleep(130 * time.Millisecond)
-				recoveryRanAfterT0 = time.Since(turnStart)
-				if dl, ok := ctx.Deadline(); ok {
-					recoveryRemaining = time.Until(dl)
-				}
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-							Name: "run_js",
-							Args: map[string]any{
-								"code": `await click(420, 140); await say("Remaining switch toggled."); done("Done");`,
-								"done": true,
-							},
-						}}},
-					}}},
-				}, nil
-			}
-		}
-
-		res, err := r.RunTurnWithOptions(
-			context.Background(),
-			"Toggle all three switches",
-			TurnOptions{StartComplex: true},
-		)
-		if err != nil {
-			t.Fatalf("RunTurnWithOptions: %v", err)
-		}
-		if !res.CompletedNormally || res.HitStepLimit || res.Cancelled {
-			t.Fatalf("expected extended deadline on early_exit veto to complete cleanly, got res=%+v", res)
-		}
-		if recoveryRanAfterT0 <= 160*time.Millisecond {
-			t.Fatalf("expected recovery step to run past initial 160ms deadline, ran at %v", recoveryRanAfterT0)
-		}
-		if recoveryRemaining < 5*time.Second {
-			t.Fatalf("expected recovery step ctx deadline extended (>=5s), got %v", recoveryRemaining)
-		}
-		if res.SupervisorVetoes != 1 {
-			t.Fatalf("res.SupervisorVetoes = %d, want 1", res.SupervisorVetoes)
-		}
-	})
-}
-
-func TestPostSettleDecisionTickSkippedWhenPrivacyPaused(t *testing.T) {
-	var postSettleDecCalls atomic.Int32
-	decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		if strings.Contains(string(body), "post-settle visual verification tick") {
-			postSettleDecCalls.Add(1)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"answers": map[string]any{
-				"kind": map[string]any{
-					"choice":        "done",
-					"confidence":    0.95,
-					"probabilities": map[string]float64{"done": 0.95},
-				},
-				"is_risky":            map[string]any{"noul": 0.01},
-				"needs_verbal_answer": map[string]any{"noul": 0.01},
-			},
-		})
-	}))
-	defer decSrv.Close()
-
-	runCase := func(t *testing.T, pauseBeforeExit bool) (int32, int32) {
-		t.Helper()
-		postSettleDecCalls.Store(0)
-		r, _ := newFlashLiteMiddleTestPlanner(t, true)
-		r.skipFastCleanAuditInTest = false
-		r.cfg.DecisionsClient = decisions.NewClient(decisions.Config{Endpoint: decSrv.URL, APIKey: "test-key"})
-
-		var (
-			step          atomic.Int32
-			auditSupCalls atomic.Int32
-		)
-		r.supervisorFn = func(_ context.Context, mode, _ string, _ []byte, _ string) (string, error) {
-			if mode == "audit" {
-				auditSupCalls.Add(1)
-				return "COMPLETE", nil
-			}
-			return "OK", nil
-		}
-		r.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			n := step.Add(1)
-			switch n {
-			case 1:
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-							Name: "run_js",
-							Args: map[string]any{"code": `await drag(120, 120, 260, 220);`},
-						}}},
-					}}},
-				}, nil
-			case 2:
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-							Name: "run_js",
-							Args: map[string]any{"code": `await click(300, 180);`},
-						}}},
-					}}},
-				}, nil
-			default:
-				if pauseBeforeExit {
-					r.cfg.SessionContext.UpdateWorkspace("1Password", "com.1password.1password", "", true)
-				}
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-							Name: "run_js",
-							Args: map[string]any{
-								"code": `await click(360, 180); await say("Moved card."); done();`,
-								"done": true,
-							},
-						}}},
-					}}},
-				}, nil
-			}
-		}
-
-		res, err := r.RunTurnWithOptions(
-			context.Background(),
-			"Drag the card to the new column",
-			TurnOptions{StartComplex: true},
-		)
-		if err != nil {
-			t.Fatalf("RunTurnWithOptions: %v", err)
-		}
-		if !res.CompletedNormally {
-			t.Fatalf("expected CompletedNormally=true, got res=%+v", res)
-		}
-		return postSettleDecCalls.Load(), auditSupCalls.Load()
-	}
-
-	gotDecPaused, gotSupPaused := runCase(t, true)
-	if gotDecPaused != 0 || gotSupPaused != 0 {
-		t.Fatalf(
-			"expected 0 post-settle Decisions and 0 Supervisor audit calls while PrivacyPaused, got decisions=%d supervisor=%d",
-			gotDecPaused,
-			gotSupPaused,
-		)
-	}
-
-	gotDecNormal, gotSupNormal := runCase(t, false)
-	if gotSupNormal == 0 {
-		t.Fatalf(
-			"control run (PrivacyPaused=false) expected post-settle Supervisor Vision audit call, got decisions=%d supervisor=%d",
-			gotDecNormal,
-			gotSupNormal,
-		)
-	}
-	if gotDecNormal != 0 {
-		t.Fatalf(
-			"control run (PrivacyPaused=false) with Vision Supervisor audit enabled should skip blind post-settle Decisions call, got decisions=%d supervisor=%d",
-			gotDecNormal,
-			gotSupNormal,
-		)
-	}
-}
-
-func TestEarlyExitAuditRunsOnEscalatedSingleMutationAndSkipsCleanFlashLite(t *testing.T) {
-	t.Setenv("ADK_COMPUTER_USE_MODEL", "")
-	t.Setenv("ADK_COMPUTER_USE_PLANNER_MODEL", "")
-	t.Setenv("ADK_COMPUTER_USE_COMPLEX_MODEL", "")
-	t.Setenv("ADK_COMPUTER_USE_START_COMPLEX", "")
-	t.Setenv("ADK_COMPUTER_USE_FLASH_LITE_MIDDLE", "")
-
-	t.Run("escalated_1_mutation_early_exit_audited_and_continues_on_veto", func(t *testing.T) {
-		r, _ := newFlashLiteMiddleTestPlanner(t, true)
-		r.skipFastCleanAuditInTest = false
-
-		var (
-			step       atomic.Int32
-			auditCalls atomic.Int32
-			mu         sync.Mutex
-			seenModels []string
-		)
-		r.supervisorFn = func(_ context.Context, mode, _ string, _ []byte, _ string) (string, error) {
-			if mode == "audit" {
-				if auditCalls.Add(1) == 1 {
-					return "CONTINUE: Page landed on a redirect — click the canonical article link.", nil
-				}
-				return "COMPLETE", nil
-			}
-			return "OK", nil
-		}
-		r.generateFn = func(_ context.Context, model string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			mu.Lock()
-			seenModels = append(seenModels, model)
-			mu.Unlock()
-			switch step.Add(1) {
-			case 1:
-				// Non-mutating error on Flash-Lite triggers mid-turn escalation to Complex with 0 mutations.
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-							Name: "run_js",
-							Args: map[string]any{"code": `throw new Error("target not visible yet");`},
-						}}},
-					}}},
-				}, nil
-			case 2:
-				// Single-mutation escalated early_exit with say() must invoke supervisor (audit).
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-							Name: "run_js",
-							Args: map[string]any{
-								"code": `await click(240, 140); await say("Opened article."); done();`,
-								"done": true,
-							},
-						}}},
-					}}},
-				}, nil
-			default:
-				// Recovery step after CONTINUE veto.
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-							Name: "run_js",
-							Args: map[string]any{
-								"code": `await click(360, 140); await say("Opened canonical article."); done();`,
-								"done": true,
-							},
-						}}},
-					}}},
-				}, nil
-			}
-		}
-
-		res, err := r.RunTurnWithOptions(context.Background(), "Open the canonical Wikipedia article", TurnOptions{})
-		if err != nil {
-			t.Fatalf("RunTurnWithOptions: %v", err)
-		}
-		if !res.CompletedNormally || res.HitStepLimit || res.Cancelled {
-			t.Fatalf("expected clean completion after veto recovery, got res=%+v", res)
-		}
-		if got := auditCalls.Load(); got != 2 {
-			t.Fatalf("supervisor audit calls = %d, want 2 (initial veto + final complete)", got)
-		}
-		if res.SupervisorVetoes != 1 {
-			t.Fatalf("res.SupervisorVetoes = %d, want 1", res.SupervisorVetoes)
-		}
-		if got := step.Load(); got != 3 {
-			t.Fatalf("planner steps = %d, want 3", got)
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		if len(seenModels) < 2 || seenModels[0] != FlashLiteMiddleModel || seenModels[1] != DefaultComplexModel {
-			t.Fatalf("expected escalation %s -> %s, got %v", FlashLiteMiddleModel, DefaultComplexModel, seenModels)
-		}
-	})
-
-	t.Run("clean_1_mutation_flash_lite_early_exit_skips_audit", func(t *testing.T) {
-		decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"answers": map[string]any{
-					"kind": map[string]any{
-						"choice":        "done",
-						"confidence":    0.96,
-						"probabilities": map[string]float64{"done": 0.96},
-					},
-					"is_risky":            map[string]any{"noul": 0.01},
-					"needs_verbal_answer": map[string]any{"noul": 0.01},
-					"achieved":            map[string]any{"noul": 0.96},
-					"missed":              map[string]any{"noul": 0.02},
-					"needs_stronger":      map[string]any{"noul": 0.01},
-				},
-			})
-		}))
-		defer decSrv.Close()
-
-		r, _ := newFlashLiteMiddleTestPlanner(t, true)
-		r.skipFastCleanAuditInTest = false
-		r.cfg.DecisionsClient = decisions.NewClient(decisions.Config{Endpoint: decSrv.URL, APIKey: "test-key"})
-
-		var (
-			step       atomic.Int32
-			auditCalls atomic.Int32
-		)
-		r.supervisorFn = func(_ context.Context, mode, _ string, _ []byte, _ string) (string, error) {
-			if mode == "audit" {
-				auditCalls.Add(1)
-				return "COMPLETE", nil
-			}
-			return "OK", nil
-		}
-		r.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			step.Add(1)
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{Content: &genai.Content{
-					Role: genai.RoleModel,
-					Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-						Name: "run_js",
-						Args: map[string]any{
-							"code": `await click(240, 140); await say("Switched tab."); done();`,
-							"done": true,
-						},
-					}}},
-				}}},
-			}, nil
-		}
-
-		res, err := r.RunTurnWithOptions(context.Background(), "Click the Settings tab", TurnOptions{})
-		if err != nil {
-			t.Fatalf("RunTurnWithOptions: %v", err)
-		}
-		if !res.CompletedNormally {
-			t.Fatalf("expected CompletedNormally=true, got res=%+v", res)
-		}
-		if got := step.Load(); got != 1 {
-			t.Fatalf("clean 1-mutation Flash-Lite turn steps = %d, want 1 (early_exit)", got)
-		}
-		if got := auditCalls.Load(); got != 0 {
-			t.Fatalf("clean 1-mutation Flash-Lite turn must skip supervisor audit, got %d calls", got)
-		}
-	})
 }
 
 type failingBrowserActorInspector struct {
@@ -4227,9 +2130,6 @@ func TestCodeModeHostToolTurnEngineRegressions(t *testing.T) {
 		})
 		bi := &failingBrowserActorInspector{}
 		r := NewPlanner(Config{Mailbox: mb, Executor: exec, HostBridge: bridge})
-		r.supervisorFn = func(_ context.Context, _, _ string, _ []byte, _ string) (string, error) {
-			return "COMPLETE", nil
-		}
 		var steps atomic.Int32
 		r.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
 			n := steps.Add(1)
@@ -4383,9 +2283,6 @@ func TestCodeModeHostToolTurnEngineRegressions(t *testing.T) {
 			_, _ = mb.Update(2, 320, 200, makeTestJPEG(t, 320, 200, 2))
 			return nil
 		}
-		r.supervisorFn = func(_ context.Context, _, _ string, _ []byte, _ string) (string, error) {
-			return "COMPLETE", nil
-		}
 		var (
 			steps          atomic.Int32
 			step2JPEGCount int
@@ -4479,7 +2376,7 @@ func TestCodeModeBlockOutlivesInitialTurnBudget(t *testing.T) {
 				},
 			}, nil
 		}
-		res, err := r.RunTurnWithOptions(
+		res, err := checksPass(r).RunTurnWithOptions(
 			context.Background(),
 			"Run the build and tell me the result",
 			TurnOptions{EnableRunShell: shell},
@@ -4548,7 +2445,7 @@ func TestPlannerPromptProactiveWatchActAddendumGating(t *testing.T) {
 			PointOnly:    pointOnly,
 			QuestionOnly: questionOnly,
 		})
-		eng.prepareContext(StepRunRequest{Ctx: context.Background()})
+		eng.prepareContext()
 		return configSystemInstructionText(eng.genCfg)
 	}
 

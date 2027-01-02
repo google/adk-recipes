@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"iter"
 	"net/http"
 	"net/http/httptest"
@@ -531,4 +532,80 @@ func TestHubInterruptScopesAndVoiceFastpathCancelsActiveTurn(t *testing.T) {
 	if snap := hub.overlays.Snapshot(); snap.Banner != nil || len(snap.Annotations) != 0 {
 		t.Fatalf("expected scopeStopAll to clear overlays, got %+v", snap)
 	}
+}
+
+func TestLiveVoiceDoesNotRebroadcastUserTranscript(t *testing.T) {
+	t.Parallel()
+	hub, sess, hc, frames := newTurnRunTestHub(t, time.Now)
+
+	barrier := 0
+	drainUserTranscripts := func() []string {
+		barrier++
+		tag := fmt.Sprintf("barrier-%d", barrier)
+		hub.broadcastAll(map[string]any{"type": "status_pulse", "status": tag})
+		var out []string
+		deadline := time.After(2 * time.Second)
+		for {
+			select {
+			case f := <-frames:
+				if f["type"] == "status_pulse" && f["status"] == tag {
+					return out
+				}
+				if f["type"] == "transcript" && f["role"] == "user" {
+					txt, _ := f["text"].(string)
+					out = append(out, txt)
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for %s on /host", tag)
+			}
+		}
+	}
+
+	// 1. Live STT turns already emit transcript frames from OnTranscript; beginTurn must not echo them again.
+	for _, src := range []string{"voice_live", "voice_live_partial"} {
+		tr, err := hub.beginTurn(context.Background(), turnSpec{
+			Origin: originUserFastHands,
+			Host:   hc,
+			Text:   "No, Xcalidraw.",
+			Source: src,
+		})
+		if err != nil {
+			t.Fatalf("beginTurn(%s): %v", src, err)
+		}
+		tr.release()
+		if got := drainUserTranscripts(); len(got) != 0 {
+			t.Fatalf("beginTurn(%s) unexpectedly broadcast user transcript: %v", src, got)
+		}
+	}
+
+	// 2. Non-Live turns (typed composer / CLI) must still broadcast their user transcript.
+	tr, err := hub.beginTurn(context.Background(), turnSpec{
+		Origin: originUserFastHands,
+		Host:   hc,
+		Text:   "Open Excalidraw",
+		Source: "",
+	})
+	if err != nil {
+		t.Fatalf("beginTurn(typed): %v", err)
+	}
+	if got := drainUserTranscripts(); len(got) != 1 || got[0] != "Open Excalidraw" {
+		t.Fatalf("beginTurn(typed) user transcripts = %v, want [Open Excalidraw]", got)
+	}
+
+	// 3. Live STT mid-turn append (u.Session != nil) must not echo a second user transcript.
+	if !hub.appendActiveVoiceTurn(utterance{Session: sess, Text: "highlight my name", Phase: phaseFinal}, 1, false) {
+		t.Fatal("expected appendActiveVoiceTurn to append into active inbox")
+	}
+	if got := drainUserTranscripts(); len(got) != 0 {
+		t.Fatalf("appendActiveVoiceTurn(Live) unexpectedly broadcast user transcript: %v", got)
+	}
+
+	// 4. Non-Live mid-turn append still broadcasts.
+	if !hub.tryAppendLiveVoiceDirective("and save it") {
+		t.Fatal("expected tryAppendLiveVoiceDirective to append into active inbox")
+	}
+	if got := drainUserTranscripts(); len(got) != 1 || got[0] != "and save it" {
+		t.Fatalf("tryAppendLiveVoiceDirective user transcripts = %v, want [and save it]", got)
+	}
+	tr.release()
 }

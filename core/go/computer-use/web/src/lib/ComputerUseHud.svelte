@@ -151,6 +151,16 @@
     const b = rawBanner
     if (!b || !b.text) return null
     if (bannerExpiresAtMs !== null && nowMs >= bannerExpiresAtMs) return null
+    if (windowMode) {
+      // Window Mode already shows assistant replies in the chat log; skip the duplicate toast below the composer.
+      const bText = b.text.trim()
+      for (let i = s.transcript.length - 1; i >= Math.max(0, s.transcript.length - 4); i--) {
+        const entry = s.transcript[i]
+        if (isAssistantRole(entry.role) && entry.text.trim() === bText) {
+          return null
+        }
+      }
+    }
     return b
   })
   const isBannerFading = $derived(

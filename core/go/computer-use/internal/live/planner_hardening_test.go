@@ -290,142 +290,8 @@ func TestStepRunnerHandoffDirectivesCorrectionAndRetraction(t *testing.T) {
 // Item 12 & Bug #2: Step-1 open_url must not prematurely short-circuit to "Done."
 // without Decisions outcome confirmation, and QuestionOnly suppresses step_done /
 // monitor->COMPLETE / done=true until a text answer is emitted.
-func TestOpenURLStep1NoPrematureExitAndQuestionOnlySuppressesDone(t *testing.T) {
+func TestOpenURLDoesNotAnswerAQuestion(t *testing.T) {
 	t.Parallel()
-
-	t.Run("step1_open_url_advances_to_step2_without_confirmed_outcome", func(t *testing.T) {
-		t.Parallel()
-		mb := NewFrameMailbox()
-		_, _ = mb.Update(1, 640, 400, makeTestPatternJPEG(t, 160, 100, 1))
-		var fseq atomic.Int64
-		fseq.Store(1)
-		bridge := &fakePlannerBridge{
-			onSend: func(_ protocol.ActionCommand) {
-				n := fseq.Add(1)
-				_, _ = mb.Update(n, 640, 400, makeTestPatternJPEG(t, 160, 100, 10+int(n%20)))
-			},
-		}
-		exec := actions.NewExecutor(actions.Config{
-			Bridge:       bridge,
-			Safety:       safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
-			DedupeWindow: time.Nanosecond,
-		})
-		r := NewPlanner(Config{Mailbox: mb, Executor: exec})
-		var calls atomic.Int32
-		r.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			if calls.Add(1) == 1 {
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{
-						Content: &genai.Content{
-							Role: genai.RoleModel,
-							Parts: []*genai.Part{{
-								FunctionCall: &genai.FunctionCall{
-									Name: "run_js",
-									Args: map[string]any{
-										"code": `await openUrl("https://github.com/google/adk-go");`,
-										"done": true,
-									},
-								},
-							}},
-						},
-					}},
-				}, nil
-			}
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{
-					Content: &genai.Content{
-						Role:  genai.RoleModel,
-						Parts: []*genai.Part{genai.NewPartFromText("It uses RunLive in internal/live.")},
-					},
-				}},
-			}, nil
-		}
-
-		res, err := r.RunTurnWithOptions(
-			context.Background(),
-			"Go to github.com and find how it uses ADK",
-			TurnOptions{},
-		)
-		if err != nil {
-			t.Fatalf("RunTurnWithOptions: %v", err)
-		}
-		if calls.Load() != 2 {
-			t.Fatalf(
-				"expected Step-1 open_url without verifier confirmation to advance to Step 2, got calls=%d res=%+v",
-				calls.Load(),
-				res,
-			)
-		}
-		if !strings.Contains(res.Text, "RunLive") {
-			t.Fatalf("expected Step-2 text answer, got %q", res.Text)
-		}
-	})
-
-	t.Run("step1_open_url_fast_exits_when_verifier_confirms_achieved", func(t *testing.T) {
-		t.Parallel()
-		decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(
-				[]byte(
-					`{"answers":{"goal_visibly_achieved":{"noul":0.96},"action_missed_or_no_effect":{"noul":0.02},"needs_stronger_model":{"noul":0.05}}}`,
-				),
-			)
-		}))
-		defer decSrv.Close()
-
-		mb := NewFrameMailbox()
-		_, _ = mb.Update(1, 640, 400, makeTestPatternJPEG(t, 160, 100, 1))
-		var fseq atomic.Int64
-		fseq.Store(1)
-		bridge := &fakePlannerBridge{
-			onSend: func(_ protocol.ActionCommand) {
-				n := fseq.Add(1)
-				_, _ = mb.Update(n, 640, 400, makeTestPatternJPEG(t, 160, 100, 10+int(n%20)))
-			},
-		}
-		exec := actions.NewExecutor(actions.Config{
-			Bridge:       bridge,
-			Safety:       safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
-			DedupeWindow: time.Nanosecond,
-		})
-		r := NewPlanner(Config{
-			Mailbox:  mb,
-			Executor: exec,
-			DecisionsClient: decisions.NewClient(decisions.Config{
-				APIKey:   "test-key",
-				Endpoint: decSrv.URL,
-			}),
-		})
-		var calls atomic.Int32
-		r.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			calls.Add(1)
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{
-					Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{{
-							FunctionCall: &genai.FunctionCall{
-								Name: "run_js",
-								Args: map[string]any{"code": `await openUrl("https://github.com");`, "done": true},
-							},
-						}},
-					},
-				}},
-			}, nil
-		}
-
-		res, err := r.RunTurnWithOptions(context.Background(), "Open github.com", TurnOptions{})
-		if err != nil {
-			t.Fatalf("RunTurnWithOptions: %v", err)
-		}
-		if calls.Load() != 1 || !res.CompletedNormally {
-			t.Fatalf(
-				"expected verified single-goal open_url to fast-exit in 1 step, got calls=%d res=%+v",
-				calls.Load(),
-				res,
-			)
-		}
-	})
 
 	t.Run("question_only_suppresses_step_done_and_open_url_done", func(t *testing.T) {
 		t.Parallel()
@@ -506,7 +372,7 @@ func TestOpenURLStep1NoPrematureExitAndQuestionOnlySuppressesDone(t *testing.T) 
 			}, nil
 		}
 
-		res, err := r.RunTurnWithOptions(
+		res, err := checksPass(r).RunTurnWithOptions(
 			context.Background(),
 			"Go into github.com and check open PR count",
 			TurnOptions{QuestionOnly: true},
@@ -525,22 +391,6 @@ func TestOpenURLStep1NoPrematureExitAndQuestionOnlySuppressesDone(t *testing.T) 
 		}
 	})
 
-	t.Run("ai_rubrics_reject_unanswered_info_finding", func(t *testing.T) {
-		t.Parallel()
-		for _, payload := range [][]byte{plannerStepDoneQuestionsCompact, plannerStepOutcomeQuestionsCompact} {
-			var parsed map[string]any
-			if err := json.Unmarshal(payload, &parsed); err != nil {
-				t.Fatalf("invalid Decisions JSON rubric: %v\n%s", err, string(payload))
-			}
-		}
-		if !strings.Contains(string(plannerStepDoneQuestionsCompact), "answered in text") {
-			t.Fatal("expected step_done rubric to instruct AI not to complete unanswered info-finding requests")
-		}
-		monSys, _ := buildSupervisorSystemAndUser("monitor", "Find the release tag", "")
-		if !strings.Contains(monSys, "answered in text") {
-			t.Fatal("expected monitor prompt to instruct AI not to emit COMPLETE for unanswered info-finding requests")
-		}
-	})
 }
 
 // Fix #10: Retraction stripping on baseGoal in both applyLiveActorHandoffDirectives
@@ -607,7 +457,6 @@ func TestRetractionStripsLastOccurrenceFromBaseGoal(t *testing.T) {
 			}
 		},
 	})
-	r.skipFastCleanAuditInTest = true
 
 	var step atomic.Int32
 	r.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {

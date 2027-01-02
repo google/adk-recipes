@@ -355,7 +355,6 @@ func TestRouteUtterance(t *testing.T) {
 			FastHandsOverride:         optStr("1"),
 			SpeculativeTurnOverride:   optStr("0"),
 			ParallelSpecFlashOverride: optStr("0"),
-			BitmapDecisionOverride:    optStr("0"),
 			STTShadowOverride:         optStr("0"),
 		})
 		if err != nil {

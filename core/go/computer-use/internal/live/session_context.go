@@ -152,6 +152,11 @@ type ContextRenderOptions struct {
 	IncludeCursor   bool
 	IncludeInsights bool
 	MaxChars        int
+
+	// NewGoal renders the context as it will be once this goal is set for turn NewTurnSeq.
+	NewGoal      string
+	NewTurnSeq   uint64
+	NewPointOnly bool
 }
 
 // ScratchpadEntry is one internal key-value note shared across Planner,
@@ -576,6 +581,16 @@ func (c *SessionContext) RecordAction(ev ContextAction) {
 	}
 }
 
+// ForgetActions drops the recorded actions of one source.
+func (c *SessionContext) ForgetActions(source string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.actions = slices.DeleteFunc(c.actions, func(a ContextAction) bool { return a.Source == source })
+}
+
 // SetGoal updates the active user goal and optional ordered step list.
 // When replacing a different non-empty active goal (barge-in or new prompt),
 // stale insights from the previous goal are cleared and prior user turns
@@ -606,15 +621,7 @@ func (c *SessionContext) SetGoal(turnSeq uint64, goal string, pointOnly bool, st
 		prevGoal := c.activeGoal
 		c.supersededGoal = prevGoal
 		c.insights = nil
-		for i := range c.turns {
-			t := &c.turns[i]
-			if t.Role != "user" || strings.EqualFold(t.Text, cleanGoal) {
-				continue
-			}
-			if strings.EqualFold(t.Text, prevGoal) || (turnSeq > 0 && t.TurnSeq > 0 && t.TurnSeq < turnSeq) {
-				t.Superseded = true
-			}
-		}
+		supersedeTurns(c.turns, prevGoal, cleanGoal, turnSeq)
 	} else if c.activeGoal == "" && cleanGoal != "" {
 		c.supersededGoal = ""
 	}
@@ -622,6 +629,41 @@ func (c *SessionContext) SetGoal(turnSeq uint64, goal string, pointOnly bool, st
 	c.goalPointOnly = pointOnly
 	c.goalSteps = cleanSteps
 	c.goalUpdatedAt = c.nowLocked()
+}
+
+func supersedeTurns(turns []ContextTurn, prevGoal, goal string, turnSeq uint64) {
+	for i := range turns {
+		t := &turns[i]
+		if t.Role != "user" || strings.EqualFold(t.Text, goal) {
+			continue
+		}
+		if strings.EqualFold(t.Text, prevGoal) || (turnSeq > 0 && t.TurnSeq > 0 && t.TurnSeq < turnSeq) {
+			t.Superseded = true
+		}
+	}
+}
+
+// withGoal is the snapshot as it will be once goal is set and the user's words are recorded. A turn that is not approved yet needs
+// it for its prompt: with the old goal still in there, the planner does the old request.
+func (s SessionContextSnapshot) withGoal(turnSeq uint64, goal string, pointOnly bool) SessionContextSnapshot {
+	goal = scrubContextLine(goal, sessionContextMaxGoalChars)
+	if goal == "" {
+		return s
+	}
+	switch {
+	case s.ActiveGoal == "":
+		s.SupersededGoal = ""
+	case !strings.EqualFold(s.ActiveGoal, goal):
+		s.SupersededGoal, s.Insights = s.ActiveGoal, nil
+		s.Turns = slices.Clone(s.Turns)
+		supersedeTurns(s.Turns, s.ActiveGoal, goal, turnSeq)
+	}
+	s.ActiveGoal, s.GoalPointOnly, s.GoalSteps = goal, pointOnly, nil
+	words := scrubContextLine(goal, sessionContextMaxTurnTextChars)
+	if n := len(s.Turns); n == 0 || s.Turns[n-1].Role != "user" || !strings.EqualFold(s.Turns[n-1].Text, words) {
+		s.Turns = append(slices.Clone(s.Turns), ContextTurn{Role: "user", Text: words, TurnSeq: turnSeq})
+	}
+	return s
 }
 
 // ExtendGoal updates the active goal text in place (e.g. mid-turn additive
@@ -1468,6 +1510,9 @@ func (c *SessionContext) renderPromptContext(
 	}
 
 	snap := c.Snapshot()
+	if opts.NewGoal != "" {
+		snap = snap.withGoal(opts.NewTurnSeq, opts.NewGoal, opts.NewPointOnly)
+	}
 	paused := snap.Denylisted || snap.SecureInput || snap.ScreenLocked || snap.PrivacyPaused
 
 	// 1. Goal & workspace header.

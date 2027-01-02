@@ -52,6 +52,7 @@ func (ti *TurnIngress) clearDecStreamFieldsLocked(clearAll bool) {
 	ti.partialSpec.decStreamGen++
 	ti.partialSpec.decStreamConsumed = ""
 	ti.partialSpec.decStreamPending = ""
+	ti.partialSpec.decStreamPendingProbe = false
 	ti.partialSpec.decStreamLastWaitMoreRaw = ""
 	ti.partialSpec.decStreamChunks = nil
 	ti.partialSpec.decStreamIgnoredIdx = nil
@@ -533,10 +534,14 @@ func (ti *TurnIngress) scheduleNextDecisionStreamChunkLocked(
 		}
 	}
 	rt := ti.runtimeState(nil)
-	if !ok && !rt.FastHandsActive && ti.partialSpec.decStreamLastWaitMoreRaw == "" {
+	if !ok && !rt.FastHandsActive {
 		cand := strings.TrimSpace(delta)
 		candNorm := normalizeSpeculativeText(cand)
-		if len(strings.Fields(cand)) >= 2 && candNorm != "" && candNorm != ti.partialSpec.decStreamProbedNorm {
+		// Resume idle probes once speech grows past a wait_more prefix so unpunctuated utterances do not stall until the next 8-word boundary.
+		grewPastWaitMore := ti.partialSpec.decStreamLastWaitMoreRaw == "" ||
+			(len(cand) >= minChars && !streamTokensEqual(cand, ti.partialSpec.decStreamLastWaitMoreRaw))
+		if grewPastWaitMore && len(strings.Fields(cand)) >= 2 && candNorm != "" &&
+			candNorm != ti.partialSpec.decStreamProbedNorm {
 			wait := sentDelay
 			if !ti.partialSpec.decStreamLastProbeAt.IsZero() {
 				if elapsed := ti.now().Sub(ti.partialSpec.decStreamLastProbeAt); elapsed < probeInterval {
@@ -553,16 +558,18 @@ func (ti *TurnIngress) scheduleNextDecisionStreamChunkLocked(
 		}
 		ti.partialSpec.decStreamGen++
 		ti.partialSpec.decStreamPending = ""
+		ti.partialSpec.decStreamPendingProbe = false
 		return
 	}
 	chunkNorm := normalizeSpeculativeText(chunk)
 	if ti.partialSpec.decStreamTimer != nil {
 		pendNorm := normalizeSpeculativeText(ti.partialSpec.decStreamPending)
-		if !forceFinal && !isProbe && pendNorm != "" &&
+		sameKind := isProbe == ti.partialSpec.decStreamPendingProbe
+		if sameKind && !forceFinal && !isProbe && pendNorm != "" &&
 			(chunkNorm == pendNorm || strings.HasPrefix(chunkNorm, pendNorm+" ")) {
 			return
 		}
-		if isProbe && pendNorm == chunkNorm {
+		if sameKind && isProbe && pendNorm == chunkNorm {
 			return
 		}
 		ti.partialSpec.decStreamTimer.Stop()
@@ -571,6 +578,7 @@ func (ti *TurnIngress) scheduleNextDecisionStreamChunkLocked(
 	ti.partialSpec.decStreamGen++
 	myGen := ti.partialSpec.decStreamGen
 	ti.partialSpec.decStreamPending = chunk
+	ti.partialSpec.decStreamPendingProbe = isProbe
 	startStopEpoch := rt.StopEpoch
 	ti.partialSpec.decStreamTimer = time.AfterFunc(delay, func() {
 		ti.fireDecisionStreamChunkWithProbe(sess, myGen, turnSeq, startStopEpoch, chunk, !forceFinal, isProbe)
@@ -607,12 +615,18 @@ func (ti *TurnIngress) fireDecisionStreamChunkWithProbe(
 	ti.partialMu.Lock()
 	if ti.partialSpec.decStreamGen != gen || rt.StopEpoch != startStopEpoch || !ti.isSessionCurrent(sess, turnSeq) ||
 		ti.partialSpec.decStreamInFlight != "" || (isProbe && rt.FastHandsActive) {
+		if ti.partialSpec.decStreamGen == gen {
+			ti.partialSpec.decStreamTimer = nil
+			ti.partialSpec.decStreamPending = ""
+			ti.partialSpec.decStreamPendingProbe = false
+		}
 		ti.partialMu.Unlock()
 		chunkCancel()
 		return
 	}
 	ti.partialSpec.decStreamTimer = nil
 	ti.partialSpec.decStreamPending = ""
+	ti.partialSpec.decStreamPendingProbe = false
 	ti.partialSpec.decStreamInFlight = chunk
 	ti.partialSpec.decStreamInFlightCancel = chunkCancel
 	ti.partialSpec.decStreamProbeInFlight = isProbe
@@ -779,6 +793,7 @@ func (ti *TurnIngress) ConsumeStreamFinal(turnSeq uint64, clean string) (rest st
 		ti.partialSpec.decStreamTimer = nil
 	}
 	ti.partialSpec.decStreamPending = ""
+	ti.partialSpec.decStreamPendingProbe = false
 	doneCh := ti.partialSpec.decStreamInFlightDone
 	matches := ti.partialSpec.decStreamActive && partialTurnSeqMatches(ti.partialSpec.decStreamTurnSeq, turnSeq)
 	if matches && doneCh != nil && ti.partialSpec.decStreamProbeInFlight &&

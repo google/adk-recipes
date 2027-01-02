@@ -24,56 +24,7 @@ import (
 	"time"
 
 	"google.golang.org/genai"
-
-	"github.com/google/adk-recipes/core/go/computer-use/internal/actions"
 )
-
-// isDefiniteNonExecutionFailure reports whether a failed action definitely did
-// NOT click/act (e.g. target drifted/stale/screen changed), as opposed to an
-// uncertain timeout where retrying could double-click.
-func isDefiniteNonExecutionFailure(res actions.Result) bool {
-	if res.OK {
-		return false
-	}
-	switch strings.ToLower(strings.TrimSpace(res.Status)) {
-	case "stale_frame", "screen_changed", "screen_unverified":
-		return true
-	}
-	lowErr := strings.ToLower(res.Error)
-	return strings.Contains(lowErr, "target moved") ||
-		strings.Contains(lowErr, "drifted") ||
-		strings.Contains(lowErr, "rescan needed") ||
-		strings.Contains(lowErr, "screen_changed") ||
-		strings.Contains(lowErr, "stale frame")
-}
-
-func formatDryRunToolText(res actions.Result, fallbackSummary string) string {
-	switch res.Status {
-	case "previewed", "dry_run":
-		preview := strings.TrimSpace(res.Hint)
-		if preview == "" {
-			preview = strings.TrimSpace(fallbackSummary)
-		}
-		return "Previewed (dry-run): " + preview
-	case "awaiting_user":
-		return "Awaiting physical confirmation: " + strings.TrimSpace(fallbackSummary)
-	case "blocked":
-		if msg := strings.TrimSpace(res.Error); msg != "" {
-			return "Blocked: " + msg
-		}
-		return "Blocked: " + strings.TrimSpace(fallbackSummary)
-	case "denied":
-		return "Denied: " + strings.TrimSpace(fallbackSummary)
-	default:
-		if !res.OK {
-			if msg := strings.TrimSpace(res.Error); msg != "" {
-				return "Action uncertain (" + msg + "); skipped duplicate click."
-			}
-			return "Action uncertain; skipped duplicate click."
-		}
-		return ""
-	}
-}
 
 // buildPlannerToolsWithFullOptions builds the optional non-GUI host tool
 // declarations (run_shell, view_file, recall_doc, wait_seconds,

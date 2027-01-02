@@ -2890,4 +2890,78 @@ test("non-native HUD is read-only for safety gates and mic capture, and client a
     /expirePendingReviewPause\(actionId\)/,
     "HUD must auto-dismiss review_pause locally after countdown_s + 2s if safety_resolved is lost",
   );
+  assert.match(
+    hudSrc,
+    /if \(windowMode\)[\s\S]*?isAssistantRole\(entry\.role\)/,
+    "Window Mode must skip response-toast banners that duplicate recent assistant replies",
+  );
+});
+
+test("streaming user bubble stays intact when an assistant reply finishes mid-speech", () => {
+  const t0 = 900_000;
+  let s = createInitialState();
+  s = reduceComputerUseFrame(
+    s,
+    { type: "transcript", role: "user", text: "Let's reset the canvas.", final: true },
+    t0,
+  );
+  s = reduceComputerUseFrame(
+    s,
+    { type: "transcript", role: "user", text: "And I want you to", final: false },
+    t0 + 100,
+  );
+  const streamId = s.transcript[1].id;
+
+  // Previous turn's assistant reply finishes while the user is still speaking.
+  s = reduceComputerUseFrame(
+    s,
+    { type: "transcript", role: "computer_use", text: "Reset the Excalidraw canvas.", final: true },
+    t0 + 200,
+  );
+  assert.equal(s.transcript.length, 3);
+  assert.equal(s.transcript[1].role, "computer_use");
+  assert.equal(s.transcript[1].text, "Reset the Excalidraw canvas.");
+  assert.equal(s.transcript[2].id, streamId);
+  assert.equal(s.transcript[2].final, false);
+
+  // Subsequent user partials and final update that single bubble in place (no split, no stuck caret).
+  s = reduceComputerUseFrame(
+    s,
+    { type: "transcript", role: "user", text: "And I want you to type something", final: false },
+    t0 + 300,
+  );
+  s = reduceComputerUseFrame(
+    s,
+    { type: "transcript", role: "user", text: "And I want you to type something.", final: true },
+    t0 + 400,
+  );
+  assert.equal(s.transcript.length, 3);
+  assert.equal(s.transcript[2].id, streamId);
+  assert.equal(s.transcript[2].text, "And I want you to type something.");
+  assert.equal(s.transcript[2].final, true);
+  assert.equal(s.transcript.filter((e) => !e.final).length, 0);
+
+  // Streaming assistant partial + final behind a trailing streaming user bubble coalesce cleanly.
+  s = reduceComputerUseFrame(
+    s,
+    { type: "transcript", role: "user", text: "Next up", final: false },
+    t0 + 500,
+  );
+  const nextId = s.transcript[3].id;
+  s = reduceComputerUseFrame(
+    s,
+    { type: "transcript", role: "computer_use", text: "Working", final: false },
+    t0 + 600,
+  );
+  s = reduceComputerUseFrame(
+    s,
+    { type: "transcript", role: "computer_use", text: "Working on it.", final: true },
+    t0 + 700,
+  );
+  assert.equal(s.transcript.length, 5);
+  assert.equal(s.transcript[3].role, "computer_use");
+  assert.equal(s.transcript[3].text, "Working on it.");
+  assert.equal(s.transcript[3].final, true);
+  assert.equal(s.transcript[4].id, nextId);
+  assert.equal(s.transcript[4].final, false);
 });

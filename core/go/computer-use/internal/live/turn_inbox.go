@@ -16,6 +16,7 @@ package live
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -576,6 +577,16 @@ func (b *TurnInbox) TakePromoteDeep() bool {
 	return v
 }
 
+// Waiting returns the queued directives and leaves them in the queue.
+func (b *TurnInbox) Waiting() []TurnDirective {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.pending)
+}
+
 // Drain removes and returns all currently queued directives without closing.
 func (b *TurnInbox) Drain() []TurnDirective {
 	if b == nil || b.pendingCount.Load() == 0 {
@@ -689,29 +700,6 @@ func (b *TurnInbox) SetPreTTFTCancel(cancel func(DirectiveKind)) {
 	if hasPending {
 		cancel(pendingKind)
 	}
-}
-
-// SetAuditCancel registers an optional cancel hook for an in-flight pre-exit
-// supervisor audit. Passing nil clears the hook. If directives are already
-// pending at registration time, cancel runs immediately.
-func (b *TurnInbox) SetAuditCancel(cancel func()) {
-	if b == nil {
-		return
-	}
-	b.mu.Lock()
-	if cancel == nil {
-		b.auditCancel = nil
-		b.mu.Unlock()
-		return
-	}
-	if len(b.pending) > 0 {
-		b.auditCancel = nil
-		b.mu.Unlock()
-		cancel()
-		return
-	}
-	b.auditCancel = cancel
-	b.mu.Unlock()
 }
 
 // TurnDirectivePromptTexts extracts non-empty LLM prompt texts from dirs.

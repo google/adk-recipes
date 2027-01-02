@@ -48,7 +48,6 @@ func TestTurnInboxNilSafety(t *testing.T) {
 		t.Fatal("nil Drain/DrainOrClose/Close/Wake must return nil")
 	}
 	b.SetPreTTFTCancel(func(DirectiveKind) { t.Fatal("nil inbox must not invoke cancel hook") })
-	b.SetAuditCancel(func() { t.Fatal("nil inbox must not invoke audit cancel hook") })
 }
 
 func TestTurnInboxSpeculativeGateAndDedupe(t *testing.T) {
@@ -222,11 +221,9 @@ func TestTurnInboxWakeAndPreTTFTCancelHooks(t *testing.T) {
 	wake := b.Wake()
 
 	var preTTFTCount atomic.Int32
-	var auditCount atomic.Int32
 	b.SetPreTTFTCancel(func(DirectiveKind) { preTTFTCount.Add(1) })
-	b.SetAuditCancel(func() { auditCount.Add(1) })
 
-	// SkipPreTTFTCancel=true wakes and cancels audit, but preserves preTTFTCancel hook.
+	// SkipPreTTFTCancel=true wakes, but preserves preTTFTCancel hook.
 	id1, ok := b.Append("unverified shadow clause", AppendDirectiveOptions{SkipPreTTFTCancel: true})
 	if !ok {
 		t.Fatal("Append failed")
@@ -238,9 +235,6 @@ func TestTurnInboxWakeAndPreTTFTCancelHooks(t *testing.T) {
 	}
 	if preTTFTCount.Load() != 0 {
 		t.Fatalf("expected SkipPreTTFTCancel=true not to invoke preTTFTCancel, got %d", preTTFTCount.Load())
-	}
-	if auditCount.Load() != 1 {
-		t.Fatalf("expected auditCancel count=1, got %d", auditCount.Load())
 	}
 
 	// Correct invokes preTTFTCancel (once) and wakes.
@@ -338,7 +332,6 @@ func TestTurnInboxConcurrentRace(t *testing.T) {
 			defer wg.Done()
 			for i := 0; i < 60; i++ {
 				b.SetPreTTFTCancel(func(DirectiveKind) {})
-				b.SetAuditCancel(func() {})
 				_ = b.Drain()
 				select {
 				case <-b.Wake():
@@ -360,9 +353,7 @@ func TestTurnInboxObservationSemantics(t *testing.T) {
 
 	b := NewTurnInbox(true)
 	var preTTFTFired atomic.Int32
-	var auditFired atomic.Int32
 	b.SetPreTTFTCancel(func(DirectiveKind) { preTTFTFired.Add(1) })
-	b.SetAuditCancel(func() { auditFired.Add(1) })
 
 	if !b.AppendObservation("[USER MANUAL EDIT] User edited title field.") {
 		t.Fatal("expected AppendObservation to succeed on open accepting inbox")
@@ -375,9 +366,6 @@ func TestTurnInboxObservationSemantics(t *testing.T) {
 	}
 	if preTTFTFired.Load() != 0 {
 		t.Fatalf("expected DirectiveObservation NOT to trigger preTTFTCancel, got %d", preTTFTFired.Load())
-	}
-	if auditFired.Load() != 1 {
-		t.Fatalf("expected DirectiveObservation to cancel in-flight pre-exit audit, got %d", auditFired.Load())
 	}
 	select {
 	case <-b.Wake():

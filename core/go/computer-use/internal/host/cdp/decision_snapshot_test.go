@@ -42,6 +42,7 @@ func TestInspectDecisionSnapshot_SecurityAndShadowDOM(t *testing.T) {
 		</script></body>`,
 		"idless":      `<!doctype html><body><div id=sug style="display:none"><button>Recent 1</button></div><input placeholder="Search docs" style="position:absolute;left:100px;top:200px;width:300px;height:30px"></body>`,
 		"secret":      `<!doctype html><body><label for=k>API key</label><input id=k value="sk-LIVE-12345"><label for=s>SSN</label><input id=s value="123-45-6789"><label for=p>Password</label><input id=p type=text value="hunter2"><input id=c name=cardnumber placeholder="Card number" value="4111111111111111"></body>`,
+		"popup":       `<!doctype html><body><button aria-label="Region" aria-haspopup="menu">us-east-1</button><button aria-label="File" aria-haspopup="menu">File</button><button aria-label="Close chat">×</button><button aria-label="API key" aria-haspopup="menu">sk-LIVE-12345</button></body>`,
 		"search":      `<!doctype html><body><form id="research-grant"><input id=amt placeholder="Grant title"><button>Submit application</button></form></body>`,
 		"checkbox":    `<!doctype html><body><label style="position:relative;display:inline-block;width:200px;height:30px"><input id=cb type=checkbox style="position:absolute;left:0;top:0;width:20px;height:20px;margin:0"><span style="position:absolute;left:0;top:0;width:20px;height:20px;background:#eee"></span>Accept terms</label><button id=x>X</button></body>`,
 		"stdmodal":    `<!doctype html><body><script>for(let i=0;i<220;i++)document.write('<button style="width:40px;height:20px;font-size:8px">b'+i+'</button>')</script><div style="position:fixed;inset:0;background:rgba(0,0,0,.5)"></div><div role=dialog aria-modal=true style="position:fixed;left:200px;top:200px;background:#fff"><button id=ok>Confirm OK</button><button id=no>Cancel</button></div></body>`,
@@ -94,6 +95,15 @@ func TestInspectDecisionSnapshot_SecurityAndShadowDOM(t *testing.T) {
 	sFocus := snapOf("shadowfocus")
 	if !strings.HasSuffix(sFocus.FocusedID, "#si") {
 		t.Fatalf("P1 #8 regression: shadow DOM focused input missed (got FocusedID=%q)", sFocus.FocusedID)
+	}
+
+	// A label on a popup button must not hide its current choice; secrets and plain buttons stay as they were.
+	var shown []string
+	for _, it := range snapOf("popup").Items {
+		shown = append(shown, it.Text+"="+it.Shown)
+	}
+	if got := strings.Join(shown, ","); got != "Region=us-east-1,File=,Close chat=,API key=" {
+		t.Fatalf("shown = %q", got)
 	}
 
 	// P1 #6: Secret inputs by label/name must mask Value and set Secret=true.

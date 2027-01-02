@@ -5124,7 +5124,7 @@ func TestPreAuthHelloPopulatesSandboxPasswordAndMaxSteps(t *testing.T) {
 		sawSandboxEnv atomic.Bool
 		sawBudget15   atomic.Bool
 	)
-	geminiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	geminiSrv := httptest.NewServer(lastCheckPasses(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		bodyStr := string(body)
 		if strings.Contains(bodyStr, "[SANDBOX ENV:") && strings.Contains(bodyStr, "echo preauth-pass | sudo -S") {

@@ -16,10 +16,7 @@ package live
 
 import (
 	"context"
-	"encoding/json"
 	"iter"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -28,7 +25,6 @@ import (
 	"google.golang.org/genai"
 
 	"github.com/google/adk-recipes/core/go/computer-use/internal/actions"
-	"github.com/google/adk-recipes/core/go/computer-use/internal/decisions"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/desktop"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/protocol"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/safety"
@@ -64,7 +60,6 @@ func TestAskedUserSuppressedWhenLiveVoiceContinuationPending(t *testing.T) {
 		HostBridge: bridge,
 		Desktop:    st,
 	})
-	r.skipFastCleanAuditInTest = true
 	r.skipSettleDelayInTest = true
 	t.Cleanup(r.CloseJSCanvas)
 
@@ -105,7 +100,7 @@ func TestAskedUserSuppressedWhenLiveVoiceContinuationPending(t *testing.T) {
 		}, nil
 	}
 
-	res, err := r.RunTurnWithOptions(context.Background(), "Open the news page", TurnOptions{StartComplex: true})
+	res, err := checksPass(r).RunTurnWithOptions(context.Background(), "Open the news page", TurnOptions{StartComplex: true})
 	if err != nil {
 		t.Fatalf("RunTurnWithOptions: %v", err)
 	}
@@ -117,263 +112,6 @@ func TestAskedUserSuppressedWhenLiveVoiceContinuationPending(t *testing.T) {
 	}
 	if res.Text != "Opened the first headline." {
 		t.Fatalf("res.Text = %q, want %q", res.Text, "Opened the first headline.")
-	}
-}
-
-func TestConcurrentMonitorCompleteJoinShortCircuitsRoutineFastAudit(t *testing.T) {
-	t.Parallel()
-
-	mb := NewFrameMailbox()
-	_, _ = mb.Update(1, 320, 200, makeTestPatternJPEG(t, 160, 100, 1))
-	var fseq atomic.Int64
-	fseq.Store(1)
-	bridge := &fakePlannerBridge{
-		onSend: func(_ protocol.ActionCommand) {
-			n := fseq.Add(1)
-			// Keep step 2 visually unchanged so troubleTrigger launches concurrent monitor.
-			seed := int(1 + n*13)
-			if n == 3 {
-				seed = int(1 + 2*13)
-			}
-			_, _ = mb.Update(n, 320, 200, makeTestPatternJPEG(t, 160, 100, seed))
-		},
-	}
-	st := desktop.NewState(nil)
-	execInst := actions.NewExecutor(actions.Config{
-		Bridge:       bridge,
-		Desktop:      st,
-		Safety:       safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
-		DedupeWindow: time.Nanosecond,
-		FrameSnapshot: func() actions.FrameInfo {
-			f := mb.Latest()
-			return actions.FrameInfo{FrameID: f.FrameID, Width: f.Width, Height: f.Height, JPEG: f.JPEG}
-		},
-	})
-	r := NewPlanner(Config{
-		Mailbox:    mb,
-		Executor:   execInst,
-		HostBridge: bridge,
-		Desktop:    st,
-	})
-	r.skipFastCleanAuditInTest = false
-	r.skipSettleDelayInTest = true
-	t.Cleanup(r.CloseJSCanvas)
-	var monitorCalls atomic.Int32
-	var auditCalls atomic.Int32
-	r.supervisorFn = func(_ context.Context, mode, _ string, _ []byte, _ string) (string, error) {
-		if mode == "monitor" {
-			monitorCalls.Add(1)
-			time.Sleep(80 * time.Millisecond)
-			return "COMPLETE", nil
-		}
-		auditCalls.Add(1)
-		return "COMPLETE", nil
-	}
-
-	var step atomic.Int32
-	r.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-		switch s := step.Add(1); {
-		case s <= 2:
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{Content: &genai.Content{
-					Role: genai.RoleModel,
-					Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-						Name: "run_js",
-						Args: map[string]any{"code": `await click(` + string(rune('1'+s)) + `00, 120);`},
-					}}},
-				}}},
-			}, nil
-		default:
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{Content: &genai.Content{
-					Role:  genai.RoleModel,
-					Parts: []*genai.Part{genai.NewPartFromText("Done.")},
-				}}},
-			}, nil
-		}
-	}
-
-	res, err := r.RunTurnWithOptions(
-		context.Background(),
-		"Click the button and verify",
-		TurnOptions{StartComplex: true},
-	)
-	if err != nil {
-		t.Fatalf("RunTurnWithOptions: %v", err)
-	}
-	if monitorCalls.Load() < 1 {
-		t.Fatalf("expected concurrent monitor to run, got %d calls", monitorCalls.Load())
-	}
-	if auditCalls.Load() != 0 {
-		t.Fatalf(
-			"expected concurrent monitor COMPLETE join to short-circuit routine fast audit (want 0 audit calls, got %d)",
-			auditCalls.Load(),
-		)
-	}
-	if !res.CompletedNormally {
-		t.Fatalf("expected CompletedNormally=true, got %+v", res)
-	}
-}
-
-func TestConcurrentMonitorJoinHonorsTurnCancel(t *testing.T) {
-	t.Parallel()
-
-	mb := NewFrameMailbox()
-	_, _ = mb.Update(1, 320, 200, makeTestPatternJPEG(t, 160, 100, 1))
-	var fseq atomic.Int64
-	fseq.Store(1)
-	bridge := &fakePlannerBridge{
-		onSend: func(_ protocol.ActionCommand) {
-			n := fseq.Add(1)
-			seed := int(1 + n*13)
-			if n == 3 {
-				seed = int(1 + 2*13)
-			}
-			_, _ = mb.Update(n, 320, 200, makeTestPatternJPEG(t, 160, 100, seed))
-		},
-	}
-	st := desktop.NewState(nil)
-	execInst := actions.NewExecutor(actions.Config{
-		Bridge:       bridge,
-		Desktop:      st,
-		Safety:       safety.NewEngine(safety.EngineConfig{ProbeEnabled: false, ChecksDisabled: true}),
-		DedupeWindow: time.Nanosecond,
-		FrameSnapshot: func() actions.FrameInfo {
-			f := mb.Latest()
-			return actions.FrameInfo{FrameID: f.FrameID, Width: f.Width, Height: f.Height, JPEG: f.JPEG}
-		},
-	})
-	r := NewPlanner(Config{
-		Mailbox:    mb,
-		Executor:   execInst,
-		HostBridge: bridge,
-		Desktop:    st,
-	})
-	r.skipFastCleanAuditInTest = false
-	r.skipSettleDelayInTest = true
-	t.Cleanup(r.CloseJSCanvas)
-
-	turnCtx, turnCancel := context.WithCancel(context.Background())
-	defer turnCancel()
-	monitorStarted := make(chan struct{})
-	r.supervisorFn = func(ctx context.Context, mode, _ string, _ []byte, _ string) (string, error) {
-		if mode == "monitor" {
-			select {
-			case <-monitorStarted:
-			default:
-				close(monitorStarted)
-			}
-			<-ctx.Done()
-			return "", ctx.Err()
-		}
-		return "COMPLETE", nil
-	}
-
-	var step atomic.Int32
-	r.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-		switch s := step.Add(1); {
-		case s <= 2:
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{Content: &genai.Content{
-					Role: genai.RoleModel,
-					Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-						Name: "run_js",
-						Args: map[string]any{"code": `await click(` + string(rune('1'+s)) + `00, 120);`},
-					}}},
-				}}},
-			}, nil
-		default:
-			go func() {
-				<-monitorStarted
-				time.Sleep(40 * time.Millisecond)
-				turnCancel()
-			}()
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{Content: &genai.Content{
-					Role:  genai.RoleModel,
-					Parts: []*genai.Part{genai.NewPartFromText("Done.")},
-				}}},
-			}, nil
-		}
-	}
-
-	_, err := r.RunTurnWithOptions(turnCtx, "Click and finish", TurnOptions{StartComplex: true})
-	if err == nil {
-		t.Fatal("expected context.Canceled when turnCtx cancels during concurrent monitor join")
-	}
-}
-
-func TestPostJSChokepointSkippedOnHealthyIntermediateHeliumStep(t *testing.T) {
-	t.Parallel()
-
-	var chokepointCalls atomic.Int32
-	decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		chokepointCalls.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"answers": map[string]any{
-				"next_action": map[string]any{
-					"choice":        "done",
-					"confidence":    0.92,
-					"probabilities": map[string]float64{"done": 0.92},
-				},
-				"is_risky":    map[string]any{"noul": 0.02},
-				"needs_reply": map[string]any{"noul": 0.02},
-			},
-		})
-	}))
-	defer decSrv.Close()
-
-	r, _ := newFlashLiteMiddleTestPlanner(t, true)
-	r.cfg.DecisionsClient = decisions.NewClient(decisions.Config{APIKey: "k", Endpoint: decSrv.URL})
-
-	var step atomic.Int32
-	r.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-		switch step.Add(1) {
-		case 1:
-			// Healthy intermediate run_js step (no done(), no canvas slots).
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{Content: &genai.Content{
-					Role: genai.RoleModel,
-					Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-						Name: "run_js",
-						Args: map[string]any{"code": `await click(150, 120);`},
-					}}},
-				}}},
-			}, nil
-		case 2:
-			if got := chokepointCalls.Load(); got != 0 {
-				t.Errorf("expected 0 post_js_chokepoint calls after healthy intermediate helium step, got %d", got)
-			}
-			// Final step declares done() -> must invoke post_js_chokepoint.
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{Content: &genai.Content{
-					Role: genai.RoleModel,
-					Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-						Name: "run_js",
-						Args: map[string]any{"code": `await click(250, 120); done("Finished");`},
-					}}},
-				}}},
-			}, nil
-		default:
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{Content: &genai.Content{
-					Role:  genai.RoleModel,
-					Parts: []*genai.Part{genai.NewPartFromText("Finished")},
-				}}},
-			}, nil
-		}
-	}
-
-	if _, err := r.RunTurnWithOptions(
-		context.Background(),
-		"Click first then second item",
-		TurnOptions{StartComplex: true},
-	); err != nil {
-		t.Fatalf("RunTurnWithOptions: %v", err)
-	}
-	if chokepointCalls.Load() < 1 {
-		t.Fatalf("expected post_js_chokepoint to run when run_js declared done(), got %d calls", chokepointCalls.Load())
 	}
 }
 
@@ -404,7 +142,6 @@ func TestStaleFrameRefreshedAtStepStart(t *testing.T) {
 		HostBridge: bridge,
 		Desktop:    st,
 	})
-	r.skipFastCleanAuditInTest = true
 	r.skipSettleDelayInTest = true
 	t.Cleanup(r.CloseJSCanvas)
 
@@ -486,7 +223,6 @@ func TestStaleFrameRefreshSkippedWhenPrivacyPaused(t *testing.T) {
 		Desktop:        st,
 		SessionContext: sctx,
 	})
-	r.skipFastCleanAuditInTest = true
 	r.skipSettleDelayInTest = true
 	t.Cleanup(r.CloseJSCanvas)
 
@@ -632,44 +368,5 @@ func TestHeliumPostToolTailGracePreservesEOFAndCutsOnLiveDirective(t *testing.T)
 	}
 	if elapsed := time.Since(t0); elapsed >= 350*time.Millisecond {
 		t.Fatalf("expected live_user_directive to cut off gemini-helium tail promptly (<350ms), took %s", elapsed)
-	}
-}
-
-func TestPureSayStepVerifyUsesVerbalReplySchema(t *testing.T) {
-	t.Parallel()
-
-	var capturedBody atomic.Value
-	decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var payload map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&payload)
-		raw, _ := json.Marshal(payload)
-		capturedBody.Store(string(raw))
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"answers": map[string]any{
-				"goal_visibly_achieved":      map[string]any{"noul": 0.94},
-				"action_missed_or_no_effect": map[string]any{"noul": 0.03},
-				"needs_stronger_model":       map[string]any{"noul": 0.05},
-			},
-		})
-	}))
-	defer decSrv.Close()
-
-	r := NewPlanner(Config{
-		DecisionsClient: decisions.NewClient(decisions.Config{APIKey: "k", Endpoint: decSrv.URL}),
-	})
-	vRes, ok := r.verifyStepOutcomeWithDecisions(
-		context.Background(),
-		makeTestPatternJPEG(t, 160, 100, 3),
-		"Which option is right?",
-		`Spoke verbal reply ONLY (0 OS actions executed): "Option B matches the spec."`,
-		"",
-	)
-	if !ok || vRes.AchievedProb < 0.90 {
-		t.Fatalf("verifyStepOutcomeWithDecisions = (%+v, %v), want AchievedProb>=0.90", vRes, ok)
-	}
-	gotBody, _ := capturedBody.Load().(string)
-	if !strings.Contains(gotBody, "The agent spoke ONLY a verbal reply") {
-		t.Fatalf("expected pure-say verification schema, got body=%s", gotBody)
 	}
 }

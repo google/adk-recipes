@@ -33,8 +33,6 @@ const (
 	RegionWatchDefaultRGBDelta = 22.0
 	// RegionWatchMinDHashHamming is the minimum regional dHash Hamming distance for wait_for_change.
 	RegionWatchMinDHashHamming = 6
-	// BitmapRetryCropSize is the pixel size of the local crop checked for stale-bitmap retries.
-	BitmapRetryCropSize = 96
 )
 
 // ROI selects a pixel or normalized region of interest on an image.
@@ -95,33 +93,6 @@ func (s RegionStats) Fingerprint() FrameFingerprint {
 	return FrameFingerprint{Region: s, HasRegion: true}
 }
 
-// BitmapSig holds the multi-scale visual signature used for stale-bitmap
-// verification between prediction and click execution.
-type BitmapSig struct {
-	FrameHash    uint64
-	HasFrameHash bool
-	Luma4x4      [16]uint8
-	HasLuma4x4   bool
-	BlockLuma    BlockLumaSignature
-	HasBlockLuma bool
-	CropHash     uint64
-	HasCropHash  bool
-}
-
-// Fingerprint converts s into a FrameFingerprint for Changed with PolicyBitmapRetry.
-func (s BitmapSig) Fingerprint() FrameFingerprint {
-	return FrameFingerprint{
-		FrameHash:    s.FrameHash,
-		HasFrameHash: s.HasFrameHash,
-		Luma4x4:      s.Luma4x4,
-		HasLuma4x4:   s.HasLuma4x4,
-		BlockLuma:    s.BlockLuma,
-		HasBlockLuma: s.HasBlockLuma,
-		CropHash:     s.CropHash,
-		HasCropHash:  s.HasCropHash,
-	}
-}
-
 // FrameFingerprint captures unified multi-scale visual signals for a frame and ROI.
 // Presence booleans distinguish legitimate zero hashes (e.g. solid-color frames)
 // from uncomputed signals.
@@ -163,15 +134,6 @@ type ChangePolicy struct {
 }
 
 var (
-	// PolicyBitmapRetry detects stale bitmap frames between prediction and click
-	// across global dHash, 32x20 block luma, pooled 4x4 luma drift, and local crop dHash.
-	PolicyBitmapRetry = ChangePolicy{
-		MinFrameHamming:       1,
-		MinCropHamming:        3,
-		MinBlockLumaCells:     3,
-		MinLuma4x4TotalDiff:   33,
-		MinLuma4x4MaxCellDiff: 14,
-	}
 
 	// PolicySettle detects meaningful post-action screen changes to wake
 	// event-driven UI settles early.
@@ -196,183 +158,6 @@ var (
 		CheckByteLenFallback: true,
 	}
 )
-
-// ChangeDetector binds a ChangePolicy for repeated in-process visual change checks.
-type ChangeDetector struct {
-	Policy ChangePolicy
-}
-
-// NewChangeDetector returns a pure in-process ChangeDetector configured with policy.
-func NewChangeDetector(policy ChangePolicy) ChangeDetector {
-	return ChangeDetector{Policy: policy}
-}
-
-// Changed reports whether after differs from before under d.Policy.
-func (d ChangeDetector) Changed(before, after FrameFingerprint) bool {
-	return Changed(before, after, d.Policy)
-}
-
-// HammingDistance64 returns the bitwise Hamming distance between two 64-bit hashes.
-func HammingDistance64(a, b uint64) int {
-	return bits.OnesCount64(a ^ b)
-}
-
-// PoolBlockLuma4x4 pools a 32x20 BlockLumaSignature into a coarse 4x4 grid
-// (each cell averages a 5-row by 8-column block of 40 cells).
-func PoolBlockLuma4x4(sig BlockLumaSignature) [16]uint8 {
-	var out [16]uint8
-	for br := 0; br < 4; br++ {
-		for bc := 0; bc < 4; bc++ {
-			sum := 0
-			for r := br * 5; r < (br+1)*5; r++ {
-				rowOff := r * BlockLumaCols
-				for c := bc * 8; c < (bc+1)*8; c++ {
-					sum += int(sig[rowOff+c])
-				}
-			}
-			out[br*4+bc] = uint8(sum / 40)
-		}
-	}
-	return out
-}
-
-// Fingerprint computes a full multi-scale FrameFingerprint for img and roi.
-func Fingerprint(img image.Image, roi ROI) (FrameFingerprint, error) {
-	if img == nil {
-		return FrameFingerprint{}, errors.New("nil image")
-	}
-	bounds := img.Bounds()
-	rect, err := roi.resolve(bounds)
-	if err != nil {
-		return FrameFingerprint{}, err
-	}
-
-	frameHash := frameDiffHashRect(img, bounds)
-	blockLuma := BlockLumaSignatureFromImage(img)
-	cropHash := cropDHashUint64Rect(img, rect)
-	region, err := computeRegionStatsRect(img, rect)
-	if err != nil {
-		return FrameFingerprint{}, err
-	}
-	roiHash := roiPixelHashRect(img, rect)
-
-	return FrameFingerprint{
-		FrameHash:       frameHash,
-		HasFrameHash:    true,
-		BlockLuma:       blockLuma,
-		HasBlockLuma:    true,
-		Luma4x4:         PoolBlockLuma4x4(blockLuma),
-		HasLuma4x4:      true,
-		CropHash:        cropHash,
-		HasCropHash:     true,
-		Region:          region,
-		HasRegion:       true,
-		ROIPixelHash:    roiHash,
-		HasROIPixelHash: true,
-	}, nil
-}
-
-// FingerprintFromDecoded computes a FrameFingerprint reusing cached decode,
-// FrameDiffHash, and BlockLumaSignature results on f.
-func FingerprintFromDecoded(f *DecodedFrame, roi ROI) (FrameFingerprint, error) {
-	if f == nil || len(f.JPEG) == 0 {
-		return FrameFingerprint{}, errors.New("empty frame JPEG")
-	}
-	img, err := f.Image()
-	if err != nil {
-		return FrameFingerprint{}, err
-	}
-	rect, err := roi.resolve(img.Bounds())
-	if err != nil {
-		return FrameFingerprint{}, err
-	}
-	frameHash, err := f.FrameDiffHash()
-	if err != nil {
-		return FrameFingerprint{}, err
-	}
-	blockLuma, err := f.BlockLumaSignature()
-	if err != nil {
-		return FrameFingerprint{}, err
-	}
-	region, err := computeRegionStatsRect(img, rect)
-	if err != nil {
-		return FrameFingerprint{}, err
-	}
-
-	return FrameFingerprint{
-		FrameHash:       frameHash,
-		HasFrameHash:    true,
-		BlockLuma:       blockLuma,
-		HasBlockLuma:    true,
-		Luma4x4:         PoolBlockLuma4x4(blockLuma),
-		HasLuma4x4:      true,
-		CropHash:        cropDHashUint64Rect(img, rect),
-		HasCropHash:     true,
-		Region:          region,
-		HasRegion:       true,
-		ROIPixelHash:    roiPixelHashRect(img, rect),
-		HasROIPixelHash: true,
-		ByteLen:         len(f.JPEG),
-	}, nil
-}
-
-// ComputeBitmapSig computes the global dHash, 32x20 block luma, pooled 4x4 luma,
-// and local ROI crop dHash for stale-bitmap verification.
-func ComputeBitmapSig(img image.Image, roi ROI) (BitmapSig, error) {
-	if img == nil {
-		return BitmapSig{}, errors.New("nil image")
-	}
-	bounds := img.Bounds()
-	rect, err := roi.resolve(bounds)
-	if err != nil {
-		return BitmapSig{}, err
-	}
-	blockLuma := BlockLumaSignatureFromImage(img)
-	return BitmapSig{
-		FrameHash:    frameDiffHashRect(img, bounds),
-		HasFrameHash: true,
-		BlockLuma:    blockLuma,
-		HasBlockLuma: true,
-		Luma4x4:      PoolBlockLuma4x4(blockLuma),
-		HasLuma4x4:   true,
-		CropHash:     cropDHashUint64Rect(img, rect),
-		HasCropHash:  true,
-	}, nil
-}
-
-// ComputeBitmapSigFromDecoded computes BitmapSig reusing cached decode,
-// FrameDiffHash, and BlockLumaSignature results on f.
-func ComputeBitmapSigFromDecoded(f *DecodedFrame, roi ROI) (BitmapSig, error) {
-	if f == nil || len(f.JPEG) == 0 {
-		return BitmapSig{}, errors.New("empty frame JPEG")
-	}
-	img, err := f.Image()
-	if err != nil {
-		return BitmapSig{}, err
-	}
-	rect, err := roi.resolve(img.Bounds())
-	if err != nil {
-		return BitmapSig{}, err
-	}
-	frameHash, err := f.FrameDiffHash()
-	if err != nil {
-		return BitmapSig{}, err
-	}
-	blockLuma, err := f.BlockLumaSignature()
-	if err != nil {
-		return BitmapSig{}, err
-	}
-	return BitmapSig{
-		FrameHash:    frameHash,
-		HasFrameHash: true,
-		BlockLuma:    blockLuma,
-		HasBlockLuma: true,
-		Luma4x4:      PoolBlockLuma4x4(blockLuma),
-		HasLuma4x4:   true,
-		CropHash:     cropDHashUint64Rect(img, rect),
-		HasCropHash:  true,
-	}, nil
-}
 
 // ComputeRegionStats computes mean RGB and 64-bit perceptual dHash over roi in img.
 func ComputeRegionStats(img image.Image, roi ROI) (RegionStats, error) {

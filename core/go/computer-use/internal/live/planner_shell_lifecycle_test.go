@@ -31,389 +31,10 @@ import (
 
 	"github.com/google/adk-recipes/core/go/computer-use/internal/actions"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/decisions"
-	"github.com/google/adk-recipes/core/go/computer-use/internal/decisions/clickdriver"
-	"github.com/google/adk-recipes/core/go/computer-use/internal/host/cdp"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/jscanvas"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/protocol"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/safety"
 )
-
-func TestRoutineModalStageWithoutWaitEvidenceDoesNotConfirmDone(t *testing.T) {
-	rig := newPostJSChokepointTestRig(t, func(_ int, _ map[string]any, _ string) map[string]any {
-		return map[string]any{
-			"kind": map[string]any{
-				"choice":        "stop_need_writer",
-				"probabilities": map[string]float64{"stop_need_writer": 0.91},
-			},
-			"is_risky":            map[string]any{"noul": 0.01},
-			"needs_verbal_answer": map[string]any{"noul": 0.02},
-		}
-	})
-
-	var models []string
-	rig.planner.generateFn = func(_ context.Context, model string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-		models = append(models, model)
-		if len(models) == 1 {
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{Content: &genai.Content{
-					Role: genai.RoleModel,
-					Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-						Name: "run_js",
-						Args: map[string]any{
-							"code": strings.Join([]string{
-								"// PLAN: Configure account settings",
-								"// @stage:dismiss_cookie [risk=low] [repeatable=2] when: cookie popup visible",
-								"// await click(500, 500);",
-								"await click(120, 120);",
-								`await say("All configured!");`,
-								"done();",
-							}, "\n"),
-							"done": true,
-						},
-					}}},
-				}}},
-			}, nil
-		}
-		return &genai.GenerateContentResponse{
-			Candidates: []*genai.Candidate{{Content: &genai.Content{
-				Role:  genai.RoleModel,
-				Parts: []*genai.Part{genai.NewPartFromText("Finished real work on Helium.")},
-			}}},
-		}, nil
-	}
-
-	res, err := rig.planner.RunTurnWithOptions(context.Background(), "Configure all account settings", TurnOptions{
-		PrecomputedDecision: &clickdriver.ClickPrediction{Action: "need_planner"},
-	})
-	if err != nil {
-		t.Fatalf("RunTurnWithOptions: %v", err)
-	}
-	want := []string{FlashLiteMiddleModel, DefaultComplexModel}
-	if !slices.Equal(models, want) {
-		t.Fatalf(
-			"models = %v, want %v (routine modal stage without wait evidence must NOT turn false done into ConfirmedDone)",
-			models,
-			want,
-		)
-	}
-	if res.StillWatching {
-		t.Fatalf("res.StillWatching = true, want false")
-	}
-}
-
-func TestDeepReasoningNeverFastExitsPostJSChokepoint(t *testing.T) {
-	rig := newPostJSChokepointTestRig(t, func(_ int, _ map[string]any, _ string) map[string]any {
-		return map[string]any{
-			"kind":                map[string]any{"choice": "done", "probabilities": map[string]float64{"done": 0.96}},
-			"is_risky":            map[string]any{"noul": 0.01},
-			"needs_verbal_answer": map[string]any{"noul": 0.01},
-		}
-	})
-
-	var llmSteps atomic.Int32
-	rig.planner.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-		if llmSteps.Add(1) == 1 {
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{Content: &genai.Content{
-					Role: genai.RoleModel,
-					Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-						Name: "run_js",
-						Args: map[string]any{
-							"code": `await click(120, 120); done("Done");`,
-							"done": true,
-						},
-					}}},
-				}}},
-			}, nil
-		}
-		return &genai.GenerateContentResponse{
-			Candidates: []*genai.Candidate{{Content: &genai.Content{
-				Role:  genai.RoleModel,
-				Parts: []*genai.Part{genai.NewPartFromText("Verified deep task on Step 2.")},
-			}}},
-		}, nil
-	}
-
-	res, err := rig.planner.RunTurnWithOptions(
-		context.Background(),
-		"Compare all rows and apply formatting",
-		TurnOptions{
-			DeepReasoning:       true,
-			PrecomputedDecision: &clickdriver.ClickPrediction{Action: "need_planner"},
-		},
-	)
-	if err != nil {
-		t.Fatalf("RunTurnWithOptions: %v", err)
-	}
-	if llmSteps.Load() != 2 || res.ExitPath == "post_js_chokepoint_done" {
-		t.Fatalf("expected DeepReasoning turn to skip post-JS fast exit, got steps=%d res=%+v", llmSteps.Load(), res)
-	}
-}
-
-func TestFlashLiteHonestyGateFailClosedAndTextOnlyExit(t *testing.T) {
-	t.Setenv("ADK_COMPUTER_USE_MODEL", "")
-	t.Setenv("ADK_COMPUTER_USE_PLANNER_MODEL", "")
-	t.Setenv("ADK_COMPUTER_USE_COMPLEX_MODEL", "")
-	t.Setenv("ADK_COMPUTER_USE_START_COMPLEX", "")
-	t.Setenv("ADK_COMPUTER_USE_FLASH_LITE_MIDDLE", "")
-
-	t.Run("verifier_error_fails_closed_and_escalates_to_helium", func(t *testing.T) {
-		errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			http.Error(w, "service unavailable", http.StatusInternalServerError)
-		}))
-		defer errSrv.Close()
-
-		r, _ := newFlashLiteMiddleTestPlanner(t, true)
-		r.cfg.DecisionsClient = decisions.NewClient(decisions.Config{APIKey: "k", Endpoint: errSrv.URL})
-
-		var models []string
-		r.generateFn = func(_ context.Context, model string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			models = append(models, model)
-			if len(models) == 1 {
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-							Name: "run_js",
-							Args: map[string]any{
-								"code": `await click(120, 100); done("Done");`,
-								"done": true,
-							},
-						}}},
-					}}},
-				}, nil
-			}
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{Content: &genai.Content{
-					Role:  genai.RoleModel,
-					Parts: []*genai.Part{genai.NewPartFromText("Verified on Helium.")},
-				}}},
-			}, nil
-		}
-
-		res, err := r.RunTurnWithOptions(context.Background(), "Enable dark mode", TurnOptions{
-			PrecomputedDecision: &clickdriver.ClickPrediction{Action: "need_planner"},
-		})
-		if err != nil {
-			t.Fatalf("RunTurnWithOptions: %v", err)
-		}
-		want := []string{FlashLiteMiddleModel, DefaultComplexModel}
-		if !slices.Equal(models, want) || res.Model != DefaultComplexModel {
-			t.Fatalf("models=%v res.Model=%q, want fail-closed escalation %v", models, res.Model, want)
-		}
-	})
-
-	t.Run("nil_verifier_fails_closed_when_not_skipped_in_test", func(t *testing.T) {
-		r, _ := newFlashLiteMiddleTestPlanner(t, true)
-		r.skipFastCleanAuditInTest = false
-		r.cfg.DecisionsClient = nil
-
-		var models []string
-		r.generateFn = func(_ context.Context, model string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			models = append(models, model)
-			if len(models) == 1 {
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-							Name: "run_js",
-							Args: map[string]any{
-								"code": `await click(120, 100); done("Done");`,
-								"done": true,
-							},
-						}}},
-					}}},
-				}, nil
-			}
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{Content: &genai.Content{
-					Role:  genai.RoleModel,
-					Parts: []*genai.Part{genai.NewPartFromText("Verified on Helium.")},
-				}}},
-			}, nil
-		}
-
-		res, err := r.RunTurnWithOptions(context.Background(), "Enable dark mode", TurnOptions{})
-		if err != nil {
-			t.Fatalf("RunTurnWithOptions: %v", err)
-		}
-		want := []string{FlashLiteMiddleModel, DefaultComplexModel}
-		if !slices.Equal(models, want) || res.Model != DefaultComplexModel {
-			t.Fatalf("models=%v res.Model=%q, want fail-closed escalation %v", models, res.Model, want)
-		}
-	})
-
-	t.Run("flash_lite_text_only_exit_after_unverified_mutation_escalates_on_incomplete", func(t *testing.T) {
-		var decCalls atomic.Int32
-		decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			n := decCalls.Add(1)
-			w.Header().Set("Content-Type", "application/json")
-			if n == 1 {
-				// Simulate post-JS chokepoint error so prevStepPostJSEvaluated == false.
-				http.Error(w, "temporary error", http.StatusServiceUnavailable)
-				return
-			}
-			// Step 2 text-only exit verification says goal NOT achieved.
-			_, _ = w.Write(
-				[]byte(
-					`{"answers":{"goal_visibly_achieved":{"noul":0.15},"action_missed_or_no_effect":{"noul":0.80},"needs_stronger_model":{"noul":0.85}}}`,
-				),
-			)
-		}))
-		defer decSrv.Close()
-
-		r, _ := newFlashLiteMiddleTestPlanner(t, true)
-		r.cfg.DecisionsClient = decisions.NewClient(decisions.Config{APIKey: "k", Endpoint: decSrv.URL})
-
-		var models []string
-		r.generateFn = func(_ context.Context, model string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			models = append(models, model)
-			switch len(models) {
-			case 1:
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-							Name: "run_js",
-							Args: map[string]any{"code": `await click(120, 100);`},
-						}}},
-					}}},
-				}, nil
-			case 2:
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role:  genai.RoleModel,
-						Parts: []*genai.Part{genai.NewPartFromText("All set!")},
-					}}},
-				}, nil
-			default:
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role:  genai.RoleModel,
-						Parts: []*genai.Part{genai.NewPartFromText("Completed on Helium.")},
-					}}},
-				}, nil
-			}
-		}
-
-		res, err := r.RunTurnWithOptions(context.Background(), "Enable dark mode", TurnOptions{
-			PrecomputedDecision: &clickdriver.ClickPrediction{Action: "need_planner"},
-		})
-		if err != nil {
-			t.Fatalf("RunTurnWithOptions: %v", err)
-		}
-		want := []string{FlashLiteMiddleModel, FlashLiteMiddleModel, DefaultComplexModel}
-		if !slices.Equal(models, want) || res.Model != DefaultComplexModel {
-			t.Fatalf("models=%v res.Model=%q, want %v", models, res.Model, want)
-		}
-	})
-}
-
-func TestPostJSClickMinConfWhenStepDeclaredDoneAndVoiceOnlyNeedsReply(t *testing.T) {
-	t.Run("step_declared_done_blocks_0_55_followup_click", func(t *testing.T) {
-		rig := newPostJSChokepointTestRig(t, func(_ int, _ map[string]any, _ string) map[string]any {
-			return map[string]any{
-				"kind": map[string]any{
-					"choice":        "click_item",
-					"probabilities": map[string]float64{"click_item": 0.55},
-				},
-				"item":                map[string]any{"choice": "00", "probabilities": map[string]float64{"00": 0.99}},
-				"is_risky":            map[string]any{"noul": 0.01},
-				"needs_verbal_answer": map[string]any{"noul": 0.01},
-			}
-		})
-		rig.insp.snap = cdp.DecisionDOMSnapshot{
-			Items: []cdp.InspectedDOMItem{
-				{
-					Index:    0,
-					Selector: "#toggle",
-					Tag:      "button",
-					Role:     "button",
-					Text:     "Dark mode",
-					X:        200,
-					Y:        100,
-					W:        80,
-					H:        30,
-				},
-			},
-			DOMHash: "dom-toggle-1",
-		}
-
-		var models []string
-		rig.planner.generateFn = func(_ context.Context, model string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-			models = append(models, model)
-			if len(models) == 1 {
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role: genai.RoleModel,
-						Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-							Name: "run_js",
-							Args: map[string]any{
-								"code": `await click(200, 100); done("Toggled");`,
-								"done": true,
-							},
-						}}},
-					}}},
-				}, nil
-			}
-			return &genai.GenerateContentResponse{
-				Candidates: []*genai.Candidate{{Content: &genai.Content{
-					Role:  genai.RoleModel,
-					Parts: []*genai.Part{genai.NewPartFromText("Confirmed toggled.")},
-				}}},
-			}, nil
-		}
-
-		if _, err := rig.planner.RunTurnWithOptions(context.Background(), "Toggle dark mode", TurnOptions{
-			BrowserInspector:    rig.insp,
-			PrecomputedDecision: &clickdriver.ClickPrediction{Action: "need_planner"},
-		}); err != nil {
-			t.Fatalf("RunTurnWithOptions: %v", err)
-		}
-		if len(rig.bridge.cmds) != 1 {
-			t.Fatalf(
-				"expected 0.55 follow-up click blocked when StepDeclaredDone=true (want 1 click, got %d)",
-				len(rig.bridge.cmds),
-			)
-		}
-		want := []string{FlashLiteMiddleModel, DefaultComplexModel}
-		if !slices.Equal(models, want) {
-			t.Fatalf("models = %v, want %v", models, want)
-		}
-	})
-
-	t.Run("voice_output_unspoken_done_sets_OnlyNeedsVerbalReply_without_RejectedPrematureDone", func(t *testing.T) {
-		rig := newPostJSChokepointTestRig(t, func(_ int, _ map[string]any, _ string) map[string]any {
-			return map[string]any{
-				"kind": map[string]any{
-					"choice":        "done",
-					"probabilities": map[string]float64{"done": 0.94},
-				},
-				"is_risky":            map[string]any{"noul": 0.01},
-				"needs_verbal_answer": map[string]any{"noul": 0.05},
-			}
-		})
-		out := rig.planner.runPostJSChokepoint(context.Background(), postJSChokepointInput{
-			Goal:              "Save file",
-			StepModel:         FlashLiteMiddleModel,
-			StepDeclaredDone:  true,
-			AllOK:             true,
-			AllowDoneFastExit: true,
-			VoiceReplyNeeded:  true,
-			HasGroundedReply:  false,
-			InitialFrame:      makeTestJPEG(t, 320, 200, 3),
-		})
-		if !out.OnlyNeedsVerbalReply {
-			t.Fatalf("expected OnlyNeedsVerbalReply=true, got %+v", out)
-		}
-		if out.RejectedPrematureDone || out.EscalateToComplex {
-			t.Fatalf(
-				"expected RejectedPrematureDone=false EscalateToComplex=false for unspoken voice done, got %+v",
-				out,
-			)
-		}
-	})
-}
 
 func TestMinorsEnvPinHandoffsAndVisualChangedPrecedence(t *testing.T) {
 	t.Run("explicit_gemini_helium_env_pin_skips_flash_lite", func(t *testing.T) {
@@ -441,41 +62,9 @@ func TestMinorsEnvPinHandoffsAndVisualChangedPrecedence(t *testing.T) {
 			t.Fatalf("gotModel = %q, want pinned %q", gotModel, DefaultComplexModel)
 		}
 	})
-
-	for _, reason := range []string{"risky_boundary", "dead_click_stall", "repeat_click_cycle"} {
-		t.Run("handoff_"+reason+"_skips_flash_lite", func(t *testing.T) {
-			t.Setenv("ADK_COMPUTER_USE_MODEL", "")
-			t.Setenv("ADK_COMPUTER_USE_PLANNER_MODEL", "")
-			t.Setenv("ADK_COMPUTER_USE_COMPLEX_MODEL", "")
-			t.Setenv("ADK_COMPUTER_USE_START_COMPLEX", "")
-			t.Setenv("ADK_COMPUTER_USE_FLASH_LITE_MIDDLE", "1")
-
-			r, _ := newFlashLiteMiddleTestPlanner(t, true)
-			var gotModel string
-			r.generateFn = func(_ context.Context, model string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-				gotModel = model
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role:  genai.RoleModel,
-						Parts: []*genai.Part{genai.NewPartFromText("Handled on Helium.")},
-					}}},
-				}, nil
-			}
-			pt := r.PrepareTurn(context.Background(), "Click target", TurnOptions{})
-			defer pt.Cleanup()
-			req := pt.Req
-			req.Handoff = &liveActorHandoffError{Reason: reason}
-			if _, err := pt.HeliumFn(req); err != nil {
-				t.Fatalf("HeliumFn: %v", err)
-			}
-			if gotModel != DefaultComplexModel {
-				t.Fatalf("handoff(%s) started on %q, want %q", reason, gotModel, DefaultComplexModel)
-			}
-		})
-	}
 }
 
-func TestCancelledParentDoesNotEvictNewerTurnAndEmptySpecDoesNotBlock(t *testing.T) {
+func TestCancelledParentDoesNotEvictNewerTurn(t *testing.T) {
 	t.Run("cancelled_parentCtx_never_evicts_active_turn", func(t *testing.T) {
 		r, _ := newFlashLiteMiddleTestPlanner(t, true)
 		activeCtx, activeCancel := context.WithCancel(context.Background())
@@ -493,52 +82,10 @@ func TestCancelledParentDoesNotEvictNewerTurnAndEmptySpecDoesNotBlock(t *testing
 		if !ptOld.Immediate || !ptOld.EarlyResult.Cancelled {
 			t.Fatalf("expected immediate cancelled PreparedTurn, got %+v", ptOld)
 		}
-		if ptNew.Req.Ctx.Err() != nil {
-			t.Fatalf("cancelled older PrepareTurn evicted newer active turn: err=%v", ptNew.Req.Ctx.Err())
+		if ptNew.Ctx.Err() != nil {
+			t.Fatalf("cancelled older PrepareTurn evicted newer active turn: err=%v", ptNew.Ctx.Err())
 		}
 	})
-
-	t.Run(
-		"empty_speculative_response_skips_OnSpeculativeActionReady_and_does_not_block_CommitGate",
-		func(t *testing.T) {
-			r, _ := newFlashLiteMiddleTestPlanner(t, true)
-			r.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-				return &genai.GenerateContentResponse{
-					Candidates: []*genai.Candidate{{Content: &genai.Content{
-						Role:  genai.RoleModel,
-						Parts: []*genai.Part{{Text: "thinking...", Thought: true}},
-					}}},
-				}, nil
-			}
-
-			var readyFired atomic.Bool
-			pendingGate := NewTurnCommitGate() // intentionally never approved/rejected!
-			doneCh := make(chan error, 1)
-			go func() {
-				_, err := r.RunTurnWithOptions(context.Background(), "Click submit", TurnOptions{
-					SkipDecisionGate: true,
-					CommitGate:       pendingGate,
-					OnSpeculativeActionReady: func() {
-						readyFired.Store(true)
-					},
-				})
-				doneCh <- err
-			}()
-
-			select {
-			case err := <-doneCh:
-				if err != nil {
-					t.Fatalf("unexpected error on empty speculative response: %v", err)
-				}
-			case <-time.After(2 * time.Second):
-				pendingGate.Reject("test_timeout")
-				t.Fatal("empty speculative response blocked on pending CommitGate")
-			}
-			if readyFired.Load() {
-				t.Fatal("OnSpeculativeActionReady must NOT fire on empty/thought-only Step-1 response")
-			}
-		},
-	)
 }
 
 func TestTryProactiveCanvasTickWithOptionsGuardsAndErrors(t *testing.T) {
@@ -697,58 +244,6 @@ return true;
 	})
 }
 
-func TestLastStageWatchedUnresolvedPropagatesStillWatching(t *testing.T) {
-	rig := newPostJSChokepointTestRig(t, func(call int, _ map[string]any, _ string) map[string]any {
-		if call == 1 {
-			return map[string]any{
-				"kind": map[string]any{
-					"choice":        "run_slot",
-					"probabilities": map[string]float64{"run_slot": 0.96},
-				},
-				"slot":                map[string]any{"choice": "a0", "probabilities": map[string]float64{"a0": 0.96}},
-				"is_risky":            map[string]any{"noul": 0.01},
-				"needs_verbal_answer": map[string]any{"noul": 0.01},
-			}
-		}
-		return map[string]any{
-			"kind":                map[string]any{"choice": "done", "probabilities": map[string]float64{"done": 0.95}},
-			"is_risky":            map[string]any{"noul": 0.01},
-			"needs_verbal_answer": map[string]any{"noul": 0.01},
-		}
-	})
-
-	rig.planner.generateFn = func(_ context.Context, _ string, _ []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-		return &genai.GenerateContentResponse{
-			Candidates: []*genai.Candidate{{Content: &genai.Content{
-				Role: genai.RoleModel,
-				Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
-					Name: "run_js",
-					Args: map[string]any{
-						"code": strings.Join([]string{
-							"// PLAN: Start build and wait",
-							"// @stage:watch_build [risk=low] [repeatable=1] when: build started",
-							"// await waitForChange(15);",
-							`// await say("Watching build...");`,
-							"// return done();",
-							"await click(120, 120);",
-						}, "\n"),
-					},
-				}}},
-			}}},
-		}, nil
-	}
-
-	res, err := rig.planner.RunTurnWithOptions(context.Background(), "Start build and wait", TurnOptions{
-		PrecomputedDecision: &clickdriver.ClickPrediction{Action: "need_planner"},
-	})
-	if err != nil {
-		t.Fatalf("RunTurnWithOptions: %v", err)
-	}
-	if !res.CompletedNormally || !res.StillWatching {
-		t.Fatalf("expected hub stage UnresolvedWaitForChange to propagate StillWatching=true, got %+v", res)
-	}
-}
-
 func TestVisualChangedBeforeHasVisualNoChangeDoesNotEscalateFlashLite(t *testing.T) {
 	t.Setenv("ADK_COMPUTER_USE_MODEL", "")
 	t.Setenv("ADK_COMPUTER_USE_PLANNER_MODEL", "")
@@ -867,5 +362,152 @@ func TestRunShellTimeoutCeilings(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestTryProactiveCanvasTickWithHooksAndAPIErrorDistinction(t *testing.T) {
+	var mode atomic.Int32 // 0=noop, 1=run_slot, 2=api_error
+	rig := newTurnTestRig(t, func(_ int, _ map[string]any, _ string) map[string]any {
+		switch mode.Load() {
+		case 0:
+			return map[string]any{
+				"slot_applies": map[string]any{"noul": 0.10},
+				"is_risky":     map[string]any{"noul": 0.01},
+			}
+		default:
+			return map[string]any{
+				"slot_applies": map[string]any{"noul": 0.95},
+				"is_risky":     map[string]any{"noul": 0.02},
+			}
+		}
+	})
+
+	// Seed a runnable [risk=low] stage in Canvas.
+	canvas := rig.planner.JSCanvas()
+	seedRes, err := canvas.RunOneShot(context.Background(), jscanvas.BlockSpec{
+		Producer: jscanvas.ProducerPlanner,
+		Goal:     "Watch toast",
+		Code: `
+// PLAN: Watch toast
+// @stage:dismiss [risk=low] [repeatable=2] when: Toast visible
+// await click(100, 100);
+return done("Armed");
+`,
+	})
+	if err != nil || !seedRes.OK {
+		t.Fatalf("seed stage failed: err=%v res=%+v", err, seedRes)
+	}
+
+	// 1. NOOP tick must NEVER invoke OnBeforeExecute.
+	mode.Store(0)
+	var beforeCalls, cleanupCalls atomic.Int32
+	pick, handled, err := rig.planner.TryProactiveCanvasTickWithHooks(context.Background(), ProactiveCanvasTickOpts{
+		Goal:         "Watch toast",
+		FrameID:      10,
+		DisableHedge: true,
+		OnBeforeExecute: func() func() {
+			beforeCalls.Add(1)
+			return func() { cleanupCalls.Add(1) }
+		},
+	})
+	if err != nil || handled || pick.IsAPIError || beforeCalls.Load() != 0 {
+		t.Fatalf(
+			"NOOP tick unexpected: handled=%v err=%v pick=%+v beforeCalls=%d",
+			handled,
+			err,
+			pick,
+			beforeCalls.Load(),
+		)
+	}
+
+	// 2. stillIdle == false returns non-API error and never invokes OnBeforeExecute.
+	mode.Store(1)
+	pick, handled, err = rig.planner.TryProactiveCanvasTickWithHooks(context.Background(), ProactiveCanvasTickOpts{
+		Goal:         "Watch toast",
+		FrameID:      11,
+		DisableHedge: true,
+		StillIdle:    func() bool { return false },
+		OnBeforeExecute: func() func() {
+			beforeCalls.Add(1)
+			return func() { cleanupCalls.Add(1) }
+		},
+	})
+	if handled || err == nil || pick.IsAPIError || IsProactiveCanvasTickAPIError(err) || beforeCalls.Load() != 0 {
+		t.Fatalf(
+			"stillIdle=false unexpected: handled=%v err=%v pick=%+v beforeCalls=%d",
+			handled,
+			err,
+			pick,
+			beforeCalls.Load(),
+		)
+	}
+
+	// 3. Stage execution invokes OnBeforeExecute once and defers cleanup.
+	pick, handled, err = rig.planner.TryProactiveCanvasTickWithHooks(context.Background(), ProactiveCanvasTickOpts{
+		Goal:         "Watch toast",
+		FrameID:      12,
+		DisableHedge: true,
+		OnBeforeExecute: func() func() {
+			beforeCalls.Add(1)
+			return func() { cleanupCalls.Add(1) }
+		},
+	})
+	if err != nil || !handled || pick.IsAPIError || beforeCalls.Load() != 1 || cleanupCalls.Load() != 1 {
+		t.Fatalf(
+			"run tick unexpected: handled=%v err=%v pick=%+v before=%d cleanup=%d",
+			handled,
+			err,
+			pick,
+			beforeCalls.Load(),
+			cleanupCalls.Load(),
+		)
+	}
+
+	// 4. Stale frame ApplyDecision rejection is NOT an API error.
+	pick, handled, err = rig.planner.TryProactiveCanvasTickWithHooks(context.Background(), ProactiveCanvasTickOpts{
+		Goal:         "Watch toast",
+		FrameID:      1, // stale <= lastCommittedFrameID
+		DisableHedge: true,
+	})
+	if handled || err == nil || pick.IsAPIError || IsProactiveCanvasTickAPIError(err) {
+		t.Fatalf("ApplyDecision rejection must not set IsAPIError: handled=%v err=%v pick=%+v", handled, err, pick)
+	}
+
+	// 5. Decisions API error sets pick.IsAPIError == true and IsProactiveCanvasTickAPIError(err) == true.
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "upstream boom", http.StatusInternalServerError)
+	}))
+	defer errSrv.Close()
+	rig.planner.cfg.DecisionsClient = decisions.NewClient(decisions.Config{
+		APIKey: "test-key", Endpoint: errSrv.URL, Timeout: time.Second, HTTPClient: errSrv.Client(),
+	})
+	pick, handled, err = rig.planner.TryProactiveCanvasTickWithHooks(context.Background(), ProactiveCanvasTickOpts{
+		Goal:         "Watch toast",
+		FrameID:      13,
+		DisableHedge: true,
+	})
+	if handled || err == nil || !pick.IsAPIError || !IsProactiveCanvasTickAPIError(err) {
+		t.Fatalf("Decisions API error must set IsAPIError=true: handled=%v err=%v pick=%+v", handled, err, pick)
+	}
+}
+
+func TestFailedScriptStopsTheLaterOnesOfTheSameReply(t *testing.T) {
+	rig := newTurnTestRig(t, func(int, map[string]any, string) map[string]any { return nil })
+	script := func(code string) *genai.Part {
+		return &genai.Part{FunctionCall: &genai.FunctionCall{Name: "run_js", Args: map[string]any{"code": code}}}
+	}
+	calls := 0
+	rig.planner.generateFn = func(context.Context, string, []*genai.Content, *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
+		parts := []*genai.Part{script(`throw new Error("boom");`), script("await click(777, 333);")}
+		if calls++; calls > 1 {
+			parts = []*genai.Part{genai.NewPartFromText("Stopped.")}
+		}
+		return &genai.GenerateContentResponse{Candidates: []*genai.Candidate{{Content: &genai.Content{Role: genai.RoleModel, Parts: parts}}}}, nil
+	}
+	if _, err := rig.planner.RunTurnWithOptions(context.Background(), "Draw four boxes", TurnOptions{DeepReasoning: true}); err != nil {
+		t.Fatal(err)
+	}
+	if calls < 2 || len(rig.bridge.cmds) != 0 {
+		t.Errorf("%d planner calls and the actions %v, want no action after the failed script", calls, rig.bridge.cmds)
 	}
 }

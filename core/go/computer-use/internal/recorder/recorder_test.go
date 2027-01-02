@@ -516,7 +516,7 @@ func TestRecorderSnapshotsTimelineAndLiveCrashResilience(t *testing.T) {
 	}
 	// Rapid second snapshot (<50ms later) must NOT be dropped by ambient 500ms rate limit.
 	advance(20 * time.Millisecond)
-	snap2 := rec.RecordSnapshot("supervisor_audit", 43, f0, nil)
+	snap2 := rec.RecordSnapshot("planner_end", 43, f0, nil)
 	if snap2 == "" || snap2 == snap1 {
 		t.Fatalf("expected distinct second snapshot, got %q (first=%q)", snap2, snap1)
 	}

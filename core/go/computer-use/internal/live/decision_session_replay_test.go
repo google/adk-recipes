@@ -20,84 +20,8 @@ import (
 
 	"google.golang.org/genai"
 
-	"github.com/google/adk-recipes/core/go/computer-use/internal/decisions"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/decisions/clickdriver"
-	"github.com/google/adk-recipes/core/go/computer-use/internal/protocol"
 )
-
-// syntheticSessionReplayCase models one regression scenario captured from
-// interactive Slides and whiteboard desktop sessions.
-type syntheticSessionReplayCase struct {
-	ID                string
-	Utterance         string
-	IsDynamicScreen   bool
-	PointOnly         bool
-	AudioWAV          []byte
-	Precomputed       *clickdriver.ClickPrediction
-	WantAllowDecision bool
-}
-
-func TestSyntheticSessionReplay_NoLiveActorAndCleanEscalation(t *testing.T) {
-	decClient := decisions.NewClient(decisions.Config{
-		Endpoint: "http://127.0.0.1:1/decisions",
-		APIKey:   "test-key",
-	})
-	planner := NewPlanner(Config{
-		DecisionsClient: decClient,
-		Settings:        func() protocol.Settings { return protocol.DefaultSettings() },
-	})
-
-	// Replay the dynamic-screen Slides escalation case + normal Decision turns.
-	cases := []syntheticSessionReplayCase{
-		{
-			ID:                "slides_turn1_dynamic_screen_need_planner",
-			Utterance:         "Hi there, can you open Google Slides for me and create a new slide about Google and like five slides only, okay?",
-			IsDynamicScreen:   true,
-			Precomputed:       &clickdriver.ClickPrediction{Action: "need_planner", Confidence: 0.90},
-			WantAllowDecision: false, // NEVER live_actor_bidi!
-		},
-		{
-			ID:                "excalidraw_switch_need_planner",
-			Utterance:         "It looks like Google Slides doesn't work. Let's do it in Excalidraw.",
-			IsDynamicScreen:   false,
-			Precomputed:       &clickdriver.ClickPrediction{Action: "need_planner", Confidence: 0.90},
-			WantAllowDecision: false,
-		},
-		{
-			ID:                "quick_dom_click",
-			Utterance:         "Open the Wiki tab.",
-			IsDynamicScreen:   false,
-			Precomputed:       &clickdriver.ClickPrediction{Action: "click", Confidence: 0.99, X: 100, Y: 29},
-			WantAllowDecision: true,
-		},
-		{
-			ID:                "point_only_bypasses_decision_and_live",
-			Utterance:         "Where is the Save button?",
-			IsDynamicScreen:   false,
-			PointOnly:         true,
-			WantAllowDecision: false,
-		},
-		{
-			ID:                "audio_wav_bypasses_decision_gate",
-			Utterance:         "scroll down",
-			AudioWAV:          []byte("wav"),
-			WantAllowDecision: false,
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.ID, func(t *testing.T) {
-			got := planner.allowDecisionGate(
-				TurnOptions{PrecomputedDecision: tc.Precomputed, AudioWAV: tc.AudioWAV},
-				tc.IsDynamicScreen,
-				tc.PointOnly,
-			)
-			if got != tc.WantAllowDecision {
-				t.Fatalf("case %s allowDecisionGate=%v, want %v", tc.ID, got, tc.WantAllowDecision)
-			}
-		})
-	}
-}
 
 func TestSyntheticSessionReplay_OpenURLTailCutoffAndHeliumPrefixStability(t *testing.T) {
 	// 1. Regression for JS tool SSE tail-cutoff hang.
@@ -148,9 +72,6 @@ func TestSyntheticSessionReplay_OpenURLTailCutoffAndHeliumPrefixStability(t *tes
 		if isTextInputRole(blocked) {
 			t.Fatalf("P0 #7/P1 #8 regression: isTextInputRole(%q) = true, want false", blocked)
 		}
-	}
-	if isNavigationControlRole("table") {
-		t.Fatal(`P2 regression: isNavigationControlRole("table") = true, want false`)
 	}
 }
 

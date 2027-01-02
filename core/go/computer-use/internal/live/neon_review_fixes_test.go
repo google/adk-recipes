@@ -60,7 +60,6 @@ func TestNeonRescueDeadlineGateAnd15sReserve(t *testing.T) {
 		_, _ = mb.Update(1, 160, 100, makeTestJPEG(t, 160, 100, 1))
 		r := NewPlanner(Config{Mailbox: mb})
 		t.Cleanup(r.CloseJSCanvas)
-		r.skipFastCleanAuditInTest = true
 		r.skipSettleDelayInTest = true
 		r.recoveryBackoff = time.Millisecond
 

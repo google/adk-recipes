@@ -32,7 +32,7 @@ import (
 	"github.com/google/adk-recipes/core/go/computer-use/internal/actions"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/jscanvas"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/protocol"
-	"github.com/google/adk-recipes/core/go/computer-use/internal/vision"
+	"github.com/google/adk-recipes/core/go/computer-use/internal/recorder"
 )
 
 type stepAction int
@@ -51,28 +51,18 @@ type stepOutcome struct {
 }
 
 type stepRunCtx struct {
-	step                 int
-	stepNum              int
-	stepStart            time.Time
-	frameAgeMs           float64
-	awaitingVerbalAnswer bool
+	step       int
+	stepNum    int
+	stepStart  time.Time
+	frameAgeMs float64
 
 	sl stepLedger
 
 	gateMu                   sync.Mutex
 	dispatchedAny            bool
 	textStarted              atomic.Bool
-	stepDoneCancelled        bool
 	cancelledByLiveDirective atomic.Bool
 	commitGateRejected       bool
-	stepDoneProb             float64
-	stepDoneProgress         float64
-	stepObstacle             string
-	stepObstacleProb         float64
-	stepDriftDetected        bool
-	stepDriftStuckProb       float64
-	stepDriftOnTrackProb     float64
-	stepDoneWg               sync.WaitGroup
 
 	primaryUsedAXRef     bool
 	primaryVisualChanged bool
@@ -84,18 +74,7 @@ type stepRunCtx struct {
 	preFrameID        int64
 	preFrameDisplayMs int64
 	preFrameTS        time.Time
-	preFrameHash      uint64
-	preFrameHasHash   bool
-	preStepApp        string
-	preStepWindow     string
-	preStepURL        string
-
-	// Snapshotted after stream completes (race-free).
-	detectedObstacle     string
-	detectedObstacleProb float64
-	driftDetected        bool
-	driftStuckProb       float64
-	driftOnTrackProb     float64
+	preFrameExact     uint64 // changes with a single pixel
 
 	streamRes              plannerStreamResult
 	requestedModel         string
@@ -107,13 +86,20 @@ type stepRunCtx struct {
 	stepHighRes            bool
 
 	missingVersionedToken bool
-	postSupervisorVeto    bool
 	allowRichShellMedium  bool
 
 	roiCropBytes       []byte
 	roiCropCaption     string
 	startUserEditEpoch uint64
 	hasUserEditEpoch   bool
+
+	gate       *TurnCommitGate // holds back the draft until Decision has answered
+	gateWait   time.Duration
+	judging    atomic.Bool // Decision has not answered yet
+	seenScreen *jscanvas.ScreenMark
+	stopFor    func(ctx context.Context, done []string) bool // whether new words hold back what a running script still does
+	answered   *atomic.Bool                                  // set once the draft's stream has sent something
+	draftReady atomic.Int64                                  // when the draft first had something to do or say, in Unix nanoseconds
 }
 
 func (e *TurnEngine) stepThinkingLevel(sc *stepRunCtx, m string) genai.ThinkingLevel {
@@ -122,7 +108,7 @@ func (e *TurnEngine) stepThinkingLevel(sc *stepRunCtx, m string) genai.ThinkingL
 	}
 	return thinkingLevelForShellDeepReasoningStep(
 		m, e.opts.EnableRunShell, e.deepReasoning, e.highDeepThinking, e.tl.DidSuperBatch,
-		e.tl.TurnHadTrouble, sc.missingVersionedToken, sc.allowRichShellMedium, sc.postSupervisorVeto, sc.step,
+		e.tl.TurnHadTrouble, sc.missingVersionedToken, sc.allowRichShellMedium, sc.step,
 	)
 }
 
@@ -213,14 +199,6 @@ func (e *TurnEngine) runStep(step int) stepOutcome {
 		return stepOutcome{action: stepActionBreak}
 	}
 
-	awaitingVerbalAnswer := e.tl.PrevStepOnlyNeedsVerbalReply || e.tl.NeedsVerbalReply
-	if out, handled := e.checkPreStepMonitorComplete(step, awaitingVerbalAnswer); handled {
-		return out
-	}
-	if e.checkPostSuperBatchGuard(step, awaitingVerbalAnswer) {
-		return stepOutcome{action: stepActionBreak}
-	}
-
 	remainingTurn := time.Until(e.turnDeadline)
 	if remainingTurn <= 0 {
 		log.Printf("[adk-computer-use] fast_hands turn deadline reached at step=%d", step)
@@ -235,10 +213,8 @@ func (e *TurnEngine) runStep(step int) stepOutcome {
 	sc := &stepRunCtx{
 		step:                  step,
 		stepNum:               step + 1,
-		awaitingVerbalAnswer:  awaitingVerbalAnswer,
 		sl:                    newStepLedger(),
 		missingVersionedToken: step == 0 && promptHasMissingVersionedToken(e.clean, e.lastAXSummary),
-		postSupervisorVeto:    e.consecutiveSupervisorVeto > 0,
 		allowRichShellMedium: (e.prevStepRichShellOutput && (step-e.lastMediumThinkStep >= 3)) ||
 			(e.prevStepHadViewFile && (step-e.lastMediumThinkStep >= 2)),
 	}
@@ -268,41 +244,25 @@ func (e *TurnEngine) runStep(step int) stepOutcome {
 	}
 	e.latestFrameAgeMs = sc.frameAgeMs
 
-	if out, handled := e.tryLocalStepDone(sc); handled {
-		return out
+	baseTimeout, hardEscalated, stepModel := e.stepTimeout, e.hardEscalated, e.modelName
+	timeoutFor := func(model string, cfg *genai.GenerateContentConfig) time.Duration {
+		limit := stepTimeoutForTurnStep(model, baseTimeout, cfg)
+		if hardEscalated {
+			// Reserve time for Helium failover if a Neon actor step stalls.
+			limit = min(limit, remainingTurn-plannerHardEscalationFallbackReserve)
+		}
+		return min(limit, remainingTurn)
 	}
-
-	thisStepTimeout := stepTimeoutForTurnStep(e.modelName, e.stepTimeout, e.genCfg)
-	if e.hardEscalated {
-		// Reserve time for Helium failover if a Neon actor step stalls.
-		thisStepTimeout = min(thisStepTimeout, remainingTurn-plannerHardEscalationFallbackReserve)
-	}
-	if remainingTurn < thisStepTimeout {
-		thisStepTimeout = remainingTurn
-	}
+	thisStepTimeout := timeoutFor(e.modelName, e.genCfg)
 	stepParentCtx, stepCancel := context.WithCancel(e.turnCtx)
-	stepChecksCtx, stepChecksCancel := context.WithCancel(e.turnCtx)
-	doneCheckCtx, doneCheckCancel := context.WithTimeout(stepChecksCtx, plannerStepDoneTimeout)
-
-	e.launchParallelStepChecks(sc, stepChecksCtx, doneCheckCtx, stepCancel)
-
-	if out, handled := e.wirePreStreamMonitorAbort(sc, stepCancel, stepChecksCancel, doneCheckCancel); handled {
-		return out
-	}
-
-	e.drainPendingGuidanceIntoLastUserTurn(step)
-
-	var (
-		streamRes plannerStreamResult
-		streamErr error
-	)
 	llmCallStart := time.Now()
 	if sc.sl.MutateCalls == 0 && e.preTTFTDirectiveRestarts < 3 {
 		e.inbox.SetPreTTFTCancel(func(kind DirectiveKind) {
-			if kind == DirectiveAppend && time.Since(llmCallStart) > 450*time.Millisecond {
+			judging := sc.judging.Load() // nothing of this round counts yet, so new words may always restart it
+			if !judging && kind == DirectiveAppend && time.Since(llmCallStart) > 450*time.Millisecond {
 				return
 			}
-			if kind == DirectiveCorrection && e.tl.MutateSeqAtomic.Load() > 0 &&
+			if !judging && kind == DirectiveCorrection && e.tl.MutateSeqAtomic.Load() > 0 &&
 				time.Since(llmCallStart) > 1200*time.Millisecond {
 				return
 			}
@@ -318,31 +278,23 @@ func (e *TurnEngine) runStep(step int) stepOutcome {
 	}
 
 	onStreamPart := func(p *genai.Part) bool {
-		return e.dispatchStreamPart(sc, p, stepCancel, doneCheckCancel)
+		return e.dispatchStreamPart(sc, p, stepCancel)
 	}
 	canFallback := func() bool {
 		if e.turnCtx.Err() != nil {
 			return false
 		}
 		sc.gateMu.Lock()
-		ok := !sc.dispatchedAny && !sc.stepDoneCancelled && !sc.cancelledByLiveDirective.Load()
+		ok := !sc.dispatchedAny && !sc.cancelledByLiveDirective.Load()
 		sc.gateMu.Unlock()
 		return ok
 	}
 	onFailover := func(fromModel, toModel string, cause error) {
-		e.handleModelFailoverEvent(sc.stepNum, fromModel, toModel, cause)
+		e.handleModelFailoverEvent(sc.stepNum, fromModel, toModel, cause, sc.judging.Load())
 	}
-	dualFireOpts := e.buildDualFireOpts(sc)
-
 	if isSessionPrivacyPaused(e.r.cfg.SessionContext) {
 		e.inbox.SetPreTTFTCancel(nil)
-		e.sup.mu.Lock()
-		e.sup.stepAbort = nil
-		e.sup.mu.Unlock()
-		stepChecksCancel()
-		doneCheckCancel()
 		stepCancel()
-		sc.stepDoneWg.Wait()
 		log.Printf("[adk-computer-use] fast_hands privacy_paused before step=%d model call — halting", sc.stepNum)
 		e.tl.StoppedForGate = true
 		e.tl.ExitPath = "privacy_paused"
@@ -352,38 +304,31 @@ func (e *TurnEngine) runStep(step int) stepOutcome {
 		return stepOutcome{action: stepActionBreak}
 	}
 
-	if !sc.cancelledByLiveDirective.Load() {
-		sc.requestedModel = e.modelName
-		e.stepRespPending = true
-		e.sentTurns = len(e.contents)
-		streamRes, streamErr = e.r.streamModelWithFallback(
-			stepParentCtx, e.modelName, e.contents, e.genCfg, thisStepTimeout, e.turnDeadline,
-			e.deepReasoning, sc.stepHighRes, e.highDeepThinking, e.tl.DidSuperBatch, e.tl.TurnHadTrouble,
-			step, dualFireOpts, onStreamPart, canFallback, onFailover,
+	// Read now: the call runs beside the engine.
+	turnDeadline, deepReasoning, highDeepThinking := e.turnDeadline, e.deepReasoning, e.highDeepThinking
+	didSuperBatch, hadTrouble := e.tl.DidSuperBatch, e.tl.TurnHadTrouble
+	send := func(ctx context.Context, c draftCall) (plannerStreamResult, error) {
+		limit := thisStepTimeout
+		if c.model != stepModel { // the strong model took over within the round
+			limit = timeoutFor(c.model, c.cfg)
+		}
+		return e.r.streamModelWithFallback(
+			ctx, c.model, c.contents, c.cfg, limit, turnDeadline,
+			deepReasoning, sc.stepHighRes, highDeepThinking, didSuperBatch, hadTrouble,
+			step, c.dual, onStreamPart, canFallback, onFailover,
 		)
 	}
+	e.stepRespPending = true
+	streamRes, streamErr, settled := e.race(stepParentCtx, sc, send)
 	e.inbox.SetPreTTFTCancel(nil)
-	e.sup.mu.Lock()
-	e.sup.stepAbort = nil
-	e.sup.planPending = e.r.canvasOpenItemCount(e.clean, e.opts.QuestionOnly)
-	e.sup.mu.Unlock()
-	stepChecksCancel()
-	doneCheckCancel()
 	stepCancel()
-	sc.stepDoneWg.Wait()
-
+	if settled != nil {
+		return *settled
+	}
 	sc.streamRes = streamRes
 
 	sc.gateMu.Lock()
 	rejectedByCommitGate := sc.commitGateRejected
-	cancelledByStepDone := sc.stepDoneCancelled
-	doneProb := sc.stepDoneProb
-	doneProgress := sc.stepDoneProgress
-	sc.detectedObstacle = sc.stepObstacle
-	sc.detectedObstacleProb = sc.stepObstacleProb
-	sc.driftDetected = sc.stepDriftDetected
-	sc.driftStuckProb = sc.stepDriftStuckProb
-	sc.driftOnTrackProb = sc.stepDriftOnTrackProb
 	sc.gateMu.Unlock()
 
 	if rejectedByCommitGate || (e.opts.CommitGate != nil && e.opts.CommitGate.Rejected()) {
@@ -393,7 +338,7 @@ func (e *TurnEngine) runStep(step int) stepOutcome {
 
 	sc.sl.ExecMs = float64(sc.sl.ExecDur.Microseconds()) / 1000.0
 	sc.stepExecMs = sc.sl.ExecMs
-	llmDur := streamRes.StreamDuration - sc.sl.ExecDur
+	llmDur := streamRes.StreamDuration - sc.sl.ExecDur - sc.gateWait
 	if llmDur < 0 {
 		llmDur = 0
 	}
@@ -411,16 +356,12 @@ func (e *TurnEngine) runStep(step int) stepOutcome {
 
 	if sc.cancelledByLiveDirective.Load() && e.turnCtx.Err() == nil && !sc.dispatchedAny {
 		if liveDirs := e.r.drainPendingDirectives(e.myGen); len(liveDirs) > 0 {
-			e.absorbLiveDirectivesIntoContents(liveDirs)
+			e.takeWords(liveDirs)
 		}
 		log.Printf("[adk-computer-use] fast_hands step=%d pre_ttft_directive_restart model=%s ttft=%.0fms llm=%.0fms",
 			sc.stepNum, e.modelName, sc.stepTTFTMs, sc.stepLLMMs)
 		e.preTTFTDirectiveRestarts++
 		return stepOutcome{action: stepActionContinue, rewindStep: true}
-	}
-
-	if cancelledByStepDone {
-		return e.handleCancelledByStepDone(sc, doneProb, doneProgress)
 	}
 
 	e.steps = sc.stepNum
@@ -487,38 +428,6 @@ func (e *TurnEngine) runStep(step int) stepOutcome {
 	}
 
 	return e.finishToolExecutingStep(sc)
-}
-
-func (e *TurnEngine) checkPreStepMonitorComplete(step int, awaitingVerbalAnswer bool) (stepOutcome, bool) {
-	if e.opts.QuestionOnly || awaitingVerbalAnswer || e.opts.EnableRunShell || e.r.hasActiveCanvasPlan() || step <= 0 ||
-		e.tl.MutatingSteps < 1 ||
-		e.tl.MutateSeq <= 0 ||
-		e.consecutiveSupervisorVeto != 0 {
-		return stepOutcome{}, false
-	}
-	e.sup.mu.Lock()
-	monComplete := e.consecutiveSupervisorVeto == 0 &&
-		!e.sup.awaitingActorAfterDirective &&
-		e.sup.completeGoalEpoch == e.goalEpoch.Load() &&
-		e.sup.isCompleteForMutateSeqLocked(e.tl.MutateSeq, e.tl.PrevStepVisualMutated)
-	e.sup.mu.Unlock()
-	if !monComplete {
-		return stepOutcome{}, false
-	}
-	if e.turnCtx.Err() == nil {
-		if liveDirs := e.r.finishTurnAcceptingAppend(e.myGen); len(liveDirs) > 0 && step+1 < e.maxSteps {
-			e.absorbLiveDirectivesIntoContents(liveDirs)
-			return stepOutcome{action: stepActionContinue}, true
-		}
-	}
-	log.Printf(
-		"[adk-computer-use] supervisor monitor -> COMPLETE (short-circuit before step=%d mutateSeq=%d)",
-		step+1,
-		e.tl.MutateSeq,
-	)
-	e.tl.ExitPath = "monitor_complete"
-	e.tl.CompletedNormally = true
-	return stepOutcome{action: stepActionBreak}, true
 }
 
 func (e *TurnEngine) compactContentsIfNeeded(step int) {
@@ -597,12 +506,12 @@ func (e *TurnEngine) applyPreStepEscalations(step int) {
 		e.sentTurns = 0
 	}
 	if step > 0 && !e.explicitOverride && e.totalComplexFails < 2 && e.modelName != e.complexModel {
-		e.sup.mu.Lock()
-		curShadowStreak := e.sup.shadowMismatchStreak
+		e.shadow.mu.Lock()
+		curShadowStreak := e.shadow.mismatchStreak
 		if curShadowStreak >= 2 {
-			e.sup.shadowMismatchStreak = 0
+			e.shadow.mismatchStreak = 0
 		}
-		e.sup.mu.Unlock()
+		e.shadow.mu.Unlock()
 		if curShadowStreak >= 2 {
 			log.Printf(
 				"[adk-computer-use] fast_hands escalating mid-turn model=%s -> %s (step=%d shadow_mismatch_streak=%d)",
@@ -625,17 +534,16 @@ func (e *TurnEngine) applyPreStepEscalations(step int) {
 		}
 	}
 
-	if e.tl.FlashLiteMiddleActive && !e.explicitOverride && e.modelName != e.complexModel {
-		e.sup.mu.Lock()
-		hadSupContinue := e.sup.continueVetoed
-		e.sup.continueVetoed = false
-		e.sup.mu.Unlock()
+	if e.fastModelRuns() {
 		preEscReason := ""
 		switch {
 		case e.deepReasoning:
 			preEscReason = "deep_reasoning_promoted"
-		case hadSupContinue:
-			preEscReason = "supervisor_continue_veto"
+		case e.loop.leftFacts:
+			// The planner never saw the screen with the facts, and the fast model makes up what it did not see.
+			preEscReason = "decision_left_facts"
+		case e.loop.risky:
+			preEscReason = "decision_risky"
 		case step >= 4:
 			preEscReason = "flash_lite_middle_step_cap"
 		}
@@ -655,6 +563,11 @@ func (e *TurnEngine) applyPreStepEscalations(step int) {
 			e.sentTurns = 0
 		}
 	}
+}
+
+// fastModelRuns reports whether the planner is on the fast model and may move to the strong one.
+func (e *TurnEngine) fastModelRuns() bool {
+	return e.tl.FlashLiteMiddleActive && !e.explicitOverride && e.modelName != e.complexModel
 }
 
 func (e *TurnEngine) configureStepGenCfg(sc *stepRunCtx) {
@@ -689,7 +602,7 @@ func (e *TurnEngine) configureStepGenCfg(sc *stepRunCtx) {
 
 func (e *TurnEngine) refreshIdleFrameIfNeeded(sc *stepRunCtx) {
 	sc.frameAgeMs = e.r.currentFrameAgeMs()
-	if sc.step >= 1 && sc.frameAgeMs >= 1500 && !e.opts.QuestionOnly && !e.pointOnly &&
+	if sc.frameAgeMs >= staleFrameMs && e.loop.round > 0 &&
 		!isSessionPrivacyPaused(e.r.cfg.SessionContext) &&
 		e.r.cfg.HostBridge != nil && e.r.cfg.HostBridge.IsConnected() && e.r.cfg.Mailbox != nil && e.turnCtx.Err() == nil {
 		staleID := e.r.latestFrameID()
@@ -739,387 +652,8 @@ func (e *TurnEngine) refreshFrameAfterObservation(sc *stepRunCtx) {
 	}
 }
 
-func (e *TurnEngine) tryLocalStepDone(sc *stepRunCtx) (stepOutcome, bool) {
-	if sc.step < 1 || !e.tl.PrevStepMutated || e.deepReasoning || e.longHorizon || e.tl.PrevStepVerifyMissed ||
-		e.hadMutatedHandoff ||
-		e.hadBargeInSupersede ||
-		e.r.hasActiveCanvasPlan() {
-		return stepOutcome{}, false
-	}
-	e.r.syncProvidersToSessionContext()
-	localChk, localOK := e.r.evaluateLocalStepDone(e.clean, e.tl.CalledTools, e.lastLocalStep)
-	if !localOK {
-		return stepOutcome{}, false
-	}
-	if e.turnCtx.Err() == nil {
-		if liveDirs := e.r.finishTurnAcceptingAppend(e.myGen); len(liveDirs) > 0 && sc.step+1 < e.maxSteps {
-			e.absorbLiveDirectivesIntoContents(liveDirs)
-			return stepOutcome{action: stepActionContinue}, true
-		}
-	}
-	stepTotalMs := float64(time.Since(sc.stepStart).Microseconds()) / 1000.0
-	log.Printf(
-		"[adk-computer-use] fast_hands step=%d model=%s tools=[] ok=true step_done=true source=local_os_predicate prob=%.2f progress=%.2f ttft=0ms llm=0ms exec=0ms react=0ms frame_age=%.0fms",
-		sc.stepNum,
-		e.modelName,
-		localChk.DoneProb,
-		localChk.ProgressScore,
-		sc.frameAgeMs,
-	)
-	e.r.emitDebugEvent("planner_step", map[string]any{
-		"step":            sc.stepNum,
-		"model":           e.modelName,
-		"thinking":        string(e.stepThinkingLevel(sc, e.modelName)),
-		"ok":              true,
-		"step_done":       true,
-		"local_predicate": true,
-		"step_done_prob":  localChk.DoneProb,
-		"goal_progress":   localChk.ProgressScore,
-		"ttft_ms":         0.0,
-		"ttft_s":          0.0,
-		"llm_ms":          0.0,
-		"llm_s":           0.0,
-		"exec_ms":         0.0,
-		"exec_s":          0.0,
-		"react_ms":        0.0,
-		"react_s":         0.0,
-		"frame_age_ms":    sc.frameAgeMs,
-		"frame_age_s":     roundSec(sc.frameAgeMs),
-		"step_total_ms":   stepTotalMs,
-		"step_total_s":    roundSec(stepTotalMs),
-	}, e.lastPostActionFrame, e.r.latestFrameID())
-	e.tl.CompletedNormally = true
-	return stepOutcome{action: stepActionBreak}, true
-}
-
-func (e *TurnEngine) launchParallelStepChecks(
-	sc *stepRunCtx,
-	stepChecksCtx, doneCheckCtx context.Context,
-	stepCancel context.CancelFunc,
-) {
-	if isSessionPrivacyPaused(e.r.cfg.SessionContext) {
-		return
-	}
-	// 1. Parallel cloud step_done + obstacle check.
-	if sc.step >= 1 && e.tl.PrevStepMutated && !e.deepReasoning && !e.longHorizon && !e.tl.PrevStepVerifyMissed &&
-		!e.tl.PrevStepPostJSEvaluated &&
-		!e.hadMutatedHandoff &&
-		!e.hadBargeInSupersede &&
-		!e.r.hasActiveCanvasPlan() &&
-		!e.opts.QuestionOnly &&
-		e.r.cfg.DecisionsClient != nil &&
-		e.r.cfg.DecisionsClient.Enabled() {
-		checkFrame := e.lastPostActionFrame
-		if len(checkFrame) == 0 {
-			checkFrame = e.r.captureCompactPostActionFrameBytes()
-		}
-		if len(checkFrame) > 0 {
-			historySnapshot := append([]string(nil), e.tl.RecentStepHistory...)
-			if len(historySnapshot) == 0 {
-				historySnapshot = append([]string(nil), e.tl.CalledTools...)
-			}
-			structuredGoal := e.formatStructuredGoal()
-			sc.stepDoneWg.Add(1)
-			go func() {
-				defer sc.stepDoneWg.Done()
-				if isSessionPrivacyPaused(e.r.cfg.SessionContext) {
-					return
-				}
-				chk, ok := e.r.checkStepDone(doneCheckCtx, checkFrame, structuredGoal, historySnapshot)
-				if !ok {
-					return
-				}
-				hasObstacle := chk.Obstacle != "" && chk.Obstacle != "none" &&
-					chk.ObstacleProb >= plannerObstacleMinProb
-				sc.gateMu.Lock()
-				if hasObstacle {
-					sc.stepObstacle = chk.Obstacle
-					sc.stepObstacleProb = chk.ObstacleProb
-				}
-				if !hasObstacle && chk.DoneProb >= plannerStepDoneMinProb && !sc.dispatchedAny &&
-					!sc.awaitingVerbalAnswer &&
-					!sc.textStarted.Load() {
-					sc.stepDoneCancelled = true
-					sc.stepDoneProb = chk.DoneProb
-					sc.stepDoneProgress = chk.ProgressScore
-					stepCancel()
-				}
-				sc.gateMu.Unlock()
-			}()
-		}
-	}
-
-	// 2. Parallel quick_check + supervisor fallback.
-	if sc.step >= 1 && e.tl.PrevStepMutated && !e.tl.PrevStepPostJSEvaluated && e.r.quickCheckAvailable() &&
-		!e.isDynamicScreen &&
-		!e.pointOnly &&
-		!e.opts.QuestionOnly &&
-		len(e.lastPostActionFrame) > 0 &&
-		!e.sup.isAwaitingActorAfterDirective() &&
-		(e.sup.quickCheckedSeq != e.tl.MutateSeq || e.sup.quickCheckedEpoch != e.goalEpoch.Load()) {
-		e.sup.quickCheckedSeq, e.sup.quickCheckedEpoch = e.tl.MutateSeq, e.goalEpoch.Load()
-		qFrame, qMoves, qGoal := e.lastPostActionFrame, appendSpokenReplyNote(
-			e.sup.quickMoves,
-			e.tl.PrevStepSpokenReply,
-		), e.formatStructuredGoal()
-		qSupervised, qPlanDone := e.r.supervisorEnabled(), e.r.canvasOpenItemCount(e.clean, e.opts.QuestionOnly) == 0
-		qCtxBlock := e.r.renderSupervisorContextWithMemory(e.tl.RecentStepHistory, e.workingMem)
-		if e.opts.EnableRunShell {
-			qCtxBlock += "\nHost mode: EnableRunShell (runShell/viewFile/recallDoc inside run_js are available)"
-		}
-		qFastAudit := !e.opts.EnableRunShell && !e.deepReasoning && e.tl.TotalToolCalls < 6
-		qMutateSeq, qEpoch := e.tl.MutateSeq, e.goalEpoch.Load()
-		qMonitorDue, qAuditDue := e.sup.quickMonitorDue, e.sup.quickAuditDue
-		var qLive *LatestFrame
-		if e.r.cfg.Mailbox != nil {
-			qLive = e.r.cfg.Mailbox.Latest()
-		}
-		qStepNum := sc.stepNum
-		e.supWg.Add(1)
-		go func() {
-			defer e.supWg.Done()
-			if isSessionPrivacyPaused(e.r.cfg.SessionContext) {
-				return
-			}
-			supFrame := qFrame
-			if f := e.r.captureSupervisorFrameBytes(); len(f) > 0 {
-				supFrame = f
-			}
-			finish := func() {
-				e.sup.mu.Lock()
-				if e.goalEpoch.Load() != qEpoch || e.sup.awaitingActorAfterDirective ||
-					e.totalSupervisorVetoes.Load() > 0 {
-					e.sup.mu.Unlock()
-					return
-				}
-				e.sup.quickApprovedMutateSeq = qMutateSeq
-				e.sup.quickApprovedFrame = qLive
-				e.sup.quickApprovedGoalEpoch = qEpoch
-				auditAbort := e.sup.auditAbort
-				e.sup.mu.Unlock()
-				if auditAbort != nil {
-					auditAbort(qMutateSeq)
-				}
-			}
-			askSupervisor := func(mode string) {
-				aCtx, aCancel := context.WithTimeout(
-					e.turnCtx,
-					plannerSupervisorLongAuditTimeout+plannerSupervisorAuditTimeout,
-				)
-				defer aCancel()
-				var monDone chan struct{}
-				e.sup.mu.Lock()
-				busy := e.sup.inFlight
-				if !busy {
-					e.sup.inFlight = true
-					e.sup.monitorCancel = aCancel
-					monDone = make(chan struct{})
-					e.sup.monitorDone = monDone
-					e.sup.monitorMode = mode
-					e.sup.monitorMutateSeq = qMutateSeq
-					e.sup.monitorGoalEpoch = qEpoch
-				}
-				e.sup.mu.Unlock()
-				if busy {
-					return
-				}
-				defer func() {
-					e.sup.mu.Lock()
-					e.sup.inFlight = false
-					e.sup.monitorCancel = nil
-					if e.sup.monitorDone == monDone {
-						e.sup.monitorDone = nil
-						e.sup.monitorMode = ""
-						e.sup.monitorMutateSeq = 0
-						e.sup.monitorGoalEpoch = 0
-					}
-					e.sup.mu.Unlock()
-					close(monDone)
-				}()
-				if isSessionPrivacyPaused(e.r.cfg.SessionContext) {
-					return
-				}
-				reply, _, err := e.r.callSupervisorDetailed(
-					aCtx,
-					mode,
-					qGoal,
-					supFrame,
-					qCtxBlock,
-					mode == "audit" && qFastAudit,
-				)
-				if err != nil || e.turnCtx.Err() != nil || e.goalEpoch.Load() != qEpoch {
-					return
-				}
-				verdict, _ := parseSupervisorReply(reply)
-				log.Printf("[adk-computer-use] quick_check supervisor mode=%s step=%d -> %s", mode, qStepNum, verdict)
-				e.applySupervisorVerdict(supervisorVerdictInput{
-					Source:             verdictSourceQuickCheck,
-					Mode:               mode,
-					Reply:              reply,
-					CapturedStep:       qStepNum,
-					CapturedMutateSeq:  qMutateSeq,
-					CapturedGoalEpoch:  qEpoch,
-					QuickApprovedFrame: qLive,
-				})
-			}
-			q, ok := e.r.quickCheckLastMoves(stepChecksCtx, qFrame, qGoal, qMoves)
-			if ok || stepChecksCtx.Err() == nil {
-				e.sup.quickCheckSilent.Store(!ok)
-			}
-			if !ok {
-				if qSupervised && qMonitorDue && stepChecksCtx.Err() == nil {
-					askSupervisor("monitor")
-				}
-				return
-			}
-			logQuickCheck(qStepNum, q)
-			fails := int32(0)
-			if q.movesFailed() {
-				fails = e.sup.quickCheckFails.Add(1)
-			} else {
-				e.sup.quickCheckFails.Store(0)
-			}
-			switch {
-			case q.movesFailed():
-				if qSupervised && fails >= 2 {
-					askSupervisor("monitor")
-				}
-			case e.totalSupervisorVetoes.Load() > 0 || q.AwaitingProb >= plannerSupervisorAwaitingUserHoldProb:
-			case e.opts.DisablePointOnlyAutoDetect:
-			case (q.looksFinished() || qAuditDue) && qSupervised && qPlanDone:
-				e.sup.mu.Lock()
-				unresolved := e.sup.sawUnresolvedGuidance
-				e.sup.mu.Unlock()
-				if q.surelyFinished() && !e.opts.EnableRunShell && !unresolved {
-					log.Printf("[adk-computer-use] quick_check step=%d finished, supervisor skipped", qStepNum)
-					finish()
-					return
-				}
-				askSupervisor("audit")
-			}
-		}()
-	}
-
-	// 3. Parallel mid-turn gemini-decision-2 drift detector.
-	if sc.step >= 2 && sc.step%2 == 0 && e.tl.PrevStepMutated && !e.tl.PrevStepPostJSEvaluated &&
-		!e.opts.QuestionOnly &&
-		e.r.cfg.DecisionsClient != nil &&
-		e.r.cfg.DecisionsClient.Enabled() {
-		driftFrame := e.lastPostActionFrame
-		if len(driftFrame) == 0 {
-			driftFrame = e.r.captureCompactPostActionFrameBytes()
-		}
-		if len(driftFrame) > 0 {
-			driftHistory := append([]string(nil), e.tl.RecentStepHistory...)
-			if len(driftHistory) == 0 {
-				driftHistory = append([]string(nil), e.tl.CalledTools...)
-			}
-			driftGoal := e.formatStructuredGoal()
-			sc.stepDoneWg.Add(1)
-			go func() {
-				defer sc.stepDoneWg.Done()
-				if isSessionPrivacyPaused(e.r.cfg.SessionContext) {
-					return
-				}
-				driftCtx, driftCancel := context.WithTimeout(stepChecksCtx, plannerMidTurnDriftTimeout)
-				defer driftCancel()
-				dRes, dOK := e.r.checkMidTurnDriftWithDecisions(driftCtx, driftFrame, driftGoal, driftHistory)
-				if !dOK {
-					return
-				}
-				if dRes.WrongWindowOrStuckProb >= plannerMidTurnDriftStuckMinP &&
-					dRes.OnTrackProb < plannerMidTurnDriftOnTrackMaxP {
-					sc.gateMu.Lock()
-					sc.stepDriftDetected = true
-					sc.stepDriftStuckProb = dRes.WrongWindowOrStuckProb
-					sc.stepDriftOnTrackProb = dRes.OnTrackProb
-					sc.gateMu.Unlock()
-				}
-			}()
-		}
-	}
-}
-
-func (e *TurnEngine) wirePreStreamMonitorAbort(
-	sc *stepRunCtx,
-	stepCancel, stepChecksCancel, doneCheckCancel context.CancelFunc,
-) (stepOutcome, bool) {
-	if e.opts.QuestionOnly || sc.awaitingVerbalAnswer || e.opts.EnableRunShell || e.r.hasActiveCanvasPlan() ||
-		sc.step <= 0 ||
-		e.tl.MutatingSteps < 1 ||
-		e.tl.MutateSeq <= 0 ||
-		e.consecutiveSupervisorVeto != 0 {
-		return stepOutcome{}, false
-	}
-	curMutSeq := e.tl.MutateSeq
-	curPrevVisMut := e.tl.PrevStepVisualMutated
-	e.sup.mu.Lock()
-	alreadyComplete := e.consecutiveSupervisorVeto == 0 &&
-		!e.sup.awaitingActorAfterDirective &&
-		e.sup.completeGoalEpoch == e.goalEpoch.Load() &&
-		e.sup.isCompleteForMutateSeqLocked(curMutSeq, curPrevVisMut)
-	if !alreadyComplete {
-		e.sup.planPending = e.r.canvasOpenItemCount(e.clean, e.opts.QuestionOnly)
-		e.sup.stepAbort = func(completedMutateSeq int) bool {
-			if completedMutateSeq != curMutSeq &&
-				(curPrevVisMut || curMutSeq-completedMutateSeq < 0 || curMutSeq-completedMutateSeq > 1) {
-				return false
-			}
-			sc.gateMu.Lock()
-			if sc.dispatchedAny || sc.textStarted.Load() {
-				sc.gateMu.Unlock()
-				return false
-			}
-			sc.stepDoneCancelled = true
-			sc.stepDoneProb = 1.0
-			sc.stepDoneProgress = 2.0
-			sc.gateMu.Unlock()
-			stepCancel()
-			return true
-		}
-	}
-	e.sup.mu.Unlock()
-	if !alreadyComplete {
-		return stepOutcome{}, false
-	}
-	stepChecksCancel()
-	doneCheckCancel()
-	stepCancel()
-	sc.stepDoneWg.Wait()
-	if e.turnCtx.Err() == nil {
-		if liveDirs := e.r.finishTurnAcceptingAppend(e.myGen); len(liveDirs) > 0 && sc.step+1 < e.maxSteps {
-			e.absorbLiveDirectivesIntoContents(liveDirs)
-			return stepOutcome{action: stepActionContinue}, true
-		}
-	}
-	log.Printf(
-		"[adk-computer-use] supervisor monitor -> COMPLETE (short-circuit before stream at step=%d mutateSeq=%d)",
-		sc.stepNum,
-		curMutSeq,
-	)
-	e.tl.ExitPath = "monitor_complete"
-	e.tl.CompletedNormally = true
-	return stepOutcome{action: stepActionBreak}, true
-}
-
-func (e *TurnEngine) drainPendingGuidanceIntoLastUserTurn(step int) {
-	if step <= 0 || len(e.contents) == 0 || e.contents[len(e.contents)-1].Role != genai.RoleUser {
-		return
-	}
-	lateGuidance := e.sup.drainFreshGuidance(e.isDynamicScreen, step+1)
-	if lateGuidance == "" {
-		return
-	}
-	last := e.contents[len(e.contents)-1]
-	cp := *last
-	cp.Parts = append(
-		append([]*genai.Part(nil), last.Parts...),
-		genai.NewPartFromText(formatPendingGuidance(lateGuidance)),
-	)
-	e.contents[len(e.contents)-1] = &cp
-}
-
-func (e *TurnEngine) handleModelFailoverEvent(stepNum int, fromModel, toModel string, cause error) {
+// handleModelFailoverEvent records a failover and tells the user about the first one, unless the call may still be dropped.
+func (e *TurnEngine) handleModelFailoverEvent(stepNum int, fromModel, toModel string, cause error, mayBeDropped bool) {
 	isSpeculativeHedge := errors.Is(cause, errSpeculativeTTFTHedge)
 	eventKind := "failover"
 	if isSpeculativeHedge {
@@ -1134,7 +668,7 @@ func (e *TurnEngine) handleModelFailoverEvent(stepNum int, fromModel, toModel st
 			"reason":     fmt.Sprint(cause),
 		}, nil, e.r.latestFrameID())
 	}
-	if isSpeculativeHedge || e.emittedFailoverNotice || (e.opts.CommitGate != nil && !e.opts.CommitGate.Approved()) {
+	if isSpeculativeHedge || mayBeDropped || e.emittedFailoverNotice || (e.opts.CommitGate != nil && !e.opts.CommitGate.Approved()) {
 		return
 	}
 	e.emittedFailoverNotice = true
@@ -1146,8 +680,7 @@ func (e *TurnEngine) buildDualFireOpts(sc *stepRunCtx) plannerDualFireOpts {
 	return plannerDualFireOpts{
 		Enabled: sc.step == 0 &&
 			e.r.dualFireEnabled(e.deepReasoning, e.modelName, e.complexModel, e.explicitOverride, e.totalComplexFails),
-		VetoEscalated: e.totalSupervisorVetoes.Load() > 0 ||
-			(e.modelName == e.complexModel && (e.tl.TurnHadTrouble || (e.deepReasoning && e.pureBitmapView) || isDeepThinkingStep)),
+		VetoEscalated:              e.modelName == e.complexModel && (e.tl.TurnHadTrouble || (e.deepReasoning && e.pureBitmapView) || isDeepThinkingStep),
 		ThinkingLevel:              thinkingLevelFromConfig(e.genCfg),
 		BaseStepTimeout:            e.stepTimeout,
 		PreferSameTierHedge:        true,
@@ -1159,9 +692,9 @@ func (e *TurnEngine) buildDualFireOpts(sc *stepRunCtx) plannerDualFireOpts {
 		ShadowTurnCtx:              e.turnCtx,
 		SupWg:                      &e.supWg,
 		OnShadowAgree: func() {
-			e.sup.mu.Lock()
-			e.sup.shadowMismatchStreak = 0
-			e.sup.mu.Unlock()
+			e.shadow.mu.Lock()
+			e.shadow.mismatchStreak = 0
+			e.shadow.mu.Unlock()
 		},
 		OnShadowClick: func(primaryX, primaryY, shadowX, shadowY int) {
 			dx := absInt(shadowX - primaryX)
@@ -1184,22 +717,20 @@ func (e *TurnEngine) buildDualFireOpts(sc *stepRunCtx) plannerDualFireOpts {
 			if primHadType && primVisualChg {
 				return
 			}
-			e.sup.mu.Lock()
-			e.sup.pendingGuidance = msg
-			e.sup.pendingMutateSeq = 0
-			e.sup.pendingIsSynthetic = false
+			e.shadow.mu.Lock()
+			e.shadow.guidance = msg
 			if severe {
 				if (primUsedAXRef || primaryY < 110) && primVisualChg {
-					e.sup.shadowMismatchStreak++
-				} else if e.sup.shadowMismatchStreak < 2 {
-					e.sup.shadowMismatchStreak = 2
+					e.shadow.mismatchStreak++
+				} else if e.shadow.mismatchStreak < 2 {
+					e.shadow.mismatchStreak = 2
 				}
 			} else if dx > plannerShadowMajorMismatchRadius || dy > plannerShadowMajorMismatchRadius {
-				e.sup.shadowMismatchStreak++
+				e.shadow.mismatchStreak++
 			} else {
-				e.sup.shadowMismatchStreak = 0
+				e.shadow.mismatchStreak = 0
 			}
-			e.sup.mu.Unlock()
+			e.shadow.mu.Unlock()
 			log.Printf(
 				"[adk-computer-use] fast_hands shadow_verifier mismatch: flash-lite=(%d,%d) vs %s=(%d,%d) (step=%d severe=%v)",
 				primaryX,
@@ -1244,11 +775,15 @@ func (e *TurnEngine) buildDualFireOpts(sc *stepRunCtx) plannerDualFireOpts {
 func (e *TurnEngine) dispatchStreamPart(
 	sc *stepRunCtx,
 	p *genai.Part,
-	stepCancel, doneCheckCancel context.CancelFunc,
+	stepCancel context.CancelFunc,
 ) bool {
+	if sc.answered != nil {
+		sc.answered.Store(true)
+	}
 	if p == nil || p.Thought {
 		return true
 	}
+	sc.draftReady.CompareAndSwap(0, time.Now().UnixNano())
 	if strings.TrimSpace(p.Text) != "" && !strings.EqualFold(strings.TrimSpace(p.Text), "thought") {
 		sc.textStarted.Store(true)
 		sc.sl.Texts = append(sc.sl.Texts, p.Text)
@@ -1256,11 +791,18 @@ func (e *TurnEngine) dispatchStreamPart(
 	if p.FunctionCall == nil {
 		return true
 	}
+	if sc.gate != nil {
+		waitStart := time.Now()
+		err := sc.gate.Wait(e.turnCtx)
+		sc.gateWait += time.Since(waitStart)
+		if err != nil {
+			return false
+		}
+	}
 
 	e.inbox.SetPreTTFTCancel(nil)
 
 	if e.opts.CommitGate != nil {
-		e.notifySpeculativeActionReady()
 		if gErr := e.awaitCommit(e.turnCtx); gErr != nil {
 			sc.gateMu.Lock()
 			if errors.Is(gErr, ErrTurnCommitRejected) || e.opts.CommitGate.Rejected() {
@@ -1276,46 +818,14 @@ func (e *TurnEngine) dispatchStreamPart(
 	}
 
 	sc.gateMu.Lock()
-	if sc.stepDoneCancelled || sc.cancelledByLiveDirective.Load() {
+	if sc.cancelledByLiveDirective.Load() {
 		sc.gateMu.Unlock()
 		return false
 	}
-	firstDispatch := !sc.dispatchedAny
-	if firstDispatch {
-		sc.dispatchedAny = true
-	}
+	sc.dispatchedAny = true
 	sc.gateMu.Unlock()
-	if firstDispatch {
-		doneCheckCancel()
-	}
 
-	if !sc.preFrameCaptured {
-		sc.preFrameCaptured = true
-		if e.r.cfg.Mailbox != nil {
-			if f := e.r.cfg.Mailbox.Latest(); f != nil {
-				sc.preFrameID = f.FrameID
-				sc.preFrameDisplayMs = f.DisplayTimeMs
-				sc.preFrameTS = f.TS
-				if f.Decoded != nil {
-					if h, herr := f.Decoded.FrameDiffHash(); herr == nil {
-						sc.preFrameHash = h
-						sc.preFrameHasHash = true
-					}
-				} else if len(f.JPEG) > 0 {
-					if h, herr := vision.FrameDiffHash(f.JPEG); herr == nil {
-						sc.preFrameHash = h
-						sc.preFrameHasHash = true
-					}
-				}
-			}
-		}
-		if e.r.cfg.SessionContext != nil {
-			snap := e.r.cfg.SessionContext.Snapshot()
-			sc.preStepApp = strings.TrimSpace(snap.ActiveApp)
-			sc.preStepWindow = strings.TrimSpace(snap.ActiveWindow)
-			sc.preStepURL = strings.TrimSpace(snap.URLHost)
-		}
-	}
+	sc.capturePreFrame(e.r)
 
 	fc := p.FunctionCall
 	if sc.sl.MutateCalls > 0 {
@@ -1366,6 +876,7 @@ func (e *TurnEngine) dispatchStreamPart(
 	if e.browserDiff != nil && mutated && !gated && isBrowserDiffMutatingTool(fc.Name, fc.Args) && outMap != nil {
 		if deltaText, ok := e.browserDiff.SnapshotAndDiff(e.turnCtx); ok && deltaText != "" {
 			outMap["state_delta"] = deltaText
+			e.loop.last.screenChange = deltaText
 		}
 	}
 	if e.r.cfg.OnDebugEvent != nil {
@@ -1398,6 +909,16 @@ func (e *TurnEngine) dispatchStreamPart(
 		if sd, _ := outMap["state_delta"].(string); sd != "" {
 			toolDetail["state_delta"] = sd
 		}
+		if n := len(sc.sl.RefShifts); n > 0 {
+			shifts := make([]string, n)
+			for i, s := range sc.sl.RefShifts {
+				shifts[i] = fmt.Sprintf("#%d %q -> #%d", s.Ref, recorder.ScrubSecrets(s.Label), s.Now) // #0: refused
+			}
+			toolDetail["ref_shifts"] = shifts
+		}
+		if m, _ := outMap["menu_open"].(*jscanvas.MenuOpen); m != nil {
+			toolDetail["menu_stop"] = m.Kind + ": " + m.Stopped
+		}
 		e.r.emitDebugEvent("planner_tool", toolDetail, nil, sc.preFrameID)
 	}
 
@@ -1406,15 +927,7 @@ func (e *TurnEngine) dispatchStreamPart(
 		sc.sl.ExecutedWait = true
 	}
 	if mutated {
-		sc.sl.NeedFreshFrame = true
-		if !sc.sl.MutateSeqAdvanced {
-			sc.sl.MutateSeqAdvanced = true
-			e.tl.advanceMutateSeq()
-		}
-		sc.sl.MutateCalls++
-		e.r.recordActiveMutation(e.myGen)
-		sc.sl.ActionPostedTime = time.Now()
-		sc.sl.PostMutateFrameID = e.r.latestFrameID()
+		e.noteMutation(sc)
 	} else if executedWait || fc.Name == "wait_seconds" {
 		sc.sl.NeedFreshFrame = true
 		if fc.Name == "wait_seconds" {
@@ -1428,9 +941,6 @@ func (e *TurnEngine) dispatchStreamPart(
 		Goal:          e.clean,
 		QuestionOnly:  e.opts.QuestionOnly,
 		DeepReasoning: e.deepReasoning,
-		IsMultiStep:   e.isMultiStep,
-		NeedsDrag:     e.needsDrag,
-		NeedsType:     e.needsType,
 		TurnCanceled:  e.turnCtx.Err() != nil,
 	}, &e.tl)
 	if sig.PrimaryAXChanged || sig.PrimaryUsedAXRef || sig.PrimaryVisualChanged || sig.PrimaryNoVisualChg ||
@@ -1455,6 +965,34 @@ func (e *TurnEngine) dispatchStreamPart(
 	}
 	stop := sig.ShouldStop || e.r.hasPendingUserDirectives(e.myGen)
 	return !stop
+}
+
+func (e *TurnEngine) noteMutation(sc *stepRunCtx) {
+	sc.sl.NeedFreshFrame = true
+	if !sc.sl.MutateSeqAdvanced {
+		sc.sl.MutateSeqAdvanced = true
+		e.tl.advanceMutateSeq()
+	}
+	sc.sl.MutateCalls++
+	e.r.recordActiveMutation(e.myGen)
+	sc.sl.ActionPostedTime = time.Now()
+	sc.sl.PostMutateFrameID = e.r.latestFrameID()
+}
+
+// capturePreFrame remembers the screen before the step's first action.
+func (sc *stepRunCtx) capturePreFrame(r *Planner) {
+	if sc.preFrameCaptured {
+		return
+	}
+	sc.preFrameCaptured = true
+	if r.cfg.Mailbox != nil {
+		if f := r.cfg.Mailbox.Latest(); f != nil {
+			sc.preFrameID = f.FrameID
+			sc.preFrameDisplayMs = f.DisplayTimeMs
+			sc.preFrameTS = f.TS
+			sc.preFrameExact = exactFrameHash(f.JPEG)
+		}
+	}
 }
 
 func (e *TurnEngine) executeToolCall(
@@ -1482,6 +1020,12 @@ func (e *TurnEngine) executeToolCall(
 		return outMap, mutated, gated
 
 	case "run_js", "uncomment_stage":
+		if refusal := e.refuseScript(sc, fc); refusal != nil {
+			return refusal, false, false
+		}
+		if isSessionPrivacyPaused(e.r.cfg.SessionContext) { // it happened while Decision was asked
+			return map[string]any{"ok": true, "status": "not_executed", "executed": 0, "stopped_for_live_directive": true}, false, false
+		}
 		jsTimeout := 30 * time.Second
 		if e.opts.EnableRunShell || e.longHorizon {
 			jsTimeout = 60 * time.Second
@@ -1493,6 +1037,9 @@ func (e *TurnEngine) executeToolCall(
 			PointOnly:      e.pointOnly,
 			Goal:           e.clean,
 			EpisodeID:      e.opts.EpisodeID,
+			Seen:           e.seenControls,
+			SeenScreen:     sc.seenScreen,
+			StopFor:        sc.stopFor,
 		}
 		if sc.hasUserEditEpoch {
 			ep := sc.startUserEditEpoch
@@ -1521,6 +1068,7 @@ func (e *TurnEngine) executeToolCall(
 		} else {
 			outMap, jsRes, mutated, gated = e.r.handleUncommentStageToolWithOptions(jsCtx, fc.Args, jsOpts)
 		}
+		e.notePlannerScript(sc.stepNum, jsRes)
 		hitTurnDeadline := errors.Is(jsCtx.Err(), context.DeadlineExceeded) && e.turnCtx.Err() == nil
 		jsCancel()
 		// A cancelled block may still be inside a host callback; stop late writes.
@@ -1531,15 +1079,10 @@ func (e *TurnEngine) executeToolCall(
 			outMap["error"] = "turn time budget reached while the run_js block was still running"
 		}
 		if jsRes.UsedRunShell {
-			e.usedRunShell = true
 			e.enableLongHorizon("run_shell")
 		}
 		if jsRes.UsedViewFile {
-			e.usedRunShell = true
 			e.enableLongHorizon("view_file")
-		}
-		if jsRes.UsedBrowserTools {
-			e.usedBrowserInspect = true
 		}
 		if jsRes.HadRichOutput {
 			sc.sl.HadRichShellOutput = true
@@ -1776,81 +1319,6 @@ func (e *TurnEngine) buildJSHostTools(sc *stepRunCtx) (*jscanvas.HostTools, func
 	return ht, release
 }
 
-func (e *TurnEngine) handleCancelledByStepDone(sc *stepRunCtx, doneProb, doneProgress float64) stepOutcome {
-	tRes := e.runPostSettleAudit(sc, "monitor_complete", e.r.cfg.Settings().VoiceOutput && !sc.sl.StepSpokeReply)
-	if tRes.Cancelled || e.isTurnCancelled() {
-		log.Printf("[adk-computer-use] fast_hands turn canceled during step_done post-settle audit (step=%d)", sc.stepNum)
-		return stepOutcome{
-			action: stepActionReturn,
-			res:    e.buildCancelledResult(firstNonEmpty(sc.stepModel, e.modelName)),
-			err:    e.turnCtx.Err(),
-		}
-	}
-	if tRes.TerminalReason != "" {
-		if !e.tl.StoppedForGate {
-			e.tl.CompletedNormally = true
-		}
-		return stepOutcome{action: stepActionBreak}
-	}
-	if tRes.Continue {
-		if len(tRes.LiveDirs) > 0 {
-			e.absorbLiveDirectivesIntoContents(tRes.LiveDirs)
-		} else {
-			if len(tRes.Frame) > 0 || tRes.Note != "" {
-				e.contents = refreshTrailingFrame(e.contents, e.sentTurns, tRes.Frame, tRes.Note)
-			}
-			if !e.explicitOverride && e.totalComplexFails < 2 && e.modelName != e.complexModel {
-				e.modelName = e.complexModel
-				e.contents = e.r.flattenForModelSwitch(e.contents)
-				e.sentTurns = 0
-			}
-		}
-		e.tl.FinalText = ""
-		e.tl.ExitPath = ""
-		return stepOutcome{action: stepActionContinue}
-	}
-	if e.turnCtx.Err() == nil {
-		if liveDirs := e.r.finishTurnAcceptingAppend(e.myGen); len(liveDirs) > 0 && sc.step+1 < e.maxSteps {
-			e.absorbLiveDirectivesIntoContents(liveDirs)
-			return stepOutcome{action: stepActionContinue}
-		}
-	}
-	stepTotalMs := float64(time.Since(sc.stepStart).Microseconds()) / 1000.0
-	log.Printf(
-		"[adk-computer-use] fast_hands step=%d model=%s tools=[] ok=true step_done=true prob=%.2f progress=%.2f ttft=%.0fms llm=%.0fms exec=0ms react=0ms frame_age=%.0fms",
-		sc.stepNum,
-		e.modelName,
-		doneProb,
-		doneProgress,
-		sc.stepTTFTMs,
-		sc.stepLLMMs,
-		sc.frameAgeMs,
-	)
-	e.r.emitDebugEvent("planner_step", map[string]any{
-		"step":           sc.stepNum,
-		"model":          e.modelName,
-		"thinking":       string(e.stepThinkingLevel(sc, e.modelName)),
-		"ok":             true,
-		"step_done":      true,
-		"step_done_prob": doneProb,
-		"goal_progress":  doneProgress,
-		"ttft_ms":        sc.stepTTFTMs,
-		"ttft_s":         roundSec(sc.stepTTFTMs),
-		"llm_ms":         sc.stepLLMMs,
-		"llm_s":          roundSec(sc.stepLLMMs),
-		"exec_ms":        0.0,
-		"exec_s":         0.0,
-		"react_ms":       0.0,
-		"react_s":        0.0,
-		"frame_age_ms":   sc.frameAgeMs,
-		"frame_age_s":    roundSec(sc.frameAgeMs),
-		"step_total_ms":  stepTotalMs,
-		"step_total_s":   roundSec(stepTotalMs),
-	}, e.lastPostActionFrame, e.r.latestFrameID())
-	e.tl.CompletedNormally = true
-	return stepOutcome{action: stepActionBreak}
-}
-
 // handleStepError classifies step streaming errors, handles turn deadlines,
 // and executes never-die transient step recovery (preserving KV-cache prefixes
 // and tool responses when tools executed before the error, or rebuilding a
@@ -1902,7 +1370,7 @@ func (e *TurnEngine) handleStepError(sc *stepRunCtx, err error) stepOutcome {
 
 	dispatchedBeforeErr := len(sc.sl.CalledTools) > 0 || len(sc.sl.RespParts) > 0
 	commitGateApproved := e.opts.CommitGate == nil || e.opts.CommitGate.Approved()
-	canPreDispatchRecovery := !dispatchedBeforeErr && !sc.stepDoneCancelled && !sc.commitGateRejected &&
+	canPreDispatchRecovery := !dispatchedBeforeErr && !sc.commitGateRejected &&
 		!e.tl.StoppedForGate &&
 		!sc.sl.StoppedForYield
 	allowPostDispatchRecovery := dispatchedBeforeErr && !e.tl.StoppedForGate && !sc.sl.StoppedForYield &&
@@ -2066,11 +1534,6 @@ func (e *TurnEngine) recoverFromStepError(sc *stepRunCtx, err error, dispatchedB
 		if len(handoffFrame) > 0 {
 			e.lastPostActionFrame = handoffFrame
 		}
-		e.tl.PrevStepMutated = sc.sl.MutateCalls > 0
-		e.tl.PrevStepVisualMutated = sc.sl.MutateCalls > 0 && !sc.sl.HasVisualNoChange
-		e.tl.PrevStepPostJSEvaluated = false
-		e.tl.PrevStepHubRejectedDone = false
-		e.tl.PrevStepOnlyNeedsVerbalReply = false
 		if sc.sl.MutateCalls > 0 {
 			e.tl.MutatingSteps++
 			e.workingMem.ClearViewedFilePages()
@@ -2157,8 +1620,6 @@ func (e *TurnEngine) recoverFromStepError(sc *stepRunCtx, err error, dispatchedB
 		sc.step,
 		e.tl.RecentStepHistory,
 		nil,
-		"",
-		0,
 		"",
 		e.r.livingCanvasBlock(1200),
 	)
@@ -2460,10 +1921,7 @@ func (e *TurnEngine) handleEmptyPartsStep(sc *stepRunCtx, streamErr error) stepO
 	isSoftCompletion := e.tl.TotalToolCalls > 0 && pendingPlan == 0 &&
 		(finishReason == genai.FinishReasonStop || (finishReason == "" && streamErr == nil))
 	if isSoftCompletion {
-		e.tl.ExitPath = "empty_retry_done"
-		e.tl.StoppedAbnormally = true
-		e.tl.CompletedNormally = true
-		return stepOutcome{action: stepActionBreak}
+		return e.claimDone("text")
 	}
 	hardEmptyFailure := !softFinishReason || streamErr != nil || pendingPlan > 0
 	if hardEmptyFailure {
@@ -2487,7 +1945,6 @@ func (e *TurnEngine) handleEmptyPartsStep(sc *stepRunCtx, streamErr error) stepO
 }
 
 func (e *TurnEngine) handleTextOnlyStep(sc *stepRunCtx) stepOutcome {
-	e.sup.clearAwaitingActorAfterDirective()
 	if e.hasAudio && e.tl.TotalToolCalls == 0 && isDirectAudioNOOP(e.tl.FinalText) {
 		log.Printf("[adk-computer-use] fast_hands direct_audio -> NOOP (ignored ambient/filler, lat=%.0fms)",
 			float64(time.Since(e.t0).Microseconds())/1000.0)
@@ -2512,9 +1969,6 @@ func (e *TurnEngine) handleTextOnlyStep(sc *stepRunCtx) stepOutcome {
 		}
 	}
 	if e.opts.CommitGate != nil {
-		if strings.TrimSpace(e.tl.FinalText) != "" {
-			e.notifySpeculativeActionReady()
-		}
 		if gErr := e.awaitCommit(e.turnCtx); gErr != nil {
 			e.stopPulse()
 			if errors.Is(gErr, ErrTurnCommitRejected) || e.opts.CommitGate.Rejected() {
@@ -2576,199 +2030,21 @@ func (e *TurnEngine) handleTextOnlyStep(sc *stepRunCtx) stepOutcome {
 		e.highResVision = true
 	}
 
-	// Veto advice-only text exits on non-QuestionOnly desktop benchmark tasks.
-	if (e.opts.DisablePointOnlyAutoDetect || e.opts.EnableRunShell) && !e.opts.QuestionOnly &&
-		(e.tl.TotalToolCalls == 0 || (e.tl.MutatingSteps == 0 && !e.usedRunShell)) &&
-		!e.tl.ReportedInfeasible && e.adviceOnlyVetoCount < 2 &&
-		!e.tl.StoppedForGate && !sc.sl.StoppedForYield &&
-		sc.step+1 < e.maxSteps && e.turnCtx.Err() == nil {
-		e.adviceOnlyVetoCount++
-		e.tl.TurnHadTrouble = true
-		log.Printf(
-			"[adk-computer-use] fast_hands advice-only exit vetoed (step=%d, count=%d/2, osworld_bridge)",
-			e.steps,
-			e.adviceOnlyVetoCount,
-		)
-		e.contents = append(e.contents, &genai.Content{
-			Role:  genai.RoleUser,
-			Parts: []*genai.Part{genai.NewPartFromText(plannerAdviceOnlyVetoDirective)},
-		})
-		e.tl.FinalText = ""
-		return stepOutcome{action: stepActionContinue}
-	}
-
-	// Bounce premature plain-text progress-report exits while JS Canvas still has open checklist items.
-	if !e.pointOnly && !e.opts.QuestionOnly &&
-		!e.tl.StoppedForGate && !sc.sl.StoppedForYield && !e.tl.AskedUser && !e.tl.ReportedInfeasible && !e.tl.WatchedUnresolved &&
-		sc.stepNum < e.maxSteps-1 && e.turnCtx.Err() == nil && time.Until(e.turnDeadline) > 12*time.Second &&
-		e.checklistBounceCount < 2 && !isChecklistBounceQuestion(e.tl.FinalText) &&
-		e.r.canvasOpenItemCount(e.clean, e.opts.QuestionOnly) > 0 {
-		if c := e.r.PeekJSCanvas(); c != nil {
-			man := c.DecisionManifest()
-			if man.WatchMode == "" {
-				openItems := c.OpenChecklistItems(8, 600)
-				zeroActionFlashLiteOpen := e.modelName == FlashLiteMiddleModel && e.tl.MutatingSteps == 0 &&
-					len(openItems) > 0
-				hasSubstantialOpenChecklist := len(openItems) >= 2 ||
-					(len(openItems) == 1 && (e.longHorizon || strings.Contains(c.RenderDocument(1200), "// [x] "))) ||
-					zeroActionFlashLiteOpen
-				if hasSubstantialOpenChecklist {
-					e.checklistBounceCount++
-					e.tl.TurnHadTrouble = true
-					log.Printf(
-						"[adk-computer-use] fast_hands checklist_bounce step=%d open=%d bounce=%d/2",
-						e.steps,
-						len(openItems),
-						e.checklistBounceCount,
-					)
-					e.contents = append(e.contents, &genai.Content{
-						Role:  genai.RoleUser,
-						Parts: []*genai.Part{genai.NewPartFromText(buildChecklistBounceDirective(openItems))},
-					})
-					if e.modelName == FlashLiteMiddleModel && !e.explicitOverride && e.totalComplexFails < 2 &&
-						e.complexModel != "" &&
-						e.modelName != e.complexModel {
-						e.tl.FlashLiteMiddleEscalated = true
-						log.Printf(
-							"[adk-computer-use] fast_hands checklist_bounce escalating model=%s -> %s step=%d open=%d mutating_steps=%d",
-							e.modelName,
-							e.complexModel,
-							e.steps,
-							len(openItems),
-							e.tl.MutatingSteps,
-						)
-						e.r.emitDebugEvent("model_failover", map[string]any{
-							"event":      "escalate_mid_turn",
-							"step":       e.steps,
-							"from_model": e.modelName,
-							"to_model":   e.complexModel,
-							"reason":     "checklist_bounce",
-						}, nil, e.r.latestFrameID())
-						e.modelName = e.complexModel
-						e.contents = e.r.flattenForModelSwitch(e.contents)
-						e.sentTurns = 0
-					}
-					e.tl.FinalText = ""
-					return stepOutcome{action: stepActionContinue}
-				}
-			}
-		}
-	}
-
-	if handledExit, continueLoop, earlyOut := e.runPreExitCompletionAudit(sc); earlyOut != nil {
-		return *earlyOut
-	} else if e.isTurnCancelled() {
-		log.Printf("[adk-computer-use] fast_hands turn canceled after pre-exit audit (step=%d)", e.steps)
-		return stepOutcome{
-			action: stepActionReturn,
-			res:    e.buildCancelledResult(firstNonEmpty(sc.stepModel, e.modelName)),
-			err:    e.turnCtx.Err(),
-		}
-	} else if handledExit {
-		return stepOutcome{action: stepActionBreak}
-	} else if continueLoop {
-		return stepOutcome{action: stepActionContinue}
-	}
-
-	// Fail-closed honesty gate for Flash-Lite text-only exits after mutations or prior hub rejection.
-	if e.tl.FlashLiteMiddleActive && sc.stepModel == FlashLiteMiddleModel && !e.opts.QuestionOnly && !e.pointOnly &&
-		!e.tl.StoppedForGate && !sc.sl.StoppedForYield && !e.tl.AskedUser && !e.tl.ReportedInfeasible &&
-		sc.step+1 < e.maxSteps && e.turnCtx.Err() == nil &&
-		(e.tl.PrevStepHubRejectedDone || (e.tl.MutatingSteps > 0 && e.tl.UsedRunJS && !e.tl.PrevStepPostJSEvaluated && !e.tl.PrevStepOnlyNeedsVerbalReply)) {
-		if e.checkFlashLiteTextExitHonestyGate() {
-			return stepOutcome{action: stepActionContinue}
-		}
-	}
-
-	if e.isTurnCancelled() {
-		log.Printf("[adk-computer-use] fast_hands turn canceled before text_exit completion (step=%d)", e.steps)
-		return stepOutcome{
-			action: stepActionReturn,
-			res:    e.buildCancelledResult(firstNonEmpty(sc.stepModel, e.modelName)),
-			err:    e.turnCtx.Err(),
-		}
-	}
-	if liveDirs := e.r.finishTurnAcceptingAppend(e.myGen); len(liveDirs) > 0 && sc.step+1 < e.maxSteps {
-		e.appendFreshFrameAndDirectives(liveDirs)
-		e.tl.FinalText = ""
-		return stepOutcome{action: stepActionContinue}
-	}
-	if e.tl.ExitPath == "" {
-		e.tl.ExitPath = "text_exit"
-	}
-	e.tl.CompletedNormally = true
-	return stepOutcome{action: stepActionBreak}
-}
-
-func (e *TurnEngine) checkFlashLiteTextExitHonestyGate() bool {
-	if isSessionPrivacyPaused(e.r.cfg.SessionContext) {
-		return false
-	}
-	needHeliumEscalate := e.tl.PrevStepHubRejectedDone
-	var verifyFrame []byte
-	if !needHeliumEscalate {
-		if e.r.cfg.DecisionsClient != nil && e.r.cfg.DecisionsClient.Enabled() {
-			verifyFrame = e.lastPostActionFrame
-			if len(verifyFrame) == 0 {
-				verifyFrame = e.r.captureCompactPostActionFrameBytes()
-			}
-			if len(verifyFrame) == 0 {
-				verifyFrame = e.r.captureFreshFrameBytes()
-			}
-			if len(verifyFrame) == 0 {
-				needHeliumEscalate = true
-			} else {
-				vCtx, vCancel := context.WithTimeout(e.turnCtx, plannerStepVerifyTimeout)
-				verifyActions := appendSpokenReplyNote(strings.Join(e.tl.RecentStepHistory, "; "), e.tl.FinalText)
-				vRes, vOK := e.r.verifyStepOutcomeWithDecisions(
-					vCtx,
-					verifyFrame,
-					e.formatStructuredGoal(),
-					verifyActions,
-					"",
-				)
-				vCancel()
-				if !vOK || vRes.AchievedProb < plannerFlashLiteVerifyAchievedMinP ||
-					vRes.MissedProb >= plannerFlashLiteVerifyMissedMinP {
-					needHeliumEscalate = true
-				}
-			}
-		} else if !e.r.skipFastCleanAuditInTest {
-			needHeliumEscalate = true
-		}
-	}
-	if !needHeliumEscalate {
-		return false
-	}
-	e.tl.TurnHadTrouble = true
-	e.tl.PrevStepHubRejectedDone = false
-	e.tl.PrevStepOnlyNeedsVerbalReply = false
-	e.tl.FlashLiteMiddleEscalated = true
-	if len(verifyFrame) == 0 {
-		verifyFrame = e.r.capturePostActionFrameBytes(e.deepReasoning)
-	}
-	e.contents = refreshTrailingFrame(e.contents, e.sentTurns, verifyFrame, plannerFlashLiteVerifyIncompleteNote)
-	if !e.explicitOverride && e.totalComplexFails < 2 && e.modelName != e.complexModel {
-		log.Printf(
-			"[adk-computer-use] fast_hands escalating flash-lite text_exit model=%s -> %s",
-			e.modelName,
-			e.complexModel,
-		)
-		e.modelName = e.complexModel
-		e.contents = e.r.flattenForModelSwitch(e.contents)
-		e.sentTurns = 0
-	}
-	e.tl.FinalText = ""
-	return true
+	return e.claimDone("text")
 }
 
 func (e *TurnEngine) finishToolExecutingStep(sc *stepRunCtx) stepOutcome {
-	e.sup.clearAwaitingActorAfterDirective()
 	if out, handled := e.checkTerminalStepFlags(sc); handled {
 		return out
 	}
 
-	gRes := e.evaluateRepeatAndStuckGuards(sc)
+	// A step that says it is the last one is judged first. A guard may stop the turn at the next step.
+	claims := sc.sl.StepDeclaredDone
+	var gRes repeatStuckGuardResult
+	if !claims {
+		e.tl.FinalText = "" // a remark on the way is not the answer of a turn that a guard stops
+		gRes = e.evaluateRepeatAndStuckGuards(sc)
+	}
 	if gRes.done {
 		return stepOutcome{action: stepActionBreak}
 	}
@@ -2777,37 +2053,27 @@ func (e *TurnEngine) finishToolExecutingStep(sc *stepRunCtx) stepOutcome {
 		e.tl.MutatingSteps++
 		e.workingMem.ClearViewedFilePages()
 	}
-	prevDidSuperBatch := e.tl.DidSuperBatch
 	stepIsSuperBatch := sc.sl.SuperBatchDetected && sc.sl.AllOK && !sc.sl.HasVisualNoChange
 	if stepIsSuperBatch {
 		e.tl.DidSuperBatch = true
 	}
-	if prevDidSuperBatch && sc.sl.MutateCalls > 0 {
-		e.postSuperBatchSteps++
-		if stepIsSuperBatch || sc.sl.HadBatch || sc.sl.MutateCalls >= 2 {
-			e.postSuperBatchNonBatch = 0
-		} else {
-			e.postSuperBatchNonBatch++
-		}
-	}
 
-	stallPivotNote, stallStop := e.evaluateStallGuard(sc)
+	stallPivotNote, stallStop := "", false
+	if !claims {
+		stallPivotNote, stallStop = e.evaluateStallGuard(sc)
+	}
 	if stallStop {
 		return stepOutcome{action: stepActionBreak}
 	}
 
-	exitDec, blockModelDoneOnAsyncSubmit, liveStepDirs, exitedEarly, earlyOut := e.evaluatePostStepChokepointAndExit(
-		sc,
-		gRes.repeatWarning,
-		gRes.coordLoopWarning,
-	)
-	if earlyOut != nil {
-		return *earlyOut
+	e.loop.last.mayRepeat = sc.sl.clicksMayRepeat(e.loop.last.screenChange)
+	e.afterAction(sc, "script")
+	sc.sl.PreCapturedVerifyFrame = e.awaitFreshScreen(sc)
+	sc.sl.PreCapturedVerifyReactMs = e.loop.freshMs
+	liveStepDirs := e.r.drainPendingDirectives(e.myGen)
+	if len(liveStepDirs) > 0 {
+		e.takeWords(nil) // the words themselves go into this step's reply to the planner
 	}
-	if exitedEarly {
-		return stepOutcome{action: stepActionBreak}
-	}
-	_ = exitDec
 
 	visualStateLoopDetected := e.detectVisualStateLoop(sc)
 	escalatedThisStep := e.evaluateMidTurnEscalation(sc, gRes, visualStateLoopDetected)
@@ -2825,13 +2091,8 @@ func (e *TurnEngine) finishToolExecutingStep(sc *stepRunCtx) stepOutcome {
 	stepReactMs, stepInlineImages := e.captureAndAttachPostActionFrame(
 		sc,
 		gRes.repeatWarning,
-		blockModelDoneOnAsyncSubmit,
 		liveStepDirs,
 	)
-
-	if e.runChainedDecisionUncomments(sc) {
-		return stepOutcome{action: stepActionBreak}
-	}
 
 	directive, recovery, guidance := e.appendRecoveryAndStepNotes(
 		sc,
@@ -2847,10 +2108,9 @@ func (e *TurnEngine) finishToolExecutingStep(sc *stepRunCtx) stepOutcome {
 	if len(sc.sl.ActionSummaries) > 0 {
 		viewTag = e.activeWorkspaceViewTag()
 	}
-	e.lastLocalStep, e.sup.quickMoves = e.tl.recordStepCompletion(&sc.sl, sc.step, e.steps, e.isMultiStep, viewTag)
+	e.tl.recordStepCompletion(&sc.sl, sc.step, e.steps, viewTag)
 
 	e.latchDynamicScreenIfDetected(sc)
-	e.launchBackgroundMonitor(sc, stepIsSuperBatch, gRes.repeatWarning, gRes.coordLoopWarning, visualStateLoopDetected)
 	e.emitCompletedStepTelemetry(sc, stepReactMs)
 	e.appendStepTurnToContents(sc, escalatedThisStep, directive, recovery, guidance, stepInlineImages)
 
@@ -2859,7 +2119,7 @@ func (e *TurnEngine) finishToolExecutingStep(sc *stepRunCtx) stepOutcome {
 	e.prevStepClean = sc.sl.AllOK && !sc.sl.HasVisualNoChange && !e.tl.StoppedForGate && !sc.sl.StoppedForYield
 	if e.prevStepClean && sc.sl.MutateCalls > 0 && sc.sl.VisualChanged &&
 		gRes.repeatWarning == "" && gRes.coordLoopWarning == "" && !visualStateLoopDetected &&
-		sc.sl.VerifyMissedNote == "" && !escalatedThisStep && e.consecutiveSupervisorVeto == 0 {
+		!escalatedThisStep {
 		e.tl.TurnHadTrouble = false
 	}
 	return stepOutcome{action: stepActionContinue}
@@ -2922,7 +2182,6 @@ func (e *TurnEngine) checkTerminalStepFlags(sc *stepRunCtx) (stepOutcome, bool) 
 				sc.sl.AskedUser = false
 				if sc.sl.MutateCalls > 0 {
 					e.tl.MutatingSteps++
-					e.tl.PrevStepMutated = true
 				}
 				if len(sc.sl.ActionSummaries) > 0 {
 					e.tl.RecentStepHistory = append(
@@ -2993,15 +2252,14 @@ func (e *TurnEngine) checkTerminalStepFlags(sc *stepRunCtx) (stepOutcome, bool) 
 }
 
 type repeatStuckGuardResult struct {
-	repeatWarning             string
-	coordLoopWarning          string
-	repeatStreak              int
-	oscCycles                 int
-	returnOnlyStreak          int
-	repeatWarnThreshold       int
-	repeatPivotTriggered      bool
-	diagnosticRescueEscalated bool
-	done                      bool
+	repeatWarning        string
+	coordLoopWarning     string
+	repeatStreak         int
+	oscCycles            int
+	returnOnlyStreak     int
+	repeatWarnThreshold  int
+	repeatPivotTriggered bool
+	done                 bool
 }
 
 func (e *TurnEngine) evaluateRepeatAndStuckGuards(sc *stepRunCtx) repeatStuckGuardResult {
@@ -3250,12 +2508,7 @@ func (e *TurnEngine) evaluateRepeatAndStuckGuards(sc *stepRunCtx) repeatStuckGua
 	}
 	if (e.noVisualChangeStreak >= stuckNoChangeLimit && (!sc.sl.HadTypeOrPaste || e.noVisualChangeStreak >= stuckNoChangeLimit+1)) ||
 		e.repeatBatchStrikes >= repeatBatchStrikeLimit {
-		complete, rescuedEsc := e.runDiagnosticRescue(sc)
-		if complete {
-			res.done = true
-			return res
-		}
-		res.diagnosticRescueEscalated = rescuedEsc
+		e.rescueStuck()
 		if (e.noVisualChangeStreak >= stuckNoChangeLimit && (!sc.sl.HadTypeOrPaste || e.noVisualChangeStreak >= stuckNoChangeLimit+1)) ||
 			e.repeatBatchStrikes >= repeatBatchStrikeLimit {
 			e.stuckCircuitBreaker = true
@@ -3297,7 +2550,6 @@ func (e *TurnEngine) evaluateStallGuard(sc *stepRunCtx) (stallPivotNote string, 
 	}
 	if sc.sl.AllOK && (!sc.sl.HasVisualNoChange || sc.sl.VisualChanged) {
 		e.consecutiveStalls = 0
-		e.consecutiveSupervisorVeto = 0
 		return "", false
 	}
 	e.tl.TurnHadTrouble = true
@@ -3345,352 +2597,6 @@ func (e *TurnEngine) evaluateStallGuard(sc *stepRunCtx) (stallPivotNote string, 
 		return "", true
 	}
 	return "", false
-}
-
-func (e *TurnEngine) capturePostStepFrameOnce(sc *stepRunCtx) []byte {
-	if len(sc.sl.PreCapturedVerifyFrame) > 0 {
-		return sc.sl.PreCapturedVerifyFrame
-	}
-	var frame []byte
-	if sc.sl.NeedFreshFrame {
-		actionPostedAtMs := computeActionPostedDisplayMs(
-			sc.preFrameDisplayMs,
-			sc.preFrameTS,
-			sc.sl.ActionPostedTime,
-			e.r.cfg.Mailbox,
-		)
-		postActionFrameReady := actionPostedAtMs <= 0 ||
-			(e.r.cfg.Mailbox != nil && frameSatisfiesPostAction(e.r.cfg.Mailbox.Latest(), sc.preFrameID, actionPostedAtMs))
-		if !sc.sl.TypedURL && !sc.sl.HadOpenApp && !sc.sl.HadOpenURL && !sc.sl.HadBatch && !e.isDynamicScreen &&
-			!e.asyncSubmit &&
-			sc.sl.MutateCalls == 1 &&
-			sc.sl.PostMutateFrameID > sc.preFrameID &&
-			sc.sl.VisualChanged &&
-			postActionFrameReady {
-			frame = e.r.capturePostActionFrameBytes(sc.stepHighRes)
-		} else {
-			waitAnchorID := sc.preFrameID
-			settleDelay := 80 * time.Millisecond
-			if sc.sl.PostMutateFrameID > waitAnchorID {
-				waitAnchorID = sc.sl.PostMutateFrameID
-			}
-			if sc.sl.TypedURL && sc.sl.HadReturnKey {
-				settleDelay = 900 * time.Millisecond
-			} else if sc.sl.HadOpenURL {
-				settleDelay = 450 * time.Millisecond
-			} else if sc.sl.HadOpenApp {
-				settleDelay = 260 * time.Millisecond
-			} else if sc.sl.HadBatch || sc.sl.MutateCalls > 1 {
-				settleDelay = 90 * time.Millisecond
-			}
-			if e.r.skipSettleDelayInTest {
-				settleDelay = 0
-			}
-			frame, sc.sl.PreCapturedVerifyReactMs = e.r.waitAndCapturePostActionFrame(
-				e.turnCtx,
-				waitAnchorID,
-				actionPostedAtMs,
-				sc.stepHighRes,
-				settleDelay,
-			)
-		}
-		if len(frame) > 0 {
-			sc.sl.PreCapturedVerifyFrame = frame
-		}
-	}
-	if len(frame) == 0 {
-		frame = e.r.captureCompactPostActionFrameBytes()
-	}
-	if len(frame) == 0 {
-		frame = e.r.captureFreshFrameBytes()
-	}
-	return frame
-}
-
-func (e *TurnEngine) evaluatePostStepChokepointAndExit(
-	sc *stepRunCtx,
-	repeatWarning, coordLoopWarning string,
-) (exitDec stepExitDecision, blockModelDoneOnAsyncSubmit bool, liveStepDirs []TurnDirective, exitedEarly bool, earlyOut *stepOutcome) {
-	e.sup.mu.Lock()
-	unresolvedMonitorGuidance := e.sup.sawUnresolvedGuidance || e.sup.pendingGuidance != ""
-	e.sup.mu.Unlock()
-	hasPendingDirs := e.r.hasPendingDirectives(e.myGen)
-	dynamicScreenForFlashLite := e.isDynamicScreen ||
-		(!e.pointOnly && !e.opts.QuestionOnly && !e.hasDenseDesktopAXControls() && e.r.cfg.HostBridge != nil && e.r.cfg.HostBridge.IsConnected() && e.r.cfg.Mailbox != nil && e.r.cfg.Mailbox.HasAutonomousMotion())
-	exitBase := stepExitInput{
-		Step:                      sc.step,
-		StepModel:                 sc.stepModel,
-		Goal:                      e.clean,
-		LowGoal:                   e.lowClean,
-		HasAudio:                  e.hasAudio,
-		NeedsDrag:                 e.needsDrag,
-		NeedsType:                 e.needsType,
-		IsMultiStep:               e.isMultiStep,
-		LineFormatting:            e.lineFormatting,
-		MultiAttrFormatting:       e.multiAttrFormatting,
-		FormOrMultiPhase:          e.formOrMultiPhase,
-		AsyncSubmit:               e.asyncSubmit,
-		DeepReasoning:             e.deepReasoning,
-		LongHorizon:               e.longHorizon,
-		QuestionOnly:              e.opts.QuestionOnly,
-		DisableAutoDetect:         e.opts.DisablePointOnlyAutoDetect,
-		VoiceOutput:               e.r.cfg.Settings().VoiceOutput,
-		SupervisorEnabled:         e.r.supervisorEnabled(),
-		SkipFastCleanAuditInTest:  e.r.skipFastCleanAuditInTest,
-		DynamicScreenForFlashLite: dynamicScreenForFlashLite,
-		ConsecutiveSupervisorVeto: e.consecutiveSupervisorVeto,
-		UnresolvedMonitorGuidance: unresolvedMonitorGuidance,
-		HasPendingDirectives:      hasPendingDirs,
-		StreamTailCut:             sc.streamRes.TailCut,
-		RepeatWarning:             repeatWarning,
-		CoordLoopWarning:          coordLoopWarning,
-	}
-	buildExitInput := func(verify stepVerifyOutcome, hasLiveAppend bool) stepExitInput {
-		base := exitBase
-		base.PlanPending = e.r.canvasOpenItemCount(e.clean, e.opts.QuestionOnly)
-		return sc.sl.populateExitInput(base, &e.tl, sc.primaryAXChanged, verify, hasLiveAppend)
-	}
-	preExit := decideStepExit(buildExitInput(stepVerifyOutcome{}, false))
-	blockModelDoneOnAsyncSubmit = preExit.BlockModelDoneOnAsyncSubmit
-
-	heliumNeedsPostJSChokepoint := sc.stepModel == FlashLiteMiddleModel ||
-		sc.sl.StepDeclaredDone ||
-		sc.sl.HasVisualNoChange ||
-		!sc.sl.AllOK ||
-		(sc.sl.HadWaitForChange && !sc.sl.WaitForChangeSuccess) ||
-		e.r.hasActiveCanvasSlots()
-	savedStepReply := strings.TrimSpace(firstNonEmpty(sc.sl.SpokenReplyText, e.tl.FinalText))
-	skipPostJSForVisionAudit := sc.stepModel != FlashLiteMiddleModel &&
-		sc.sl.StepDeclaredDone && sc.sl.AllOK && !sc.sl.HasVisualNoChange && !sc.sl.HadWaitOnlyBatch &&
-		!e.r.hasActiveCanvasSlots() &&
-		e.r.supervisorEnabled() && !e.r.skipFastCleanAuditInTest &&
-		(e.deepReasoning || e.tl.MutatingSteps >= 2) &&
-		e.r.canvasOpenItemCount(e.clean, e.opts.QuestionOnly) == 0 &&
-		!preExit.BlockModelDoneOnAsyncSubmit && !preExit.VoiceReplyNeeded &&
-		repeatWarning == "" && coordLoopWarning == ""
-	postJSChokepointEligible := e.tl.UsedRunJS && sc.sl.MutateCalls > 0 &&
-		heliumNeedsPostJSChokepoint && !skipPostJSForVisionAudit &&
-		e.r.cfg.DecisionsClient != nil && e.r.cfg.DecisionsClient.Enabled() &&
-		!e.opts.Autonomous && !e.opts.EnableRunShell && !e.opts.DisablePointOnlyAutoDetect &&
-		!e.pointOnly && !e.opts.QuestionOnly && !e.isDynamicScreen && !e.isDryRun() &&
-		!e.tl.StoppedForGate && !sc.sl.StoppedForYield && !e.tl.AskedUser && !e.tl.ReportedInfeasible &&
-		!sc.sl.StoppedForLiveDirective && !hasPendingDirs &&
-		!sc.streamRes.TailCut && !isSessionPrivacyPaused(e.r.cfg.SessionContext)
-	postJSChokepointDeferredForAudit := false
-	if postJSChokepointEligible {
-		cpFrame := e.capturePostStepFrameOnce(sc)
-		stepSpokenReply := ""
-		if sc.sl.StepSpokeReply {
-			stepSpokenReply = strings.TrimSpace(firstNonEmpty(sc.sl.SpokenReplyText, e.tl.FinalText))
-		}
-		cpOut := e.r.runPostJSChokepoint(e.turnCtx, postJSChokepointInput{
-			Goal:                 e.formatStructuredGoal(),
-			TurnGen:              e.myGen,
-			Options:              e.opts,
-			StepModel:            sc.stepModel,
-			StepDeclaredDone:     sc.sl.StepDeclaredDone,
-			AllOK:                sc.sl.AllOK,
-			HasVisualNoChange:    sc.sl.HasVisualNoChange,
-			AllowDoneFastExit:    preExit.AllowDoneFastExit,
-			AllowWatchHandoff:    preExit.AllowWatchHandoff,
-			VoiceReplyNeeded:     preExit.VoiceReplyNeeded,
-			HasGroundedReply:     sc.sl.StepSpokeReply,
-			HasUnresolvedWait:    sc.sl.HadWaitForChange && !sc.sl.WaitForChangeSuccess,
-			PlanPending:          0,
-			StepSummary:          strings.Join(sc.sl.ActionSummaries, "; "),
-			SpokenReply:          stepSpokenReply,
-			History:              e.tl.RecentStepHistory,
-			InitialFrame:         cpFrame,
-			PostMutateFrameID:    sc.sl.PostMutateFrameID,
-			StepHighRes:          sc.stepHighRes,
-			PostJSClickedTargets: e.tl.PostJSClickedTargets,
-		})
-		if termReason := sc.sl.absorbPostJSOutcome(
-			cpOut,
-			&e.tl,
-			sc.stepModel,
-			e.evaluateInfeasibleRefusal,
-		); termReason != "" {
-			e.emitTerminalStep(sc, termReason)
-			return exitDec, blockModelDoneOnAsyncSubmit, nil, true, nil
-		}
-		postJSChokepointDeferredForAudit = cpOut.Evaluated && !cpOut.ConfirmedDone &&
-			cpOut.LastVerdictDone && !cpOut.OnlyNeedsVerbalReply && !cpOut.EscalateToComplex &&
-			!preExit.AllowDoneFastExit &&
-			!strings.Contains(cpOut.SummaryNote, postJSChokepointVerifyDoneNote) &&
-			!strings.Contains(cpOut.SummaryNote, "not yet visibly complete") &&
-			!strings.Contains(cpOut.SummaryNote, plannerFlashLiteVerifyIncompleteNote)
-	}
-	if sc.sl.PostJSEvaluated || (sc.sl.MutateCalls > 0 && (sc.sl.VisualChanged || sc.sl.AXStateChanged)) {
-		sc.detectedObstacle = ""
-		sc.detectedObstacleProb = 0
-		sc.driftDetected = false
-		sc.driftStuckProb = 0
-		sc.driftOnTrackProb = 0
-	}
-
-	var verifyOut stepVerifyOutcome
-	midExit := decideStepExit(buildExitInput(verifyOut, false))
-	if midExit.CanEarlyExitBeforeVerify && !sc.sl.PostJSEvaluated && !isSessionPrivacyPaused(e.r.cfg.SessionContext) {
-		if e.r.cfg.DecisionsClient == nil || !e.r.cfg.DecisionsClient.Enabled() {
-			verifyOut = stepVerifyOutcome{Status: stepVerifyNoClient}
-		} else if midExit.ShouldRunStepVerify {
-			verifyFrame := e.capturePostStepFrameOnce(sc)
-			if len(verifyFrame) == 0 {
-				verifyOut = stepVerifyOutcome{Status: stepVerifyEmptyFrame}
-			} else {
-				osDelta, screenUnchanged := e.r.computeStepVerifyDelta(
-					verifyFrame,
-					sc.preStepApp,
-					sc.preStepWindow,
-					sc.preStepURL,
-					sc.preFrameHash,
-					sc.preFrameHasHash,
-				)
-				actionsDesc := strings.Join(sc.sl.ActionSummaries, "; ")
-				if sc.sl.MutateCalls == 0 && sc.sl.StepSpokeReply {
-					actionsDesc = appendSpokenReplyNote(
-						"Spoke verbal reply ONLY (0 OS actions executed)",
-						firstNonEmpty(sc.sl.SpokenReplyText, e.tl.FinalText),
-					)
-				} else if sc.sl.StepSpokeReply {
-					actionsDesc = appendSpokenReplyNote(
-						actionsDesc,
-						firstNonEmpty(sc.sl.SpokenReplyText, e.tl.FinalText),
-					)
-				}
-				vCtx, vCancel := context.WithTimeout(e.turnCtx, plannerStepVerifyTimeout)
-				vRes, vOK := e.r.verifyStepOutcomeWithDecisions(
-					vCtx,
-					verifyFrame,
-					e.formatStructuredGoal(),
-					actionsDesc,
-					osDelta,
-				)
-				vCancel()
-				if vOK {
-					verifyOut = stepVerifyOutcome{
-						Status:          stepVerifyEvaluated,
-						AchievedProb:    vRes.AchievedProb,
-						MissedProb:      vRes.MissedProb,
-						StrongerProb:    vRes.StrongerProb,
-						ScreenUnchanged: screenUnchanged,
-					}
-				} else {
-					verifyOut = stepVerifyOutcome{
-						Status:          stepVerifyError,
-						ScreenUnchanged: screenUnchanged,
-					}
-				}
-			}
-		}
-	}
-
-	exitDec = decideStepExit(buildExitInput(verifyOut, false))
-	if !exitDec.CanEarlyExit && e.tl.UsedRunJS && sc.sl.StepDeclaredDone && sc.sl.AllOK &&
-		!sc.sl.HasVisualNoChange && !sc.sl.HadWaitOnlyBatch &&
-		!e.tl.StoppedForGate && !sc.sl.StoppedForYield && !e.tl.AskedUser && !e.tl.ReportedInfeasible &&
-		!sc.sl.StoppedForLiveDirective && !hasPendingDirs && !sc.streamRes.TailCut &&
-		!e.opts.Autonomous && !e.opts.DisablePointOnlyAutoDetect && !e.pointOnly && !e.isDynamicScreen &&
-		(e.deepReasoning || sc.sl.MutateCalls == 0 || e.tl.MutatingSteps >= 2) &&
-		!exitDec.EscalateFlashLiteMiddle && !exitDec.EscalateComplex && exitDec.VerifyMissedNote == "" &&
-		!preExit.BlockModelDoneOnAsyncSubmit && !preExit.VoiceReplyNeeded &&
-		repeatWarning == "" && coordLoopWarning == "" {
-		planPending := e.r.canvasOpenItemCount(e.clean, e.opts.QuestionOnly)
-		postJSChokepointRejectedDone := (sc.sl.PostJSRejectedPrematureDone || sc.sl.PostJSOnlyNeedsVerbalReply || (sc.sl.PostJSEvaluated && !sc.sl.PostJSConfirmedDone)) &&
-			(!postJSChokepointDeferredForAudit || !e.r.supervisorEnabled() || e.r.skipFastCleanAuditInTest)
-		replyText := strings.TrimSpace(firstNonEmpty(sc.sl.SpokenReplyText, e.tl.FinalText))
-		if replyText == "" && postJSChokepointDeferredForAudit && !postJSChokepointRejectedDone {
-			replyText = savedStepReply
-		}
-		if replyText == "" && skipPostJSForVisionAudit && len(sc.sl.ActionSummaries) > 0 {
-			replyText = "Done."
-		}
-		if planPending == 0 && replyText != "" && !postJSChokepointRejectedDone {
-			exitDec.CanEarlyExit = true
-			exitDec.ExitPath = "js_done_audit"
-			exitDec.ClearFinalText = false
-			if strings.TrimSpace(e.tl.FinalText) == "" {
-				sc.sl.setFinalText(&e.tl, replyText)
-			}
-		}
-	}
-	if exitDec.CanEarlyExit {
-		tRes := e.runPostSettleAudit(sc, firstNonEmpty(exitDec.ExitPath, "early_exit"), preExit.VoiceReplyNeeded)
-		if tRes.Cancelled || e.isTurnCancelled() {
-			log.Printf("[adk-computer-use] fast_hands turn canceled during post-settle audit (step=%d)", e.steps)
-			out := stepOutcome{
-				action: stepActionReturn,
-				res:    e.buildCancelledResult(firstNonEmpty(sc.stepModel, e.modelName)),
-				err:    e.turnCtx.Err(),
-			}
-			return exitDec, blockModelDoneOnAsyncSubmit, nil, false, &out
-		}
-		if tRes.TerminalReason != "" {
-			e.emitTerminalStep(sc, tRes.TerminalReason)
-			return exitDec, blockModelDoneOnAsyncSubmit, nil, true, nil
-		}
-		if tRes.Continue {
-			// Fall through so sc.sl.RespParts pairs cleanly with the model's functionCall.
-			exitDec.CanEarlyExit = false
-			exitDec.ExitPath = ""
-			exitDec.ClearFinalText = true
-			e.tl.ExitPath = ""
-			e.tl.FinalText = ""
-			if tRes.SupervisorVeto {
-				sc.sl.StepFlashLiteEscalate = true
-				sc.sl.StepFlashLiteEscalateReason = "supervisor_veto"
-			}
-			if len(tRes.Frame) > 0 {
-				sc.sl.NeedFreshFrame = true
-				sc.sl.PreCapturedVerifyFrame = tRes.Frame
-			}
-			if tRes.Note != "" {
-				sc.sl.StepNotes = append(sc.sl.StepNotes, tRes.Note)
-				sc.sl.RespParts = append(sc.sl.RespParts, genai.NewPartFromText(tRes.Note))
-			}
-			liveStepDirs = append(tRes.LiveDirs, e.r.drainPendingDirectives(e.myGen)...)
-		} else {
-			liveStepDirs = e.r.finishTurnAcceptingAppend(e.myGen)
-			if len(liveStepDirs) > 0 {
-				exitDec = decideStepExit(buildExitInput(verifyOut, true))
-			}
-		}
-	} else {
-		liveStepDirs = e.r.drainPendingDirectives(e.myGen)
-	}
-	sc.sl.applyExitDecision(exitDec, &e.tl)
-	if exitDec.CanEarlyExit {
-		if e.isTurnCancelled() {
-			log.Printf("[adk-computer-use] fast_hands turn canceled before early exit (step=%d)", e.steps)
-			out := stepOutcome{
-				action: stepActionReturn,
-				res:    e.buildCancelledResult(firstNonEmpty(sc.stepModel, e.modelName)),
-				err:    e.turnCtx.Err(),
-			}
-			return exitDec, blockModelDoneOnAsyncSubmit, nil, false, &out
-		}
-		log.Printf(
-			"[adk-computer-use] fast_hands step=%d model=%s tools=%v ok=%v ttft=%.0fms llm=%.0fms exec=%.0fms react=0ms frame_age=%.0fms%s%s",
-			e.steps,
-			sc.stepModel,
-			sc.sl.CalledTools,
-			sc.sl.AllOK,
-			sc.stepTTFTMs,
-			sc.stepLLMMs,
-			sc.sl.ExecMs,
-			sc.frameAgeMs,
-			formatRaceLog(sc.streamRes.RaceLanes, sc.streamRes.WinnerLane),
-			formatUsageLog(sc.streamRes.Usage),
-		)
-		if len(sc.sl.StepNotes) > 0 {
-			log.Printf("[adk-computer-use] fast_hands step=%d notes=%s", e.steps, strings.Join(sc.sl.StepNotes, "; "))
-		}
-		e.emitTerminalStep(sc, firstNonEmpty(e.tl.ExitPath, "early_exit"))
-		e.tl.CompletedNormally = true
-		return exitDec, blockModelDoneOnAsyncSubmit, liveStepDirs, true, nil
-	}
-	return exitDec, blockModelDoneOnAsyncSubmit, liveStepDirs, false, nil
 }
 
 func (e *TurnEngine) detectVisualStateLoop(sc *stepRunCtx) bool {
@@ -3757,27 +2663,19 @@ func (e *TurnEngine) evaluateMidTurnEscalation(
 	gRes repeatStuckGuardResult,
 	visualStateLoopDetected bool,
 ) bool {
-	escalatedThisStep := gRes.diagnosticRescueEscalated
+	escalatedThisStep := false
 	escalationReason := ""
-	if gRes.diagnosticRescueEscalated {
-		escalationReason = "diagnostic_rescue"
-	}
-	e.sup.mu.Lock()
-	curShadowStreak := e.sup.shadowMismatchStreak
-	e.sup.mu.Unlock()
+	e.shadow.mu.Lock()
+	curShadowStreak := e.shadow.mismatchStreak
+	e.shadow.mu.Unlock()
 	oscShouldEscalate := gRes.oscCycles >= plannerRepeatWarnThreshold && !e.oscEscalated
 	returnShouldEscalate := gRes.returnOnlyStreak >= 3 && !e.returnEscalated
-	decisionsShouldEscalate := sc.sl.VerifyEscalateComplex || sc.driftDetected
 	flashLiteMiddleStepCap := e.tl.FlashLiteMiddleActive && sc.step+2 >= 5
 	flashLiteMiddleTrigger := e.tl.FlashLiteMiddleActive && (flashLiteMiddleStepCap || sc.sl.StepFlashLiteEscalate)
-	if escalationReason == "" {
-		if sc.sl.StepFlashLiteEscalateReason != "" {
-			escalationReason = sc.sl.StepFlashLiteEscalateReason
-		} else if sc.sl.VerifyEscalateComplex && sc.stepModel == FlashLiteMiddleModel {
-			escalationReason = "flash_lite_done_verify_incomplete"
-		} else if flashLiteMiddleStepCap {
-			escalationReason = "flash_lite_middle_step_cap"
-		}
+	if sc.sl.StepFlashLiteEscalateReason != "" {
+		escalationReason = sc.sl.StepFlashLiteEscalateReason
+	} else if flashLiteMiddleStepCap {
+		escalationReason = "flash_lite_middle_step_cap"
 	}
 	stepFailedForEscalation := !sc.sl.AllOK && !sc.sl.HadUserManualEdit
 	shouldMidTurnEscalate := stepFailedForEscalation || sc.sl.HasVisualNoChange || gRes.repeatStreak >= gRes.repeatWarnThreshold ||
@@ -3785,14 +2683,13 @@ func (e *TurnEngine) evaluateMidTurnEscalation(
 		oscShouldEscalate ||
 		returnShouldEscalate ||
 		curShadowStreak >= 2 ||
-		decisionsShouldEscalate ||
 		visualStateLoopDetected ||
 		flashLiteMiddleTrigger
 	if !e.explicitOverride && e.totalComplexFails < 2 && e.modelName != e.complexModel && shouldMidTurnEscalate {
 		if curShadowStreak >= 2 {
-			e.sup.mu.Lock()
-			e.sup.shadowMismatchStreak = 0
-			e.sup.mu.Unlock()
+			e.shadow.mu.Lock()
+			e.shadow.mismatchStreak = 0
+			e.shadow.mu.Unlock()
 		}
 		if oscShouldEscalate {
 			e.oscEscalated = true
@@ -3800,17 +2697,11 @@ func (e *TurnEngine) evaluateMidTurnEscalation(
 		if returnShouldEscalate {
 			e.returnEscalated = true
 		}
-		escEvent := "escalate_mid_turn"
 		if visualStateLoopDetected {
 			e.tl.TurnHadTrouble = true
 		}
-		if sc.driftDetected {
-			escEvent = "escalate_decisions_drift"
-		} else if sc.sl.VerifyEscalateComplex {
-			escEvent = "escalate_decisions_verify"
-		}
 		log.Printf(
-			"[adk-computer-use] fast_hands escalating mid-turn model=%s -> %s (next_step=%d reason=%s ok=%v vc_miss=%v shell_errs=%d vc_streak=%d repeat_streak=%d return_only=%d osc=%d shadow_streak=%d drift=%v verify_stronger=%v)",
+			"[adk-computer-use] fast_hands escalating mid-turn model=%s -> %s (next_step=%d reason=%s ok=%v vc_miss=%v shell_errs=%d vc_streak=%d repeat_streak=%d return_only=%d osc=%d shadow_streak=%d)",
 			e.modelName,
 			e.complexModel,
 			sc.step+2,
@@ -3823,16 +2714,14 @@ func (e *TurnEngine) evaluateMidTurnEscalation(
 			gRes.returnOnlyStreak,
 			gRes.oscCycles,
 			curShadowStreak,
-			sc.driftDetected,
-			sc.sl.VerifyEscalateComplex,
 		)
 		e.r.emitDebugEvent("model_failover", map[string]any{
-			"event":      escEvent,
+			"event":      "escalate_mid_turn",
 			"step":       sc.step + 2,
 			"from_model": e.modelName,
 			"to_model":   e.complexModel,
 			"reason": fmt.Sprintf(
-				"trigger=%s ok=%v vc_miss=%v shell_errs=%d vc_streak=%d repeat_streak=%d return_only=%d osc=%d shadow_streak=%d drift=%v(%.2f/%.2f) verify_stronger=%v",
+				"trigger=%s ok=%v vc_miss=%v shell_errs=%d vc_streak=%d repeat_streak=%d return_only=%d osc=%d shadow_streak=%d",
 				escalationReason,
 				sc.sl.AllOK,
 				sc.sl.HasVisualNoChange,
@@ -3842,10 +2731,6 @@ func (e *TurnEngine) evaluateMidTurnEscalation(
 				gRes.returnOnlyStreak,
 				gRes.oscCycles,
 				curShadowStreak,
-				sc.driftDetected,
-				sc.driftStuckProb,
-				sc.driftOnTrackProb,
-				sc.sl.VerifyEscalateComplex,
 			),
 		}, nil, e.r.latestFrameID())
 		e.modelName = e.complexModel
@@ -3855,12 +2740,10 @@ func (e *TurnEngine) evaluateMidTurnEscalation(
 		e.complexCleanStreak = 0
 		e.complexEscalationCount++
 		escalatedThisStep = true
-		if !flashLiteMiddleStepCap || !sc.sl.AllOK || sc.sl.HasVisualNoChange || sc.sl.StepFlashLiteEscalate ||
-			decisionsShouldEscalate ||
-			visualStateLoopDetected {
+		if !flashLiteMiddleStepCap || !sc.sl.AllOK || sc.sl.HasVisualNoChange || sc.sl.StepFlashLiteEscalate || visualStateLoopDetected {
 			e.tl.TurnHadTrouble = true
 		}
-	} else if !e.explicitOverride && !e.hardEscalated && !e.startComplex && !e.tl.FlashLiteMiddleEscalated && !e.isDynamicScreen && e.modelName == e.complexModel && e.baseModel != e.complexModel && e.totalSupervisorVetoes.Load() == 0 && !e.multiAttrFormatting && (!e.deepReasoning || (!e.pureBitmapView && !e.lowAXSpatialView)) && e.complexEscalationCount < 2 {
+	} else if !e.explicitOverride && !e.hardEscalated && !e.startComplex && !e.tl.FlashLiteMiddleEscalated && !e.isDynamicScreen && e.modelName == e.complexModel && e.baseModel != e.complexModel && !e.multiAttrFormatting && (!e.deepReasoning || (!e.pureBitmapView && !e.lowAXSpatialView)) && e.complexEscalationCount < 2 {
 		if sc.sl.AllOK && !sc.sl.HasVisualNoChange && gRes.repeatWarning == "" && curShadowStreak == 0 {
 			e.complexCleanStreak++
 			if e.complexCleanStreak >= 2 {
@@ -3888,14 +2771,17 @@ func (e *TurnEngine) evaluateMidTurnEscalation(
 	return escalatedThisStep
 }
 
+// healthyMaxSteps is the limit of a turn that makes progress or still has something to correct.
+const healthyMaxSteps = 48
+
 func (e *TurnEngine) autoExtendHealthyBudget(sc *stepRunCtx, repeatStreak int) {
 	if e.longHorizon || e.tl.MutatingSteps < 4 || !sc.sl.AllOK || e.stuckCircuitBreaker || repeatStreak >= 2 ||
 		e.noVisualChangeStreak != 0 ||
 		e.turnCtx.Err() != nil {
 		return
 	}
-	if sc.step+1 >= e.maxSteps && e.maxSteps < 48 {
-		e.maxSteps = 48
+	if sc.step+1 >= e.maxSteps && e.maxSteps < healthyMaxSteps {
+		e.maxSteps = healthyMaxSteps
 		log.Printf(
 			"[adk-computer-use] fast_hands auto-extended healthy active steps -> %d (step=%d mutating=%d)",
 			e.maxSteps,
@@ -3903,29 +2789,27 @@ func (e *TurnEngine) autoExtendHealthyBudget(sc *stepRunCtx, repeatStreak int) {
 			e.tl.MutatingSteps,
 		)
 	}
-	if time.Until(e.turnDeadline) < 12*time.Second {
-		maxDeadline := e.maxHealthyTurnDeadline()
-		extended := time.Now().Add(45 * time.Second)
-		if extended.After(maxDeadline) {
-			extended = maxDeadline
-		}
-		extended = clampTurnDeadline(e.parentCtx, extended)
-		if extended.After(e.turnDeadline) {
-			e.turnDeadline = extended
-			log.Printf(
-				"[adk-computer-use] fast_hands auto-extended healthy active deadline -> +%s (step=%d mutating=%d)",
-				time.Until(e.turnDeadline).Round(time.Second),
-				sc.step+1,
-				e.tl.MutatingSteps,
-			)
-		}
+	e.extendDeadline("healthy", 12*time.Second)
+}
+
+// extendDeadline gives a turn that has less than atLeast left 45 s more, up to its ceiling.
+func (e *TurnEngine) extendDeadline(why string, atLeast time.Duration) {
+	if e.longHorizon || time.Until(e.turnDeadline) >= atLeast {
+		return
+	}
+	extended := time.Now().Add(45 * time.Second)
+	if ceiling := e.maxHealthyTurnDeadline(); extended.After(ceiling) {
+		extended = ceiling
+	}
+	if extended = clampTurnDeadline(e.parentCtx, extended); extended.After(e.turnDeadline) {
+		e.turnDeadline = extended
+		log.Printf("[adk-computer-use] fast_hands extended deadline -> +%s (step=%d %s)", time.Until(e.turnDeadline).Round(time.Second), e.steps, why)
 	}
 }
 
 func (e *TurnEngine) captureAndAttachPostActionFrame(
 	sc *stepRunCtx,
 	repeatWarning string,
-	blockModelDoneOnAsyncSubmit bool,
 	liveStepDirs []TurnDirective,
 ) (float64, []inlineImageAttachment) {
 	var stepReactMs float64
@@ -3959,7 +2843,7 @@ func (e *TurnEngine) captureAndAttachPostActionFrame(
 		e.lowClean,
 		sc.sl.HadSaveHotkey,
 		sc.sl.HadReturnKey,
-		sc.sl.StepDeclaredDone && blockModelDoneOnAsyncSubmit,
+		false,
 		false,
 		"",
 	) && e.r.cfg.HostBridge != nil && e.r.cfg.HostBridge.IsConnected()
@@ -4106,7 +2990,7 @@ func (e *TurnEngine) captureAndAttachPostActionFrame(
 	if e.r.cfg.SessionContext != nil {
 		if axSummary := e.r.cfg.SessionContext.Snapshot().AXControlsSummary; axSummary != "" &&
 			(axSummary != e.lastAXSummary || sc.sl.ExecutedWait) {
-			e.lastAXSummary = axSummary
+			e.showControls(axSummary)
 			sc.sl.RespParts = append(
 				sc.sl.RespParts,
 				genai.NewPartFromText(sessionContextUntrustedFence+"\nControls: "+axSummary),
@@ -4116,166 +3000,29 @@ func (e *TurnEngine) captureAndAttachPostActionFrame(
 	return stepReactMs, stepInlineImages
 }
 
-func (e *TurnEngine) runChainedDecisionUncomments(sc *stepRunCtx) bool {
-	if sc.sl.PostJSEvaluated || e.tl.StoppedForGate || e.tl.AskedUser || e.tl.ReportedInfeasible ||
-		sc.sl.StepDeclaredDone ||
-		e.opts.QuestionOnly ||
-		e.pointOnly ||
-		isSessionPrivacyPaused(e.r.cfg.SessionContext) {
-		return false
-	}
-	decisionsStageDone := false
-	var chainedDeltas []string
-	var chainedMutatedFrame []byte
-	for chain := 0; chain < maxChainedDecisionUncomments; chain++ {
-		pick, fired := e.r.TryDecisionsUncommentStage(e.turnCtx, e.clean, e.lastPostActionFrame)
-		if !fired {
-			break
-		}
-		if pick.Delta != "" {
-			chainedDeltas = append(chainedDeltas, pick.Delta)
-		}
-		if pick.SlotID == "" {
-			break
-		}
-		e.tl.TotalToolCalls++
-		e.tl.CalledTools = append(e.tl.CalledTools, "decisions_uncomment:"+pick.Stage)
-		e.tl.TotalLLMMs += pick.LatencyMs
-		e.tl.TotalExecMs += pick.Result.ElapsedMs
-		if len(pick.Result.Spoken) > 0 {
-			if lastSay := strings.TrimSpace(pick.Result.Spoken[len(pick.Result.Spoken)-1]); lastSay != "" {
-				sc.sl.setFinalText(&e.tl, lastSay)
-				sc.sl.StepSpokeReply = true
-				sc.sl.SpokenReplyText = lastSay
-			}
-		}
-		if pick.Result.AskUser {
-			e.tl.AskedUser = true
-			e.tl.AskUserQuestion = firstNonEmpty(
-				strings.TrimSpace(pick.Result.AskQuestion),
-				"Could you please provide the missing information needed to continue?",
-			)
-			e.tl.FinalText = e.tl.AskUserQuestion
-			e.tl.CompletedNormally = true
-			break
-		}
-		if pick.Result.Infeasible {
-			reason := firstNonEmpty(strings.TrimSpace(pick.Result.InfeasibleReason), "Task is infeasible.")
-			if vetoOut, vetoed := e.evaluateInfeasibleRefusal(reason); !vetoed {
-				e.tl.ReportedInfeasible = true
-				e.tl.InfeasibleReason = reason
-				e.tl.FinalText = reason
-				e.tl.CompletedNormally = true
-			} else if hint := strings.TrimSpace(
-				argString(vetoOut, "hint"),
-			); hint != "" {
-				sc.sl.RespParts = append(
-					sc.sl.RespParts,
-					genai.NewPartFromText("[FAST CANVAS INFEASIBLE VETOED]: "+hint),
-				)
-			}
-			break
-		}
-		if isSafetyGateStatus(string(pick.Result.Status), pick.Result.Error, "") {
-			e.tl.StoppedForGate = true
-			e.tl.FinalText = firstNonEmpty(pick.Result.Error, "Action stopped by safety policy.")
-			break
-		}
-		if !pick.Result.OK {
-			break
-		}
-		if pick.Result.UnresolvedWaitForChange {
-			e.tl.WatchedUnresolved = true
-		} else if pick.Result.ActionsExecuted > 0 {
-			e.tl.WatchedUnresolved = false
-		}
-		if pick.Result.ActionsExecuted > 0 && e.r.cfg.Mailbox != nil && !isSessionPrivacyPaused(e.r.cfg.SessionContext) {
-			preID := e.r.latestFrameID()
-			if e.r.cfg.HostBridge != nil && e.r.cfg.HostBridge.IsConnected() {
-				reqCtx, reqCancel := context.WithTimeout(e.turnCtx, 250*time.Millisecond)
-				_ = e.r.cfg.HostBridge.RequestFrame(reqCtx)
-				reqCancel()
-			}
-			if nf := e.r.cfg.Mailbox.WaitForFrameAfter(
-				e.turnCtx,
-				preID,
-				250*time.Millisecond,
-			); isSessionPrivacyPaused(e.r.cfg.SessionContext) {
-				break
-			} else if nf != nil &&
-				len(nf.JPEG) > 0 {
-				e.lastPostActionFrame = nf.JPEG
-				chainedMutatedFrame = nf.JPEG
-			} else if lf := e.r.cfg.Mailbox.Latest(); lf != nil &&
-				len(lf.JPEG) > 0 {
-				e.lastPostActionFrame = lf.JPEG
-				chainedMutatedFrame = lf.JPEG
-			}
-		}
-		if pick.Result.Done {
-			e.tl.CompletedNormally = true
-			decisionsStageDone = true
-			e.tl.FinalText = firstNonEmpty(e.tl.FinalText, strings.TrimSpace(pick.Result.Summary), "Done.")
-			break
-		}
-	}
-	if decisionsStageDone || e.tl.StoppedForGate || e.tl.AskedUser || e.tl.ReportedInfeasible {
-		return true
-	}
-	if len(chainedDeltas) > 0 {
-		if len(chainedMutatedFrame) > 0 && !isSessionPrivacyPaused(e.r.cfg.SessionContext) {
-			sc.sl.RespParts = replaceFramePart(sc.sl.RespParts, chainedMutatedFrame)
-		}
-		sc.sl.RespParts = append(
-			sc.sl.RespParts,
-			genai.NewPartFromText(
-				"[FAST CANVAS]: "+truncateUTF8Bytes(strings.Join(chainedDeltas, "; "), maxCanvasDeltaBytes),
-			),
-		)
-	}
-	return false
-}
-
 func (e *TurnEngine) appendRecoveryAndStepNotes(
 	sc *stepRunCtx,
 	stepIsSuperBatch, visualStateLoopDetected bool,
 	stallPivotNote, repeatWarning, coordLoopWarning string,
 	liveStepDirs []TurnDirective,
 ) (directive string, recovery []string, guidance string) {
-	var loopNote, driftNote string
+	var loopNote string
 	if visualStateLoopDetected && !e.isDynamicScreen {
 		e.tl.TurnHadTrouble = true
 		loopNote = plannerVisualLoopNote
 		sc.sl.StepNotes = append(sc.sl.StepNotes, loopNote)
 	}
-	if sc.driftDetected {
-		e.tl.TurnHadTrouble = true
-		driftNote = plannerDecisionsDriftAlertDirective
-		sc.sl.StepNotes = append(sc.sl.StepNotes, driftNote)
-	}
-	guidance = e.sup.drainFreshGuidance(e.isDynamicScreen, sc.stepNum+1)
-	guidanceNote := ""
-	if guidance != "" {
-		guidanceNote = formatPendingGuidance(guidance)
-	}
-	obstacleNote := ""
-	if sc.detectedObstacle != "" {
-		obstacleNote = formatDecisionsObstacleNote(sc.detectedObstacle, sc.detectedObstacleProb)
-	}
+	guidance = e.shadow.takeGuidance()
 	recovery = []string{
-		guidanceNote,
-		sc.sl.VerifyMissedNote,
-		driftNote,
+		guidance,
 		stallPivotNote,
 		repeatWarning,
 		loopNote,
 		coordLoopWarning,
 	}
 	directive = firstNonEmpty(recovery...)
-	for _, note := range []string{obstacleNote, sc.sl.PostJSSummaryNote, directive} {
-		if note != "" {
-			sc.sl.RespParts = append(sc.sl.RespParts, genai.NewPartFromText(note))
-		}
+	if directive != "" {
+		sc.sl.RespParts = append(sc.sl.RespParts, genai.NewPartFromText(directive))
 	}
 	if stepIsSuperBatch && directive == "" {
 		sc.sl.RespParts = append(
@@ -4405,7 +3152,6 @@ func (e *TurnEngine) emitCompletedStepTelemetry(sc *stepRunCtx, stepReactMs floa
 		"assistant_text": strings.TrimSpace(strings.Join(sc.sl.Texts, "")),
 		"notes":          strings.Join(sc.sl.StepNotes, "; "),
 		"visual_no_chg":  sc.sl.HasVisualNoChange,
-		"obstacle":       sc.detectedObstacle,
 		"ttft_ms":        sc.stepTTFTMs,
 		"ttft_s":         roundSec(sc.stepTTFTMs),
 		"llm_ms":         sc.stepLLMMs,
@@ -4481,8 +3227,6 @@ func (e *TurnEngine) appendStepTurnToContents(
 			return !strings.Contains(directive, n) &&
 				slices.ContainsFunc(recovery, func(r string) bool { return strings.Contains(r, n) })
 		}),
-		sc.detectedObstacle,
-		sc.detectedObstacleProb,
 		guidance,
 		e.r.livingCanvasBlock(1200),
 	)

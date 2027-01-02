@@ -101,7 +101,6 @@ func makeDistinctColorJPEG(t *testing.T, r, g, b uint8) []byte {
 //     replacements ("Make Slides for the team.") DO replace, and ambient_ignore
 //     (0.84/0.88/0.90) never leaks into turns.
 func TestConcurrentVoiceAndActing(t *testing.T) {
-	t.Setenv("ADK_COMPUTER_USE_SUPERVISOR", "off")
 
 	var (
 		mu             sync.Mutex

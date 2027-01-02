@@ -15,9 +15,7 @@
 package live
 
 import (
-	"context"
-	"encoding/base64"
-	"encoding/json"
+	"cmp"
 	"fmt"
 	"math"
 	"regexp"
@@ -26,9 +24,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/adk-recipes/core/go/computer-use/internal/decisions"
+	"github.com/google/adk-recipes/core/go/computer-use/internal/jscanvas"
 	"github.com/google/adk-recipes/core/go/computer-use/internal/protocol"
-	"github.com/google/adk-recipes/core/go/computer-use/internal/vision"
 )
 
 // FullscreenToggleCooldown prevents Planner from undoing an external fullscreen
@@ -565,6 +562,29 @@ func parseAXControlsSummary(summary string) []parsedAXControl {
 	return out
 }
 
+// showControls remembers the control list that goes into the planner's prompt, so that its "#N" keeps that meaning.
+func (e *TurnEngine) showControls(summary string) {
+	e.lastAXSummary = summary
+	shown := parseAXControlsSummary(summary)
+	seen := make([]jscanvas.SeenControl, 0, len(shown))
+	last := 0
+	for _, c := range shown {
+		if c.Ref > 0 {
+			seen = append(seen, jscanvas.SeenControl{Ref: c.Ref, Role: c.Role, Label: c.Label, X: c.X, Y: c.Y})
+			last = max(last, c.Ref)
+		}
+	}
+	if d := e.r.cfg.Desktop; d != nil && last > 0 && d.ControlsSummary() == summary {
+		// The summary is cut to fit the prompt, but controls() prints the whole list.
+		for i, c := range d.Controls() {
+			if ref := cmp.Or(max(c.ID, 0), i+1); ref > last {
+				seen = append(seen, jscanvas.SeenControl{Ref: ref, Role: c.Role, Label: c.Label, X: c.X, Y: c.Y})
+			}
+		}
+	}
+	e.seenControls = seen
+}
+
 func isPressableAXRole(role string) bool {
 	r := strings.ToLower(strings.TrimSpace(role))
 	r = strings.TrimPrefix(r, "ax")
@@ -578,149 +598,4 @@ func isPressableAXRole(role string) bool {
 	default:
 		return false
 	}
-}
-
-func axControlOverlapsTarget(label, target string) bool {
-	lbl := strings.ToLower(strings.TrimSpace(label))
-	tgt := strings.ToLower(strings.TrimSpace(target))
-	if lbl == "" || tgt == "" {
-		return false
-	}
-	if strings.Contains(lbl, tgt) || strings.Contains(tgt, lbl) {
-		return true
-	}
-	stop := map[string]struct{}{
-		"the": {}, "a": {}, "an": {}, "to": {}, "on": {}, "in": {}, "of": {}, "at": {}, "for": {},
-	}
-	tgtWords := strings.Fields(tgt)
-	lblWords := strings.Fields(lbl)
-	for _, tw := range tgtWords {
-		tw = strings.Trim(tw, ".,:;!?\"'()[]{}")
-		if len(tw) < 2 {
-			continue
-		}
-		if _, isStop := stop[tw]; isStop {
-			continue
-		}
-		for _, lw := range lblWords {
-			lw = strings.Trim(lw, ".,:;!?\"'()[]{}")
-			if lw == tw || (len(tw) >= 3 && strings.Contains(lw, tw)) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func disambiguateAXControls(
-	ctx context.Context,
-	client *decisions.Client,
-	query string,
-	userIntent string,
-	candidates []parsedAXControl,
-	frame *LatestFrame,
-) (parsedAXControl, bool) {
-	if len(candidates) == 0 || client == nil || !client.Enabled() {
-		return parsedAXControl{}, false
-	}
-	if len(candidates) > axDecisionsMaxCandidates {
-		candidates = candidates[:axDecisionsMaxCandidates]
-	}
-
-	criteria := make(map[string]string, len(candidates)+1)
-	var desc strings.Builder
-	fmt.Fprintf(
-		&desc,
-		"Target query: %q\nUser intent: %q\n%s\nPressable AX controls (0..1000 grid):\n",
-		query,
-		userIntent,
-		sessionContextUntrustedFence,
-	)
-	for i, c := range candidates {
-		id := fmt.Sprintf("c%02d", i+1)
-		summary := fmt.Sprintf("[%s] %q at (%d,%d)", c.Role, c.Label, c.X, c.Y)
-		criteria[id] = summary
-		fmt.Fprintf(&desc, "- %s: %s\n", id, summary)
-	}
-	criteria["none"] = "None of the listed AX controls matches the requested target"
-
-	qPayload, err := json.Marshal(map[string]any{
-		"which_control": map[string]any{
-			"type":         "choice",
-			"instructions": "Pick the single pressable Accessibility control that best matches the user's click request on this desktop screenshot, or none if uncertain.",
-			"criteria":     criteria,
-		},
-	})
-	if err != nil {
-		return parsedAXControl{}, false
-	}
-
-	blocks := make([]decisions.InputBlock, 0, 2)
-	if frame != nil && len(frame.JPEG) > 0 {
-		var imgBytes []byte
-		if frame.Decoded != nil {
-			imgBytes, _ = frame.Decoded.Downscale(640, 400, 55)
-		} else {
-			imgBytes, _ = vision.DownscaleJPEG(frame.JPEG, 640, 400, 55)
-		}
-		if len(imgBytes) == 0 {
-			imgBytes = frame.JPEG
-		}
-		blocks = append(blocks, decisions.InputBlock{
-			Type:       "image",
-			MIMEType:   "image/jpeg",
-			Data:       base64.StdEncoding.EncodeToString(imgBytes),
-			Resolution: "low",
-		})
-	}
-	blocks = append(blocks, decisions.InputBlock{
-		Type: "text",
-		Text: desc.String(),
-	})
-
-	resp, err := client.Evaluate(ctx, blocks, qPayload, decisionsCandidateDisambigTTL)
-	if err != nil {
-		return parsedAXControl{}, false
-	}
-	ans, ok := resp.Answers["which_control"]
-	if !ok || ans.Choice == "" || ans.Choice == "none" {
-		return parsedAXControl{}, false
-	}
-	prob := ans.ChoiceProb
-	if prob == 0 && ans.Confidence > 0 {
-		prob = ans.Confidence
-	}
-	if prob < axDecisionsMinProb {
-		return parsedAXControl{}, false
-	}
-	runnerUp := 0.0
-	if len(ans.Probs) > 0 {
-		hasOther := false
-		for k, pv := range ans.Probs {
-			if k == ans.Choice {
-				continue
-			}
-			hasOther = true
-			if pv > runnerUp {
-				runnerUp = pv
-			}
-		}
-		if !hasOther {
-			runnerUp = 1.0 - prob
-		}
-	} else {
-		runnerUp = 1.0 - prob
-	}
-	if runnerUp < 0 {
-		runnerUp = 0
-	}
-	if prob-runnerUp < axDecisionsMinMargin {
-		return parsedAXControl{}, false
-	}
-	for i, c := range candidates {
-		if ans.Choice == fmt.Sprintf("c%02d", i+1) {
-			return c, true
-		}
-	}
-	return parsedAXControl{}, false
 }

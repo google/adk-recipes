@@ -30,6 +30,7 @@ type Box struct {
 	Label          string
 	Role           string
 	Value          string
+	Shown          string // visible text that the label leaves out, such as a dropdown's current choice
 	ValueTruncated bool
 	Checked        *bool
 	Selected       bool

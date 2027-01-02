@@ -344,7 +344,7 @@ func TestChokepointDoneNeedsReplyPassesQuestionOnlyZeroTools(t *testing.T) {
 		sawToolsField   bool
 		sawQuestionOnly bool
 	)
-	genaiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	genaiSrv := httptest.NewServer(lastCheckPasses(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		rawBytes, _ := json.Marshal(body)

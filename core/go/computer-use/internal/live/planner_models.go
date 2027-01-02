@@ -40,8 +40,7 @@ import (
 )
 
 const (
-	// DefaultComplexModel is the flagship synchronous Hands, Supervisor,
-	// Planner, and Background Advisor model (gemini-helium).
+	// DefaultComplexModel plans, runs the deep check and advises in the background.
 	DefaultComplexModel = "gemini-helium"
 	// DefaultRescueModel is the default once-per-turn rescue actor model (gemini-4-neon).
 	DefaultRescueModel = "gemini-4-neon"
@@ -244,15 +243,6 @@ func (s *Session) serviceTierForModel(_ string) genai.ServiceTier {
 	return serviceTierForSettings(protocol.Settings{})
 }
 
-// ResolveSupervisorModel selects the asynchronous Parallel Supervisor model
-// for background quality & completion auditing (default: gemini-helium).
-func ResolveSupervisorModel() string {
-	if m := strings.TrimSpace(os.Getenv("ADK_COMPUTER_USE_SUPERVISOR_MODEL")); m != "" {
-		return m
-	}
-	return DefaultComplexModel
-}
-
 // ResolveEscalationModel selects the rescue actor model (default: gemini-4-neon;
 // set ADK_COMPUTER_USE_ESCALATION_MODEL to "off", "none", "0", or "false" to disable).
 func ResolveEscalationModel() string {
@@ -414,7 +404,7 @@ func thinkingLevelForPlannerStepWithMissingToken(
 // thinkingLevelForShellDeepReasoningStep applies tiered deliberation for
 // complex-tier models (gemini-helium) on EnableRunShell + DeepReasoning turns:
 //   - Step 0: ThinkingLevelHigh (initial multi-deliverable planning & constraint decomposition),
-//   - Post-rich-run_shell (caller-gated >=3 steps apart) or post-supervisor-veto: ThinkingLevelMedium,
+//   - Post-rich-run_shell (caller-gated >=3 steps apart): ThinkingLevelMedium,
 //   - All other steps: ThinkingLevelLow (never Minimal on multi-constraint OSWorld 2.1 steps).
 //
 // Non-shell desktop/game turns retain their fast ThinkingLevelMinimal / ThinkingLevelLow defaults unchanged.
@@ -427,14 +417,13 @@ func thinkingLevelForShellDeepReasoningStep(
 	hadTrouble bool,
 	missingVersionedToken bool,
 	prevStepRichShellOutput bool,
-	postSupervisorVeto bool,
 	step int,
 ) genai.ThinkingLevel {
 	if enableRunShell && deepReasoning && isComplexTierModel(modelName) {
 		if step == 0 {
 			return genai.ThinkingLevelHigh
 		}
-		if prevStepRichShellOutput || postSupervisorVeto {
+		if prevStepRichShellOutput {
 			return genai.ThinkingLevelMedium
 		}
 		return genai.ThinkingLevelLow
@@ -1040,7 +1029,6 @@ type plannerStreamResult struct {
 	StreamDuration   time.Duration
 	FailedOver       bool
 	KeepPrimaryModel bool
-	TailCut          bool
 	RaceLanes        int
 	WinnerLane       int
 	WinnerModel      string
@@ -1273,8 +1261,6 @@ func buildModelHandoffContent(
 	completedSteps int,
 	recentHistory []string,
 	stepNotes []string,
-	obstacle string,
-	obstacleProb float64,
 	guidance string,
 	canvasDoc string,
 ) *genai.Content {
@@ -1325,12 +1311,9 @@ func buildModelHandoffContent(
 		b.WriteString(strings.Join(stepNotes, "; "))
 		b.WriteByte('\n')
 	}
-	if obstacle != "" {
-		b.WriteString(formatDecisionsObstacleNote(obstacle, obstacleProb))
-		b.WriteByte('\n')
-	}
+
 	if guidance != "" {
-		b.WriteString(formatPendingGuidance(guidance))
+		b.WriteString(guidance)
 		b.WriteByte('\n')
 	}
 	fmt.Fprintf(
@@ -1771,13 +1754,6 @@ type plannerDualFireOpts struct {
 	SupWg                      *sync.WaitGroup
 	OnShadowClick              func(primaryX, primaryY, shadowX, shadowY int)
 	OnShadowAgree              func()
-}
-
-func formatPendingGuidance(msg string) string {
-	if strings.HasPrefix(msg, "[") {
-		return msg
-	}
-	return "[SUPERVISOR GUIDANCE: " + msg + "]"
 }
 
 func (r *Planner) dualFireEnabled(

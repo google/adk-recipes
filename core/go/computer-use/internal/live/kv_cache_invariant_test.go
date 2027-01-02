@@ -23,7 +23,6 @@ import (
 	"iter"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -177,26 +176,23 @@ func TestKVCache_WarmAndExplicitConfigParityWithRealStep1(t *testing.T) {
 				specLabel: "desktop_medium",
 				prompt:    "Click the save button",
 				opts: TurnOptions{
-					StartComplex:     true,
-					SkipDecisionGate: true,
+					StartComplex: true,
 				},
 			},
 			{
 				specLabel: "desktop",
 				prompt:    "Organize the icons cleanly",
 				opts: TurnOptions{
-					DeepReasoning:    true,
-					DeepScore:        0.70,
-					SkipDecisionGate: true,
+					DeepReasoning: true,
+					DeepScore:     0.70,
 				},
 			},
 			{
 				specLabel: "desktop_deep",
 				prompt:    "Design a three-stage architecture diagram",
 				opts: TurnOptions{
-					DeepReasoning:    true,
-					DeepScore:        0.95,
-					SkipDecisionGate: true,
+					DeepReasoning: true,
+					DeepScore:     0.95,
 				},
 			},
 			{
@@ -205,7 +201,6 @@ func TestKVCache_WarmAndExplicitConfigParityWithRealStep1(t *testing.T) {
 				opts: TurnOptions{
 					StartComplex:     true,
 					BrowserInspector: &fakeBrowserInspector{},
-					SkipDecisionGate: true,
 				},
 			},
 			{
@@ -215,7 +210,6 @@ func TestKVCache_WarmAndExplicitConfigParityWithRealStep1(t *testing.T) {
 					DeepReasoning:    true,
 					DeepScore:        0.70,
 					BrowserInspector: &fakeBrowserInspector{},
-					SkipDecisionGate: true,
 				},
 			},
 			{
@@ -225,7 +219,6 @@ func TestKVCache_WarmAndExplicitConfigParityWithRealStep1(t *testing.T) {
 					DeepReasoning:    true,
 					DeepScore:        0.95,
 					BrowserInspector: &fakeBrowserInspector{},
-					SkipDecisionGate: true,
 				},
 			},
 		}
@@ -301,11 +294,7 @@ func TestKVCache_Turn0ByteImmutableAcrossStepsAndCompaction(t *testing.T) {
 			Mailbox:  mb,
 			Executor: exec,
 		})
-		r.skipFastCleanAuditInTest = true
 		r.skipSettleDelayInTest = true
-		r.supervisorFn = func(_ context.Context, _, _ string, _ []byte, _ string) (string, error) {
-			return "OK", nil
-		}
 
 		var (
 			stepMu        sync.Mutex
@@ -406,10 +395,9 @@ func TestKVCache_Turn0ByteImmutableAcrossStepsAndCompaction(t *testing.T) {
 			}
 		}
 
-		res, err := r.RunTurnWithOptions(context.Background(), "Complete the 26-step grid workflow", TurnOptions{
-			DeepReasoning:    true,
-			DeepScore:        0.70,
-			SkipDecisionGate: true,
+		res, err := deepCheckPasses(r).RunTurnWithOptions(context.Background(), "Complete the 26-step grid workflow", TurnOptions{
+			DeepReasoning: true,
+			DeepScore:     0.70,
 		})
 		if err != nil {
 			t.Fatalf("RunTurnWithOptions: %v", err)
@@ -421,8 +409,8 @@ func TestKVCache_Turn0ByteImmutableAcrossStepsAndCompaction(t *testing.T) {
 		if invErr != "" {
 			t.Fatal(invErr)
 		}
-		if res.Steps != 26 {
-			t.Fatalf("res.Steps = %d, want 26", res.Steps)
+		if res.Steps != 27 { // the deep check is the last one
+			t.Fatalf("res.Steps = %d, want 27", res.Steps)
 		}
 		if !compacted {
 			t.Fatal("expected Step-25 compaction to trigger during 26-step run")
@@ -510,7 +498,6 @@ func TestKVCache_NoMidTurnThinkingOrMediaResFlipOnNonShellTurns(t *testing.T) {
 		name           string
 		opts           func() (TurnOptions, *TurnCommitGate)
 		injectTrouble  bool
-		vetoOnce       bool
 		wantFirstModel string
 		wantFinalModel string
 		wantFinalMed   genai.MediaResolution
@@ -518,7 +505,7 @@ func TestKVCache_NoMidTurnThinkingOrMediaResFlipOnNonShellTurns(t *testing.T) {
 		{
 			name: "non_deep",
 			opts: func() (TurnOptions, *TurnCommitGate) {
-				return TurnOptions{StartComplex: true, DeepScore: 0.10, SkipDecisionGate: true}, nil
+				return TurnOptions{StartComplex: true, DeepScore: 0.10}, nil
 			},
 			wantFirstModel: DefaultComplexModel,
 			wantFinalModel: DefaultComplexModel,
@@ -527,7 +514,7 @@ func TestKVCache_NoMidTurnThinkingOrMediaResFlipOnNonShellTurns(t *testing.T) {
 		{
 			name: "deep_low_bracket",
 			opts: func() (TurnOptions, *TurnCommitGate) {
-				return TurnOptions{DeepReasoning: true, DeepScore: 0.70, SkipDecisionGate: true}, nil
+				return TurnOptions{DeepReasoning: true, DeepScore: 0.70}, nil
 			},
 			wantFirstModel: DefaultComplexModel,
 			wantFinalModel: DefaultComplexModel,
@@ -536,19 +523,18 @@ func TestKVCache_NoMidTurnThinkingOrMediaResFlipOnNonShellTurns(t *testing.T) {
 		{
 			name: "deep_high_bracket",
 			opts: func() (TurnOptions, *TurnCommitGate) {
-				return TurnOptions{DeepReasoning: true, DeepScore: 0.95, SkipDecisionGate: true}, nil
+				return TurnOptions{DeepReasoning: true, DeepScore: 0.95}, nil
 			},
 			wantFirstModel: DefaultComplexModel,
 			wantFinalModel: DefaultComplexModel,
 			wantFinalMed:   genai.MediaResolutionHigh,
 		},
 		{
-			name: "trouble_and_supervisor_veto",
+			name: "trouble",
 			opts: func() (TurnOptions, *TurnCommitGate) {
-				return TurnOptions{DeepReasoning: true, DeepScore: 0.70, SkipDecisionGate: true}, nil
+				return TurnOptions{DeepReasoning: true, DeepScore: 0.70}, nil
 			},
 			injectTrouble:  true,
-			vetoOnce:       true,
 			wantFirstModel: DefaultComplexModel,
 			wantFinalModel: DefaultComplexModel,
 			wantFinalMed:   genai.MediaResolutionHigh,
@@ -557,14 +543,11 @@ func TestKVCache_NoMidTurnThinkingOrMediaResFlipOnNonShellTurns(t *testing.T) {
 			name: "speculative_commit_gate_promote_deep_same_model",
 			opts: func() (TurnOptions, *TurnCommitGate) {
 				gate := NewTurnCommitGate()
+				time.AfterFunc(30*time.Millisecond, func() { gate.ApproveWithDeepReasoning() })
 				return TurnOptions{
-					StartComplex:     true,
-					DeepScore:        0.10,
-					CommitGate:       gate,
-					SkipDecisionGate: true,
-					OnSpeculativeActionReady: func() {
-						gate.ApproveWithDeepReasoning()
-					},
+					StartComplex: true,
+					DeepScore:    0.10,
+					CommitGate:   gate,
 				}, gate
 			},
 			wantFirstModel: DefaultComplexModel,
@@ -575,13 +558,10 @@ func TestKVCache_NoMidTurnThinkingOrMediaResFlipOnNonShellTurns(t *testing.T) {
 			name: "speculative_commit_gate_promote_deep_flash_lite_escalates_cleanly",
 			opts: func() (TurnOptions, *TurnCommitGate) {
 				gate := NewTurnCommitGate()
+				time.AfterFunc(30*time.Millisecond, func() { gate.ApproveWithDeepReasoning() })
 				return TurnOptions{
-					DeepScore:        0.10,
-					CommitGate:       gate,
-					SkipDecisionGate: true,
-					OnSpeculativeActionReady: func() {
-						gate.ApproveWithDeepReasoning()
-					},
+					DeepScore:  0.10,
+					CommitGate: gate,
 				}, gate
 			},
 			wantFirstModel: FlashLiteMiddleModel,
@@ -593,14 +573,6 @@ func TestKVCache_NoMidTurnThinkingOrMediaResFlipOnNonShellTurns(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			r, _ := newFlashLiteMiddleTestPlanner(t, true)
-			r.skipFastCleanAuditInTest = !tc.vetoOnce
-			var vetoed atomic.Bool
-			r.supervisorFn = func(_ context.Context, mode, _ string, _ []byte, _ string) (string, error) {
-				if tc.vetoOnce && mode == "audit" && vetoed.CompareAndSwap(false, true) {
-					return "CONTINUE: Keep going to finish remaining clicks.", nil
-				}
-				return "COMPLETE", nil
-			}
 
 			var (
 				mu    sync.Mutex
@@ -622,19 +594,6 @@ func TestKVCache_NoMidTurnThinkingOrMediaResFlipOnNonShellTurns(t *testing.T) {
 				snaps = append(snaps, stepSnap{model: model, thinking: tl, medRes: mr})
 				mu.Unlock()
 
-				if tc.vetoOnce && curStep == 3 {
-					// Trigger supervisor audit veto mid-turn.
-					return func(yield func(*genai.GenerateContentResponse, error) bool) {
-						yield(&genai.GenerateContentResponse{
-							Candidates: []*genai.Candidate{{
-								Content: &genai.Content{
-									Role:  genai.RoleModel,
-									Parts: []*genai.Part{genai.NewPartFromText("All done.")},
-								},
-							}},
-						}, nil)
-					}
-				}
 				if curStep < 6 {
 					code := fmt.Sprintf("await click(%d, %d);", 120+curStep*80, 180+curStep*40)
 					if tc.injectTrouble && curStep == 2 {
@@ -666,7 +625,7 @@ func TestKVCache_NoMidTurnThinkingOrMediaResFlipOnNonShellTurns(t *testing.T) {
 			}
 
 			opts, _ := tc.opts()
-			if _, err := r.RunTurnWithOptions(
+			if _, err := checksPass(r).RunTurnWithOptions(
 				context.Background(),
 				"Complete the multi-step screen task",
 				opts,
@@ -947,83 +906,4 @@ func TestKVCache_ExplicitCacheInvalidationAndProbeSemantics(t *testing.T) {
 			t.Fatal("non-APIError transport error must NOT be treated as explicit caching unsupported")
 		}
 	})
-}
-
-func TestKVCache_SupervisorStablePrefixAndUsageLogging(t *testing.T) {
-	t.Parallel()
-
-	var (
-		capturedParts []*genai.Part
-		debugMu       sync.Mutex
-		debugEvents   []map[string]any
-	)
-	r := NewPlanner(Config{
-		Settings: func() protocol.Settings { return protocol.DefaultSettings() },
-		OnDebugEvent: func(kind string, detail map[string]any, _ []byte, _ int64) {
-			if kind == "supervisor_audit" {
-				debugMu.Lock()
-				debugEvents = append(debugEvents, detail)
-				debugMu.Unlock()
-			}
-		},
-	})
-	r.generateFn = func(_ context.Context, _ string, contents []*genai.Content, _ *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
-		if len(contents) == 1 {
-			capturedParts = contents[0].Parts
-		}
-		return &genai.GenerateContentResponse{
-			Candidates: []*genai.Candidate{{
-				Content: &genai.Content{
-					Role:  genai.RoleModel,
-					Parts: []*genai.Part{genai.NewPartFromText("COMPLETE")},
-				},
-			}},
-			UsageMetadata: &genai.GenerateContentResponseUsageMetadata{
-				PromptTokenCount:        4321,
-				CachedContentTokenCount: 2048,
-				ThoughtsTokenCount:      312,
-			},
-		}, nil
-	}
-
-	baseline := makeTestPatternJPEG(t, 160, 100, 1)
-	live := makeTestPatternJPEG(t, 160, 100, 2)
-	reply, _, err := r.callSupervisorWithDelta(
-		context.Background(),
-		"audit",
-		"Format all 5 rows",
-		baseline,
-		live,
-		"Recent steps: step 1",
-		false,
-	)
-	if err != nil || reply != "COMPLETE" {
-		t.Fatalf("callSupervisorWithDelta = (%q, %v), want (COMPLETE, nil)", reply, err)
-	}
-	if len(capturedParts) != 4 {
-		t.Fatalf("expected 4 parts [goal, context+delta, baselineImg, liveImg], got %d", len(capturedParts))
-	}
-	if !strings.HasPrefix(capturedParts[0].Text, `Original user goal: "Format all 5 rows"`) {
-		t.Fatalf("part[0] = %q, want stable Original user goal first", capturedParts[0].Text)
-	}
-	if !strings.Contains(capturedParts[1].Text, "Recent steps: step 1") ||
-		!strings.Contains(capturedParts[1].Text, "[Visual delta images:") {
-		t.Fatalf("part[1] = %q, want volatile context + delta note second", capturedParts[1].Text)
-	}
-	if capturedParts[2].InlineData == nil || !bytes.Equal(capturedParts[2].InlineData.Data, baseline) {
-		t.Fatal("part[2] must be baselineFrame image")
-	}
-	if capturedParts[3].InlineData == nil || !bytes.Equal(capturedParts[3].InlineData.Data, live) {
-		t.Fatal("part[3] must be current live frame image last")
-	}
-
-	debugMu.Lock()
-	defer debugMu.Unlock()
-	if len(debugEvents) != 1 {
-		t.Fatalf("expected 1 supervisor_audit debug event, got %d", len(debugEvents))
-	}
-	ev := debugEvents[0]
-	if ev["prompt_tok"] != int32(4321) || ev["cached_tok"] != int32(2048) || ev["thought_tok"] != int32(312) {
-		t.Fatalf("supervisor_audit usage fields missing/wrong: %+v", ev)
-	}
 }

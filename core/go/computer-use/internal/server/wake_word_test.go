@@ -271,6 +271,7 @@ func newWakeTestRig(t *testing.T, clock func() time.Time) *wakeTestRig {
 		t.Fatalf("NewHub: %v", err)
 	}
 	rig.hub = hub
+	_, _ = hub.mailbox.Update(1, 160, 100, makeValidJPEG(t))
 
 	ts := httptest.NewServer(hub.Handler())
 	rig.ts = ts

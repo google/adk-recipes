@@ -35,11 +35,9 @@ const (
 	BitmapStrategy32x20          = "bitmap_32x20"
 	BitmapStrategy8x8            = "bitmap_8x8"
 	BitmapStrategyAdaptive       = "bitmap_adaptive"
-	BitmapClickMinConf           = 0.55
 	BitmapRefineMinConf          = 0.50
 	BitmapLocateMinConf          = 0.50
 	BitmapAdaptivePass2Threshold = 0.65
-	BitmapClickMaxRiskProb       = 0.15
 
 	bitmapGrid32x20OutW       = 1024
 	bitmapGrid32x20OutH       = 640
@@ -889,38 +887,6 @@ func refineBitmapCropZoom8x8RGBA(
 			y0+ch,
 		),
 	}
-}
-
-// PredictBitmapSinglePass32x20 renders a 1024x640 + 32px alternating-band
-// bordered 32x20 grid and runs 4 parallel questions (kind, is_risky, col, row)
-// in one gemini-decision-2 call with a strict single-click-only criterion.
-func PredictBitmapSinglePass32x20(
-	ctx context.Context,
-	client *decisions.Client,
-	rawJPEG []byte,
-	targetDesc string,
-) BitmapGridPrediction {
-	if client == nil || !client.Enabled() {
-		return BitmapGridPrediction{
-			Strategy:  BitmapStrategy32x20,
-			Action:    "need_planner",
-			RiskyProb: 1.0,
-			Err:       errors.New("decisions client unavailable"),
-		}
-	}
-	if len(rawJPEG) == 0 {
-		return BitmapGridPrediction{
-			Strategy:  BitmapStrategy32x20,
-			Action:    "need_planner",
-			RiskyProb: 1.0,
-			Err:       errors.New("empty jpeg"),
-		}
-	}
-	img, err := decodeJPEG(rawJPEG)
-	if err != nil {
-		return BitmapGridPrediction{Strategy: BitmapStrategy32x20, Action: "need_planner", RiskyProb: 1.0, Err: err}
-	}
-	return predictBitmap32x20RGBA(ctx, client, cloneRGBA(img), targetDesc, true)
 }
 
 // RefineBitmapCropZoom8x8 extracts a clamped native 160x160 crop centered on

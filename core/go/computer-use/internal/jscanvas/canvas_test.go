@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -3393,8 +3394,8 @@ return done("Step 1 finished");
 	if got := c.ActivePlanHeader(); got != "Build 2-part diagram" {
 		t.Fatalf("expected plan preserved across res.Done while items remain unchecked, got %q", got)
 	}
-	if m := c.DecisionManifest(); m.OpenItemCount != 2 {
-		t.Fatalf("OpenItemCount = %d, want 2", m.OpenItemCount)
+	if n := openItems(c); n != 2 {
+		t.Fatalf("OpenItemCount = %d, want 2", n)
 	}
 	if items := c.OpenChecklistItems(8, 400); len(items) != 2 {
 		t.Fatalf("OpenChecklistItems = %v, want 2 open items", items)
@@ -3414,8 +3415,8 @@ return done("Part 1 done");
 	if got := c.ActivePlanHeader(); got != "Build 2-part diagram" {
 		t.Fatalf("expected plan preserved with 1 unchecked item remaining, got %q", got)
 	}
-	if m := c.DecisionManifest(); m.OpenItemCount != 1 {
-		t.Fatalf("OpenItemCount = %d, want 1", m.OpenItemCount)
+	if n := openItems(c); n != 1 {
+		t.Fatalf("OpenItemCount = %d, want 1", n)
 	}
 
 	// Step 3 checks off the final item -> plan retires cleanly.
@@ -3483,8 +3484,8 @@ return true;
 	if err != nil || !r1.OK {
 		t.Fatalf("seed plan 1 failed: err=%v res=%+v", err, r1)
 	}
-	if m := c.DecisionManifest(); m.OpenItemCount != 2 {
-		t.Fatalf("plan 1 OpenItemCount = %d, want 2", m.OpenItemCount)
+	if n := openItems(c); n != 2 {
+		t.Fatalf("plan 1 OpenItemCount = %d, want 2", n)
 	}
 
 	r2, err := c.RunOneShot(ctx, BlockSpec{
@@ -3502,8 +3503,8 @@ return done("Sent");
 	if got := c.ActivePlanHeader(); got != "" {
 		t.Fatalf("expected new plan to retire cleanly without inheriting stale items, got ActivePlanHeader=%q", got)
 	}
-	if m := c.DecisionManifest(); m.OpenItemCount != 0 {
-		t.Fatalf("plan 2 OpenItemCount = %d, want 0", m.OpenItemCount)
+	if n := openItems(c); n != 0 {
+		t.Fatalf("plan 2 OpenItemCount = %d, want 0", n)
 	}
 
 	// (b) Re-emitting an identical open // [ ] item (case-insensitive) on the same plan
@@ -4127,6 +4128,41 @@ return done("All set");
 	}
 }
 
+// What a script waits for has often happened while its author was still writing it.
+func TestWaitForChangeCountsFromTheScreenItsAuthorSaw(t *testing.T) {
+	for name, tc := range map[string]struct {
+		code    string
+		changed bool // since the author looked
+		aged    bool // the control list is too old to use
+		want    string
+	}{
+		"changed while writing":         {code: `return (await waitForChange(80)).changed;`, changed: true, want: "true"},
+		"not changed yet":               {code: `return (await waitForChange(80)).changed;`, want: "false"},
+		"the second wait starts anew":   {code: `await waitForChange(80); return (await waitForChange(80)).changed;`, changed: true, want: "false"},
+		"an action starts anew":         {code: `await click(5, 5); return (await waitForChange(80)).changed;`, changed: true, want: "false"},
+		"an old list is not a change":   {code: `return (await waitForChange(80)).changed;`, aged: true, want: "false"},
+		"a pause before does not count": {code: `await wait(5); return (await waitForChange(80)).changed;`, changed: true, want: "true"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, _, frameSeq := newTestCanvas(t, safety.EngineConfig{ChecksDisabled: true}, &fakeBridge{})
+			now := time.Now()
+			c.cfg.Desktop = desktop.NewState(desktop.WithClock(func() time.Time { return now }))
+			c.cfg.Desktop.ApplyControlsSnapshot("App", []desktop.Control{{ID: 1, Label: "Save", Role: "button", X: 5, Y: 5, W: 9, H: 9}}, nil, "", "")
+			seen := c.MarkScreen()
+			if tc.changed {
+				frameSeq.Add(1)
+			}
+			if tc.aged {
+				now = now.Add(time.Minute)
+			}
+			res, err := c.RunOneShot(context.Background(), BlockSpec{Producer: ProducerPlanner, Code: tc.code, SeenScreen: &seen})
+			if got := fmt.Sprint(res.Result); err != nil || !res.OK || got != tc.want {
+				t.Fatalf("changed = %s, want %s (%v %+v)", got, tc.want, err, res)
+			}
+		})
+	}
+}
+
 func TestWaitForChangeUnresolvedFlag(t *testing.T) {
 	bridge := &fakeBridge{}
 	c, _, frameSeq := newTestCanvas(t, safety.EngineConfig{ChecksDisabled: true}, bridge)
@@ -4201,7 +4237,9 @@ return w;
 	}
 }
 
-func TestDecisionManifestOpenItemCount(t *testing.T) {
+func openItems(c *Canvas) int { return len(c.OpenChecklistItems(100, 10000)) }
+
+func TestOpenItemsAndTheManifest(t *testing.T) {
 	bridge := &fakeBridge{}
 	var privacyPaused atomic.Bool
 	c, _, frameSeq := newTestCanvas(t, safety.EngineConfig{ChecksDisabled: true}, bridge)
@@ -4209,8 +4247,8 @@ func TestDecisionManifestOpenItemCount(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	if m := c.DecisionManifest(); m.OpenItemCount != 0 {
-		t.Fatalf("initial OpenItemCount = %d, want 0", m.OpenItemCount)
+	if n := openItems(c); n != 0 {
+		t.Fatalf("initial OpenItemCount = %d, want 0", n)
 	}
 
 	res, err := c.RunOneShot(ctx, BlockSpec{
@@ -4226,7 +4264,7 @@ return true;
 		t.Fatalf("seed plan failed: err=%v res=%+v", err, res)
 	}
 	m2 := c.DecisionManifest()
-	if m2.OpenItemCount != 2 || m2.Item.ID == "" {
+	if openItems(c) != 2 || m2.Item.ID == "" {
 		t.Fatalf("manifest with 2 open items = %+v, want OpenItemCount=2 and non-empty Item", m2)
 	}
 
@@ -4241,13 +4279,13 @@ return true;
 		t.Fatalf("ApplyDecision tick failed: %v", err)
 	}
 	m1 := c.DecisionManifest()
-	if m1.OpenItemCount != 1 || m1.Item.ID != "" {
+	if openItems(c) != 1 || m1.Item.ID != "" {
 		t.Fatalf("manifest with 1 open item = %+v, want OpenItemCount=1 and empty Item", m1)
 	}
 
 	// PrivacyPaused clears OpenItemCount cleanly.
 	privacyPaused.Store(true)
-	if mp := c.DecisionManifest(); mp.OpenItemCount != 0 || mp.Active {
+	if mp := c.DecisionManifest(); openItems(c) != 0 || mp.Active {
 		t.Fatalf("manifest while PrivacyPaused = %+v, want OpenItemCount=0 and Active=false", mp)
 	}
 	privacyPaused.Store(false)
@@ -4263,8 +4301,8 @@ return true;
 	if err != nil || !resDone.OK {
 		t.Fatalf("complete plan failed: err=%v res=%+v", err, resDone)
 	}
-	if m0 := c.DecisionManifest(); m0.OpenItemCount != 0 {
-		t.Fatalf("manifest after @plan: done OpenItemCount = %d, want 0", m0.OpenItemCount)
+	if n := openItems(c); n != 0 {
+		t.Fatalf("manifest after @plan: done OpenItemCount = %d, want 0", n)
 	}
 }
 
@@ -4332,7 +4370,7 @@ return done("Watching build");
 		t.Fatalf("seed watch block failed: err=%v res=%+v", err, res1)
 	}
 	man1 := c.DecisionManifest()
-	if man1.OpenItemCount != 1 || len(man1.Runs) != 1 || man1.PlanHeader != "Watch build and send report" {
+	if openItems(c) != 1 || len(man1.Runs) != 1 || man1.PlanHeader != "Watch build and send report" {
 		t.Fatalf("manifest after watch done() = %+v, want OpenItemCount=1 Runs=1 PlanHeader set", man1)
 	}
 	// Running the one-shot modal stage must NOT wipe the remaining unchecked // [ ] item.
@@ -4346,7 +4384,7 @@ return done("Watching build");
 	if err != nil || !runRes.OK {
 		t.Fatalf("ApplyDecision stage failed: err=%v res=%+v", err, runRes)
 	}
-	if after := c.DecisionManifest(); after.OpenItemCount != 1 || after.PlanHeader == "" {
+	if after := c.DecisionManifest(); openItems(c) != 1 || after.PlanHeader == "" {
 		t.Fatalf("unchecked // [ ] item was wiped after stage ran: manifest=%+v", after)
 	}
 
@@ -4368,7 +4406,7 @@ return done("Still waiting");
 			res2,
 		)
 	}
-	if man2 := c.DecisionManifest(); man2.OpenItemCount != 1 || man2.PlanHeader != "Wait for async response" {
+	if man2 := c.DecisionManifest(); openItems(c) != 1 || man2.PlanHeader != "Wait for async response" {
 		t.Fatalf("manifest after unresolved waitForChange+done() = %+v, want plan and open item preserved", man2)
 	}
 }
@@ -4394,7 +4432,7 @@ return done("Watching build");
 	if err != nil || !resA.OK || !resA.Done {
 		t.Fatalf("goal A failed: err=%v res=%+v", err, resA)
 	}
-	if man := c.DecisionManifest(); man.PlanHeader != "Watch build completion" || man.OpenItemCount != 1 {
+	if man := c.DecisionManifest(); man.PlanHeader != "Watch build completion" || openItems(c) != 1 {
 		t.Fatalf("expected active Goal A plan, got %+v", man)
 	}
 
@@ -4410,7 +4448,7 @@ return done("Opened Settings.");
 	if err != nil || !resB.OK || !resB.Done {
 		t.Fatalf("goal B failed: err=%v res=%+v", err, resB)
 	}
-	if after := c.DecisionManifest(); after.Active || after.PlanHeader != "" || after.OpenItemCount != 0 {
+	if after := c.DecisionManifest(); after.Active || after.PlanHeader != "" || openItems(c) != 0 {
 		t.Fatalf("stale Goal A plan leaked after unrelated Goal B done(): %+v", after)
 	}
 }
@@ -6387,5 +6425,94 @@ try {
 	lastCmd := allCmds[len(allCmds)-1]
 	if lastCmd.Args["x"] != 800 || lastCmd.Args["y"] != 800 || lastCmd.Args["to_x"] != 800 || lastCmd.Args["to_y"] != 801 {
 		t.Fatalf("expected Canvas to overwrite spoofed x/y with validated waypoints (800,800)->(800,801), got %+v", lastCmd.Args)
+	}
+}
+
+func TestBlockOutlineForTheUser(t *testing.T) {
+	bridge := &fakeBridge{}
+	c, st, _ := newTestCanvas(t, safety.EngineConfig{ChecksDisabled: true}, bridge)
+	st.ApplyControlsSnapshot("Ledger", []desktop.Control{{ID: 1, Label: "Next page", Role: "button", X: 700, Y: 600, W: 90, H: 28}}, nil, "", "")
+	res, err := c.RunOneShot(context.Background(), BlockSpec{Code: `await openApp("Notes"); await openUrl("https://example.com/a?key=k"); await click("#1"); await type("Acme"); await click(50, 900);`})
+	want := []Deed{{protocol.ActionOpenApp, "Notes"}, {protocol.ActionOpenURL, "example.com"}, {protocol.ActionClick, "Next page"}, {protocol.ActionTypeText, ""}, {protocol.ActionClick, ""}}
+	if err != nil || !res.OK || !slices.Equal(res.Outline.Deeds, want) || !slices.Equal(res.Outline.Typed, []Typed{{Text: "Acme", Field: Field{Role: "button", Label: "Next page", X: 700, Y: 600, Clicked: true}}}) {
+		t.Errorf("err=%v ok=%v %q deeds=%v typed=%+v", err, res.OK, res.Error, res.Outline.Deeds, res.Outline.Typed)
+	}
+	c, _, _ = newTestCanvas(t, safety.EngineConfig{ChecksDisabled: true}, &fakeBridge{onSendAck: func(cmd protocol.ActionCommand) (actions.ActionAck, error) {
+		return actions.ActionAck{OK: cmd.Kind != protocol.ActionTypeText, Error: "no field"}, nil
+	}})
+	if res, _ := c.RunOneShot(context.Background(), BlockSpec{Code: `await type("hunter2");`}); res.OK || len(res.Outline.Deeds) != 0 || !slices.Equal(res.Outline.Typed, []Typed{{Text: "hunter2"}}) {
+		t.Errorf("ok=%v deeds=%v typed=%+v", res.OK, res.Outline.Deeds, res.Outline.Typed)
+	}
+	res, _ = c.RunOneShot(context.Background(), BlockSpec{
+		Code:      `await browserAct([{op: "replace_text", selector: "#code", value: "4921"}]);`,
+		HostTools: &HostTools{AllowBrowser: true, BrowserAct: func(context.Context, map[string]any) (map[string]any, bool) { return map[string]any{"ok": true}, true }},
+	})
+	if !slices.Equal(res.Outline.Typed, []Typed{{Text: "4921", Field: Field{Selector: "#code"}}}) {
+		t.Errorf("err=%q typed=%+v", res.Error, res.Outline.Typed)
+	}
+}
+
+func TestTickedItems(t *testing.T) {
+	c, _, _ := newTestCanvas(t, safety.EngineConfig{ChecksDisabled: true}, &fakeBridge{})
+	keys := map[int]string{}
+	for _, tc := range []struct{ code, want string }{
+		{"// PLAN: A\n// [ ] one\n// [ ] two\nlog(1);", ""},
+		{"// [x] #a0\nlog(1);", "one"},
+		{"// [ ] #a0\nlog(1);", ""},
+		{"// [x] #a0\nthrow new Error(\"no\");", ""},
+		{"// [x] #a0\n// @plan: done\nlog(1);", "one"},
+		{"log(1);", "one"},
+		{"// PLAN: B\n// [ ] three\n// [ ] four\nlog(1);", ""},
+		{"// [x] three\nlog(1);", "three"},
+		{"// [x] four\nlog(1);", "three four"}, // the last tick ends the plan
+		{"clearCanvas();\n// PLAN: A\n// [ ] five\n// [ ] six\nlog(1);", ""},
+		{"// [x] five\nlog(1);", "five"},
+	} {
+		_, _ = c.RunOneShot(context.Background(), BlockSpec{Producer: ProducerPlanner, Code: tc.code, Goal: "Do it"})
+		var got []string
+		for _, it := range c.TickedItems() {
+			got = append(got, it.Text)
+			if old := keys[it.Key]; old != "" && old != it.Text {
+				t.Errorf("key %d names %q and %q", it.Key, old, it.Text)
+			}
+			keys[it.Key] = it.Text
+		}
+		if strings.Join(got, " ") != tc.want {
+			t.Errorf("after %q: %q, want %q", tc.code, got, tc.want)
+		}
+	}
+	var none *Canvas
+	if none.TickedItems() != nil {
+		t.Error("no canvas, no items")
+	}
+}
+
+func TestBlockOutlineNamesControlsAndRecordedFacts(t *testing.T) {
+	c, st, _ := newTestCanvas(t, safety.EngineConfig{ChecksDisabled: true}, &fakeBridge{})
+	st.ApplyControlsSnapshot("Ledger", []desktop.Control{
+		{ID: 1, Label: "Next page", Role: "button", X: 700, Y: 600, W: 90, H: 28},
+		{ID: 2, Label: "Search ledger", Role: "textbox", X: 300, Y: 100, W: 240, H: 36},
+	}, nil, "", "")
+	for _, tc := range []struct {
+		code, first string
+		clicks      int
+		others      int
+		recorded    bool
+		steps       string
+	}{
+		{`await wait(1); await click("#1");`, "click", 1, 0, false, `click "Next page"`},
+		{`await click(690, 605); await type("Acme");`, "click", 1, 1, false, `click "Next page"; type_text text="Acme"`},
+		{"store(\"p1\", 100);\nawait click(\"Next page\");", "click", 1, 0, true, `click "Next page"`},
+		{"// NOTE: page 2 total $200\nawait click(50, 900);", "click", 1, 0, true, "click x=50,y=900"},
+		{`log(load("p1"));`, "", 0, 0, false, ""},
+	} {
+		res, err := c.RunOneShot(context.Background(), BlockSpec{Code: tc.code})
+		o := res.Outline
+		if err != nil || !res.OK || o.First != tc.first || o.Clicks != tc.clicks || o.Others != tc.others || o.Recorded != tc.recorded || strings.Join(o.Steps, "; ") != tc.steps {
+			t.Errorf("%s\nok=%v err=%v outline=%+v, want %+v", tc.code, res.OK, err, o, tc)
+		}
+	}
+	if got := c.Notes(4); len(got) != 1 || got[0] != "page 2 total $200" {
+		t.Errorf("notes = %q", got)
 	}
 }
