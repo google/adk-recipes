@@ -1,3 +1,7 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
 [project]
 name = "webhook-dlq-triage"
 version = "0.1.0"
@@ -16,6 +20,9 @@ dependencies = [
 dev = [
     "pytest>=8.3.5",
 ]
+
+[tool.hatch.build.targets.wheel]
+packages = ["."]
 
 [tool.pytest.ini_options]
 pythonpath = "."
