@@ -51,7 +51,7 @@ Requests default to Priority billing for lower latency. Set `ADK_COMPUTER_USE_SE
 ./macos/build-app.sh --logs
 ```
 
-On first launch, enter your Gemini API key if `GEMINI_API_KEY` is unset, then grant Screen Recording, Accessibility, and Microphone access. See [macos/README.md](../macos/README.md) for build flags and signing options.
+On first launch, choose Google AI Studio (API key) or Vertex AI (Google Cloud project) if credentials are unset, then grant Screen Recording, Accessibility, and Microphone access. See [macos/README.md](../macos/README.md) for build flags and signing options.
 
 ### Keyboard shortcuts
 

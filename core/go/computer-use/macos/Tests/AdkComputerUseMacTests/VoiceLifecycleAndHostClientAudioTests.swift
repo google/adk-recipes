@@ -409,4 +409,108 @@ struct VoiceLifecycleAndHostClientAudioTests {
         #expect(AppDelegate.shouldSkipAPIKeyPrompt(environment: ["GOOGLE_GENAI_USE_VERTEXAI": "true"], dismissed: false) == true)
         #expect(AppDelegate.shouldSkipAPIKeyPrompt(environment: ["GOOGLE_GENAI_USE_VERTEXAI": "false"], dismissed: false) == false)
     }
+
+    @Test("VertexADCEnvironment parses gcloud INI config, detects ADC, and guards config names")
+    func vertexADCEnvironmentDetectionAndParsing() throws {
+        let ini = """
+        # leading comment
+        [compute]
+        project = wrong-section
+
+        [core]
+        account = user@example.com
+        project = demo-vertex-proj
+        """
+        #expect(VertexADCEnvironment.parseGcloudCoreProject(from: ini) == "demo-vertex-proj")
+        #expect(VertexADCEnvironment.parseGcloudCoreProject(from: "[core]\nproject =   \n") == nil)
+        #expect(VertexADCEnvironment.isValidGcloudConfigName("default") == true)
+        #expect(VertexADCEnvironment.isValidGcloudConfigName("work_2.0-eu") == true)
+        #expect(VertexADCEnvironment.isValidGcloudConfigName("../escape") == false)
+        #expect(VertexADCEnvironment.isValidGcloudConfigName("a/b") == false)
+        #expect(VertexADCEnvironment.isValidProjectID("my-gcp-project") == true)
+        #expect(VertexADCEnvironment.isValidProjectID("example.com:my-proj") == true)
+        #expect(VertexADCEnvironment.isValidProjectID("a/../b?x") == false)
+        #expect(VertexADCEnvironment.isValidProjectID("my proj") == false)
+        #expect(VertexADCEnvironment.isValidProjectID("") == false)
+
+        let tmpHome = FileManager.default.temporaryDirectory
+            .appendingPathComponent("adk-cu-vertex-env-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpHome) }
+
+        let gcloudDir = tmpHome.appendingPathComponent(".config/gcloud", isDirectory: true)
+        let configsDir = gcloudDir.appendingPathComponent("configurations", isDirectory: true)
+        try FileManager.default.createDirectory(at: configsDir, withIntermediateDirectories: true)
+
+        // Empty gcloud dir -> defaults to Google AI Studio.
+        let empty = VertexADCEnvironment.detect(environment: [:], homeDirectory: tmpHome)
+        #expect(empty.hasADC == false)
+        #expect(empty.defaultProject == nil)
+        #expect(empty.preferredInitialBackend == .aiStudio)
+
+        // With active config + ADC file -> pre-selects Vertex AI with detected project.
+        try "work\n".write(
+            to: gcloudDir.appendingPathComponent("active_config"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try "[core]\nproject = detected-gcp-proj\n".write(
+            to: configsDir.appendingPathComponent("config_work"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try "{}".write(
+            to: gcloudDir.appendingPathComponent("application_default_credentials.json"),
+            atomically: true,
+            encoding: .utf8
+        )
+        let detected = VertexADCEnvironment.detect(environment: [:], homeDirectory: tmpHome)
+        #expect(detected.hasADC == true)
+        #expect(detected.defaultProject == "detected-gcp-proj")
+        #expect(detected.preferredInitialBackend == .vertexAI)
+
+        // Explicit env overrides gcloud config file.
+        let overridden = VertexADCEnvironment.detect(
+            environment: ["GOOGLE_CLOUD_PROJECT": "env-proj"],
+            homeDirectory: tmpHome
+        )
+        #expect(overridden.defaultProject == "env-proj")
+
+        // Path traversal in active_config falls back to config_default.
+        try "../bad".write(
+            to: gcloudDir.appendingPathComponent("active_config"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try "[core]\nproject = fallback-proj\n".write(
+            to: configsDir.appendingPathComponent("config_default"),
+            atomically: true,
+            encoding: .utf8
+        )
+        let safeFallback = VertexADCEnvironment.detect(environment: [:], homeDirectory: tmpHome)
+        #expect(safeFallback.defaultProject == "fallback-proj")
+
+        // ADC lookup matches cloud.google.com/go/auth (raw GOOGLE_APPLICATION_CREDENTIALS or ~/.config/gcloud, not CLOUDSDK_CONFIG).
+        let customGcloud = tmpHome.appendingPathComponent("alt-gcloud", isDirectory: true)
+        let customConfigs = customGcloud.appendingPathComponent("configurations", isDirectory: true)
+        try FileManager.default.createDirectory(at: customConfigs, withIntermediateDirectories: true)
+        try "[core]\nproject = custom-cfg-proj\n".write(
+            to: customConfigs.appendingPathComponent("config_default"),
+            atomically: true,
+            encoding: .utf8
+        )
+        let credFile = tmpHome.appendingPathComponent("sa.json")
+        try "{}".write(to: credFile, atomically: true, encoding: .utf8)
+        try FileManager.default.removeItem(
+            at: gcloudDir.appendingPathComponent("application_default_credentials.json")
+        )
+        let customADC = VertexADCEnvironment.detect(
+            environment: [
+                "CLOUDSDK_CONFIG": customGcloud.path,
+                "GOOGLE_APPLICATION_CREDENTIALS": credFile.path,
+            ],
+            homeDirectory: tmpHome
+        )
+        #expect(customADC.hasADC == true)
+        #expect(customADC.defaultProject == "custom-cfg-proj")
+    }
 }

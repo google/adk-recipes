@@ -1662,6 +1662,28 @@ final class HostClient: NSObject, NSWindowDelegate {
         await patchSettings(["action_speed": speed.rawValue])
     }
 
+    /// Persists initial model backend setup (`aistudio` or `vertex` with project and Live region)
+    /// to the Go server via `PATCH /api/settings` with local admin token auth.
+    @discardableResult
+    func applyBackendSetup(
+        backend: String,
+        project: String? = nil,
+        location: String? = nil
+    ) async -> Bool {
+        var payload: [String: Any] = ["backend": backend]
+        if let rawProject = project?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawProject.isEmpty
+        {
+            payload["project"] = rawProject
+        }
+        if let rawLocation = location?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawLocation.isEmpty
+        {
+            payload["location"] = rawLocation
+        }
+        return await patchSettings(payload)
+    }
+
     private func patchSettings(_ payload: [String: Any]) async -> Bool {
         guard let url = endpointURL(path: "/api/settings") else {
             return false
